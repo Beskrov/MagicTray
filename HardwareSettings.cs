@@ -1,0 +1,553 @@
+using Microsoft.Win32;
+
+namespace MagicTray;
+
+internal enum PcManagerCompatMode
+{
+    Auto = 0,
+    CompatAlways = 1,
+    FullControl = 2
+}
+
+internal enum PopupTabPosition
+{
+    Bottom = 0,
+    Left = 1,
+    Top = 2
+}
+
+/// <summary>
+/// Состояние приложения в HKCU\Software\MagicTray.
+///
+/// Ветка открывается один раз и остаётся открытой на всё время работы процесса:
+/// сборка меню трея читает два десятка значений подряд, а открытие ключа
+/// заметно дороже самого чтения. GetValue и SetValue каждый раз обращаются
+/// к реестру, поэтому значения, записанные привилегированным экземпляром
+/// приложения, видны сразу - на этом построен обмен через PendingHardwareCommand.
+/// </summary>
+internal static class HardwareSettings
+{
+    private const string RegistryPath = @"Software\MagicTray";
+    private const string KeyboardBacklightValue = "KeyboardBacklightLevel";
+    private const string KeyboardBacklightTimeoutValue = "KeyboardBacklightTimeout";
+    private const ushort DefaultBacklightTimeout = 60;
+    private const string PerformanceModeValue = "PerformanceModeActive";
+    private const string HunterModeValue = "HunterModeActive";
+    private const string PowerModeMaskValue = "PowerModeMask";
+    private const string ActiveBiosPowerModeCodeValue = "ActiveBiosPowerModeCode";
+    private const string LastProfilesHardwareKeyValue = "LastProfilesHardwareKey";
+    private const string BuiltInMinRefreshHzValue = "BuiltInMinRefreshHz";
+    private const string BuiltInMaxRefreshHzValue = "BuiltInMaxRefreshHz";
+    private const string BatteryProtectionValue = "BatteryProtectionMode";
+    private const string PreferredBatteryProtectionValue = "PreferredBatteryProtectionMode";
+    private const string ChargeOnceReturnModeValue = "ChargeOnceReturnMode";
+    private const string FnLockEnabledValue = "FnLockEnabled";
+    private const string FnLockSupportedValue = "FnLockSupported";
+    private const string LidPowerOnEnabledValue = "LidPowerOnEnabled";
+    private const string LidPowerOnSupportedValue = "LidPowerOnSupported";
+    private const string ChargeTurboEnabledValue = "ChargeTurboEnabled";
+    private const string ChargeTurboSupportedValue = "ChargeTurboSupported";
+    private const string DustCleanSupportedValue = "DustCleanSupported";
+    private const string DustCleanActiveValue = "DustCleanActive";
+    private const string CustomFanCurveSupportedValue = "CustomFanCurveSupported";
+    private const string SmartBacklightMouseWakeValue = "SmartBacklightMouseWake";
+    private const string SmartBacklightIdleSecondsValue = "SmartBacklightIdleSeconds";
+    private const string SmartBacklightOffOnLockValue = "SmartBacklightOffOnLock";
+    private const string SmartBacklightOffLowBatteryValue = "SmartBacklightOffLowBattery";
+    private const string SmartBacklightStartupLevelValue = "SmartBacklightStartupLevel";
+    private const string SmartBacklightAlsEnabledValue = "SmartBacklightAlsEnabled";
+    private const string SmartBacklightAlsThresholdLuxValue = "SmartBacklightAlsThresholdLux";
+    private const string ClipboardHistoryEnabledValue = "ClipboardHistoryEnabled";
+    private const string ClipboardHotkeyModifiersValue = "ClipboardHotkeyModifiers";
+    private const string ClipboardHotkeyKeyValue = "ClipboardHotkeyKey";
+    private const string ClipboardAutoPasteValue = "ClipboardAutoPaste";
+    private const string CircleSearchHotkeyModifiersValue = "CircleSearchHotkeyModifiers";
+    private const string CircleSearchHotkeyKeyValue = "CircleSearchHotkeyKey";
+    private const string CircleSearchEngineValue = "CircleSearchEngine";
+    private const string CircleSearchOcrLangValue = "CircleSearchOcrLang";
+    private const string CircleSearchTranslateTargetValue = "CircleSearchTranslateTarget";
+    private const string PowerUnlockValue = "PowerUnlockEnabled";
+    private const string BacklightScheduleEnabledValue = "BacklightScheduleEnabled";
+    private const string BacklightOnHourValue = "BacklightOnHour";
+    private const string BacklightOffHourValue = "BacklightOffHour";
+    private const string BacklightScheduleLevelValue = "BacklightScheduleLevel";
+    private const string TouchpadHapticsValue = "TouchpadHapticsLevel";
+    private const string TouchpadPressSensitivityValue = "TouchpadPressSensitivity";
+    private const string TouchpadEdgeGesturePrefix = "TouchpadEdgeGesture.";
+    private const string PendingHardwareCommandValue = "PendingHardwareCommand";
+    private const string HardwareCommandResultValue = "HardwareCommandResult";
+    private const string SensorSnapshotValue = "SensorSnapshot";
+    private const string PcManagerCompatModeValue = "PcManagerCompatMode";
+    private const string PcManagerNoticeDismissedValue = "PcManagerNoticeDismissed";
+    private const string FirstRunClickHintShownValue = "FirstRunClickHintShown";
+    private const string PopupTabPositionValue = "PopupTabPosition";
+    private const string TrayIconAutoPromotedPathValue = "TrayIconAutoPromotedPath";
+    private const string QuietTriggersMigratedValue = "QuietTriggersMigrated";
+
+    // Обращения идут из UI-потока, фоновых задач и обработчика событий WMI,
+    // поэтому доступ к общему ключу сериализуется.
+    private static readonly Lock Gate = new();
+    private static RegistryKey? _key;
+
+    // Вызывается только под Gate.
+    private static RegistryKey Key() => _key ??= Registry.CurrentUser.CreateSubKey(RegistryPath, true);
+
+    internal readonly record struct TooltipState(
+        string? SensorSnapshot,
+        bool PerformanceModeActive,
+        bool HunterModeActive,
+        KeyboardBacklightLevel? KeyboardBacklight,
+        BatteryProtectionMode? BatteryProtection);
+
+    /// <summary>Читает всё, что нужно подсказке трея, за один заход.</summary>
+    internal static TooltipState ReadTooltipState()
+    {
+        lock (Gate)
+        {
+            var key = Key();
+            return new TooltipState(
+                key.GetValue(SensorSnapshotValue) as string,
+                key.GetValue(PerformanceModeValue) as int? is { } performance && performance != 0,
+                key.GetValue(HunterModeValue) as int? is { } hunter && hunter != 0,
+                ParseEnum<KeyboardBacklightLevel>(key.GetValue(KeyboardBacklightValue) as string),
+                ParseEnum<BatteryProtectionMode>(key.GetValue(BatteryProtectionValue) as string));
+        }
+    }
+
+    internal static string? SensorSnapshot
+    {
+        get => ReadString(SensorSnapshotValue);
+        set => WriteString(SensorSnapshotValue, value);
+    }
+
+    internal static string? PendingHardwareCommand
+    {
+        get => ReadString(PendingHardwareCommandValue);
+        set => WriteString(PendingHardwareCommandValue, value);
+    }
+
+    /// <summary>Итог последней команды привилегированного экземпляра: номер запроса и код.</summary>
+    internal static string? HardwareCommandResult
+    {
+        get => ReadString(HardwareCommandResultValue);
+        set => WriteString(HardwareCommandResultValue, value);
+    }
+
+    internal static bool BacklightScheduleEnabled
+    {
+        get => ReadInt(BacklightScheduleEnabledValue) is { } value && value != 0;
+        set => WriteInt(BacklightScheduleEnabledValue, value ? 1 : 0);
+    }
+
+    internal static int BacklightOnHour
+    {
+        get => ReadInt(BacklightOnHourValue) ?? 18;
+        set => WriteInt(BacklightOnHourValue, Math.Clamp(value, 0, 23));
+    }
+
+    internal static int BacklightOffHour
+    {
+        get => ReadInt(BacklightOffHourValue) ?? 6;
+        set => WriteInt(BacklightOffHourValue, Math.Clamp(value, 0, 23));
+    }
+
+    /// <summary>Уровень, который включает расписание. Off здесь бессмысленно, поэтому заменяется на Low.</summary>
+    internal static KeyboardBacklightLevel BacklightScheduleLevel
+    {
+        get => ReadEnum<KeyboardBacklightLevel>(BacklightScheduleLevelValue) is { } level
+            && level != KeyboardBacklightLevel.Off
+            ? level
+            : KeyboardBacklightLevel.Low;
+        set => WriteEnum<KeyboardBacklightLevel>(BacklightScheduleLevelValue,
+            value == KeyboardBacklightLevel.Off ? KeyboardBacklightLevel.Low : value);
+    }
+
+    /// <summary>
+    /// Режим, который сейчас в EC. Значение перечитывается при каждом опросе
+    /// датчиков, поэтому прошивка, забывшая пороги, его перепишет.
+    /// </summary>
+    internal static BatteryProtectionMode? BatteryProtection
+    {
+        get => ReadEnum<BatteryProtectionMode>(BatteryProtectionValue);
+        set => WriteEnum(BatteryProtectionValue, value);
+    }
+
+    /// <summary>
+    /// Режим, выбранный человеком в меню. Опрос датчиков его не трогает -
+    /// именно к нему возвращаются пороги после пробуждения.
+    /// </summary>
+    internal static BatteryProtectionMode? PreferredBatteryProtection
+    {
+        get => ReadEnum<BatteryProtectionMode>(PreferredBatteryProtectionValue);
+        set => WriteEnum(PreferredBatteryProtectionValue, value);
+    }
+
+    /// <summary>
+    /// Прежний режим защиты батареи при активной опции «Зарядить до 100% один раз».
+    /// null — разовая полная зарядка не активна.
+    /// </summary>
+    internal static BatteryProtectionMode? ChargeOnceReturnMode
+    {
+        get => ReadEnum<BatteryProtectionMode>(ChargeOnceReturnModeValue);
+        set => WriteEnum(ChargeOnceReturnModeValue, value);
+    }
+
+    internal static bool? FnLockEnabled
+    {
+        get => ReadInt(FnLockEnabledValue) is { } value ? value != 0 : null;
+        set => WriteInt(FnLockEnabledValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static bool? FnLockSupported
+    {
+        get => ReadInt(FnLockSupportedValue) is { } value ? value != 0 : null;
+        set => WriteInt(FnLockSupportedValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static bool? LidPowerOnEnabled
+    {
+        get => ReadInt(LidPowerOnEnabledValue) is { } value ? value != 0 : null;
+        set => WriteInt(LidPowerOnEnabledValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static bool? LidPowerOnSupported
+    {
+        get => ReadInt(LidPowerOnSupportedValue) is { } value ? value != 0 : null;
+        set => WriteInt(LidPowerOnSupportedValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static bool? ChargeTurboEnabled
+    {
+        get => ReadInt(ChargeTurboEnabledValue) is { } value ? value != 0 : null;
+        set => WriteInt(ChargeTurboEnabledValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static bool? ChargeTurboSupported
+    {
+        get => ReadInt(ChargeTurboSupportedValue) is { } value ? value != 0 : null;
+        set => WriteInt(ChargeTurboSupportedValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static bool? DustCleanSupported
+    {
+        get => ReadInt(DustCleanSupportedValue) is { } value ? value != 0 : null;
+        set => WriteInt(DustCleanSupportedValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static bool DustCleanActive
+    {
+        get => ReadInt(DustCleanActiveValue) is { } value && value != 0;
+        set => WriteInt(DustCleanActiveValue, value ? 1 : 0);
+    }
+
+    internal static bool? CustomFanCurveSupported
+    {
+        get => ReadInt(CustomFanCurveSupportedValue) is { } value ? value != 0 : null;
+        set => WriteInt(CustomFanCurveSupportedValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static bool SmartBacklightMouseWake
+    {
+        get => ReadInt(SmartBacklightMouseWakeValue) is { } value && value != 0;
+        set => WriteInt(SmartBacklightMouseWakeValue, value ? 1 : 0);
+    }
+
+    internal static int SmartBacklightIdleSeconds
+    {
+        get => ReadInt(SmartBacklightIdleSecondsValue) is { } value and >= 0 and <= 3600 ? value : 60;
+        set => WriteInt(SmartBacklightIdleSecondsValue, Math.Clamp(value, 0, 3600));
+    }
+
+    internal static bool SmartBacklightOffOnLock
+    {
+        get => ReadInt(SmartBacklightOffOnLockValue) is not 0;
+        set => WriteInt(SmartBacklightOffOnLockValue, value ? 1 : 0);
+    }
+
+    internal static bool SmartBacklightOffLowBattery
+    {
+        get => ReadInt(SmartBacklightOffLowBatteryValue) is { } value && value != 0;
+        set => WriteInt(SmartBacklightOffLowBatteryValue, value ? 1 : 0);
+    }
+
+    internal static KeyboardBacklightLevel? SmartBacklightStartupLevel
+    {
+        get => ReadEnum<KeyboardBacklightLevel>(SmartBacklightStartupLevelValue);
+        set => WriteEnum(SmartBacklightStartupLevelValue, value);
+    }
+
+    internal static bool SmartBacklightAlsEnabled
+    {
+        get => ReadInt(SmartBacklightAlsEnabledValue) is { } value && value != 0;
+        set => WriteInt(SmartBacklightAlsEnabledValue, value ? 1 : 0);
+    }
+
+    internal static int SmartBacklightAlsThresholdLux
+    {
+        get => ReadInt(SmartBacklightAlsThresholdLuxValue) is { } value and >= 5 and <= 200 ? value : 20;
+        set => WriteInt(SmartBacklightAlsThresholdLuxValue, Math.Clamp(value, 5, 200));
+    }
+
+    internal static bool ClipboardHistoryEnabled
+    {
+        get => ReadInt(ClipboardHistoryEnabledValue) is not 0;
+        set => WriteInt(ClipboardHistoryEnabledValue, value ? 1 : 0);
+    }
+
+    internal static uint ClipboardHotkeyModifiers
+    {
+        get => ReadInt(ClipboardHotkeyModifiersValue) is { } v ? unchecked((uint)v) : 0x0003u; // Ctrl + Alt
+        set => WriteInt(ClipboardHotkeyModifiersValue, unchecked((int)value));
+    }
+
+    internal static uint ClipboardHotkeyKey
+    {
+        get => ReadInt(ClipboardHotkeyKeyValue) is { } v ? unchecked((uint)v) : 0x56u; // V
+        set => WriteInt(ClipboardHotkeyKeyValue, unchecked((int)value));
+    }
+
+    internal static bool HasCustomClipboardHotkey
+        => ReadInt(ClipboardHotkeyModifiersValue).HasValue && ReadInt(ClipboardHotkeyKeyValue).HasValue;
+
+    internal static bool ClipboardAutoPaste
+    {
+        get => ReadInt(ClipboardAutoPasteValue) is not 0;
+        set => WriteInt(ClipboardAutoPasteValue, value ? 1 : 0);
+    }
+
+    internal static uint CircleSearchHotkeyModifiers
+    {
+        get => ReadInt(CircleSearchHotkeyModifiersValue) is { } v ? unchecked((uint)v) : 0x0003u; // Ctrl + Alt
+        set => WriteInt(CircleSearchHotkeyModifiersValue, unchecked((int)value));
+    }
+
+    internal static uint CircleSearchHotkeyKey
+    {
+        get => ReadInt(CircleSearchHotkeyKeyValue) is { } v ? unchecked((uint)v) : 0x53u; // S
+        set => WriteInt(CircleSearchHotkeyKeyValue, unchecked((int)value));
+    }
+
+    internal static bool HasCustomCircleSearchHotkey
+        => ReadInt(CircleSearchHotkeyModifiersValue).HasValue && ReadInt(CircleSearchHotkeyKeyValue).HasValue;
+
+    internal static string CircleSearchEngine
+    {
+        get => ReadString(CircleSearchEngineValue) is { Length: > 0 } s ? s : "auto";
+        set => WriteString(CircleSearchEngineValue, value);
+    }
+
+    internal static string CircleSearchOcrLang
+    {
+        get => ReadString(CircleSearchOcrLangValue) is { Length: > 0 } s ? s : "auto";
+        set => WriteString(CircleSearchOcrLangValue, value);
+    }
+
+    internal static string CircleSearchTranslateTarget
+    {
+        get => ReadString(CircleSearchTranslateTargetValue) is { Length: > 0 } s ? s : "ru";
+        set
+        {
+            string normalized = value?.Trim().ToLowerInvariant() switch
+            {
+                "en" => "en",
+                "zh" or "zh-cn" or "zh-hans" or "zh-hans-cn" => "zh-CN",
+                _ => "ru"
+            };
+            WriteString(CircleSearchTranslateTargetValue, normalized);
+        }
+    }
+
+    /// <summary>
+    /// Переносит выбор, сделанный до появления отдельного значения: при первом
+    /// запуске новой сборки в BatteryProtectionMode лежит последний режим,
+    /// который пользователь видел в меню.
+    /// </summary>
+    internal static void SeedPreferredBatteryProtection()
+    {
+        lock (Gate)
+        {
+            var key = Key();
+            if (key.GetValue(PreferredBatteryProtectionValue) is not null)
+                return;
+            if (key.GetValue(BatteryProtectionValue) is string current)
+                key.SetValue(PreferredBatteryProtectionValue, current, RegistryValueKind.String);
+        }
+    }
+
+    internal static bool? PowerUnlock
+    {
+        get => ReadInt(PowerUnlockValue) is { } value ? value != 0 : null;
+        set => WriteInt(PowerUnlockValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static KeyboardBacklightLevel? KeyboardBacklight
+    {
+        get => ReadEnum<KeyboardBacklightLevel>(KeyboardBacklightValue);
+        set => WriteEnum(KeyboardBacklightValue, value);
+    }
+
+    /// <summary>
+    /// Таймаут автоотключения подсветки в секундах; 0 - не выключать.
+    /// Если пользователь ничего не выбирал, действует умолчание - 1 минута.
+    /// </summary>
+    internal static ushort KeyboardBacklightTimeout
+    {
+        get => ReadInt(KeyboardBacklightTimeoutValue) is { } value and >= 0 and <= ushort.MaxValue
+            ? (ushort)value
+            : DefaultBacklightTimeout;
+        set => WriteInt(KeyboardBacklightTimeoutValue, value);
+    }
+
+    internal static TouchpadHapticsLevel? TouchpadHaptics
+    {
+        get => ReadEnum<TouchpadHapticsLevel>(TouchpadHapticsValue);
+        set => WriteEnum(TouchpadHapticsValue, value);
+    }
+
+    internal static TouchpadHapticsLevel? TouchpadPressSensitivity
+    {
+        get => ReadEnum<TouchpadHapticsLevel>(TouchpadPressSensitivityValue);
+        set => WriteEnum(TouchpadPressSensitivityValue, value);
+    }
+
+    internal static bool PerformanceModeActive
+    {
+        get => ReadInt(PerformanceModeValue) is { } value && value != 0;
+        set => WriteInt(PerformanceModeValue, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// Режим HUNTER, третий режим игровых моделей. Его включает только
+    /// HONOR PC Manager; приложение режим показывает, но не переключает.
+    /// </summary>
+    internal static bool HunterModeActive
+    {
+        get => ReadInt(HunterModeValue) is { } value && value != 0;
+        set => WriteInt(HunterModeValue, value ? 1 : 0);
+    }
+
+    internal static int? PowerModeMask
+    {
+        get => ReadInt(PowerModeMaskValue);
+        set => WriteInt(PowerModeMaskValue, value);
+    }
+
+    internal static int? ActiveBiosPowerModeCode
+    {
+        get => ReadInt(ActiveBiosPowerModeCodeValue);
+        set => WriteInt(ActiveBiosPowerModeCodeValue, value);
+    }
+
+    internal static string? LastProfilesHardwareKey
+    {
+        get => ReadString(LastProfilesHardwareKeyValue);
+        set => WriteString(LastProfilesHardwareKeyValue, value);
+    }
+
+    internal static int? BuiltInMinRefreshHz
+    {
+        get => ReadInt(BuiltInMinRefreshHzValue);
+        set => WriteInt(BuiltInMinRefreshHzValue, value);
+    }
+
+    internal static int? BuiltInMaxRefreshHz
+    {
+        get => ReadInt(BuiltInMaxRefreshHzValue);
+        set => WriteInt(BuiltInMaxRefreshHzValue, value);
+    }
+
+    /// <summary>
+    /// Состояние жеста на краю экрана. null - пользователь его не менял,
+    /// действует умолчание прошивки (жест включён).
+    /// </summary>
+    internal static bool? GetTouchpadEdgeGesture(TouchpadEdgeGesture gesture)
+        => ReadInt(TouchpadEdgeGesturePrefix + gesture) is { } value ? value != 0 : null;
+
+    internal static void SetTouchpadEdgeGesture(TouchpadEdgeGesture gesture, bool? enabled)
+        => WriteInt(TouchpadEdgeGesturePrefix + gesture, enabled.HasValue ? enabled.Value ? 1 : 0 : null);
+
+    internal static PcManagerCompatMode PcManagerCompatMode
+    {
+        get => ReadInt(PcManagerCompatModeValue) is { } value && Enum.IsDefined(typeof(PcManagerCompatMode), value)
+            ? (PcManagerCompatMode)value
+            : PcManagerCompatMode.Auto;
+        set => WriteInt(PcManagerCompatModeValue, (int)value);
+    }
+
+    internal static bool PcManagerNoticeDismissed
+    {
+        get => ReadInt(PcManagerNoticeDismissedValue) is { } value && value != 0;
+        set => WriteInt(PcManagerNoticeDismissedValue, value ? 1 : 0);
+    }
+
+    internal static bool FirstRunClickHintShown
+    {
+        get => ReadInt(FirstRunClickHintShownValue) is { } value && value != 0;
+        set => WriteInt(FirstRunClickHintShownValue, value ? 1 : 0);
+    }
+
+    internal const PopupTabPosition DefaultPopupTabPosition = PopupTabPosition.Bottom;
+
+    internal static PopupTabPosition PopupTabPosition
+    {
+        get => ReadInt(PopupTabPositionValue) is { } value && Enum.IsDefined(typeof(PopupTabPosition), value)
+            ? (PopupTabPosition)value
+            : DefaultPopupTabPosition;
+        set => WriteInt(PopupTabPositionValue, (int)value);
+    }
+
+    internal static string? TrayIconAutoPromotedPath
+    {
+        get => ReadString(TrayIconAutoPromotedPathValue);
+        set => WriteString(TrayIconAutoPromotedPathValue, value);
+    }
+
+    internal static bool QuietTriggersMigrated
+    {
+        get => ReadInt(QuietTriggersMigratedValue) is { } value && value != 0;
+        set => WriteInt(QuietTriggersMigratedValue, value ? 1 : 0);
+    }
+
+    private static string? ReadString(string name)
+    {
+        lock (Gate)
+            return Key().GetValue(name) as string;
+    }
+
+    private static void WriteString(string name, string? value)
+    {
+        lock (Gate)
+        {
+            if (value is null)
+                Key().DeleteValue(name, false);
+            else
+                Key().SetValue(name, value, RegistryValueKind.String);
+        }
+    }
+
+    private static int? ReadInt(string name)
+    {
+        lock (Gate)
+            return Key().GetValue(name) as int?;
+    }
+
+    private static void WriteInt(string name, int? value)
+    {
+        lock (Gate)
+        {
+            if (value is null)
+                Key().DeleteValue(name, false);
+            else
+                Key().SetValue(name, value.Value, RegistryValueKind.DWord);
+        }
+    }
+
+    private static T? ReadEnum<T>(string name) where T : struct, Enum
+        => ParseEnum<T>(ReadString(name));
+
+    private static void WriteEnum<T>(string name, T? value) where T : struct, Enum
+        => WriteString(name, value?.ToString());
+
+    private static T? ParseEnum<T>(string? value) where T : struct, Enum
+        => Enum.TryParse<T>(value, out var parsed) ? parsed : null;
+}

@@ -1,0 +1,326 @@
+using System.Drawing;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+
+namespace MagicTray;
+
+/// <summary>
+/// Умная подсветка клавиатуры (Этап 2.3):
+/// - пробуждение от мыши/тачпада (с порогом 25 px от случайных касаний) без глобальных хуков;
+/// - программный таймер простоя поверх аппаратного лимита EC;
+/// - автовыключение при блокировке экрана (Win + L) и на низком заряде (&lt;20%);
+/// - уважение ручного переключения Fn + Space;
+/// - гистерезис для датчика освещённости (ALS: вкл &lt;20 лк, выкл &gt;45 лк).
+/// </summary>
+internal sealed class SmartBacklightService : IDisposable
+{
+    private const int MouseMoveThresholdPx = 25;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    private readonly System.Windows.Forms.Timer _timer;
+    private readonly SemaphoreSlim _applyGate = new(1, 1);
+    private Point _lastMousePos;
+    private long _lastActivityTick;
+    private long _lastAlsCheckTick;
+    private bool _turnedOffByIdle;
+    private bool _turnedOffByLock;
+    private bool _turnedOffByAls;
+    private bool _manualOffPaused;
+    private bool _turnedOffByLid;
+    private KeyboardBacklightLevel? _levelBeforeLidClose;
+    private volatile bool _isLidClosed;
+    private bool _disposed;
+
+    internal SmartBacklightService()
+    {
+        _lastMousePos = Control.MousePosition;
+        _lastActivityTick = Environment.TickCount64;
+        _timer = new System.Windows.Forms.Timer { Interval = 1_000 };
+        _timer.Tick += OnTick;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        SyncTimerState();
+    }
+
+    /// <summary>Пороги гистерезиса ALS (вкл в темноте / выкл на ярком свету).</summary>
+    internal static (float TurnOnBelowLux, float TurnOffAboveLux) GetAlsHysteresisThresholds(int darkThresholdLux)
+    {
+        int clamped = Math.Clamp(darkThresholdLux, 5, 200);
+        return (clamped, Math.Max(clamped + 20, (int)Math.Round(clamped * 2.2)));
+    }
+
+    /// <summary>Гистерезис датчика освещённости (ALS): исключает моргание на границе яркости.</summary>
+    internal static bool EvaluateAmbientLight(float lux, bool currentlyOn, float turnOnBelowLux = 20f, float turnOffAboveLux = 45f)
+    {
+        if (lux < turnOnBelowLux) return true;
+        if (lux > turnOffAboveLux) return false;
+        return currentlyOn;
+    }
+
+    internal static bool IsSignificantMouseMove(Point previous, Point current, int thresholdPx = MouseMoveThresholdPx)
+    {
+        long dx = current.X - previous.X;
+        long dy = current.Y - previous.Y;
+        return dx * dx + dy * dy >= (long)thresholdPx * thresholdPx;
+    }
+
+    internal static bool ShouldTurnOffForLowBattery(bool onAc, int batteryPercent, bool featureEnabled)
+        => featureEnabled && !onAc && batteryPercent is > 0 and < 20;
+
+    internal static bool ShouldAllowAutoWake(
+        bool isLidClosed,
+        bool manualOffPaused,
+        bool turnedOffByLock,
+        bool lowBattery,
+        bool tooBright)
+        => !isLidClosed && !manualOffPaused && !turnedOffByLock && !lowBattery && !tooBright;
+
+    internal void SyncTimerState()
+    {
+        if (_disposed) return;
+        bool mouseWake = HardwareSettings.SmartBacklightMouseWake;
+        bool lowBattery = HardwareSettings.SmartBacklightOffLowBattery;
+        bool als = HardwareSettings.SmartBacklightAlsEnabled;
+        bool need = mouseWake || lowBattery || als;
+        if (need)
+        {
+            // При одном лишь контроле <20% заряда проверяем раз в 30 сек; для ALS — раз в 5 сек; для мыши — раз в 1 сек.
+            int desiredInterval = mouseWake ? 1_000 : als ? 5_000 : 30_000;
+            if (_timer.Interval != desiredInterval)
+                _timer.Interval = desiredInterval;
+            if (!_timer.Enabled)
+            {
+                _lastMousePos = Control.MousePosition;
+                _lastActivityTick = Environment.TickCount64;
+                _lastAlsCheckTick = 0;
+                _timer.Start();
+            }
+        }
+        else if (_timer.Enabled)
+        {
+            _timer.Stop();
+            _turnedOffByIdle = false;
+            _turnedOffByAls = false;
+        }
+    }
+
+    internal void ApplyStartupBrightnessIfConfigured()
+    {
+        if (_disposed || _isLidClosed) return;
+        if (HardwareSettings.SmartBacklightStartupLevel is { } level)
+            _ = ApplyLevelSilentlyAsync(level);
+    }
+
+    internal void OnLidStateChanged(bool isClosed)
+    {
+        if (_disposed)
+            return;
+
+        bool wasClosed = _isLidClosed;
+        _isLidClosed = isClosed;
+
+        if (isClosed)
+        {
+            var cur = HardwareSettings.KeyboardBacklight;
+            if (cur is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+            {
+                _levelBeforeLidClose = cur;
+                _turnedOffByLid = true;
+            }
+            if (HardwareCapabilities.Current.HasHonorWmi && (!wasClosed || cur != KeyboardBacklightLevel.Off))
+                _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
+            return;
+        }
+
+        if (_turnedOffByLid)
+        {
+            _turnedOffByLid = false;
+            var restore = _levelBeforeLidClose ?? PreferredActiveLevel();
+            _levelBeforeLidClose = null;
+
+            var status = SystemInformation.PowerStatus;
+            bool onAc = status.PowerLineStatus == PowerLineStatus.Online;
+            int pct = (int)Math.Round(status.BatteryLifePercent * 100f);
+            bool lowBattery = ShouldTurnOffForLowBattery(onAc, pct, HardwareSettings.SmartBacklightOffLowBattery);
+
+            if (!HardwareSettings.BacklightScheduleEnabled
+                && HardwareCapabilities.Current.HasHonorWmi
+                && ShouldAllowAutoWake(false, _manualOffPaused, _turnedOffByLock, lowBattery, IsTooBrightForWake()))
+            {
+                _ = ApplyLevelSilentlyAsync(restore);
+            }
+        }
+    }
+
+    internal void NotifyManualOverride(KeyboardBacklightLevel level)
+    {
+        _turnedOffByIdle = false;
+        _turnedOffByAls = false;
+        _manualOffPaused = level == KeyboardBacklightLevel.Off;
+        _lastActivityTick = Environment.TickCount64;
+    }
+
+    private static bool IsTooBrightForWake()
+    {
+        if (!HardwareSettings.SmartBacklightAlsEnabled)
+            return false;
+        var reading = AmbientLightSensor.TryReadLux();
+        if (!reading.HasReading)
+            return false;
+        var (_, offAbove) = GetAlsHysteresisThresholds(HardwareSettings.SmartBacklightAlsThresholdLux);
+        return reading.Lux > offAbove;
+    }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (_disposed || !HardwareSettings.SmartBacklightOffOnLock)
+            return;
+
+        if (e.Reason == SessionSwitchReason.SessionLock)
+        {
+            if (HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off)
+            {
+                _turnedOffByLock = true;
+                _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
+            }
+        }
+        else if (e.Reason == SessionSwitchReason.SessionUnlock && _turnedOffByLock)
+        {
+            _turnedOffByLock = false;
+            if (ShouldAllowAutoWake(_isLidClosed, _manualOffPaused, false, lowBattery: false, IsTooBrightForWake()))
+                _ = ApplyLevelSilentlyAsync(PreferredActiveLevel());
+        }
+    }
+
+    private void OnTick(object? sender, EventArgs e)
+    {
+        if (_disposed || _isLidClosed) return;
+
+        var status = SystemInformation.PowerStatus;
+        bool onAc = status.PowerLineStatus == PowerLineStatus.Online;
+        int pct = (int)Math.Round(status.BatteryLifePercent * 100f);
+
+        if (ShouldTurnOffForLowBattery(onAc, pct, HardwareSettings.SmartBacklightOffLowBattery))
+        {
+            if (HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off)
+                _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
+            return;
+        }
+
+        long now = Environment.TickCount64;
+
+        if (HardwareSettings.SmartBacklightMouseWake && !_manualOffPaused)
+        {
+            var curMouse = Control.MousePosition;
+            bool moved = IsSignificantMouseMove(_lastMousePos, curMouse);
+            if (moved)
+                _lastMousePos = curMouse;
+
+            uint idleMs = GetSystemIdleMilliseconds();
+            bool activeNow = moved || idleMs < 1_500;
+
+            if (activeNow)
+            {
+                _lastActivityTick = now;
+                if (_turnedOffByIdle)
+                {
+                    _turnedOffByIdle = false;
+                    if (!IsTooBrightForWake())
+                        _ = ApplyLevelSilentlyAsync(PreferredActiveLevel());
+                }
+            }
+            else
+            {
+                int timeoutSec = HardwareSettings.SmartBacklightIdleSeconds;
+                if (timeoutSec > 0 && !_turnedOffByIdle && now - _lastActivityTick >= timeoutSec * 1000L)
+                {
+                    _turnedOffByIdle = true;
+                    if (HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off)
+                        _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
+                }
+            }
+        }
+
+        if (HardwareSettings.SmartBacklightAlsEnabled && !_manualOffPaused && !_turnedOffByLock && !_turnedOffByIdle
+            && now - _lastAlsCheckTick >= 5_000L)
+        {
+            _lastAlsCheckTick = now;
+            var reading = AmbientLightSensor.TryReadLux();
+            if (reading.HasReading)
+            {
+                var (onBelow, offAbove) = GetAlsHysteresisThresholds(HardwareSettings.SmartBacklightAlsThresholdLux);
+                bool currentlyOn = HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off;
+                bool wantOn = EvaluateAmbientLight(reading.Lux, currentlyOn, onBelow, offAbove);
+                if (wantOn && !currentlyOn)
+                {
+                    _turnedOffByAls = false;
+                    _ = ApplyLevelSilentlyAsync(PreferredActiveLevel());
+                }
+                else if (!wantOn && currentlyOn)
+                {
+                    _turnedOffByAls = true;
+                    _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
+                }
+                else if (wantOn && _turnedOffByAls)
+                {
+                    _turnedOffByAls = false;
+                    _ = ApplyLevelSilentlyAsync(PreferredActiveLevel());
+                }
+            }
+        }
+    }
+
+    private static KeyboardBacklightLevel PreferredActiveLevel()
+    {
+        var start = HardwareSettings.SmartBacklightStartupLevel;
+        if (start is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+            return start.Value;
+        var cur = HardwareSettings.KeyboardBacklight;
+        return cur is KeyboardBacklightLevel.High ? KeyboardBacklightLevel.High : KeyboardBacklightLevel.Low;
+    }
+
+    private async Task ApplyLevelSilentlyAsync(KeyboardBacklightLevel level)
+    {
+        if (_disposed || !await _applyGate.WaitAsync(0))
+            return;
+        try
+        {
+            if (await PrivilegedHardware.TryRunBacklightTaskAsync(level, Elevation.Never))
+                HardwareSettings.KeyboardBacklight = level;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("SmartBacklight apply failed", ex);
+        }
+        finally
+        {
+            _applyGate.Release();
+        }
+    }
+
+    private static uint GetSystemIdleMilliseconds()
+    {
+        var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+        if (!GetLastInputInfo(ref lii))
+            return 0;
+        return unchecked((uint)Environment.TickCount - lii.dwTime);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        _timer.Stop();
+        _timer.Dispose();
+        _applyGate.Dispose();
+    }
+}

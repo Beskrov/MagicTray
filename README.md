@@ -1,0 +1,74 @@
+# MagicTray — Lightweight Windows Tray Utility for HONOR Laptops
+
+[Русский](README.ru.md) | [中文](README.zh.md)
+
+[![Latest release](https://img.shields.io/github/v/release/Beskrov/MagicTray?label=download)](https://github.com/Beskrov/MagicTray/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-blue)](#requirements)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
+**MagicTray** is a lightweight, portable Windows system tray utility for **HONOR MagicBook** laptops (Intel, AMD, and Intel Core Ultra + NVIDIA RTX HUNTER models). It communicates directly with HONOR BIOS WMI (`OemWMIMethod.OemWMIfun` / `OemWMIEvent`), battery IOCTLs, Goodix HID touchpads, Intel `ControlLib.dll`, Windows `powrprof.dll`, and NVIDIA `NVAPI` — with minimal RAM overhead (~25 MB), zero telemetry, and zero accidental dGPU wakeups from `D3cold`.
+
+## Key Features
+
+### Control Deck & 5 Session Profiles
+- **Control Deck (`Left-click` / hotkey):** 6 fast tabs (**Deck**, **GPU**, **Power**, **Display**, **Hotkeys**, **Tools**) with configurable bottom / left / top tab-bar placement and instant `Ctrl+1…6` navigation.
+- **5 customizable session profiles:** switch performance presets in one click (automatically reset on reboot), attach **event-driven scenarios** (AC/battery, ≤ 25% battery, external monitor, lock screen with 0% background polling), pause noisy idle GPU triggers in *Quiet* mode, or launch/close apps per slot.
+- **Game / App Auto-Profiles (`.exe`):** automatically switch Turbo Boost, color profile, or HUNTER mode when selected apps/games launch and restore baseline on exit.
+
+### Battery, Power & Thermal Diagnostics
+- **Hardware EC charge limits:** Home (`40–70%`), Office (`70–90%`), Travel (`95–100%`), or Off (`0–100%`), automatically verified and restored after sleep/hibernate.
+- **Charge to 100% once:** temporarily lifts the limit for a trip and automatically restores your previous threshold at `≥ 99%` or when unplugged.
+- **Fast live telemetry:** direct `IOCTL_BATTERY_QUERY_STATUS` wattage, health/wear %, cycle count, charge ETA to the active limit, and compact hover tooltip that **never wakes a sleeping NVIDIA dGPU**.
+- **BIOS Power & HUNTER modes:** Smart, Performance (`Fn+P`), HUNTER max-power mode, BIOS `SPLO`/`GPLO` lid power-on, Windows `LIDOPENWAKE`, Fan Dust Clean (`0x02 0x02 0x2D`), Charge Turbo, and UEFI reboot.
+- **4-mode CPU Turbo Boost & iGPU control:** Full, **Gaming Cap** (`Efficient Enabled` + `3.6 GHz` cap to free thermal budget without disabling boost), Efficient, and Off (`powrprof.dll`), plus **Windows 11 Power Overlay & Intel/AMD iGPU power modes**.
+- **Fan Noise Analyzer:** detects hidden CPU background load, `D0 ↔ D3` dGPU polling loops, fast-charge heat spikes, aggressive power plans, `PROCTHROTTLEMIN`, disabled `PCIe ASPM`, and iGPU idle drain — with a **selective fix checklist** and hardware dust/thermal-paste conclusion.
+- **Low resource footprint:** Windows 11 Efficiency Mode (`EcoQoS`) and automatic working-set memory trimming.
+
+### Graphics & Display
+- **Zero-wake NVIDIA dGPU control:** passive `SetupAPI` / `CfgMgr32` power-state detection (`D0` / `D3cold`), direct HONOR BIOS WMI GPU toggle, Auto AC/Battery mode with running-process check, and **external monitor safety lock** (`HasMonitorOnNvidia()`).
+- **NVIDIA NVAPI Overclock & FPS Cap:** safe P0 Core/Memory clock sliders with instant 1-click presets (*Stock / Gaming / Max*) and global NVIDIA FPS limiter (`NVDRS`).
+- **NVIDIA Display Mode (Optimus / Advanced Optimus / MUX) companion:** quick launcher to NVIDIA Control Panel (*3D Settings → Manage Display Mode*), Windows per-app Graphics settings, and a built-in Pros/Cons comparison guide.
+- **Display modes & color profiles:** per-panel refresh rate (`60–165 Hz`), Native / sRGB / DCI-P3 / custom `.icc`/`.icm` / Intel `ControlLib.dll` 3D LUT, built-in panel toggle for external/remote setups, and **Blackout Curtain** (`0%` brightness + black overlay without sleeping; press any key or click to restore).
+
+### Keyboard, Touchpad, Productivity & Maintenance
+- **Smart keyboard backlight & `Fn-Lock`:** brightness levels, ALS light-sensor auto mode, mouse/touchpad wake, schedule, `Win+L` / `< 20%` auto-off, and BIOS `Fn-Lock`.
+- **Goodix Force Pad & Hotkeys:** haptics, sensitivity, edge brightness/volume swipes, `F7` mic + LED, `F8` camera privacy shutter, `F9` Wi-Fi, `F10–F12` custom actions, and **58 Win32 global hotkeys** (`RegisterHotKey`).
+- **Productivity tools:** **Sleep in...** countdown timer (blocks idle sleep until timer ends, custom hours/minutes), **Remote Work mode** (lid closed on AC), **Clipboard History** (last 25 text/image items), **Circle to Search** (offline Windows OCR + translate + search), **Honor Spatial Audio**, and **Light / Dark / System** theme (with native Win11 dark tray menus & titlebars).
+- **HONOR Drivers & BIOS Manager:** checks official HONOR servers + GitHub app updates with `SHA-256` & Authenticode verification, one-click **Update all** batch downloader/installer, `.zip` driver backup/import, and **Tray Menu Constructor 2.0**.
+
+## Requirements
+- Windows 10 or Windows 11 (x64)
+- HONOR laptop with the official `HnOsd` / `HwOsd` ACPI-WMI driver (`root\WMI` → `OemWMIMethod`) for BIOS features (universal power/display/OCR/clipboard tools work on standard Windows laptops too)
+- HONOR PC Manager does **not** need to be installed or running
+
+## Quick Start
+1. Download from [GitHub Releases](https://github.com/Beskrov/MagicTray/releases/latest) (optionally verify with `SHA256SUMS.txt`):
+   - `MagicTray.exe` — standalone self-contained build (runs on clean Windows 10/11 without installing .NET).
+   - `MagicTray-lite-net10.exe` — lightweight build (~2.8 MB, requires `.NET 10 Desktop Runtime`).
+2. Place it in any permanent folder (e.g. `C:\Tools\MagicTray\MagicTray.exe`) and run it.
+3. Click the tray icon for **Control Deck** or right-click for the tray menu. On first hardware change, MagicTray can register a single Task Scheduler entry (`MagicTray Privileged Hardware`) so future BIOS changes work without repeated UAC prompts.
+
+## Building from Source
+
+```powershell
+# Run automated tests
+dotnet test MagicTray.sln -c Release
+
+# Build portable single-file executable (requires .NET 10 Desktop Runtime)
+dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o publish
+
+# Or build standalone self-contained release binary + SHA256SUMS.txt
+./build.ps1
+```
+
+## Privacy & Security
+- Zero telemetry, zero analytics, zero accounts.
+- Network access occurs only when checking GitHub Releases for app updates or when opening **Drivers**.
+- Built with Windows Defender safety in mind: uses native Win32 APIs (no `sc.exe`, no `net.exe`, no `%TEMP%` self-copying, no tampering with OEM services).
+
+## Acknowledgments & Provenance
+MagicTray was originally created as a deep rework inspired by [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) *(note: the original repository did not publish a formal `LICENSE` file; MagicTray replaces and extends the codebase with an independent architecture, Control Deck UI, Fan Noise Analyzer, NVIDIA/AMD/Intel controls, and standalone tools)*.
+
+## License
+Distributed under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE).
+*Disclaimer: MagicTray is an independent open-source project and is not affiliated with or endorsed by HONOR.*

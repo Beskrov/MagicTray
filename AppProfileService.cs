@@ -1,0 +1,519 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows.Forms;
+
+namespace MagicTray;
+
+/// <summary>
+/// Автопрофили под игры и программы:
+/// при запуске выбранного .exe автоматически применяет Turbo Boost, цветовой профиль
+/// и (по желанию) HUNTER от сети, а после закрытия игры возвращает всё обратно.
+/// Когда активных профилей нет — фоновый таймер не работает (0% CPU, не будит dGPU).
+/// </summary>
+internal sealed class AppProfileService : IDisposable
+{
+    internal sealed class AppProfile
+    {
+        public string ExeName { get; set; } = "";
+        public bool Enabled { get; set; } = true;
+        public GpuController.CpuTurboMode? TurboMode { get; set; } = GpuController.CpuTurboMode.GamingCap;
+        public ExtendedTools.DisplayColorPreset? ColorPreset { get; set; }
+        public bool EnableHunterOnAc { get; set; }
+    }
+
+    private static string ConfigPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "MagicTray", "app_profiles.json");
+
+    private readonly Action<string> _notify;
+    private readonly Action _updateTrayIcon;
+    private readonly System.Windows.Forms.Timer _timer;
+    private readonly object _gate = new();
+    private List<AppProfile> _profiles = [];
+    private string? _activeProfileExe;
+    private GpuController.CpuTurboMode? _savedTurboMode;
+    private ExtendedTools.DisplayColorPreset? _savedColorPreset;
+    private bool? _savedHunterActive;
+    private bool _disposed;
+
+    internal AppProfileService(Action<string> notify, Action updateTrayIcon)
+    {
+        _notify = notify;
+        _updateTrayIcon = updateTrayIcon;
+        _timer = new System.Windows.Forms.Timer { Interval = 4_000 };
+        _timer.Tick += OnTimerTick;
+        ReloadFromDisk();
+    }
+
+    internal static string NormalizeProcessName(string exeOrProcessName)
+    {
+        if (string.IsNullOrWhiteSpace(exeOrProcessName))
+            return string.Empty;
+        string file = Path.GetFileName(exeOrProcessName.Trim());
+        return file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? file[..^4]
+            : file;
+    }
+
+    internal static AppProfile? FindMatchingProfile(
+        IReadOnlyList<AppProfile> profiles,
+        IEnumerable<string> runningProcessNames)
+    {
+        var active = new HashSet<string>(
+            runningProcessNames.Select(NormalizeProcessName).Where(s => s.Length > 0),
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var p in profiles)
+        {
+            if (!p.Enabled) continue;
+            string key = NormalizeProcessName(p.ExeName);
+            if (key.Length > 0 && active.Contains(key))
+                return p;
+        }
+        return null;
+    }
+
+    internal void ReloadFromDisk()
+    {
+        lock (_gate)
+        {
+            try
+            {
+                if (File.Exists(ConfigPath))
+                    _profiles = JsonSerializer.Deserialize<List<AppProfile>>(File.ReadAllText(ConfigPath)) ?? [];
+                else
+                    _profiles = [];
+            }
+            catch
+            {
+                _profiles = [];
+            }
+        }
+        SyncTimerState();
+    }
+
+    private void SaveToDisk()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
+            lock (_gate)
+                File.WriteAllText(ConfigPath, JsonSerializer.Serialize(_profiles, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+    }
+
+    private void SyncTimerState()
+    {
+        if (_disposed) return;
+        bool needTimer;
+        lock (_gate)
+            needTimer = _profiles.Any(p => p.Enabled) || _activeProfileExe is not null;
+
+        if (needTimer && !_timer.Enabled) _timer.Start();
+        else if (!needTimer && _timer.Enabled) _timer.Stop();
+    }
+
+    private const uint Th32csSnapProcess = 0x00000002;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    internal static List<string> EnumerateRunningProcessNamesFast()
+    {
+        var list = new List<string>(96);
+        IntPtr snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1))
+            return list;
+        try
+        {
+            var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
+            if (Process32FirstW(snap, ref entry))
+            {
+                do
+                {
+                    if (!string.IsNullOrEmpty(entry.szExeFile))
+                        list.Add(entry.szExeFile);
+                }
+                while (Process32NextW(snap, ref entry));
+            }
+        }
+        finally
+        {
+            CloseHandle(snap);
+        }
+        return list;
+    }
+
+    internal void DisableAllProfiles()
+    {
+        lock (_gate)
+        {
+            foreach (var p in _profiles)
+                p.Enabled = false;
+        }
+        if (_activeProfileExe is not null)
+            RestoreSavedBaseline();
+        SaveToDisk();
+        SyncTimerState();
+    }
+
+    private void OnTimerTick(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+
+        List<AppProfile> snapshot;
+        lock (_gate)
+            snapshot = _profiles.ToList();
+
+        var running = EnumerateRunningProcessNamesFast();
+
+        var matched = FindMatchingProfile(snapshot, running);
+        if (matched is not null)
+        {
+            string key = NormalizeProcessName(matched.ExeName);
+            if (!string.Equals(_activeProfileExe, key, StringComparison.OrdinalIgnoreCase))
+                ActivateProfile(matched, key);
+        }
+        else if (_activeProfileExe is not null)
+        {
+            RestoreSavedBaseline();
+        }
+    }
+
+    private void ActivateProfile(AppProfile profile, string key)
+    {
+        if (_activeProfileExe is null)
+        {
+            _savedTurboMode = GpuController.TurboBoostMode;
+            _savedColorPreset = ExtendedTools.DisplayColorManager.CurrentPreset;
+            _savedHunterActive = HardwareSettings.HunterModeActive;
+        }
+
+        _activeProfileExe = key;
+        var appliedParts = new List<string>();
+
+        if (profile.TurboMode.HasValue)
+        {
+            GpuController.TurboBoostMode = profile.TurboMode.Value;
+            GpuController.ApplyTurboBoostPolicy();
+            appliedParts.Add($"Turbo: {GpuController.GetTurboBoostModeShortLabel(profile.TurboMode.Value)}");
+        }
+
+        if (profile.ColorPreset.HasValue)
+        {
+            ExtendedTools.DisplayColorManager.Apply(profile.ColorPreset.Value, silent: true);
+            appliedParts.Add($"Color: {profile.ColorPreset.Value}");
+        }
+
+        if (profile.EnableHunterOnAc
+            && GpuController.HasDiscreteGpu()
+            && SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
+            && !HardwareSettings.HunterModeActive)
+        {
+            if (HunterModeController.TrySetHunterEnabled(true))
+            {
+                _updateTrayIcon();
+                appliedParts.Add("HUNTER");
+            }
+        }
+
+        string details = appliedParts.Count > 0 ? $" ({string.Join(", ", appliedParts)})" : "";
+        _notify(L.T(
+            $"Автопрофиль активен: {profile.ExeName}{details}",
+            $"App profile active: {profile.ExeName}{details}",
+            $"应用配置已激活：{profile.ExeName}{details}"));
+    }
+
+    private void RestoreSavedBaseline()
+    {
+        string prevExe = _activeProfileExe ?? "";
+        _activeProfileExe = null;
+
+        if (_savedTurboMode.HasValue)
+        {
+            GpuController.TurboBoostMode = _savedTurboMode.Value;
+            GpuController.ApplyTurboBoostPolicy();
+            _savedTurboMode = null;
+        }
+
+        if (_savedColorPreset.HasValue)
+        {
+            ExtendedTools.DisplayColorManager.Apply(_savedColorPreset.Value, silent: true);
+            _savedColorPreset = null;
+        }
+
+        if (_savedHunterActive.HasValue && HardwareSettings.HunterModeActive != _savedHunterActive.Value)
+        {
+            if (HunterModeController.TrySetHunterEnabled(_savedHunterActive.Value))
+                _updateTrayIcon();
+            _savedHunterActive = null;
+        }
+
+        _notify(L.T(
+            $"Автопрофиль завершён ({prevExe}): прежние настройки восстановлены.",
+            $"App profile ended ({prevExe}): previous settings restored.",
+            $"应用配置已结束（{prevExe}）：已恢复原设置。"));
+        SyncTimerState();
+    }
+
+    internal void ShowDialog()
+    {
+        using var form = new Form
+        {
+            Text = L.T("MagicTray — Автопрофили игр и программ", "MagicTray — Game & App Auto-Profiles", "MagicTray — 游戏与应用自动配置"),
+            FormBorderStyle = FormBorderStyle.Sizable,
+            StartPosition = FormStartPosition.CenterScreen,
+            MaximizeBox = true,
+            MinimizeBox = false,
+            TopMost = true
+        };
+        form.ClientSize = ThemePalette.ScaleSize(form, 600, 420);
+        form.MinimumSize = ThemePalette.ScaleSize(form, 480, 340);
+        form.Padding = ThemePalette.ScalePadding(form, 12);
+
+        var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 3, Dock = DockStyle.Fill };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var lblHint = new Label
+        {
+            Text = L.T(
+                "При запуске указанного .exe MagicTray автоматически применит профиль, а после закрытия вернёт настройки назад.",
+                "When a listed .exe starts, MagicTray applies the profile automatically and restores settings when it closes.",
+                "启动指定 .exe 时自动应用配置，关闭后自动恢复原设置。"),
+            AutoSize = true,
+            Tag = "muted",
+            MaximumSize = new Size(ThemePalette.Scale(form, 560), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
+        };
+
+        var list = new ListBox
+        {
+            Dock = DockStyle.Fill,
+            IntegralHeight = false
+        };
+
+        void RefreshList()
+        {
+            list.Items.Clear();
+            lock (_gate)
+            {
+                foreach (var p in _profiles)
+                {
+                    string st = p.Enabled ? L.T("● ВКЛ", "● ON", "● 开") : L.T("○ ВЫКЛ", "○ OFF", "○ 关");
+                    string tb = p.TurboMode.HasValue ? GpuController.GetTurboBoostModeShortLabel(p.TurboMode.Value) : "—";
+                    string col = p.ColorPreset.HasValue ? p.ColorPreset.Value.ToString() : "—";
+                    string h = p.EnableHunterOnAc ? ", HUNTER" : "";
+                    list.Items.Add($"{st}  •  {p.ExeName}  |  Turbo: {tb}, Color: {col}{h}");
+                }
+            }
+        }
+        RefreshList();
+
+        var btnPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 8, 0, 0)
+        };
+
+        var btnAdd = new Button { Text = L.T("+ Добавить .exe...", "+ Add .exe...", "+ 添加 .exe..."), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 0) };
+        var btnToggle = new Button { Text = L.T("Вкл / Выкл", "Enable / Disable", "启用 / 禁用"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 0) };
+        var btnDelete = new Button { Text = L.T("Удалить", "Remove", "删除"), Tag = "danger", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 0) };
+        var btnClose = new Button { Text = L.T("Закрыть", "Close", "关闭"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3), DialogResult = DialogResult.OK };
+
+        btnAdd.Click += (_, _) =>
+        {
+            if (ShowAddProfileDialog(form) is { } created)
+            {
+                lock (_gate) _profiles.Add(created);
+                SaveToDisk();
+                SyncTimerState();
+                RefreshList();
+            }
+        };
+
+        btnToggle.Click += (_, _) =>
+        {
+            int idx = list.SelectedIndex;
+            if (idx < 0) return;
+            lock (_gate)
+            {
+                if (idx < _profiles.Count)
+                    _profiles[idx].Enabled = !_profiles[idx].Enabled;
+            }
+            SaveToDisk();
+            SyncTimerState();
+            RefreshList();
+            if (idx < list.Items.Count) list.SelectedIndex = idx;
+        };
+
+        btnDelete.Click += (_, _) =>
+        {
+            int idx = list.SelectedIndex;
+            if (idx < 0) return;
+            lock (_gate)
+            {
+                if (idx < _profiles.Count)
+                    _profiles.RemoveAt(idx);
+            }
+            SaveToDisk();
+            SyncTimerState();
+            RefreshList();
+        };
+
+        btnPanel.Controls.AddRange([btnAdd, btnToggle, btnDelete, btnClose]);
+        root.Controls.Add(lblHint, 0, 0);
+        root.Controls.Add(list, 0, 1);
+        root.Controls.Add(btnPanel, 0, 2);
+        form.Controls.Add(root);
+        form.AcceptButton = btnClose;
+        form.CancelButton = btnClose;
+        ThemePalette.Apply(form);
+        ThemePalette.ClampFormToWorkingArea(form);
+        form.Resize += (_, _) => lblHint.MaximumSize = new Size(Math.Max(ThemePalette.Scale(form, 260), root.ClientSize.Width - ThemePalette.Scale(form, 8)), 0);
+        form.ShowDialog();
+        ProcessEfficiency.TrimWorkingSet();
+    }
+
+    private static AppProfile? ShowAddProfileDialog(IWin32Window owner)
+    {
+        using var ofd = new OpenFileDialog
+        {
+            Title = L.T("Выберите .exe игры или программы", "Select game or app .exe", "选择游戏或应用 .exe"),
+            Filter = "EXE (*.exe)|*.exe"
+        };
+        if (ofd.ShowDialog(owner) != DialogResult.OK)
+            return null;
+
+        string exeName = Path.GetFileName(ofd.FileName);
+
+        using var dlg = new Form
+        {
+            Text = L.T($"Профиль для {exeName}", $"Profile for {exeName}", $"{exeName} 的配置"),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
+        };
+        dlg.Padding = ThemePalette.ScalePadding(dlg, 14);
+
+        var flow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
+        };
+
+        flow.Controls.Add(new Label { Text = L.T("Режим Turbo Boost CPU:", "CPU Turbo Boost mode:", "CPU 睿频模式："), AutoSize = true });
+        var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        cmbTurbo.Items.AddRange([
+            L.T("Не менять", "Do not change", "不更改"),
+            L.T("Игровой (≤3.6 ГГц, без фризов)", "Gaming (≤3.6 GHz, stutter-free)", "游戏限频 (≤3.6 GHz)"),
+            L.T("Включён (стандартный)", "Enabled (standard)", "开启（标准）"),
+            L.T("Мягкий буст (Efficient)", "Efficient", "高效节能"),
+            L.T("Отключён полностью", "Disabled", "完全关闭")
+        ]);
+        cmbTurbo.Width = ThemePalette.MeasureComboWidth(cmbTurbo, dlg, 280);
+        cmbTurbo.SelectedIndex = 1; // По умолчанию — игровой режим без фризов!
+        flow.Controls.Add(cmbTurbo);
+
+        flow.Controls.Add(new Label { Text = L.T("Цветовой профиль экрана:", "Display color profile:", "屏幕色彩配置："), AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 8, 0, 0) });
+        var cmbColor = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        cmbColor.Items.AddRange([L.T("Не менять", "Do not change", "不更改"), "Native", "sRGB", "DCI-P3"]);
+        cmbColor.Width = ThemePalette.MeasureComboWidth(cmbColor, dlg, 280);
+        cmbColor.SelectedIndex = 0;
+        flow.Controls.Add(cmbColor);
+
+        var cbHunter = new CheckBox
+        {
+            Text = L.T("Включать режим HUNTER (только от сети)", "Enable HUNTER mode (when on AC)", "插电时自动开启 HUNTER 模式"),
+            AutoSize = true,
+            Visible = GpuController.HasDiscreteGpu(),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 8, 0, 10)
+        };
+        flow.Controls.Add(cbHunter);
+
+        var btns = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true };
+        var btnOk = new Button { Text = L.T("Сохранить", "Save", "保存"), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 10, 3, 10, 3), DialogResult = DialogResult.OK };
+        var btnCancel = new Button { Text = L.T("Отмена", "Cancel", "取消"), AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 10, 3, 10, 3), DialogResult = DialogResult.Cancel };
+        btns.Controls.AddRange([btnCancel, btnOk]);
+        flow.Controls.Add(btns);
+
+        dlg.Controls.Add(flow);
+        dlg.AcceptButton = btnOk;
+        dlg.CancelButton = btnCancel;
+        ThemePalette.Apply(dlg);
+        ThemePalette.ClampFormToWorkingArea(dlg);
+
+        if (dlg.ShowDialog(owner) != DialogResult.OK)
+            return null;
+
+        GpuController.CpuTurboMode? turbo = cmbTurbo.SelectedIndex switch
+        {
+            1 => GpuController.CpuTurboMode.GamingCap,
+            2 => GpuController.CpuTurboMode.Enabled,
+            3 => GpuController.CpuTurboMode.Efficient,
+            4 => GpuController.CpuTurboMode.Disabled,
+            _ => null
+        };
+        ExtendedTools.DisplayColorPreset? color = cmbColor.SelectedIndex switch
+        {
+            1 => ExtendedTools.DisplayColorPreset.Native,
+            2 => ExtendedTools.DisplayColorPreset.Srgb,
+            3 => ExtendedTools.DisplayColorPreset.DciP3,
+            _ => null
+        };
+
+        return new AppProfile
+        {
+            ExeName = exeName,
+            Enabled = true,
+            TurboMode = turbo,
+            ColorPreset = color,
+            EnableHunterOnAc = cbHunter.Checked
+        };
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _timer.Stop();
+        _timer.Dispose();
+    }
+}

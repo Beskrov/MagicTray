@@ -1,0 +1,308 @@
+using System.Drawing;
+using System.Runtime.ExceptionServices;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+using Xunit;
+
+namespace MagicTray.Tests;
+
+public sealed partial class UiLayoutGuardTests
+{
+    [GeneratedRegex(@"[\u0400-\u04FF]")]
+    private static partial Regex CyrillicRegex();
+
+    private static void ForAllLanguages(Action<AppLanguage> action)
+    {
+        foreach (AppLanguage lang in Enum.GetValues<AppLanguage>())
+        {
+            L.OverrideForTests = lang;
+            try
+            {
+                action(lang);
+            }
+            finally
+            {
+                L.OverrideForTests = null;
+            }
+        }
+    }
+
+    private static void RunOnSta(Action action)
+    {
+        Exception? captured = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                captured = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (captured is not null)
+            ExceptionDispatchInfo.Capture(captured).Throw();
+    }
+
+    [Fact]
+    public void DriverManagerForm_NoClippedButtonsAcrossResolutionsAndScales()
+    {
+        RunOnSta(() =>
+        {
+            var bios = new DriverComponent(23, "BIOS", "BIOS", "1.13", "DRA-XX");
+            var igpu = new DriverComponent(3, "Graphics", "Graphics", "32.0.101.5522", string.Empty, "Intel(R) Arc(TM) Graphics");
+            var dgpu = new DriverComponent(301, "NvGraphics", "NVIDIA Graphics", "32.0.15.6109", string.Empty, "NVIDIA GeForce RTX 4060 Laptop GPU");
+            var chip = new DriverComponent(1, "Chipset", "Chipset", "10.1.47.12", string.Empty, "Intel Chipset");
+            var dptf = new DriverComponent(6, "DPTF", "Platform framework", "2.2.10000.20", string.Empty, "Intel Dynamic Tuning");
+            var wifi = new DriverComponent(15, "WiFi", "Wi-Fi", "23.70.0.6", string.Empty, "Intel Wi-Fi 6E AX211");
+            var audio = new DriverComponent(14, "Audio", "Audio", "6.0.9721.1", string.Empty, "Realtek Audio");
+
+            DriverComponent[] components = [bios, igpu, dgpu, chip, dptf, wifi, audio];
+            DriverUpdate[] updates =
+            [
+                new(bios, "1.15", "1", "https://example.invalid/bios.zip", 1024, null, "2025-11-25", true),
+                new(igpu, "32.0.101.6078", "2", "https://example.invalid/igpu.zip", 1024, null, "2026-11-03", true),
+                new(dgpu, "32.0.15.6590", "3", "https://example.invalid/dgpu.zip", 1024, null, "2025-11-26", true),
+                new(chip, "10.1.47.12", "4", "https://example.invalid/chip.zip", 1024, null, "2024-07-09", false)
+            ];
+
+            var configs = new (Rectangle WorkArea, float FontSizePt)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f),   // 1366x768 @ 100%
+                (new Rectangle(0, 0, 1600, 900), 11.25f), // ~125%
+                (new Rectangle(0, 0, 1920, 1040), 13.5f), // 1080p @ 150%
+                (new Rectangle(0, 0, 2560, 1560), 15.75f) // 1600p @ 175%
+            };
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, fontSize) in configs)
+                {
+                    using var form = new DriverManagerForm();
+                    form.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                    _ = form.Handle;
+                    form.PopulateForLayoutTest(components, updates);
+                    ThemePalette.EnsureFormFitsContent(form, workingAreaOverride: wa);
+
+                    var issues = ThemePalette.InspectLayoutOverflow(form);
+                    Assert.True(
+                        issues.Count == 0,
+                        $"Clipped controls [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                        + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                    int maxW = (int)Math.Floor(wa.Width * 0.92) + 2;
+                    int maxH = (int)Math.Floor(wa.Height * 0.90) + 2;
+                    Assert.True(form.Width <= maxW, $"[{lang}] Form width {form.Width} exceeded {maxW}");
+                    Assert.True(form.Height <= maxH, $"[{lang}] Form height {form.Height} exceeded {maxH}");
+                }
+            });
+        });
+    }
+
+    [Fact]
+    public void ThemePalette_EnsureFormFitsContent_ExpandsTightClippedDialogAndClampsToScreen()
+    {
+        RunOnSta(() =>
+        {
+            using var form = new Form
+            {
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                ClientSize = new Size(260, 130)
+            };
+
+            var stack = new TableLayoutPanel
+            {
+                ColumnCount = 1,
+                RowCount = 2,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(12)
+            };
+            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var flow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink
+            };
+            flow.Controls.AddRange(
+            [
+                new Button { Text = "Обновить всё (12)", AutoSize = true, Padding = new Padding(10, 4, 10, 4) },
+                new Button { Text = "Проверить заново", AutoSize = true, Padding = new Padding(10, 4, 10, 4) },
+                new Button { Text = "Экспорт драйверов .zip", AutoSize = true, Padding = new Padding(10, 4, 10, 4) },
+                new Button { Text = "Импорт .inf", AutoSize = true, Padding = new Padding(10, 4, 10, 4) }
+            ]);
+
+            stack.Controls.Add(new Label { Text = "Длинный заголовок диалогового окна настроек", AutoSize = true }, 0, 0);
+            stack.Controls.Add(flow, 0, 1);
+            form.Controls.Add(stack);
+            _ = form.Handle;
+
+            var initialIssues = ThemePalette.InspectLayoutOverflow(form);
+            Assert.NotEmpty(initialIssues);
+
+            var wa = new Rectangle(0, 0, 1920, 1040);
+            ThemePalette.EnsureFormFitsContent(form, workingAreaOverride: wa);
+
+            var afterIssues = ThemePalette.InspectLayoutOverflow(form);
+            Assert.True(
+                afterIssues.Count == 0,
+                "Expected zero clipping issues after EnsureFormFitsContent:\n"
+                + string.Join("\n", afterIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+            Assert.True(form.ClientSize.Width > 260);
+            Assert.True(form.Width <= (int)Math.Floor(wa.Width * 0.92));
+        });
+    }
+
+    [Fact]
+    public void ThemePalette_InspectLayoutOverflow_DetectsTruncatedButtonText()
+    {
+        RunOnSta(() =>
+        {
+            using var form = new Form { ClientSize = new Size(400, 200) };
+            var btn = new Button
+            {
+                Text = "Обновить все драйверы и BIOS",
+                AutoSize = false,
+                Size = new Size(40, 28),
+                Location = new Point(10, 10)
+            };
+            form.Controls.Add(btn);
+            _ = form.Handle;
+
+            var issues = ThemePalette.InspectLayoutOverflow(form);
+            Assert.Contains(issues, i => i.Reason.Contains("needs", StringComparison.OrdinalIgnoreCase));
+
+            ThemePalette.EnsureFormFitsContent(form, workingAreaOverride: new Rectangle(0, 0, 1920, 1040));
+            Assert.Empty(ThemePalette.InspectLayoutOverflow(form));
+        });
+    }
+
+    [Fact]
+    public void ThemePalette_EnsureFormFitsContent_DoesNotStretchLongWrappingLabelToFullScreen()
+    {
+        RunOnSta(() =>
+        {
+            using var form = new Form
+            {
+                FormBorderStyle = FormBorderStyle.Sizable,
+                ClientSize = new Size(860, 620)
+            };
+
+            var root = new TableLayoutPanel
+            {
+                ColumnCount = 1,
+                RowCount = 3,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(12)
+            };
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var longLabel = new Label
+            {
+                Text = "Метки: [Фон] — нужен запущенный MagicTray; [Админ] — один раз запросит UAC (создаст задачу), далее работает без прав; [Без фона] — в BIOS/Windows; [Не подд.] — нет в этом железе.",
+                AutoSize = true
+            };
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            var footer = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.RightToLeft,
+                AutoSize = true,
+                Dock = DockStyle.Fill
+            };
+            footer.Controls.Add(new Button { Text = "Сохранить", AutoSize = true });
+
+            root.Controls.Add(longLabel, 0, 0);
+            root.Controls.Add(scroll, 0, 1);
+            root.Controls.Add(footer, 0, 2);
+            form.Controls.Add(root);
+            _ = form.Handle;
+
+            var wa = new Rectangle(0, 0, 1920, 1040);
+            ThemePalette.EnsureFormFitsContent(form, workingAreaOverride: wa);
+
+            Assert.True(form.Width <= 980, $"Expected dialog NOT to stretch across screen, got width={form.Width}");
+        });
+    }
+
+    [Fact]
+    public void Localization_EnAndZh_ContainNoCyrillicLeakageInCoreUiCatalogs()
+    {
+        foreach (AppLanguage lang in new[] { AppLanguage.English, AppLanguage.Chinese })
+        {
+            L.OverrideForTests = lang;
+            try
+            {
+                foreach (var sec in TrayMenuVisibility.Sections)
+                {
+                    string label = L.T(sec.Ru, sec.En, sec.Zh);
+                    Assert.False(string.IsNullOrWhiteSpace(label), $"Empty section label for {sec.Id} [{lang}]");
+                    Assert.False(CyrillicRegex().IsMatch(label), $"Cyrillic leaked into [{lang}] TrayMenuVisibility.{sec.Id}: {label}");
+                }
+
+                var snap = new FanNoiseDiagnosticsService.FanDiagnosticSnapshot(
+                    OnAc: true,
+                    BatteryPercent: 75,
+                    BatteryWatts: 38.0,
+                    TotalCpuPercent: 25.0,
+                    TopCpuProcesses: [new FanNoiseDiagnosticsService.CpuConsumer("PresentMonService", 1234, 15.0, FanNoiseDiagnosticsService.DescribeKnownProcess("PresentMonService"))],
+                    ActivePowerSchemeGuid: new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"),
+                    ActivePowerSchemeName: FanNoiseDiagnosticsService.ClassifyPowerScheme(new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")).Name,
+                    IsHighPerfPowerScheme: true,
+                    TurboBoostMode: GpuController.CpuTurboMode.Enabled,
+                    HasDiscreteNvidiaGpu: true,
+                    DgpuEnabled: true,
+                    DgpuSleeping: false,
+                    ActiveDgpuProcesses: ["game.exe"],
+                    HasHonorWmi: true,
+                    BiosModeLabel: "HUNTER",
+                    IsHighPowerBiosMode: true,
+                    ChargeTurboActive: true,
+                    Fan1Rpm: 3200,
+                    Fan2Rpm: 3100,
+                    CpuTempC: 72,
+                    BoardTempC: 41,
+                    AcpiTempC: null,
+                    CapturedAt: DateTime.UtcNow,
+                    DgpuWakePingPong: true,
+                    SuspectedDgpuPollers: FanNoiseDiagnosticsService.FindKnownDgpuPollingProcesses(["PresentMonService", "nvcontainer"]),
+                    RunningIdleServices: ["PresentMonSharedService"],
+                    TransparencyEnabled: true,
+                    GameDvrCaptureEnabled: true,
+                    IgpuPowerMode: GpuController.IntegratedGpuPowerMode.MaxPerformance,
+                    CurrentRefreshRateHz: 165,
+                    MinProcessorStatePercent: 80,
+                    PcieAspmMode: 0,
+                    SensorsNeedAdmin: true);
+
+                var findings = FanNoiseDiagnosticsService.EvaluateFindings(snap);
+                Assert.NotEmpty(findings);
+                foreach (var f in findings)
+                {
+                    Assert.False(CyrillicRegex().IsMatch(f.Title), $"Cyrillic leaked into [{lang}] finding title: {f.Title}");
+                    Assert.False(CyrillicRegex().IsMatch(f.Details), $"Cyrillic leaked into [{lang}] finding details: {f.Details}");
+                }
+
+                var fixes = FanNoiseDiagnosticsService.BuildFixOptions(snap, findings);
+                foreach (var fix in fixes)
+                {
+                    Assert.False(CyrillicRegex().IsMatch(fix.Title), $"Cyrillic leaked into [{lang}] fix title: {fix.Title}");
+                    Assert.False(CyrillicRegex().IsMatch(fix.Description), $"Cyrillic leaked into [{lang}] fix desc: {fix.Description}");
+                }
+            }
+            finally
+            {
+                L.OverrideForTests = null;
+            }
+        }
+    }
+}

@@ -1,0 +1,2355 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace MagicTray;
+
+/// <summary>
+/// «Пульт MagicTray» — компактная всплывающая панель над треем по левому клику (ЛКМ):
+/// никаких вложенных меню («двойного проваливания»), все основные настройки, профили,
+/// разгон, подсветка, ALS, питание и сервис доступны в 1–2 клика на 6 вкладках.
+/// </summary>
+internal sealed class TrayCommandPopup : Form
+{
+    private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmwcpRound = 2;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private static TrayCommandPopup? _instance;
+
+    private readonly SystemProfileService _profiles;
+    private readonly SmartBacklightService _smartBacklight;
+    private readonly BacklightScheduleService _schedule;
+    private readonly BatteryProtectionService _batteryProtection;
+    private readonly KeepAwakeService _keepAwake;
+    private readonly ClipboardHistoryService _clipboard;
+    private readonly CircleToSearchService _circleSearch;
+    private readonly Action _updateTrayIcon;
+    private readonly Action<string> _notify;
+    private readonly Action _openDrivers;
+    private readonly Action _openConstructor;
+    private readonly Action _openHelp;
+    private readonly Action _openHotkeys;
+    private readonly Action _openAppProfiles;
+    private readonly Action _openFnKeys;
+
+    internal const int TabCount = 6;
+    internal const int HotkeysTabIndex = 4;
+    internal const int ToolsTabIndex = 5;
+
+    private readonly PopupTabPosition _tabPosition;
+    private readonly int _contentAreaWidth;
+    private bool _pinned;
+    private bool _modalOpen;
+    private int _activeTab;
+    private readonly List<Button> _tabButtons = [];
+    private readonly List<Panel> _tabPages = [];
+    private readonly List<FlowLayoutPanel> _tabStacks = [];
+    private readonly bool[] _tabPopulated = new bool[TabCount];
+    private HardwareProfile _hw = HardwareCapabilities.Current;
+    private Label? _lblTelemetry;
+    private ToolTip? _tip;
+    private Action? _syncDeckTabUi;
+    private Action? _syncGraphicsTabUi;
+    private Action? _syncHotkeysTabUi;
+
+    private TrayCommandPopup(
+        int initialTab,
+        SystemProfileService profiles,
+        SmartBacklightService smartBacklight,
+        BacklightScheduleService schedule,
+        BatteryProtectionService batteryProtection,
+        KeepAwakeService keepAwake,
+        ClipboardHistoryService clipboard,
+        CircleToSearchService circleSearch,
+        Action updateTrayIcon,
+        Action<string> notify,
+        Action openDrivers,
+        Action openConstructor,
+        Action openHelp,
+        Action openHotkeys,
+        Action openAppProfiles,
+        Action openFnKeys,
+        bool initialPinned = false)
+    {
+        _activeTab = Math.Clamp(initialTab, 0, TabCount - 1);
+        _pinned = initialPinned;
+        _tabPosition = HardwareSettings.PopupTabPosition;
+        _profiles = profiles;
+        _smartBacklight = smartBacklight;
+        _schedule = schedule;
+        _batteryProtection = batteryProtection;
+        _keepAwake = keepAwake;
+        _clipboard = clipboard;
+        _circleSearch = circleSearch;
+        _updateTrayIcon = updateTrayIcon;
+        _notify = notify;
+        _openDrivers = openDrivers;
+        _openConstructor = openConstructor;
+        _openHelp = openHelp;
+        _openHotkeys = openHotkeys;
+        _openAppProfiles = openAppProfiles;
+        _openFnKeys = openFnKeys;
+
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        TopMost = true;
+        KeyPreview = true;
+        var baseSize = GetBaseClientSize(_tabPosition);
+        ClientSize = ThemePalette.ScaleSize(this, baseSize.Width, baseSize.Height);
+        Padding = ThemePalette.ScalePadding(this, 10);
+        ThemePalette.ClampFormToWorkingArea(this);
+        if (_tabPosition == PopupTabPosition.Left)
+        {
+            int railReserve = ThemePalette.Scale(this, 116) + ThemePalette.Scale(this, 8);
+            _contentAreaWidth = Math.Max(ThemePalette.Scale(this, 360), ClientSize.Width - railReserve);
+        }
+        else
+        {
+            _contentAreaWidth = ClientSize.Width;
+        }
+
+        var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Location = new Point(
+            Math.Max(wa.Left + 8, wa.Right - Width - ThemePalette.Scale(this, 12)),
+            Math.Max(wa.Top + 8, wa.Bottom - Height - ThemePalette.Scale(this, 12)));
+
+        BuildUi();
+
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                e.Handled = true;
+                Close();
+            }
+            else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D6)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                SelectTab(e.KeyCode - Keys.D1);
+            }
+        };
+        Deactivate += (_, _) =>
+        {
+            if (!_pinned && !_modalOpen && !IsDisposed)
+                Close();
+        };
+    }
+
+    internal static void Toggle(
+        int initialTab,
+        SystemProfileService profiles,
+        SmartBacklightService smartBacklight,
+        BacklightScheduleService schedule,
+        BatteryProtectionService batteryProtection,
+        KeepAwakeService keepAwake,
+        ClipboardHistoryService clipboard,
+        CircleToSearchService circleSearch,
+        Action updateTrayIcon,
+        Action<string> notify,
+        Action openDrivers,
+        Action openConstructor,
+        Action openHelp,
+        Action openHotkeys,
+        Action openAppProfiles,
+        Action openFnKeys)
+    {
+        if (_instance is { IsDisposed: false } existing)
+        {
+            if (initialTab != existing._activeTab)
+            {
+                existing.SelectTab(initialTab);
+                SetForegroundWindow(existing.Handle);
+                return;
+            }
+            existing.Close();
+            return;
+        }
+
+        var popup = new TrayCommandPopup(
+            initialTab, profiles, smartBacklight, schedule, batteryProtection, keepAwake, clipboard, circleSearch,
+            updateTrayIcon, notify, openDrivers, openConstructor, openHelp, openHotkeys, openAppProfiles, openFnKeys);
+        _instance = popup;
+        popup.Show();
+        SetForegroundWindow(popup.Handle);
+    }
+
+    internal static string BuildRestartElevatedArgs(int currentPid) => $"--restart-after {currentPid}";
+
+    internal static PopupTabPosition NextTabPosition(PopupTabPosition current) => current switch
+    {
+        PopupTabPosition.Bottom => PopupTabPosition.Left,
+        PopupTabPosition.Left => PopupTabPosition.Top,
+        _ => PopupTabPosition.Bottom
+    };
+
+    internal static Size GetBaseClientSize(PopupTabPosition position) => position == PopupTabPosition.Left
+        ? new Size(656, 650)
+        : new Size(540, 650);
+
+    internal static string FormatActiveProfileStatus(int activeSlot, IReadOnlyList<SystemProfileService.SystemProfile> profiles)
+    {
+        if (activeSlot >= 0 && activeSlot < profiles.Count)
+        {
+            string name = profiles[activeSlot].Name;
+            return L.T(
+                $"● Активен: {activeSlot + 1}. {name}",
+                $"● Active: {activeSlot + 1}. {name}",
+                $"● 当前生效：{activeSlot + 1}. {name}");
+        }
+        return L.T(
+            "Активен: Стандартный (профиль не выбран)",
+            "Active: Standard (no session profile)",
+            "当前生效：标准（未启用临时配置）");
+    }
+
+    internal static int ComputeTrackBarStepFromX(int x, int width, int min, int max, int thumbMarginPx = 12)
+    {
+        if (max <= min) return min;
+        int usable = Math.Max(1, width - thumbMarginPx * 2);
+        double ratio = Math.Clamp((double)(x - thumbMarginPx) / usable, 0.0, 1.0);
+        return min + (int)Math.Round(ratio * (max - min));
+    }
+
+    private void SwitchTabPosition(PopupTabPosition newPosition)
+    {
+        if (newPosition == _tabPosition)
+            return;
+
+        HardwareSettings.PopupTabPosition = newPosition;
+        int tab = _activeTab;
+        bool pinned = _pinned;
+        _modalOpen = true;
+
+        var next = new TrayCommandPopup(
+            tab, _profiles, _smartBacklight, _schedule, _batteryProtection, _keepAwake, _clipboard, _circleSearch,
+            _updateTrayIcon, _notify, _openDrivers, _openConstructor, _openHelp, _openHotkeys, _openAppProfiles, _openFnKeys,
+            initialPinned: pinned);
+        _instance = next;
+        next.Show();
+        SetForegroundWindow(next.Handle);
+        Close();
+    }
+
+    internal static void CloseIfOpen()
+    {
+        if (_instance is { IsDisposed: false } existing)
+            existing.Close();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        int pref = DwmwcpRound;
+        _ = DwmSetWindowAttribute(Handle, DwmwaWindowCornerPreference, ref pref, sizeof(int));
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var pen = new Pen(ThemePalette.Current.Border, 1f);
+        e.Graphics.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+    }
+
+    private void RunModalChild(Action action)
+    {
+        _modalOpen = true;
+        try { action(); }
+        finally
+        {
+            _modalOpen = false;
+            if (!IsDisposed)
+                Activate();
+        }
+    }
+
+    private Panel MakeCard(string title, params Control[] controls)
+    {
+        int cardW = _contentAreaWidth - Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - ThemePalette.Scale(this, 6);
+        var card = new Panel
+        {
+            Tag = "card",
+            BorderStyle = BorderStyle.None,
+            Width = cardW,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(this, 10, 7, 10, 8),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+        };
+        int innerW = Math.Max(ThemePalette.Scale(this, 240), cardW - card.Padding.Horizontal);
+        var flow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MaximumSize = new Size(innerW, 0),
+            Dock = DockStyle.Fill,
+            Tag = "card"
+        };
+        flow.Controls.Add(new Label
+        {
+            Text = title,
+            Font = ThemePalette.BoldFont,
+            Tag = "accent",
+            AutoSize = true,
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+        });
+        foreach (var c in controls)
+        {
+            if (c is FlowLayoutPanel flp && flp.MaximumSize.IsEmpty)
+                flp.MaximumSize = new Size(innerW, 0);
+            flow.Controls.Add(c);
+        }
+        card.Controls.Add(flow);
+        return card;
+    }
+
+    private static void RefreshButtonGroup(IEnumerable<Button> buttons, Button? active, string activeTag = "primary")
+    {
+        foreach (var b in buttons)
+        {
+            b.Tag = ReferenceEquals(b, active) ? activeTag : null;
+            ThemePalette.Apply(b);
+        }
+    }
+
+    private void Tip(Control control, string text)
+    {
+        if (_tip is not null && !string.IsNullOrWhiteSpace(text))
+            _tip.SetToolTip(control, text);
+    }
+
+    private void EnsureTabPopulated(int idx)
+    {
+        if (idx < 0 || idx >= TabCount || _tabPopulated[idx])
+            return;
+
+        _tabPopulated[idx] = true;
+        var page = _tabPages[idx];
+        page.SuspendLayout();
+        try
+        {
+            PopulateTab(idx, _tabStacks[idx], _hw);
+            ThemePalette.Apply(page);
+        }
+        finally
+        {
+            page.ResumeLayout(true);
+        }
+    }
+
+    private void SelectTab(int idx)
+    {
+        _activeTab = Math.Clamp(idx, 0, _tabPages.Count - 1);
+        EnsureTabPopulated(_activeTab);
+        for (int i = 0; i < _tabPages.Count; i++)
+        {
+            _tabPages[i].Visible = i == _activeTab;
+            _tabButtons[i].Tag = i == _activeTab ? "primary" : null;
+            ThemePalette.Apply(_tabButtons[i]);
+        }
+        if (_activeTab == 0)
+            _syncDeckTabUi?.Invoke();
+        if (_activeTab == 1)
+            _syncGraphicsTabUi?.Invoke();
+        if (_activeTab == HotkeysTabIndex)
+            _syncHotkeysTabUi?.Invoke();
+    }
+
+    private void BuildUi()
+    {
+        _tip = new ToolTip { AutoPopDelay = 16000, InitialDelay = 250, ReshowDelay = 100, ShowAlways = true };
+        var hw = HardwareCapabilities.Current;
+        _hw = hw;
+
+        var root = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 4,
+            Dock = DockStyle.Fill
+        };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Header
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Tabs
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // Content
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Footer
+
+        // --- 1. Шапка: бренд + живая телеметрия без пробуждения dGPU + закрепить/тема/закрыть ---
+        var header = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 8)
+        };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var leftHdr = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Left, Margin = new Padding(0) };
+        leftHdr.Controls.Add(new Label
+        {
+            Text = "MagicTray",
+            Font = ThemePalette.TitleFont,
+            Tag = "accent",
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 10, 0)
+        });
+        _lblTelemetry = new Label
+        {
+            Text = BuildCompactTelemetryText(),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 5, 0, 0)
+        };
+        leftHdr.Controls.Add(_lblTelemetry);
+
+        var rightHdr = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right, Margin = new Padding(0) };
+
+        var btnClip = new Button
+        {
+            Text = "📋",
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0)
+        };
+        _tip.SetToolTip(
+            btnClip,
+            L.T("Открыть историю буфера обмена", "Open Clipboard History", "打开剪贴板历史"));
+        btnClip.Click += (_, _) =>
+        {
+            Close();
+            _clipboard.ToggleFlyout(nearCursor: false, _notify);
+        };
+
+        bool isAdmin = ExtendedTools.IsAdmin();
+        var btnAdmin = new Button
+        {
+            Text = isAdmin ? "🛡✓" : "🛡",
+            Tag = isAdmin ? "primary" : null,
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0)
+        };
+        _tip.SetToolTip(
+            btnAdmin,
+            isAdmin
+                ? L.T("MagicTray уже запущен с правами администратора", "MagicTray is already running as Administrator", "MagicTray 已以管理员权限运行")
+                : L.T("Перезапустить MagicTray с правами администратора (UAC)", "Restart MagicTray as Administrator (UAC)", "以管理员权限重启 MagicTray (UAC)"));
+        btnAdmin.Click += (_, _) =>
+        {
+            if (ExtendedTools.IsAdmin())
+            {
+                _notify(L.T(
+                    "MagicTray уже работает с правами администратора.",
+                    "MagicTray is already running as Administrator.",
+                    "MagicTray 已处于管理员权限。"));
+                return;
+            }
+
+            try
+            {
+                string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
+                Process.Start(new ProcessStartInfo(exePath, BuildRestartElevatedArgs(Environment.ProcessId))
+                {
+                    UseShellExecute = true,
+                    Verb = "runas"
+                });
+                Close();
+                Application.Exit();
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                _notify(L.T("Повышение прав отменено.", "Elevation cancelled.", "已取消管理员授权。"));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("TrayCommandPopup elevate restart failed", ex);
+                _notify(ex.Message);
+            }
+        };
+
+        var btnLayout = new Button
+        {
+            Text = _tabPosition switch
+            {
+                PopupTabPosition.Bottom => "☰↓",
+                PopupTabPosition.Left => "☰←",
+                _ => "☰↑"
+            },
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0)
+        };
+        _tip.SetToolTip(
+            btnLayout,
+            L.T(
+                "Положение вкладок: снизу / слева / сверху (нажмите для смены)",
+                "Tab bar position: bottom / left / top (click to switch)",
+                "选项卡位置：底部 / 左侧 / 顶部（点击切换）"));
+        btnLayout.Click += (_, _) => SwitchTabPosition(NextTabPosition(_tabPosition));
+
+        var btnPin = new Button
+        {
+            Text = "📌",
+            Tag = _pinned ? "primary" : null,
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0)
+        };
+        _tip.SetToolTip(btnPin, L.T("Закрепить панель (не закрывать при клике мимо)", "Pin panel (keep open when clicking outside)", "固定面板"));
+        btnPin.Click += (_, _) =>
+        {
+            _pinned = !_pinned;
+            btnPin.Tag = _pinned ? "primary" : null;
+            ThemePalette.Apply(btnPin);
+        };
+
+        var btnTheme = new Button
+        {
+            Text = ThemePalette.IsDarkActive ? "☾" : "☀",
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0)
+        };
+        _tip.SetToolTip(btnTheme, L.T("Переключить светлую / тёмную тему", "Toggle Light / Dark theme", "切换浅色/深色主题"));
+        btnTheme.Click += (_, _) =>
+        {
+            ThemePalette.Mode = ThemePalette.IsDarkActive ? AppThemeMode.Light : AppThemeMode.Dark;
+            btnTheme.Text = ThemePalette.IsDarkActive ? "☾" : "☀";
+            ThemePalette.Apply(this);
+            Invalidate(true);
+        };
+
+        var btnClose = new Button
+        {
+            Text = "✕",
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
+            Margin = new Padding(0)
+        };
+        btnClose.Click += (_, _) => Close();
+        rightHdr.Controls.AddRange([btnClip, btnAdmin, btnLayout, btnPin, btnTheme, btnClose]);
+
+        header.Controls.Add(leftHdr, 0, 0);
+        header.Controls.Add(rightHdr, 1, 0);
+        root.Controls.Add(header, 0, 0);
+
+        // --- 2. Навигация по вкладкам (Слева / Снизу / Сверху) ---
+        Control tabNavControl = BuildTabNavigation(_tabPosition);
+
+        // --- 3. Контейнер вкладок ---
+        var bodyHost = new Panel { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
+        for (int i = 0; i < TabCount; i++)
+        {
+            var page = new Panel
+            {
+                Dock = DockStyle.Fill,
+                AutoScroll = true,
+                BorderStyle = BorderStyle.None,
+                Visible = i == _activeTab
+            };
+            var stack = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Top
+            };
+            page.Controls.Add(stack);
+            _tabStacks.Add(stack);
+            _tabPages.Add(page);
+            bodyHost.Controls.Add(page);
+        }
+
+        EnsureTabPopulated(_activeTab);
+
+        root.RowStyles.Clear();
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        if (_tabPosition == PopupTabPosition.Top)
+        {
+            root.RowCount = 3;
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            root.Controls.Add(tabNavControl, 0, 1);
+            root.Controls.Add(bodyHost, 0, 2);
+        }
+        else if (_tabPosition == PopupTabPosition.Bottom)
+        {
+            root.RowCount = 3;
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.Controls.Add(bodyHost, 0, 1);
+            root.Controls.Add(tabNavControl, 0, 2);
+        }
+        else
+        {
+            // Боковая левая панель навигации.
+            root.RowCount = 2;
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+            var middleSplit = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0)
+            };
+            middleSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ThemePalette.Scale(this, 116)));
+            middleSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            middleSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            middleSplit.Controls.Add(tabNavControl, 0, 0);
+            middleSplit.Controls.Add(bodyHost, 1, 0);
+
+            root.Controls.Add(middleSplit, 0, 1);
+        }
+
+        Controls.Add(root);
+        ThemePalette.Apply(this);
+        SelectTab(_activeTab);
+    }
+
+    private Control BuildTabNavigation(PopupTabPosition position)
+    {
+        (string Icon, string Label)[] tabSpecs =
+        [
+            ("⚡", L.T("Пульт", "Deck", "面板")),
+            ("🎮", L.T("Графика", "GPU", "显卡")),
+            ("🔋", L.T("Питание", "Power", "电源")),
+            ("🖥", L.T("Экран", "Display", "屏幕")),
+            ("⌨", L.T("Хоткеи", "Hotkeys", "快捷键")),
+            ("⚙", L.T("Сервис", "Tools", "工具"))
+        ];
+
+        if (position == PopupTabPosition.Left)
+        {
+            var rail = new TableLayoutPanel
+            {
+                ColumnCount = 1,
+                RowCount = tabSpecs.Length + 2,
+                Dock = DockStyle.Fill,
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 8, 0)
+            };
+            rail.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            for (int i = 0; i < tabSpecs.Length; i++)
+            {
+                int idx = i;
+                rail.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 40)));
+                var btn = new Button
+                {
+                    Text = $"{tabSpecs[i].Icon}  {tabSpecs[i].Label}",
+                    Font = ThemePalette.SmallFont,
+                    Dock = DockStyle.Fill,
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Padding = ThemePalette.ScalePadding(this, 8, 0, 6, 0),
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+                };
+                btn.Click += (_, _) => SelectTab(idx);
+                _tabButtons.Add(btn);
+                rail.Controls.Add(btn, 0, i);
+            }
+            rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            rail.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 34)));
+
+            var btnHelpRail = new Button
+            {
+                Text = L.T("ℹ  Справка", "ℹ  Help", "ℹ  帮助"),
+                Font = ThemePalette.SmallFont,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = ThemePalette.ScalePadding(this, 8, 0, 6, 0),
+                Margin = new Padding(0)
+            };
+            btnHelpRail.Click += (_, _) => RunModalChild(_openHelp);
+            rail.Controls.Add(btnHelpRail, 0, tabSpecs.Length + 1);
+            return rail;
+        }
+
+        var bar = new TableLayoutPanel
+        {
+            ColumnCount = tabSpecs.Length,
+            RowCount = 1,
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            Margin = position == PopupTabPosition.Bottom
+                ? ThemePalette.ScalePadding(this, 0, 8, 0, 0)
+                : ThemePalette.ScalePadding(this, 0, 0, 0, 8)
+        };
+        bar.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 42)));
+
+        for (int i = 0; i < tabSpecs.Length; i++)
+        {
+            int idx = i;
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / tabSpecs.Length));
+            var btn = new Button
+            {
+                Text = $"{tabSpecs[i].Icon}\n{tabSpecs[i].Label}",
+                Font = ThemePalette.SmallFont,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Padding = ThemePalette.ScalePadding(this, 2, 2, 2, 2),
+                Margin = ThemePalette.ScalePadding(this, i == 0 ? 0 : 2, 0, i == tabSpecs.Length - 1 ? 0 : 2, 0)
+            };
+            btn.Click += (_, _) => SelectTab(idx);
+            _tabButtons.Add(btn);
+            bar.Controls.Add(btn, i, 0);
+        }
+
+        return bar;
+    }
+
+    private void PopulateTab(int tabIndex, FlowLayoutPanel stack, HardwareProfile hw)
+    {
+        switch (tabIndex)
+        {
+            case 0: PopulateDeckTab(stack, hw); break;
+            case 1: PopulateGraphicsTab(stack, hw); break;
+            case 2: PopulatePowerTab(stack, hw); break;
+            case 3: PopulateDisplayTab(stack, hw); break;
+            case 4: PopulateHotkeysTab(stack, hw); break;
+            case 5: PopulateToolsTab(stack, hw); break;
+        }
+    }
+
+    // =========================================================================
+    // Вкладка 1: «Пульт» (всё самое нужное за 1 клик)
+    // =========================================================================
+    private void PopulateDeckTab(FlowLayoutPanel stack, HardwareProfile hw)
+    {
+        // Карточка профилей (видно активный профиль + выбор в 1 клик)
+        var lblActiveProfile = new Label
+        {
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
+        };
+        var profFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        Action? syncBiosFromDeck = null;
+
+        void RebuildProfileButtons()
+        {
+            var latestSnap = _profiles.GetProfilesSnapshot();
+            int act = _profiles.ActiveSlot;
+            lblActiveProfile.Text = FormatActiveProfileStatus(act, latestSnap);
+            lblActiveProfile.Tag = act >= 0 ? "accent" : "muted";
+            lblActiveProfile.Font = act >= 0 ? ThemePalette.BoldFont : ThemePalette.SmallFont;
+            ThemePalette.Apply(lblActiveProfile);
+
+            var oldControls = profFlow.Controls.Cast<Control>().ToArray();
+            profFlow.Controls.Clear();
+            foreach (var c in oldControls)
+                c.Dispose();
+
+            var btnStd = new Button
+            {
+                Text = L.T("Стандартный", "Standard", "标准"),
+                Tag = act < 0 ? "primary" : null,
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 3)
+            };
+            _tip?.SetToolTip(btnStd, L.T("Сбросить активный временный профиль к базовым настройкам", "Reset active session profile to baseline settings", "重置当前临时配置为默认状态"));
+            btnStd.Click += (_, _) =>
+            {
+                _profiles.ResetActiveProfile();
+                RebuildProfileButtons();
+                syncBiosFromDeck?.Invoke();
+            };
+            profFlow.Controls.Add(btnStd);
+
+            foreach (var profile in latestSnap)
+            {
+                if (!profile.Enabled && profile.SlotIndex != act)
+                    continue;
+                int slot = profile.SlotIndex;
+                bool isActive = slot == act;
+                var b = new Button
+                {
+                    Text = profile.Name,
+                    Tag = isActive ? "primary" : null,
+                    Font = ThemePalette.SmallFont,
+                    AutoSize = true,
+                    Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 3)
+                };
+                _tip?.SetToolTip(b, $"{slot + 1}. {profile.Name}:\n{SystemProfileService.DescribeProfileShort(profile, hw)}");
+                b.Click += (_, _) =>
+                {
+                    _profiles.ApplyProfileSlot(slot);
+                    RebuildProfileButtons();
+                    syncBiosFromDeck?.Invoke();
+                };
+                profFlow.Controls.Add(b);
+            }
+
+            var btnGear = new Button
+            {
+                Text = "⚙",
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 7, 3, 7, 3),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
+            };
+            _tip?.SetToolTip(btnGear, L.T("Настроить 5 профилей и сценарии...", "Configure 5 profiles & scenarios...", "编辑 5 组配置与场景..."));
+            btnGear.Click += (_, _) =>
+            {
+                RunModalChild(_profiles.ShowManagerDialog);
+                RebuildProfileButtons();
+                syncBiosFromDeck?.Invoke();
+            };
+            profFlow.Controls.Add(btnGear);
+            ThemePalette.Apply(profFlow);
+        }
+
+        RebuildProfileButtons();
+        _syncDeckTabUi = () =>
+        {
+            if (IsDisposed) return;
+            RebuildProfileButtons();
+            syncBiosFromDeck?.Invoke();
+        };
+        stack.Controls.Add(MakeCard(L.T("Профили настроек (до перезагрузки)", "Session Profiles (until reboot)", "会话配置（重启恢复）"), lblActiveProfile, profFlow));
+
+        // Карточка: BIOS режим + dGPU + Герцовка
+        var perfControls = new List<Control>();
+        if (hw.HasHonorWmi)
+        {
+            var biosFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
+            if (hw.SupportsHonorWinModes)
+            {
+                var winBtns = new List<(HonorBiosPowerMode Mode, Button Btn)>();
+                void SyncWinBios()
+                {
+                    var cur = BiosPowerModeController.GetCurrentMode(true);
+                    foreach (var (m, b) in winBtns)
+                    {
+                        b.Tag = cur == m
+                            ? (BiosPowerModeController.IsHighPowerMode(m) ? "danger" : "primary")
+                            : null;
+                        ThemePalette.Apply(b);
+                    }
+                }
+                syncBiosFromDeck = SyncWinBios;
+                foreach (var mode in BiosPowerModeController.FiveModeOrder)
+                {
+                    var captured = mode;
+                    var btn = new Button
+                    {
+                        Text = BiosPowerModeController.GetShortLabel(captured),
+                        AutoSize = true,
+                        Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                        Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2)
+                    };
+                    Tip(btn, BiosPowerModeController.GetDisplayName(captured));
+                    btn.Click += async (_, _) =>
+                    {
+                        byte raw = BiosPowerModeController.ToRawCode(captured, true);
+                        if (raw != 0 && !PerformanceModePolicy.CanEnable(out var reason))
+                        {
+                            RunModalChild(() => MessageBox.Show(this, reason, "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Information));
+                            return;
+                        }
+                        await HardwareCommand.ApplyAsync(
+                            () => PrivilegedHardware.TryRunBiosPowerModeTaskAsync(raw),
+                            "--set-bios-power-mode",
+                            raw.ToString(),
+                            L.T("Не удалось переключить режим BIOS.", "Failed to toggle BIOS mode.", "无法切换 BIOS 模式。"),
+                            () =>
+                            {
+                                BiosPowerModeController.SyncStateFromRawCode(raw, true);
+                                _updateTrayIcon();
+                            });
+                        SyncWinBios();
+                    };
+                    winBtns.Add((captured, btn));
+                    biosFlow.Controls.Add(btn);
+                }
+                SyncWinBios();
+            }
+            else
+            {
+                var biosBtns = new List<Button>();
+                Button? btnHunter = null;
+                void SyncBios()
+                {
+                    bool h = HardwareSettings.HunterModeActive;
+                    bool p = HardwareSettings.PerformanceModeActive && !h;
+                    biosBtns[0].Tag = !h && !p ? "primary" : null;
+                    biosBtns[1].Tag = p ? "primary" : null;
+                    ThemePalette.Apply(biosBtns[0]);
+                    ThemePalette.Apply(biosBtns[1]);
+                    if (btnHunter is not null) { btnHunter.Tag = h ? "danger" : null; ThemePalette.Apply(btnHunter); }
+                }
+                syncBiosFromDeck = SyncBios;
+                var btnSmart = new Button { Text = L.T("Умный", "Smart", "智能"), Tag = !HardwareSettings.PerformanceModeActive && !HardwareSettings.HunterModeActive ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+                Tip(btnSmart, L.T("Баланс тишины и скорости: BIOS автоматически подбирает лимит мощности и обороты вентиляторов.", "Balanced BIOS mode: firmware adjusts power limits and fan curve automatically.", "智能模式：BIOS 自动平衡功耗与风扇转速。"));
+                btnSmart.Click += async (_, _) =>
+                {
+                    if (HardwareSettings.HunterModeActive)
+                        await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunHunterTaskAsync(false), "--set-hunter", "False", L.T("Не удалось выключить HUNTER.", "Failed to disable HUNTER.", "无法关闭 HUNTER。"), () => HardwareSettings.HunterModeActive = false);
+                    if (HardwareSettings.PerformanceModeActive)
+                        await PowerUnlockMenu.ApplyModeAsync(_updateTrayIcon);
+                    SyncBios();
+                    _updateTrayIcon();
+                };
+                var btnPerf = new Button { Text = L.T("Произв. (Fn+P)", "Perf (Fn+P)", "高性能"), Tag = HardwareSettings.PerformanceModeActive && !HardwareSettings.HunterModeActive ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+                Tip(btnPerf, L.T("Повышенный теплопакет CPU/GPU от сети для игр и тяжёлых задач (аналог Fn+P).", "Higher CPU/GPU power limit on AC for gaming and heavy workloads (same as Fn+P).", "高性能模式：插电时提高 CPU/GPU 功耗上限（等效 Fn+P）。"));
+                btnPerf.Click += async (_, _) =>
+                {
+                    if (HardwareSettings.HunterModeActive)
+                        await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunHunterTaskAsync(false), "--set-hunter", "False", L.T("Не удалось выключить HUNTER.", "Failed to disable HUNTER.", "无法关闭 HUNTER。"), () => HardwareSettings.HunterModeActive = false);
+                    if (!HardwareSettings.PerformanceModeActive)
+                        await PowerUnlockMenu.ApplyModeAsync(_updateTrayIcon);
+                    SyncBios();
+                    _updateTrayIcon();
+                };
+                biosBtns.AddRange([btnSmart, btnPerf]);
+                biosFlow.Controls.AddRange([btnSmart, btnPerf]);
+
+                if (hw.SupportsHunterMode)
+                {
+                    btnHunter = new Button { Text = "HUNTER", Tag = HardwareSettings.HunterModeActive ? "danger" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = new Padding(0) };
+                    Tip(btnHunter, L.T("Максимальная мощность и обороты вентиляторов для пикового FPS (только от штатного БП).", "Maximum wattage and fan speed for peak FPS (requires original AC charger).", "狂暴模式：最高功耗与风扇转速，适合极限游戏性能（需原装电源）。"));
+                    btnHunter.Click += async (_, _) =>
+                    {
+                        bool target = !HardwareSettings.HunterModeActive;
+                        if (target && !PerformanceModePolicy.CanEnable(out var reason))
+                        {
+                            RunModalChild(() => MessageBox.Show(this, reason, "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Information));
+                            return;
+                        }
+                        await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunHunterTaskAsync(target), "--set-hunter", target.ToString(), L.T("Не удалось переключить HUNTER.", "Failed to toggle HUNTER.", "无法切换 HUNTER。"), () =>
+                        {
+                            HardwareSettings.HunterModeActive = target;
+                            if (target) HardwareSettings.PerformanceModeActive = false;
+                            _updateTrayIcon();
+                        });
+                        SyncBios();
+                    };
+                    biosFlow.Controls.Add(btnHunter);
+                }
+            }
+            perfControls.Add(biosFlow);
+        }
+
+        if (hw.HasDiscreteNvidiaGpu)
+        {
+            var cbDgpu = new CheckBox
+            {
+                Text = L.T("Дискретная видеокарта NVIDIA (dGPU) включена", "NVIDIA discrete GPU (dGPU) enabled", "开启 NVIDIA 独立显卡"),
+                Checked = GpuController.IsDgpuEnabled(),
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
+            };
+            Tip(cbDgpu, L.T(
+                "Зачем: полное аппаратное включение/отключение RTX через BIOS.\nЧто делает: выключение убирает ~10–15 Вт паразитного нагрева в простое и продлевает автономность.",
+                "Why: hardware toggle for NVIDIA RTX via BIOS.\nWhat it does: turning it off cuts ~10–15 W of idle heat/noise and extends battery runtime.",
+                "用途：通过 BIOS 硬开关独立显卡。\n作用：关闭后可减少约 10–15 W 空闲发热与风扇噪音，并显著延长续航。"));
+            cbDgpu.Click += async (_, _) =>
+            {
+                bool target = cbDgpu.Checked;
+                if (!target && GpuController.HasMonitorOnNvidia())
+                {
+                    cbDgpu.Checked = true;
+                    RunModalChild(() => MessageBox.Show(this, L.T("Нельзя отключить NVIDIA: к видеокарте подключён активный монитор.", "Cannot disable NVIDIA: active monitor connected.", "无法关闭 NVIDIA：有外接显示器正连接。"), "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                    return;
+                }
+                cbDgpu.Enabled = false;
+                bool ok = false;
+                await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunDgpuTaskAsync(target), "--set-dgpu", target.ToString(), L.T("Не удалось переключить dGPU.", "Failed to switch dGPU.", "无法切换独立显卡。"), () =>
+                {
+                    ok = true;
+                    GpuController.InvalidateDgpuStateCache();
+                    _notify(target ? L.T("dGPU включена", "dGPU enabled", "独立显卡已开启") : L.T("dGPU отключена", "dGPU disabled", "独立显卡已关闭"));
+                });
+                if (!ok) cbDgpu.Checked = !target;
+                cbDgpu.Enabled = true;
+            };
+            perfControls.Add(cbDgpu);
+        }
+
+        var rates = GpuController.GetSupportedRefreshRates();
+        if (rates.Count > 1)
+        {
+            int curHz = GpuController.GetCurrentRefreshRate();
+            var hzFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+            hzFlow.Controls.Add(new Label { Text = L.T("Экран:", "Display:", "刷新率："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 6, 0) });
+            var hzBtns = new List<Button>();
+            foreach (int hz in rates)
+            {
+                int target = hz;
+                var b = new Button { Text = $"{hz} " + L.T("Гц", "Hz", "Hz"), Tag = hz == curHz ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 2, 9, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+                Tip(b, L.T("60 Гц экономит батарею; 120–165 Гц делают прокрутку и игры максимально плавными.", "60 Hz saves battery; 120–165 Hz gives smooth scrolling and gaming.", "60 Hz 更省电；120–165 Hz 画面更流畅。"));
+                b.Click += (_, _) =>
+                {
+                    int applied = GpuController.SetDisplayRefreshRateExact(target);
+                    RefreshButtonGroup(hzBtns, b);
+                    if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
+                    _notify(L.T($"Частота экрана: {applied} Гц.", $"Refresh rate: {applied} Hz.", $"刷新率：{applied} Hz。"));
+                };
+                hzBtns.Add(b);
+                hzFlow.Controls.Add(b);
+            }
+            perfControls.Add(hzFlow);
+        }
+
+        if (perfControls.Count > 0)
+            stack.Controls.Add(MakeCard(L.T("Мощность, графика и частота", "Power, Graphics & Refresh Rate", "性能、显卡与刷新率"), [.. perfControls]));
+
+        // Карточка: Быстрые тумблеры заряда и подсветки
+        var quickControls = new List<Control>();
+        if (hw.HasHonorWmi)
+        {
+            var curBat = HardwareSettings.BatteryProtection;
+            var batFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
+            batFlow.Controls.Add(new Label { Text = L.T("Заряд:", "Charge:", "充电："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) });
+            var batBtns = new List<Button>();
+            void AddBat(string text, BatteryProtectionMode mode, string tip)
+            {
+                var b = new Button { Text = text, Tag = curBat == mode ? "primary" : null, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2) };
+                Tip(b, tip);
+                b.Click += async (_, _) =>
+                {
+                    await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunBatteryTaskAsync(mode), "--set-battery-mode", mode.ToString(), L.T("Не удалось изменить режим батареи.", "Could not change battery mode.", "无法更改电池模式。"), () =>
+                    {
+                        HardwareSettings.BatteryProtection = mode;
+                        HardwareSettings.PreferredBatteryProtection = mode;
+                        HardwareSettings.ChargeOnceReturnMode = null;
+                        RefreshButtonGroup(batBtns, b);
+                    });
+                };
+                batBtns.Add(b);
+                batFlow.Controls.Add(b);
+            }
+            AddBat(L.T("Дом 70%", "Home 70%", "居家 70%"), BatteryProtectionMode.Home, L.T("Ограничивает заряд до 70% для постоянной работы от розетки — минимальный износ батареи.", "Caps charge at 70% when mostly plugged in — lowest battery wear.", "适合长期插电使用：充电上限 70%，最大程度减缓电池老化。"));
+            AddBat(L.T("Офис 90%", "Office 90%", "办公 90%"), BatteryProtectionMode.Office, L.T("Ограничивает заряд до 90%: оптимальный баланс ресурса батареи и запаса на выезд.", "Caps charge at 90%: balanced battery longevity and mobile runtime.", "适合日常办公：充电上限 90%，兼顾寿命与外出续航。"));
+            AddBat(L.T("Дорога 100%", "Travel", "差旅"), BatteryProtectionMode.Travel, L.T("Заряжает батарею до 100% перед поездкой.", "Charges battery up to 100% before traveling.", "出差前充满至 100%，获得最大续航。"));
+            quickControls.Add(batFlow);
+
+            var kbFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+            kbFlow.Controls.Add(new Label { Text = L.T("Клавиатура:", "Keyboard:", "键盘："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) });
+            var curKb = HardwareSettings.KeyboardBacklight;
+            var kbBtns = new List<Button>();
+            void AddKb(string text, KeyboardBacklightLevel lvl, string tip)
+            {
+                var b = new Button { Text = text, Tag = curKb == lvl ? "primary" : null, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2) };
+                Tip(b, tip);
+                b.Click += async (_, _) =>
+                {
+                    await KeyboardBacklightMenu.ApplyLevelAsync(lvl, _schedule, _smartBacklight);
+                    RefreshButtonGroup(kbBtns, b);
+                };
+                kbBtns.Add(b);
+                kbFlow.Controls.Add(b);
+            }
+            AddKb(L.T("Выкл", "Off", "关"), KeyboardBacklightLevel.Off, L.T("Полностью отключить подсветку клавиш.", "Turn keyboard backlight off.", "关闭键盘背光。"));
+            AddKb(L.T("Слаб.", "Weak", "弱"), KeyboardBacklightLevel.Low, L.T("Мягкая подсветка клавиш для темноты.", "Low keyboard backlight level for dim rooms.", "低亮度键盘背光。"));
+            AddKb(L.T("Сильн.", "Strong", "强"), KeyboardBacklightLevel.High, L.T("Максимальная яркость подсветки клавиш.", "Maximum keyboard backlight brightness.", "最高亮度键盘背光。"));
+
+            var cbQuickAls = new CheckBox
+            {
+                Text = L.T("Авто ALS", "Auto ALS", "光感"),
+                Checked = HardwareSettings.SmartBacklightAlsEnabled,
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 6, 4, 0, 0)
+            };
+            Tip(cbQuickAls, L.T(
+                "Автоматически включает подсветку клавиатуры в темноте по встроенному датчику света (ALS) и гасит при ярком освещении.",
+                "Automatically turns keyboard backlight on in the dark via the ambient light sensor (ALS) and off in bright light.",
+                "根据环境光传感器 (ALS) 自动开关键盘背光：暗处亮起、亮处熄灭。"));
+            cbQuickAls.CheckedChanged += (_, _) =>
+            {
+                HardwareSettings.SmartBacklightAlsEnabled = cbQuickAls.Checked;
+                _smartBacklight.SyncTimerState();
+            };
+            kbFlow.Controls.Add(cbQuickAls);
+
+            var btnKbHub = new Button
+            {
+                Text = "⚙",
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
+                Margin = ThemePalette.ScalePadding(this, 4, 0, 0, 0)
+            };
+            _tip?.SetToolTip(btnKbHub, L.T(
+                "Умная подсветка, датчик света (ALS), таймер, расписание и Fn-Lock...",
+                "Smart backlight, ambient light sensor (ALS), timer, schedule & Fn-Lock...",
+                "智能背光、光感 (ALS)、定时、计划与 Fn 锁定..."));
+            btnKbHub.Click += (_, _) => RunModalChild(() => HubDialogs.ShowKeyboardHub(_smartBacklight, _schedule, _notify));
+            kbFlow.Controls.Add(btnKbHub);
+
+            quickControls.Add(kbFlow);
+        }
+
+        if (quickControls.Count > 0)
+            stack.Controls.Add(MakeCard(L.T("Батарея и подсветка", "Battery & Backlight", "电池与背光"), [.. quickControls]));
+    }
+
+    // =========================================================================
+    // Вкладка 2: «Графика и CPU»
+    // =========================================================================
+    private void PopulateGraphicsTab(FlowLayoutPanel stack, HardwareProfile hw)
+    {
+        var cpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5) };
+        cpuRow.Controls.Add(new Label { Text = "CPU Turbo Boost:", AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 8, 0) });
+        var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        cmbTurbo.Items.AddRange([
+            L.T("Включён (стандартный)", "Enabled (standard)", "开启（标准）"),
+            L.T("Игровой (до 3.6 ГГц — отдаёт TDP графике)", "Gaming cap (≤3.6 GHz — frees TDP for GPU)", "游戏限频（≤3.6 GHz）"),
+            L.T("Мягкий (Efficient Enabled)", "Efficient Enabled", "高效节能"),
+            L.T("Отключён (тишина / батарея)", "Disabled (quiet / battery)", "完全关闭")
+        ]);
+        cmbTurbo.Width = ThemePalette.MeasureComboWidth(cmbTurbo, this, 240);
+        cmbTurbo.SelectedIndex = (int)GpuController.TurboBoostMode;
+        cmbTurbo.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmbTurbo.SelectedIndex is >= 0 and <= 3)
+            {
+                var mode = (GpuController.CpuTurboMode)cmbTurbo.SelectedIndex;
+                GpuController.TurboBoostMode = mode;
+                GpuController.ApplyTurboBoostPolicy();
+                _notify(GpuController.GetTurboBoostModeToast(mode, GpuController.AutoPowerModeEnabled));
+            }
+        };
+        Tip(cmbTurbo, L.T(
+            "Зачем: снизить шум вентиляторов и нагрев процессора.\n• «Игровой (≤3.6 ГГц)» убирает пики CPU и отдаёт теплопакет видеокарте.\n• «Отключён» — минимум шума в офисе и максимум автономности.",
+            "Why: reduce fan noise and CPU heat.\n• Gaming cap (≤3.6 GHz) avoids heat spikes and frees TDP for GPU.\n• Disabled gives quietest operation and longest battery life.",
+            "用途：降低风扇噪音与 CPU 发热。游戏限频可避免升温过快并将功耗让给显卡；关闭可获得最静音与最长续航。"));
+        cpuRow.Controls.Add(cmbTurbo);
+
+        var igpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        igpuRow.Controls.Add(new Label
+        {
+            Text = hw.IgpuVendor == IntegratedGpuVendor.Amd ? L.T("AMD Radeon:", "AMD Radeon:", "AMD 核显：") : L.T("Встроенная iGPU:", "Integrated iGPU:", "核显模式："),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 5, 8, 0)
+        });
+        var cmbIgpu = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        cmbIgpu.Items.AddRange([
+            L.T("Макс. производительность", "Max performance", "最高性能"),
+            L.T("Сбалансированный", "Balanced", "平衡"),
+            L.T("Экономия батареи", "Max battery", "最长续航")
+        ]);
+        cmbIgpu.Width = ThemePalette.MeasureComboWidth(cmbIgpu, this, 195);
+        cmbIgpu.SelectedIndex = (int)GpuController.IgpuPowerMode;
+        cmbIgpu.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmbIgpu.SelectedIndex is >= 0 and <= 2)
+            {
+                var mode = (GpuController.IntegratedGpuPowerMode)cmbIgpu.SelectedIndex;
+                GpuController.ApplyIntegratedGpuPowerMode(mode, persist: true);
+                _notify(L.T($"Встроенная графика: {GpuController.GetIgpuModeLabel(mode)}.", $"iGPU: {GpuController.GetIgpuModeLabel(mode)}.", $"核显：{GpuController.GetIgpuModeLabel(mode)}。"));
+            }
+        };
+        Tip(cmbIgpu, L.T(
+            "План энергопотребления встроенной графики Windows (без dGPU): экономит заряд или ускоряет интерфейс и лёгкие игры.",
+            "Windows integrated graphics power policy: saves battery or boosts UI and light iGPU gaming.",
+            "调节核显的 Windows 电源策略：延长续航或提升核显性能。"));
+        igpuRow.Controls.Add(cmbIgpu);
+
+        stack.Controls.Add(MakeCard(L.T("Процессор и встроенная графика", "CPU & Integrated GPU", "处理器与核显"), cpuRow, igpuRow));
+
+        if (hw.HasDiscreteNvidiaGpu)
+        {
+            bool dgpuOn = GpuController.IsDgpuEnabled();
+            string gpuName = GpuOverclockController.GetEffectiveGpuName();
+            int maxCore = GpuOverclockController.GetSafeMaxCoreMhz(gpuName);
+            int maxMem = GpuOverclockController.GetSafeMaxMemMhz(gpuName);
+            int greenMax = maxCore >= 200 ? 165 : 120;
+            var (recCore, recMem) = GpuOverclockController.GetRecommendedGamingOffsets(gpuName);
+
+            const int coreStep = 15;
+            const int memStep = 25;
+            int maxCoreSteps = Math.Max(1, maxCore / coreStep);
+            int maxMemSteps = Math.Max(1, maxMem / memStep);
+            int cardInnerW = Math.Max(ThemePalette.Scale(this, 320), _contentAreaWidth - ThemePalette.Scale(this, 48));
+
+            // 1. Быстрые пресеты в 1 клик (Сток / Игровой / Максимум)
+            var presetFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
+            var btnPresetStock = new Button { Text = L.T("Сток (0/0)", "Stock (0/0)", "默认 (0/0)"), Font = ThemePalette.SmallFont, AutoSize = true, Enabled = dgpuOn, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2) };
+            var btnPresetGame = new Button { Text = L.T($"Игровой (+{recCore}/+{recMem})", $"Gaming (+{recCore}/+{recMem})", $"游戏 (+{recCore}/+{recMem})"), Font = ThemePalette.SmallFont, AutoSize = true, Enabled = dgpuOn, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2) };
+            var btnPresetMax = new Button { Text = L.T($"Макс (+{maxCore}/+{maxMem})", $"Max (+{maxCore}/+{maxMem})", $"最大 (+{maxCore}/+{maxMem})"), Font = ThemePalette.SmallFont, AutoSize = true, Enabled = dgpuOn, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = new Padding(0, 0, 0, 2) };
+            presetFlow.Controls.AddRange([btnPresetStock, btnPresetGame, btnPresetMax]);
+            Tip(btnPresetStock, L.T("Выставить штатные частоты GPU (+0 / +0 МГц) — нажмите «Применить OC».", "Select stock clocks (+0 / +0 MHz) — click Apply OC to apply.", "选择默认频率 (+0 / +0 MHz)，点击“应用超频”生效。"));
+            Tip(btnPresetGame, L.T("Безопасный рекомендуемый игровой разгон под вашу серию RTX.", "Recommended safe gaming overclock preset for your RTX series.", "适合当前 RTX 显卡的安全游戏超频预设。"));
+            Tip(btnPresetMax, L.T("Предельно допустимый сдвиг (+max Core / +max Mem). Проверяйте стабильность в играх.", "Maximum allowed offset (+max Core / +max Mem). Test stability in games.", "允许的最大超频幅度，请在游戏内测试稳定性。"));
+
+            // 2. Ползунок Core: виден полный диапазон 0 .. +maxCore и клик сразу перемещает ползунок
+            var coreHdr = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = new Padding(0) };
+            coreHdr.Controls.Add(new Label { Text = L.T("Ядро (Core):", "Core clock:", "核心频率："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0) });
+            var lblCoreVal = new Label { Tag = "keep-color", Font = ThemePalette.BoldFont, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 8, 0) };
+            var lblZone = new Label { Tag = "keep-color", Font = ThemePalette.SmallFont, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 1, 0, 0) };
+            coreHdr.Controls.AddRange([lblCoreVal, lblZone]);
+
+            var coreTrackGrid = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, Width = cardInnerW, Height = ThemePalette.Scale(this, 24), Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4) };
+            coreTrackGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            coreTrackGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            coreTrackGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            coreTrackGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            var trkCore = new TrackBar
+            {
+                Minimum = 0,
+                Maximum = maxCoreSteps,
+                Value = Math.Clamp(GpuOverclockController.LastKnownCoreMhz / coreStep, 0, maxCoreSteps),
+                TickFrequency = 1,
+                LargeChange = Math.Max(2, maxCoreSteps / 3),
+                AutoSize = false,
+                Dock = DockStyle.Fill,
+                Enabled = dgpuOn,
+                Margin = new Padding(4, 0, 4, 0)
+            };
+            coreTrackGrid.Controls.Add(new Label { Text = "0", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            coreTrackGrid.Controls.Add(trkCore, 1, 0);
+            coreTrackGrid.Controls.Add(new Label { Text = $"+{maxCore}", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Right }, 2, 0);
+
+            // 3. Ползунок Mem: виден полный диапазон 0 .. +maxMem
+            var memHdr = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = new Padding(0) };
+            memHdr.Controls.Add(new Label { Text = L.T("Память (Mem):", "Memory clock:", "显存频率："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0) });
+            var lblMemVal = new Label { Font = ThemePalette.BoldFont, AutoSize = true, Margin = new Padding(0) };
+            memHdr.Controls.Add(lblMemVal);
+
+            var memTrackGrid = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, Width = cardInnerW, Height = ThemePalette.Scale(this, 24), Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
+            memTrackGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            memTrackGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            memTrackGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            memTrackGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            var trkMem = new TrackBar
+            {
+                Minimum = 0,
+                Maximum = maxMemSteps,
+                Value = Math.Clamp(GpuOverclockController.LastKnownMemMhz / memStep, 0, maxMemSteps),
+                TickFrequency = 1,
+                LargeChange = Math.Max(2, maxMemSteps / 3),
+                AutoSize = false,
+                Dock = DockStyle.Fill,
+                Enabled = dgpuOn,
+                Margin = new Padding(4, 0, 4, 0)
+            };
+            memTrackGrid.Controls.Add(new Label { Text = "0", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            memTrackGrid.Controls.Add(trkMem, 1, 0);
+            memTrackGrid.Controls.Add(new Label { Text = $"+{maxMem}", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Right }, 2, 0);
+
+            void AttachClickJump(TrackBar trk)
+            {
+                trk.MouseDown += (_, e) =>
+                {
+                    if (e.Button == MouseButtons.Left && trk.Enabled)
+                        trk.Value = ComputeTrackBarStepFromX(e.X, trk.Width, trk.Minimum, trk.Maximum, ThemePalette.Scale(this, 12));
+                };
+            }
+            AttachClickJump(trkCore);
+            AttachClickJump(trkMem);
+            Tip(trkCore, L.T("Кликните или перетащите ползунок: сдвиг частоты ядра GPU в МГц (шаг 15 МГц).", "Click or drag: GPU core clock offset in MHz (15 MHz steps).", "点击或拖动设置 GPU 核心频率偏移（步进 15 MHz）。"));
+            Tip(trkMem, L.T("Кликните или перетащите ползунок: сдвиг частоты видеопамяти в МГц (шаг 25 МГц).", "Click or drag: GPU memory clock offset in MHz (25 MHz steps).", "点击或拖动设置显存频率偏移（步进 25 MHz）。"));
+
+            // 4. FPS + кнопки применения
+            uint[] fpsPresets = [0, 60, 90, 120, 144, 165];
+            var cmbFps = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Enabled = dgpuOn, Margin = ThemePalette.ScalePadding(this, 0, 1, 6, 2) };
+            int fpsIdx = 0;
+            for (int i = 0; i < fpsPresets.Length; i++)
+            {
+                cmbFps.Items.Add(fpsPresets[i] == 0 ? L.T("Без лимита", "No cap", "不限") : $"{fpsPresets[i]} FPS");
+                if (fpsPresets[i] == GpuOverclockController.LastKnownFpsCap) fpsIdx = i;
+            }
+            cmbFps.Width = ThemePalette.MeasureComboWidth(cmbFps, this, 92);
+            cmbFps.SelectedIndex = fpsIdx;
+            bool fpsTouched = false;
+            cmbFps.SelectedIndexChanged += (_, _) => fpsTouched = true;
+
+            var ocBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+            var btnApply = new Button { Text = L.T("Применить OC", "Apply OC", "应用超频"), Tag = "primary", AutoSize = true, Enabled = dgpuOn, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            var btnReset = new Button { Text = L.T("Сброс 0/0", "Reset 0/0", "重置 0/0"), Tag = "danger", AutoSize = true, Enabled = dgpuOn, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            var btnFull = new Button { Text = L.T("Подробнее...", "Full OC...", "详情..."), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = new Padding(0, 0, 0, 2) };
+
+            void SyncOcUi()
+            {
+                int c = trkCore.Value * coreStep;
+                int m = trkMem.Value * memStep;
+                lblCoreVal.Text = $"+{c} " + L.T("МГц", "MHz", "MHz");
+                lblMemVal.Text = $"+{m} " + L.T("МГц", "MHz", "MHz");
+
+                if (c <= 0 && m <= 0)
+                {
+                    lblCoreVal.ForeColor = ThemePalette.Current.MutedForeground;
+                    lblZone.Text = L.T("Сток", "Stock", "默认");
+                    lblZone.ForeColor = ThemePalette.Current.MutedForeground;
+                }
+                else if (c <= greenMax)
+                {
+                    lblCoreVal.ForeColor = ThemePalette.SuccessColor;
+                    lblZone.Text = L.T("● Безопасно", "● Safe", "● 安全");
+                    lblZone.ForeColor = ThemePalette.SuccessColor;
+                }
+                else if (c < maxCore)
+                {
+                    lblCoreVal.ForeColor = ThemePalette.WarningColor;
+                    lblZone.Text = L.T("● Повышен", "● High", "● 较高");
+                    lblZone.ForeColor = ThemePalette.WarningColor;
+                }
+                else
+                {
+                    lblCoreVal.ForeColor = ThemePalette.DangerColor;
+                    lblZone.Text = L.T("● Макс. риск", "● Risk", "● 风险");
+                    lblZone.ForeColor = ThemePalette.DangerColor;
+                }
+
+                btnPresetStock.Tag = (c == 0 && m == 0) ? "primary" : null;
+                btnPresetGame.Tag = (c == recCore && m == recMem) ? "primary" : null;
+                btnPresetMax.Tag = (trkCore.Value == maxCoreSteps && trkMem.Value == maxMemSteps) ? "danger" : null;
+                ThemePalette.Apply(btnPresetStock);
+                ThemePalette.Apply(btnPresetGame);
+                ThemePalette.Apply(btnPresetMax);
+            }
+            SyncOcUi();
+            trkCore.ValueChanged += (_, _) => SyncOcUi();
+            trkMem.ValueChanged += (_, _) => SyncOcUi();
+
+            btnPresetStock.Click += (_, _) => { trkCore.Value = 0; trkMem.Value = 0; SyncOcUi(); };
+            btnPresetGame.Click += (_, _) =>
+            {
+                trkCore.Value = Math.Clamp(recCore / coreStep, 0, maxCoreSteps);
+                trkMem.Value = Math.Clamp(recMem / memStep, 0, maxMemSteps);
+                SyncOcUi();
+            };
+            btnPresetMax.Click += (_, _) => { trkCore.Value = maxCoreSteps; trkMem.Value = maxMemSteps; SyncOcUi(); };
+
+            Button? btnNvPanelRef = null;
+
+            _syncGraphicsTabUi = () =>
+            {
+                if (IsDisposed) return;
+                bool on = GpuController.IsDgpuEnabled();
+                int targetCoreStep = Math.Clamp(GpuOverclockController.LastKnownCoreMhz / coreStep, 0, maxCoreSteps);
+                int targetMemStep = Math.Clamp(GpuOverclockController.LastKnownMemMhz / memStep, 0, maxMemSteps);
+                trkCore.Enabled = on;
+                trkMem.Enabled = on;
+                btnPresetStock.Enabled = on;
+                btnPresetGame.Enabled = on;
+                btnPresetMax.Enabled = on;
+                cmbFps.Enabled = on;
+                btnApply.Enabled = on;
+                btnReset.Enabled = on;
+                if (btnNvPanelRef is not null) btnNvPanelRef.Enabled = on;
+                if (trkCore.Value != targetCoreStep) trkCore.Value = targetCoreStep;
+                if (trkMem.Value != targetMemStep) trkMem.Value = targetMemStep;
+                if (cmbTurbo.SelectedIndex != (int)GpuController.TurboBoostMode)
+                    cmbTurbo.SelectedIndex = (int)GpuController.TurboBoostMode;
+                SyncOcUi();
+            };
+
+            btnApply.Click += (_, _) =>
+            {
+                int c = trkCore.Value * coreStep, m = trkMem.Value * memStep;
+                if (GpuOverclockController.TrySetOffsetsWithElevation(c, m, out int st))
+                {
+                    if (fpsTouched && cmbFps.SelectedIndex >= 0 && cmbFps.SelectedIndex < fpsPresets.Length)
+                        GpuOverclockController.TrySetGlobalFpsCap(fpsPresets[cmbFps.SelectedIndex], out _);
+                    _notify(L.T($"Разгон GPU: +{c} / +{m} МГц.", $"GPU OC: +{c} / +{m} MHz.", $"显卡超频：+{c} / +{m} MHz。"));
+                }
+                else if (st != 1223)
+                {
+                    RunModalChild(() => MessageBox.Show(this, L.T($"Ошибка NVAPI: {st}", $"NVAPI error: {st}", $"NVAPI 错误：{st}"), "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                }
+            };
+            btnReset.Click += (_, _) =>
+            {
+                trkCore.Value = 0; trkMem.Value = 0;
+                if (GpuOverclockController.TrySetOffsetsWithElevation(0, 0, out _))
+                    _notify(L.T("Разгон сброшен (0 / 0).", "GPU OC reset (0 / 0).", "超频已重置 (0 / 0)。"));
+            };
+            btnFull.Click += (_, _) => RunModalChild(GpuOverclockController.ShowDialog);
+
+            ocBtns.Controls.AddRange([new Label { Text = "FPS:", AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 4, 0) }, cmbFps, btnApply, btnReset, btnFull]);
+            Tip(cmbFps, L.T("Глобальный лимит FPS в драйвере NVIDIA: ограничивает лишнюю нагрузку и нагрев в меню/играх.", "Global NVIDIA driver FPS cap: prevents unnecessary load and heat in menus/games.", "全局 NVIDIA FPS 上限：限制不必要的高帧率以降低发热。"));
+            Tip(btnApply, L.T("Применить выбранные частоты (и лимит FPS, если он менялся) через NVAPI.", "Apply selected clock offsets (and FPS limit if changed) via NVAPI.", "通过 NVAPI 应用当前超频与帧率上限。"));
+            Tip(btnReset, L.T("Сбросить сдвиги ядра и памяти в 0 / 0 МГц.", "Reset core and memory offsets back to 0 / 0 MHz.", "将核心与显存偏移重置为 0 / 0 MHz。"));
+            Tip(btnFull, L.T("Открыть расширенное окно разгона и диагностики NVAPI.", "Open the full NVAPI overclock & diagnostics window.", "打开完整 NVAPI 超频与诊断窗口。"));
+            stack.Controls.Add(MakeCard(
+                L.T("Разгон NVIDIA GPU (NVAPI)", "NVIDIA GPU Overclock (NVAPI)", "NVIDIA 显卡超频 (NVAPI)"),
+                presetFlow, coreHdr, coreTrackGrid, memHdr, memTrackGrid, ocBtns));
+
+            // 5. Режим вывода дисплея NVIDIA (Optimus / Advanced Optimus / Только ГП NVIDIA)
+            var lblMuxHint = new Label
+            {
+                Text = L.T(
+                    "Панель NVIDIA → «Управление режимом дисплея»: Optimus (гибрид), Автовыбор (Advanced Optimus) или Только ГП NVIDIA (если есть MUX).",
+                    "NVIDIA Control Panel → \"Manage Display Mode\": Optimus (hybrid), Automatic Select (Advanced Optimus), or NVIDIA GPU only (when MUX is supported).",
+                    "NVIDIA 控制面板 →“管理显示模式”：Optimus、自动选择 (Advanced Optimus) 或 仅 NVIDIA GPU（若硬件支持 MUX）。"),
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(cardInnerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+            };
+            var muxFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+            var btnNvPanel = new Button
+            {
+                Text = L.T("Панель NVIDIA…", "NVIDIA Panel…", "NVIDIA 面板…"),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Enabled = dgpuOn,
+                Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2)
+            };
+            btnNvPanelRef = btnNvPanel;
+            Tip(btnNvPanel, L.T(
+                "Открывает Панель управления NVIDIA: выберите раздел «Параметры 3D → Управление режимом дисплея» для настройки Optimus / Advanced Optimus / Только ГП NVIDIA.",
+                "Opens NVIDIA Control Panel: go to \"3D Settings → Manage Display Mode\" to configure Optimus / Advanced Optimus / NVIDIA GPU only.",
+                "打开 NVIDIA 控制面板：前往“3D 设置 → 管理显示模式”切换 Optimus / Advanced Optimus / 独显直连。"));
+            btnNvPanel.Click += (_, _) => GpuController.OpenNvidiaControlPanel(_notify);
+
+            var btnNvGuide = new Button
+            {
+                Text = L.T("Плюсы и минусы режимов…", "Compare modes (Pros/Cons)…", "模式优缺点对比…"),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2)
+            };
+            Tip(btnNvGuide, L.T(
+                "Сравнение: Только iGPU, Optimus, Автовыбор (Advanced Optimus) и «Только ГП NVIDIA» — где больше FPS, где ниже задержка и как влияет на батарею.",
+                "Comparison of iGPU-only, Optimus, Automatic Select (Advanced Optimus), and NVIDIA GPU only — FPS, latency, G-SYNC, and battery impact.",
+                "对比仅核显、Optimus、自动选择与纯独显模式的帧率、延迟、G-SYNC 与续航差异。"));
+            btnNvGuide.Click += (_, _) => RunModalChild(() => GpuController.ShowNvidiaDisplayModesGuide(this, _notify));
+
+            var btnWinGfx = new Button
+            {
+                Text = L.T("Графика Windows…", "Windows Graphics…", "Windows 图形…"),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                Margin = new Padding(0, 0, 0, 2)
+            };
+            Tip(btnWinGfx, L.T(
+                "Назначить конкретным играм или программам запуск через iGPU (экономия) либо NVIDIA RTX (производительность).",
+                "Assign individual apps/games to Integrated GPU (power saving) or NVIDIA RTX (high performance).",
+                "为单个应用或游戏指定使用核显（省电）或 NVIDIA 独显（高性能）。"));
+            btnWinGfx.Click += (_, _) => { try { using var _ = Process.Start(new ProcessStartInfo("ms-settings:display-advancedgraphics") { UseShellExecute = true }); } catch { } };
+
+            muxFlow.Controls.AddRange([btnNvPanel, btnNvGuide, btnWinGfx]);
+            stack.Controls.Add(MakeCard(
+                L.T("Режим дисплея NVIDIA (Optimus / MUX)", "NVIDIA Display Mode (Optimus / MUX)", "NVIDIA 显示模式 (Optimus / 独显直连)"),
+                lblMuxHint, muxFlow));
+        }
+
+        var extraFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        var btnAppProf = new Button { Text = L.T("Автопрофили игр (.exe)...", "App auto-profiles (.exe)...", "应用自动配置 (.exe)..."), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2) };
+        Tip(btnAppProf, L.T("Привязать Turbo Boost, цветовой профиль и HUNTER к запуску конкретных игр или программ и автоматически возвращать после выхода.", "Automatically switch Turbo Boost, color profile, and HUNTER when selected apps run and restore on exit.", "为指定游戏/程序绑定电源与色彩设置，退出后自动恢复。"));
+        btnAppProf.Click += (_, _) => RunModalChild(_openAppProfiles);
+        var cbAutoPower = new CheckBox { Text = L.T("Авторежим 10 сек (Сеть/Батарея + Гц)", "10s Auto mode (AC/Battery + Hz)", "10 秒自动模式"), Checked = GpuController.AutoPowerModeEnabled, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 4, 4, 0, 0) };
+        Tip(cbAutoPower, L.T("Через 10 секунд после отключения зарядки автоматически снижает частоту экрана и отключает dGPU (если не запущены игры); при подключении БП возвращает обратно.", "10 seconds after unplugging (when idle), lowers refresh rate and disables dGPU to save battery; restores on AC plug-in.", "拔掉电源 10 秒后（无游戏运行）自动降刷新率并关闭独显，插电自动恢复。"));
+        cbAutoPower.CheckedChanged += (_, _) => GpuController.AutoPowerModeEnabled = cbAutoPower.Checked;
+        extraFlow.Controls.AddRange([btnAppProf, cbAutoPower]);
+        stack.Controls.Add(MakeCard(L.T("Автоматизация", "Automation", "自动化"), extraFlow));
+    }
+
+    // =========================================================================
+    // Вкладка 3: «Питание и крышка»
+    // =========================================================================
+    private void PopulatePowerTab(FlowLayoutPanel stack, HardwareProfile hw)
+    {
+        if (hw.HasHonorWmi)
+        {
+            var cur = HardwareSettings.BatteryProtection;
+            var batFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+            var btns = new List<Button>();
+            void AddBat(string t, BatteryProtectionMode m, string tip)
+            {
+                var b = new Button { Text = t, Tag = cur == m ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 4) };
+                Tip(b, tip);
+                b.Click += async (_, _) =>
+                {
+                    await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunBatteryTaskAsync(m), "--set-battery-mode", m.ToString(), L.T("Не удалось изменить режим батареи.", "Could not change battery mode.", "无法更改电池模式。"), () =>
+                    {
+                        HardwareSettings.BatteryProtection = m;
+                        HardwareSettings.PreferredBatteryProtection = m;
+                        HardwareSettings.ChargeOnceReturnMode = null;
+                        RefreshButtonGroup(btns, b);
+                    });
+                };
+                btns.Add(b);
+                batFlow.Controls.Add(b);
+            }
+            AddBat(L.T("Дом (40–70%)", "Home (40–70%)", "居家 (40–70%)"), BatteryProtectionMode.Home, L.T("Держит заряд около 70%: идеально при постоянной работе от розетки для продления срока службы АКБ.", "Keeps battery around 70%: best longevity when mostly plugged in.", "保持在 70% 左右：最适合长期插电保护电池寿命。"));
+            AddBat(L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"), BatteryProtectionMode.Office, L.T("Ограничивает заряд на уровне 90%: баланс между ресурсом батареи и запасом автономности.", "Caps charge at 90%: good balance of battery health and runtime.", "充电至 90% 停止：兼顾寿命与日常续航。"));
+            AddBat(L.T("Дорога (95–100%)", "Travel (95–100%)", "差旅 (95–100%)"), BatteryProtectionMode.Travel, L.T("Заряжает батарею до максимума с защитой от микроподзарядок.", "Charges near 100% for travel while minimizing trickle cycles.", "接近 100% 充满以获得最大续航。"));
+            AddBat(L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"), BatteryProtectionMode.Disabled, L.T("Отключает аппаратный порог зарядки (обычная зарядка до 100%).", "Disables BIOS charge limit (standard 100% charging).", "关闭硬件充电上限，恢复常规充满至 100%。"));
+
+            var btnOnce = new Button { Text = L.T("До 100% один раз", "100% once", "单次 100%"), Tag = HardwareSettings.ChargeOnceReturnMode.HasValue ? "warning" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = new Padding(0) };
+            Tip(btnOnce, L.T("Временно разрешает зарядиться до 100% перед выходом, а затем автоматически возвращает прежний лимит (70% или 90%).", "Temporarily charges to 100% once, then restores your previous limit (70% or 90%) automatically.", "单次充至 100%，拔电或充满后自动恢复原上限。"));
+            btnOnce.Click += async (_, _) =>
+            {
+                await BatteryProtectionMenu.ToggleChargeOnceAsync(HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home, HardwareSettings.ChargeOnceReturnMode, _notify);
+                btnOnce.Tag = HardwareSettings.ChargeOnceReturnMode.HasValue ? "warning" : null;
+                ThemePalette.Apply(btnOnce);
+            };
+            batFlow.Controls.Add(btnOnce);
+            stack.Controls.Add(MakeCard(L.T("Ограничение заряда (BIOS)", "Charge Limit (BIOS)", "充电限制 (BIOS)"), batFlow));
+        }
+
+        var lidControls = new List<Control>();
+        if (hw.HasHonorWmi && HardwareSettings.LidPowerOnSupported != false)
+        {
+            var cbLidBoot = new CheckBox { Text = L.T("Включать ноутбук при открытии крышки (BIOS)", "Power on when opening lid (BIOS)", "开盖自动开机 (BIOS)"), Checked = HardwareSettings.LidPowerOnEnabled == true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4) };
+            Tip(cbLidBoot, L.T("Зачем: запускать ноутбук из полного выключения простым открытием крышки, без нажатия кнопки питания.", "Why: boot the laptop from shutdown simply by opening the lid.", "用途：完全关机状态下，掀开屏幕即可自动开机，无需按电源键。"));
+            cbLidBoot.Click += async (_, _) =>
+            {
+                bool target = cbLidBoot.Checked, applied = false;
+                await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunLidPowerOnTaskAsync(target), "--set-lid-power-on", target.ToString(), L.T("Не удалось изменить BIOS крышки.", "Failed BIOS lid setting.", "无法更改 BIOS 开盖。"), () => { applied = true; HardwareSettings.LidPowerOnEnabled = target; });
+                if (!applied) cbLidBoot.Checked = !target;
+            };
+            lidControls.Add(cbLidBoot);
+        }
+
+        var cbWake = new CheckBox { Text = L.T("Пробуждать из сна Windows при открытии крышки", "Wake from sleep on lid open (Windows)", "开盖唤醒 (Windows)"), Checked = ExtendedTools.LidAndBiosTools.IsLidOpenWakeEnabled(), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4) };
+        Tip(cbWake, L.T("Выводит ноутбук из спящего режима Windows сразу при открытии крышки (без нажатия клавиш).", "Wakes Windows from sleep immediately on lid open (no key press required).", "处于睡眠状态时，开盖即自动唤醒系统。"));
+        cbWake.CheckedChanged += (_, _) => ExtendedTools.LidAndBiosTools.SetLidOpenWakeEnabled(cbWake.Checked);
+        lidControls.Add(cbWake);
+
+        var cbRemote = new CheckBox { Text = L.T("Удалённая работа (не засыпать с крышкой от сети)", "Remote work mode (stay awake on AC when closed)", "远程工作模式（仅插电合盖不休眠）"), Checked = ExtendedTools.RemoteWorkMode.IsEnabled, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4) };
+        Tip(cbRemote, L.T(
+            "Зачем: работа по удалённому рабочему столу или с внешним монитором при закрытой крышке.\nЧто делает: при питании от сети запрещает Windows уводить ноутбук в сон и отключать сеть при закрытии крышки. При отключении зарядки обычный сон возвращается.",
+            "Why: remote desktop or external monitor use with the lid closed.\nWhat it does: on AC power, prevents Windows from sleeping or dropping network when closing the lid. Normal lid sleep resumes on battery.",
+            "用途：合盖远程桌面或外接显示器使用。\n作用：仅在插电时阻止合盖休眠与断网；拔掉电源后自动恢复正常合盖休眠。"));
+        cbRemote.CheckedChanged += (_, _) => { if (cbRemote.Checked != ExtendedTools.RemoteWorkMode.IsEnabled) ExtendedTools.RemoteWorkMode.Toggle(); };
+        lidControls.Add(cbRemote);
+
+        if (hw.HasHonorWmi && HardwareSettings.ChargeTurboSupported != false)
+        {
+            var cbTurbo = new CheckBox { Text = L.T("Быстрая зарядка (Charge Turbo)", "Fast charging (Charge Turbo)", "极速充电 (Charge Turbo)"), Checked = HardwareSettings.ChargeTurboEnabled == true, AutoSize = true };
+            Tip(cbTurbo, L.T("Ускоряет зарядку от мощного блока питания до ~70–80%, но сильнее греет батарею и может раскручивать кулеры.", "Speeds up charging up to ~70–80% on AC, at the cost of higher battery heat and fan speed.", "提升插电快充速度，但电池发热更高、风扇转速可能提高。"));
+            cbTurbo.Click += async (_, _) =>
+            {
+                bool target = cbTurbo.Checked, applied = false;
+                await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunChargeTurboTaskAsync(target), "--set-charge-turbo", target.ToString(), L.T("Не удалось переключить зарядку.", "Failed Charge Turbo.", "无法切换快充。"), () => { applied = true; HardwareSettings.ChargeTurboEnabled = target; });
+                if (!applied) cbTurbo.Checked = !target;
+            };
+            lidControls.Add(cbTurbo);
+        }
+
+        stack.Controls.Add(MakeCard(L.T("Крышка и зарядка", "Lid & Fast Charging", "开盖与快充"), [.. lidControls]));
+
+        var lblSleepStatus = new Label
+        {
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+        };
+
+        var sleepPresetsFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        var sleepButtons = new List<(Button Btn, TimeSpan? Duration, bool IsOff)>();
+
+        int initSleepMins = _keepAwake.IsActive && _keepAwake.SelectedDuration is { } activeDur
+            ? Math.Clamp((int)Math.Round(activeDur.TotalMinutes), 1, 23 * 60 + 59)
+            : 45;
+        var customRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 0, 0) };
+        var lblCustomPrefix = new Label { Text = L.T("Своё время:", "Custom:", "自定义："), Font = ThemePalette.SmallFont, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) };
+        var nudH = new NumericUpDown { Minimum = 0, Maximum = 23, Value = initSleepMins / 60, Width = ThemePalette.Scale(this, 48), Margin = ThemePalette.ScalePadding(this, 0, 1, 3, 0) };
+        var lblCustomH = new Label { Text = L.T("ч", "h", "时"), Font = ThemePalette.SmallFont, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 8, 0) };
+        var nudM = new NumericUpDown { Minimum = 0, Maximum = 59, Value = initSleepMins % 60, Width = ThemePalette.Scale(this, 48), Margin = ThemePalette.ScalePadding(this, 0, 1, 3, 0) };
+        var lblCustomM = new Label { Text = L.T("мин", "min", "分"), Font = ThemePalette.SmallFont, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 8, 0) };
+        var btnCustomSet = new Button { Text = L.T("Задать", "Set", "设置"), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = new Padding(0) };
+        customRow.Controls.AddRange([lblCustomPrefix, nudH, lblCustomH, nudM, lblCustomM, btnCustomSet]);
+
+        void SyncSleepUi()
+        {
+            if (_keepAwake.IsActive && _keepAwake.ExpiresAtLocal is { } atLocal)
+            {
+                string rem = KeepAwakeService.FormatDuration(_keepAwake.Remaining ?? TimeSpan.Zero);
+                lblSleepStatus.Text = L.T(
+                    $"Активен: сон через {rem} (в {atLocal:HH:mm}). До конца отсчёта автосон заблокирован.",
+                    $"Active: sleep in {rem} (at {atLocal:HH:mm}). Idle sleep is blocked until then.",
+                    $"已启用：{rem} 后（{atLocal:HH:mm}）休眠，期间阻止自动休眠。");
+                lblSleepStatus.Tag = "accent";
+            }
+            else
+            {
+                lblSleepStatus.Text = L.T(
+                    "Не даёт ноутбуку уснуть до конца таймера, затем сам переводит его в сон.",
+                    "Blocks idle sleep until countdown ends, then automatically sleeps the laptop.",
+                    "倒计时结束前阻止休眠，到时自动进入睡眠。");
+                lblSleepStatus.Tag = "muted";
+            }
+            ThemePalette.Apply(lblSleepStatus);
+
+            foreach (var (btn, dur, isOff) in sleepButtons)
+            {
+                bool active = isOff ? !_keepAwake.IsActive : (_keepAwake.IsActive && _keepAwake.SelectedDuration == dur);
+                btn.Tag = active ? "primary" : null;
+                ThemePalette.Apply(btn);
+            }
+
+            bool customActive = _keepAwake.IsActive
+                && _keepAwake.SelectedDuration is { } sel
+                && !KeepAwakeService.PresetDurations.Contains(sel);
+            btnCustomSet.Tag = customActive ? "primary" : null;
+            ThemePalette.Apply(btnCustomSet);
+        }
+
+        void AddSleepBtn(string text, TimeSpan? dur, bool isOff = false)
+        {
+            var b = new Button { Text = text, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            Tip(b, isOff
+                ? L.T("Отменить таймер сна и вернуть штатные настройки питания Windows.", "Cancel the sleep timer and restore Windows idle sleep settings.", "取消定时休眠并恢复系统默认睡眠设置。")
+                : L.T($"Запретить автосон на {text} (для загрузок или фильма), а затем автоматически усыпить ноутбук.", $"Block idle sleep for {text} (for downloads or video), then automatically sleep.", $"在 {text} 内阻止自动休眠，倒计时结束后自动进入睡眠。"));
+            b.Click += (_, _) =>
+            {
+                if (isOff) _keepAwake.Stop();
+                else if (dur.HasValue) _keepAwake.Start(dur.Value);
+                SyncSleepUi();
+            };
+            sleepButtons.Add((b, dur, isOff));
+            sleepPresetsFlow.Controls.Add(b);
+        }
+
+        AddSleepBtn(L.T("Выкл", "Off", "关"), null, isOff: true);
+        foreach (var dur in KeepAwakeService.PresetDurations)
+            AddSleepBtn(KeepAwakeService.FormatDuration(dur), dur);
+
+        Tip(nudH, L.T("Количество часов (0–23).", "Hours (0–23).", "小时 (0–23)。"));
+        Tip(nudM, L.T("Количество минут (0–59).", "Minutes (0–59).", "分钟 (0–59)。"));
+        Tip(btnCustomSet, L.T("Запустить таймер «Уснуть через...» на указанное время.", "Start the Sleep in timer for the custom duration.", "按自定义时间启动定时休眠。"));
+
+        btnCustomSet.Click += (_, _) =>
+        {
+            if (!KeepAwakeService.TryBuildCustomDuration((int)nudH.Value, (int)nudM.Value, out var dur))
+            {
+                _notify(L.T("Укажите хотя бы 1 минуту.", "Enter at least 1 minute.", "请至少输入 1 分钟。"));
+                return;
+            }
+            _keepAwake.Start(dur);
+            SyncSleepUi();
+        };
+
+        SyncSleepUi();
+        stack.Controls.Add(MakeCard(L.T("Таймер «Уснуть через...»", "Sleep Timer (Sleep in...)", "定时休眠"), lblSleepStatus, sleepPresetsFlow, customRow));
+
+        var sysPowerFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        void AddSysBtn(string text, Action onClick, string tip, string? tag = null)
+        {
+            var b = new Button { Text = text, Tag = tag, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            Tip(b, tip);
+            b.Click += (_, _) => onClick();
+            sysPowerFlow.Controls.Add(b);
+        }
+        AddSysBtn(L.T("Анализатор шума...", "Fan noise analyzer...", "风扇噪音分析..."),
+            () => RunModalChild(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))),
+            L.T("Быстро найти скрытые причины нагрева и шума кулеров в простое.", "Quickly diagnose idle heat and fan noise triggers.", "快速排查空闲发热与风扇噪音原因。"));
+        AddSysBtn(L.T("Сон", "Sleep", "睡眠"),
+            () => { Close(); Application.SetSuspendState(PowerState.Suspend, false, false); },
+            L.T("Немедленно перевести ноутбук в спящий режим Windows.", "Put the laptop into Windows Sleep immediately.", "立即让电脑进入睡眠状态。"));
+        AddSysBtn(L.T("Гибернация", "Hibernate", "休眠"),
+            () => { Close(); Application.SetSuspendState(PowerState.Hibernate, false, false); },
+            L.T("Сохранить открытые программы на диск и полностью выключить питание.", "Save current session to disk and power off completely.", "将当前会话保存至硬盘并完全断电。"));
+        if (hw.HasHonorWmi)
+        {
+            AddSysBtn(L.T("В BIOS (UEFI)...", "To BIOS...", "进入 BIOS..."),
+                () => RunModalChild(ExtendedTools.LidAndBiosTools.RebootToBiosInteractive),
+                L.T("Перезагрузить ноутбук сразу в настройки BIOS/UEFI без нажатия F2.", "Reboot directly into BIOS/UEFI setup without pressing F2.", "直接重启进入 BIOS/UEFI 设置界面。"),
+                tag: "danger");
+        }
+        stack.Controls.Add(MakeCard(L.T("Система и диагностика", "System Power & Diagnostics", "系统电源与诊断"), sysPowerFlow));
+    }
+
+    // =========================================================================
+    // Вкладка 4: «Экран» (только дисплей, частота Гц и цветовые профили)
+    // =========================================================================
+    private void PopulateDisplayTab(FlowLayoutPanel stack, HardwareProfile hw)
+    {
+        // 1. Частота обновления и режимы матрицы
+        var displayControls = new List<Control>();
+        var rates = GpuController.GetSupportedRefreshRates();
+        if (rates.Count > 1)
+        {
+            int curHz = GpuController.GetCurrentRefreshRate();
+            var hzFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
+            hzFlow.Controls.Add(new Label { Text = L.T("Частота экрана:", "Refresh rate:", "刷新率："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 6, 0) });
+            var hzBtns = new List<Button>();
+            foreach (int hz in rates)
+            {
+                int target = hz;
+                var b = new Button { Text = $"{hz} " + L.T("Гц", "Hz", "Hz"), Tag = hz == curHz ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 2, 9, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+                Tip(b, L.T("Переключить частоту обновления встроенного экрана (60 Гц экономит заряд, выше — плавнее).", "Switch built-in display refresh rate (60 Hz saves battery, higher is smoother).", "切换内置屏幕刷新率（60 Hz 更省电，高刷更流畅）。"));
+                b.Click += (_, _) =>
+                {
+                    int applied = GpuController.SetDisplayRefreshRateExact(target);
+                    RefreshButtonGroup(hzBtns, b);
+                    if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
+                    _notify(L.T($"Частота экрана: {applied} Гц.", $"Refresh rate: {applied} Hz.", $"刷新率：{applied} Hz。"));
+                };
+                hzBtns.Add(b);
+                hzFlow.Controls.Add(b);
+            }
+            displayControls.Add(hzFlow);
+        }
+
+        var dispExtra = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        var bEye = new Button { Text = L.T("Защита глаз", "Eye care", "护眼模式"), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+        Tip(bEye, L.T("Циклически переключает цветовой фильтр экрана: Обычный → Защита глаз → Электронная книга.", "Cycles screen color filter: Normal → Eye care → E-book.", "循环切换屏幕滤镜：标准 → 护眼 → 电子书。"));
+        bEye.Click += (_, _) => GpuController.CycleDisplayComfortMode();
+        var bBuiltin = new Button { Text = L.T("Вкл/Выкл встроенный экран", "Toggle built-in panel", "开关内置屏幕"), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+        Tip(bBuiltin, L.T("То же, что «Отключить встроенный экран / удалёнка»: при ≥2 мониторах отключает матрицу ноутбука через Windows (SetDisplayConfig); на 1 экране включает чёрную шторку + 0% яркости.", "Same as \"Disable built-in screen (monitor/remote)\": turns off the laptop panel via Windows SetDisplayConfig when ≥2 monitors exist; falls back to blackout + 0% brightness on 1 screen.", "同“关闭内置屏幕（外接/远程）”：连接外接/虚拟屏幕时通过 Windows 关闭内置面板；单屏时启用黑屏遮罩 + 0% 亮度。"));
+        bBuiltin.Click += (_, _) => InternalDisplayController.ToggleBuiltInDisplay(_notify);
+        var bBlack = new Button { Text = L.T("Чёрная шторка", "Blackout screen", "黑屏遮罩"), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = new Padding(0, 0, 0, 2) };
+        Tip(bBlack, L.T("Накладывает чёрный экран и снижает яркость до 0% без сна (загрузки/музыка/удалёнка работают). Выход: нажмите любую клавишу или кликните мышью — яркость вернётся автоматически.", "Overlays black and dims brightness to 0% without sleeping (audio/downloads/remote keep running). Exit: press any key or click mouse — brightness restores automatically.", "以黑色遮罩覆屏并将亮度降至 0% 而不休眠（下载/音乐/远程不受影响）。退出方式：按任意键或点击鼠标，亮度将自动恢复。"));
+        bBlack.Click += (_, _) => { Close(); CustomHotkeyManager.TriggerBuiltInScreenOff(); };
+        dispExtra.Controls.AddRange([bEye, bBuiltin, bBlack]);
+        displayControls.Add(dispExtra);
+
+        stack.Controls.Add(MakeCard(L.T("Экран и частота обновления", "Display & Refresh Rate", "屏幕与刷新率"), [.. displayControls]));
+
+        // 2. Цветовые профили экрана (ICC)
+        var (panelActive, panelLabel) = ExtendedTools.DisplayColorManager.GetMenuState();
+        var lblColorPipeline = new Label
+        {
+            Text = panelLabel,
+            Tag = panelActive ? "muted" : "accent",
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            MaximumSize = new Size(_contentAreaWidth - ThemePalette.Scale(this, 56), 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+        };
+
+        var colorFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
+        var colorBtns = new List<Button>();
+        var curPreset = ExtendedTools.DisplayColorManager.CurrentPreset;
+        string? curCustom = ExtendedTools.DisplayColorManager.CurrentCustomProfile;
+        bool noCustom = string.IsNullOrEmpty(curCustom);
+        void AddColor(string text, ExtendedTools.DisplayColorPreset p, string tip)
+        {
+            var b = new Button { Text = text, Enabled = panelActive, Tag = noCustom && curPreset == p ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            Tip(b, tip);
+            b.Click += (_, _) => { ExtendedTools.DisplayColorManager.Apply(p); RefreshButtonGroup(colorBtns, b); };
+            colorBtns.Add(b);
+            colorFlow.Controls.Add(b);
+        }
+        AddColor("Native", ExtendedTools.DisplayColorPreset.Native, L.T("Полный родной цветовой охват матрицы без урезания.", "Full native display color gamut without clamping.", "屏幕原生完整色域。"));
+        AddColor("sRGB", ExtendedTools.DisplayColorPreset.Srgb, L.T("Точные естественные цвета для браузера, офиса и стандартного контента.", "Accurate natural sRGB colors for web, office, and SDR content.", "适合网页、办公与日常 SDR 内容的精准 sRGB 色彩。"));
+        AddColor("DCI-P3", ExtendedTools.DisplayColorPreset.DciP3, L.T("Кинематографический расширенный охват для фильмов, фото и HDR-контента.", "Wide cinema P3 color gamut for movies, photos, and wide-color work.", "广色域电影与图片编辑模式。"));
+        if (ExtendedTools.DisplayColorManager.IsBuiltInPanelDetected())
+        {
+            var bNb = new Button { Text = "Notebookcheck", Enabled = panelActive, Tag = string.Equals(curCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase) ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            Tip(bNb, L.T("Заводской/измеренный профиль калибровки Notebookcheck для встроенной OLED/IPS-матрицы.", "Measured Notebookcheck calibration ICC profile for the built-in display.", "针对内置屏幕的 Notebookcheck 实测校色 ICC 配置文件。"));
+            bNb.Click += (_, _) => { ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true); RefreshButtonGroup(colorBtns, bNb); };
+            colorBtns.Add(bNb);
+            colorFlow.Controls.Add(bNb);
+        }
+
+        var colorActionsFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        var btnGenIcc = new Button { Text = L.T("Создать базовые профили...", "Create base profiles...", "创建基础色彩配置..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2) };
+        Tip(btnGenIcc, L.T("Генерирует и устанавливает стандартные ICC-профили (EDID Native / sRGB / P3) в систему Windows.", "Generates and installs standard Windows ICC color profiles (EDID Native / sRGB / P3).", "生成并向 Windows 安装基础 ICC 色彩配置。"));
+        btnGenIcc.Click += (_, _) => RunModalChild(HonorColorProfileInstaller.RunInteractive);
+        var btnDispHub = new Button { Text = L.T("Подробнее...", "More...", "更多..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = new Padding(0, 0, 0, 2) };
+        Tip(btnDispHub, L.T("Открыть окно подробного управления цветовыми профилями и встроенным экраном.", "Open detailed display & ICC color profile hub.", "打开屏幕与色彩管理详情窗口。"));
+        btnDispHub.Click += (_, _) => RunModalChild(() => HubDialogs.ShowDisplayHub(_notify));
+        colorActionsFlow.Controls.AddRange([btnGenIcc, btnDispHub]);
+
+        stack.Controls.Add(MakeCard(L.T("Цветовые профили экрана (ICC)", "Display Color Profiles (ICC)", "屏幕色彩配置 (ICC)"), lblColorPipeline, colorFlow, colorActionsFlow));
+
+        // 3. Звук и системные настройки Windows
+        var audioWinControls = new List<Control>();
+        if (SpatialAudioController.IsSupported())
+        {
+            bool spOn = SpatialAudioController.IsSpatialEnabled();
+            var cbSpatial = new CheckBox
+            {
+                Text = L.T("Пространственный звук Honor (Spatial Audio)", "Honor Spatial Audio", "荣耀空间音频 (Spatial Audio)"),
+                Checked = spOn,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+            };
+            Tip(cbSpatial, L.T("Фирменное объёмное звучание встроенных динамиков HONOR (Honor APO).", "HONOR Spatial Audio enhancement for built-in speakers.", "启用内置扬声器的荣耀空间音频增强。"));
+            cbSpatial.Click += async (_, _) =>
+            {
+                bool target = cbSpatial.Checked, applied = false;
+                await HardwareCommand.ApplyAsync(
+                    () => PrivilegedHardware.TryRunSpatialAudioTaskAsync(target),
+                    "--set-spatial-audio",
+                    target.ToString(),
+                    L.T("Не удалось переключить пространственный звук.", "Failed to toggle spatial audio.", "无法切换空间音频。"),
+                    () => applied = true);
+                if (!applied) cbSpatial.Checked = !target;
+            };
+            audioWinControls.Add(cbSpatial);
+        }
+
+        var winQuickFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        void AddWinUri(string text, string uri, string tip)
+        {
+            var b = new Button { Text = text, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            Tip(b, tip);
+            b.Click += (_, _) => { try { using var _ = Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); } catch { } };
+            winQuickFlow.Controls.Add(b);
+        }
+        AddWinUri(L.T("Микшер громкости", "Volume mixer", "音量合成器"), "ms-settings:apps-volume", L.T("Быстро открыть громкость по отдельным приложениям Windows 11.", "Open Windows per-app volume mixer.", "打开 Windows 音量合成器。"));
+        AddWinUri(L.T("Вывод звука", "Sound output", "音频输出"), "ms-settings:sound", L.T("Переключить динамики, наушники или микрофон по умолчанию.", "Switch speakers, headphones, or microphone.", "切换默认扬声器、耳机或麦克风。"));
+        AddWinUri("Bluetooth", "ms-settings:bluetooth", L.T("Быстро подключить наушники, мышь или другие устройства Bluetooth.", "Connect headphones or Bluetooth devices.", "快速连接蓝牙耳机或外设。"));
+        AddWinUri(L.T("Ночной свет", "Night light", "夜间模式"), "ms-settings:nightlight", L.T("Настроить тёплую цветовую температуру экрана Windows.", "Configure Windows Night Light warm tint.", "设置 Windows 夜间护眼暖色温。"));
+        AddWinUri("HDR", "ms-settings:display-advancedgraphics", L.T("Включить/отключить HDR и настроить яркость SDR-контента.", "Toggle HDR and adjust SDR content brightness.", "开启/关闭 HDR 并调整 SDR 内容亮度。"));
+        audioWinControls.Add(winQuickFlow);
+        stack.Controls.Add(MakeCard(L.T("Звук и параметры Windows", "Audio & Windows Settings", "音频与 Windows 设置"), [.. audioWinControls]));
+
+        // 4. Скриншоты и захват экрана
+        var capControls = new List<Control>();
+        var cbPrtSc = new CheckBox
+        {
+            Text = L.T("PrintScreen открывает «Ножницы» (без галочки — в буфер обмена)", "PrintScreen opens Snipping Tool (unchecked = clipboard)", "PrintScreen 打开截图工具（未勾选 = 剪贴板）"),
+            Checked = GpuController.PrintScreenOpensSnippingTool,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
+        };
+        Tip(cbPrtSc, L.T("Управляет стандартной клавишей PrtSc в Windows.", "Configures how Windows handles the PrintScreen key.", "设置 Windows 中 PrintScreen 按键的默认行为。"));
+        cbPrtSc.CheckedChanged += (_, _) =>
+        {
+            GpuController.PrintScreenOpensSnippingTool = cbPrtSc.Checked;
+            _notify(cbPrtSc.Checked
+                ? L.T("Клавиша PrintScreen: «Ножницы».", "PrintScreen: Snipping Tool.", "PrintScreen：截图工具。")
+                : L.T("Клавиша PrintScreen: снимок в буфер.", "PrintScreen: copy to clipboard.", "PrintScreen：直接复制到剪贴板。"));
+        };
+        capControls.Add(cbPrtSc);
+
+        var capFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        var btnSnip = new Button { Text = L.T("✂ Ножницы Windows", "✂ Snipping Tool", "✂ 截图工具"), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+        Tip(btnSnip, L.T("Выделить область экрана стандартными «Ножницами» Windows.", "Capture a screen region using Windows Snipping Tool.", "使用 Windows 截图工具截取区域。"));
+        btnSnip.Click += (_, _) => { Close(); try { using var _ = Process.Start(new ProcessStartInfo("ms-screenclip:") { UseShellExecute = true }); } catch { } };
+        var btnOcr = new Button { Text = $"🎯 {L.T("Обведи и найди (OCR)", "Circle to Search (OCR)", "画圈搜索 (OCR)")}", Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = new Padding(0, 0, 0, 2) };
+        Tip(btnOcr, L.T("Выделить область на экране для мгновенного распознавания текста (OCR), перевода или поиска.", "Select any screen area to OCR text, translate, or search online.", "框选屏幕区域以识别文字、翻译或网页搜索。"));
+        btnOcr.Click += (_, _) => { Close(); _circleSearch.LaunchOverlay(_notify); };
+        capFlow.Controls.AddRange([btnSnip, btnOcr]);
+        capControls.Add(capFlow);
+        stack.Controls.Add(MakeCard(L.T("Скриншоты и захват экрана", "Screenshots & Screen Capture", "截图与屏幕识别"), [.. capControls]));
+    }
+
+    // =========================================================================
+    // Вкладка 5: «Хоткеи» (обзор и настройка всех комбинаций)
+    // =========================================================================
+    private void PopulateHotkeysTab(FlowLayoutPanel stack, HardwareProfile hw)
+    {
+        int cardInnerW = _contentAreaWidth - ThemePalette.Scale(this, 60);
+        int nameColW = ThemePalette.Scale(this, 195);
+        int editBtnW = ThemePalette.Scale(this, 92);
+
+        // 1. Основные хоткеи MagicTray
+        var coreTable = new TableLayoutPanel
+        {
+            ColumnCount = 3,
+            RowCount = 2,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+        };
+        coreTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, nameColW));
+        coreTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Math.Max(80, cardInnerW - nameColW - editBtnW - ThemePalette.Scale(this, 8))));
+        coreTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, editBtnW));
+
+        var lblClipKey = new Label { Font = ThemePalette.BoldFont, AutoSize = true, Anchor = AnchorStyles.Left };
+        var lblCircleKey = new Label { Font = ThemePalette.BoldFont, AutoSize = true, Anchor = AnchorStyles.Left };
+
+        void AddCoreRow(int row, string title, Label valueLbl, Action onEdit, string tip)
+        {
+            coreTable.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 30)));
+            coreTable.Controls.Add(new Label { Text = title, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+            coreTable.Controls.Add(valueLbl, 1, row);
+            var btn = new Button
+            {
+                Text = L.T("Изменить…", "Edit...", "修改..."),
+                Font = ThemePalette.SmallFont,
+                Dock = DockStyle.Fill,
+                Margin = ThemePalette.ScalePadding(this, 4, 2, 0, 2)
+            };
+            Tip(btn, tip);
+            btn.Click += (_, _) => onEdit();
+            coreTable.Controls.Add(btn, 2, row);
+        }
+
+        AddCoreRow(0, "📋 " + L.T("История буфера обмена", "Clipboard History", "剪贴板历史"), lblClipKey, () =>
+        {
+            RunModalChild(() => _clipboard.ShowHotkeyPickerDialog(this));
+            _syncHotkeysTabUi?.Invoke();
+        }, L.T("Сменить глобальную комбинацию открытия встроенной истории буфера обмена.", "Change global shortcut for Windows Clipboard History.", "更改呼出剪贴板历史的全局快捷键。"));
+        AddCoreRow(1, "🎯 " + L.T("Обведи и найди (OCR)", "Circle to Search (OCR)", "画圈搜索 (OCR)"), lblCircleKey, () =>
+        {
+            RunModalChild(() => _circleSearch.ShowHotkeyPickerDialog(this));
+            _syncHotkeysTabUi?.Invoke();
+        }, L.T("Сменить глобальную комбинацию выделения области экрана для распознавания текста и поиска.", "Change global shortcut for screen OCR capture & search.", "更改画圈搜索的全局快捷键。"));
+
+        var lblDeckKeysHint = new Label
+        {
+            Text = L.T(
+                "Навигация в пульте: Ctrl+1…6 (вкладки), Esc (закрыть).",
+                "Control Deck shortcuts: Ctrl+1…6 (tabs), Esc (close).",
+                "控制台快捷键：Ctrl+1…6（切换页），Esc（关闭）。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(cardInnerW, 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 0)
+        };
+        stack.Controls.Add(MakeCard(
+            L.T("Основные хоткеи MagicTray", "Core MagicTray Hotkeys", "MagicTray 核心快捷键"),
+            coreTable,
+            lblDeckKeysHint));
+
+        // 2. Пользовательские хоткеи (Win32)
+        var lblCustomList = new Label
+        {
+            AutoSize = true,
+            Font = ThemePalette.SmallFont,
+            MaximumSize = new Size(cardInnerW, 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+        };
+        var btnCustomEdit = new Button
+        {
+            Text = L.T("Настроить пользовательские хоткеи…", "Configure custom hotkeys...", "配置自定义快捷键..."),
+            Tag = "primary",
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4)
+        };
+        Tip(btnCustomEdit, L.T("Добавить или изменить горячие клавиши для любых функций MagicTray, программ и ссылок.", "Add or edit global hotkeys for MagicTray actions, apps, or URLs.", "添加或修改 MagicTray 功能、应用与网页的全局快捷键。"));
+        btnCustomEdit.Click += (_, _) =>
+        {
+            RunModalChild(_openHotkeys);
+            _syncHotkeysTabUi?.Invoke();
+        };
+        stack.Controls.Add(MakeCard(
+            L.T("Пользовательские хоткеи (Win32)", "Custom Global Hotkeys (Win32)", "自定义全局快捷键 (Win32)"),
+            lblCustomList,
+            btnCustomEdit));
+
+        // 3. Клавиши HONOR (Fn)
+        Label? lblF10 = null, lblF11 = null, lblF12 = null, lblCompatNote = null;
+        if (hw.HasHonorWmi)
+        {
+            var fnTable = new TableLayoutPanel
+            {
+                ColumnCount = 3,
+                RowCount = 3,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+            };
+            fnTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ThemePalette.Scale(this, 86)));
+            fnTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Math.Max(80, cardInnerW - ThemePalette.Scale(this, 86) - editBtnW - ThemePalette.Scale(this, 8))));
+            fnTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, editBtnW));
+
+            Label AddFnRow(int row, string keyTag)
+            {
+                fnTable.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 30)));
+                fnTable.Controls.Add(new Label { Text = $"Fn + {keyTag}", Font = ThemePalette.BoldFont, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+                var valLbl = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
+                fnTable.Controls.Add(valLbl, 1, row);
+                var btn = new Button
+                {
+                    Text = L.T("Изменить…", "Edit...", "修改..."),
+                    Font = ThemePalette.SmallFont,
+                    Dock = DockStyle.Fill,
+                    Margin = ThemePalette.ScalePadding(this, 4, 2, 0, 2)
+                };
+                Tip(btn, L.T($"Назначить действие на клавишу Fn + {keyTag} (игровая/быстрая кнопка ноутбука HONOR).", $"Bind an action to HONOR Fn + {keyTag} key.", $"设置 HONOR 笔记本 Fn + {keyTag} 快捷键动作。"));
+                btn.Click += (_, _) =>
+                {
+                    RunModalChild(() => GpuController.ShowFnKeyActionDialog(keyTag));
+                    _syncHotkeysTabUi?.Invoke();
+                };
+                fnTable.Controls.Add(btn, 2, row);
+                return valLbl;
+            }
+
+            lblF10 = AddFnRow(0, "F10");
+            lblF11 = AddFnRow(1, "F11");
+            lblF12 = AddFnRow(2, "F12");
+
+            var fnControls = new List<Control> { fnTable };
+            if (HardwareSettings.FnLockSupported != false)
+            {
+                var cbFnLock = new CheckBox
+                {
+                    Text = L.T("Fn-Lock (приоритет F1–F12 вместо мультимедиа)", "Fn-Lock (standard F1–F12 priority)", "Fn 锁定（标准 F1–F12 功能键优先）"),
+                    Checked = HardwareSettings.FnLockEnabled == true,
+                    AutoSize = true,
+                    Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
+                };
+                cbFnLock.Click += async (_, _) =>
+                {
+                    bool target = cbFnLock.Checked;
+                    bool applied = false;
+                    await HardwareCommand.ApplyAsync(
+                        () => PrivilegedHardware.TryRunFnLockTaskAsync(target),
+                        "--set-fn-lock",
+                        target.ToString(),
+                        L.T("Не удалось переключить Fn-Lock.", "Failed to toggle Fn-Lock.", "无法切换 Fn 锁定。"),
+                        () =>
+                        {
+                            applied = true;
+                            HardwareSettings.FnLockEnabled = target;
+                        });
+                    if (!applied)
+                        cbFnLock.Checked = !target;
+                };
+                fnControls.Add(cbFnLock);
+            }
+
+            var lblFirmwareKeys = new Label
+            {
+                Text = L.T(
+                    "Штатные клавиши прошивки: Fn+P (режим), F7 (микрофон), F8 (камера), F9 (Wi-Fi), Fn+Пробел (подсветка).",
+                    "Firmware keys: Fn+P (power mode), F7 (mic), F8 (camera), F9 (Wi-Fi), Fn+Space (backlight).",
+                    "固件内置快捷键：Fn+P（性能模式）、F7（麦克风）、F8（摄像头）、F9（Wi-Fi）、Fn+空格（键盘背光）。"),
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(cardInnerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
+            };
+            fnControls.Add(lblFirmwareKeys);
+
+            lblCompatNote = new Label
+            {
+                Font = ThemePalette.SmallFont,
+                Tag = "accent",
+                AutoSize = true,
+                MaximumSize = new Size(cardInnerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 0)
+            };
+            fnControls.Add(lblCompatNote);
+
+            stack.Controls.Add(MakeCard(
+                L.T("Клавиши HONOR (Fn)", "HONOR Fn Keys", "HONOR Fn 快捷键"),
+                [.. fnControls]));
+        }
+
+        _syncHotkeysTabUi = () =>
+        {
+            if (IsDisposed)
+                return;
+
+            void ApplyShortcutStatus(Label label, string comboText, bool conflicted, bool usedFallback, string defaultCombo)
+            {
+                if (conflicted)
+                {
+                    label.Text = $"{comboText}  ⚠ {L.T("занято", "in use", "已被占用")}";
+                    label.Tag = "danger";
+                    _tip?.SetToolTip(label, L.T(
+                        "Это сочетание занято другой программой в Windows. Нажмите «Изменить…» справа.",
+                        "This shortcut is already used by another app in Windows. Click Edit... on the right.",
+                        "此快捷键已被 Windows 中的其他程序占用。请点击右侧“修改...”。"));
+                }
+                else if (usedFallback)
+                {
+                    label.Text = $"{comboText}  ({L.T("автозамена", "fallback", "备用")})";
+                    label.Tag = "accent";
+                    _tip?.SetToolTip(label, L.T(
+                        $"Комбинация {defaultCombo} занята другой программой, поэтому автоматически выбрано свободное сочетание.",
+                        $"{defaultCombo} is occupied by another app, so this free shortcut was picked automatically.",
+                        $"{defaultCombo} 已被其他程序占用，已自动改用当前空闲快捷键。"));
+                }
+                else
+                {
+                    label.Text = comboText;
+                    label.Tag = null;
+                    _tip?.SetToolTip(label, "");
+                }
+                ThemePalette.Apply(label);
+            }
+
+            ApplyShortcutStatus(
+                lblClipKey,
+                ClipboardHistoryService.FormatHotkeyLabel(),
+                _clipboard.IsHotkeyConflicted,
+                _clipboard.UsedFallbackHotkey,
+                "Ctrl + Alt + V");
+            ApplyShortcutStatus(
+                lblCircleKey,
+                CircleToSearchService.FormatHotkeyLabel(),
+                _circleSearch.IsHotkeyConflicted,
+                _circleSearch.UsedFallbackHotkey,
+                "Ctrl + Alt + S");
+
+            var custom = CustomHotkeyManager.GetConfiguredSummary();
+            if (custom.Count == 0)
+            {
+                lblCustomList.Text = L.T(
+                    "Свои хоткеи пока не назначены. Можно задать комбинации для профилей, RTX, звука, программ и действий Windows.",
+                    "No custom hotkeys configured yet. Bind shortcuts for profiles, RTX, audio, apps, and Windows actions.",
+                    "暂未设置自定义快捷键。可为配置方案、RTX 显卡、音频、应用与 Windows 操作绑定快捷键。");
+                lblCustomList.Tag = "muted";
+            }
+            else
+            {
+                string busyBadge = L.T("⚠ занято", "⚠ in use", "⚠ 已被占用");
+                lblCustomList.Text = string.Join("\n", custom.Select(c =>
+                    c.Active ? $"• {c.Combo}  —  {c.Action}" : $"• {c.Combo}  —  {c.Action}  ({busyBadge})"));
+                lblCustomList.Tag = null;
+            }
+            ThemePalette.Apply(lblCustomList);
+
+            if (lblF10 is not null) lblF10.Text = GpuController.GetFnKeyActionLabel("F10");
+            if (lblF11 is not null) lblF11.Text = GpuController.GetFnKeyActionLabel("F11");
+            if (lblF12 is not null) lblF12.Text = GpuController.GetFnKeyActionLabel("F12");
+
+            if (lblCompatNote is not null)
+            {
+                bool yield = PcManagerCompatService.ShouldYieldFirmwareHotkeys();
+                lblCompatNote.Visible = yield;
+                lblCompatNote.Text = yield
+                    ? L.T(
+                        "Активен режим совместимости: обработка Fn+F7…F12 уступается HONOR PC Manager.",
+                        "Compatibility mode active: Fn+F7…F12 events are yielded to HONOR PC Manager.",
+                        "兼容模式已开启：Fn+F7…F12 按键事件已让出给 HONOR PC Manager。")
+                    : "";
+                ThemePalette.Apply(lblCompatNote);
+            }
+        };
+
+        _syncHotkeysTabUi();
+    }
+
+    // =========================================================================
+    // Вкладка 6: «Сервис и инструменты»
+    // =========================================================================
+    private void PopulateToolsTab(FlowLayoutPanel stack, HardwareProfile hw)
+    {
+        var grid = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Tag = "card" };
+        int halfW = (_contentAreaWidth - ThemePalette.Scale(this, 68)) / 2;
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, halfW));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, halfW));
+
+        int idx = 0;
+        void AddTool(string text, Action onClick, string? tag = null, string? tip = null)
+        {
+            var b = new Button
+            {
+                Text = text,
+                Tag = tag,
+                Dock = DockStyle.Fill,
+                Height = ThemePalette.Scale(this, 32),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, idx % 2 == 0 ? 6 : 0, 6)
+            };
+            if (!string.IsNullOrWhiteSpace(tip))
+                Tip(b, tip);
+            b.Click += (_, _) => onClick();
+            grid.Controls.Add(b, idx % 2, idx / 2);
+            idx++;
+        }
+
+        AddTool($"📋 {L.T("Буфер", "Clipboard", "剪贴板")} ({ClipboardHistoryService.FormatHotkeyLabel()})", () => { Close(); _clipboard.ToggleFlyout(nearCursor: false, _notify); }, tip: L.T("Открыть историю скопированных фрагментов текста и картинок (без фоновой слежки за паролями).", "Open Windows Clipboard History flyout.", "打开 Windows 剪贴板历史浮窗。"));
+        AddTool($"🎯 {L.T("Обведи и найди", "Circle to Search", "画圈搜索")} ({CircleToSearchService.FormatHotkeyLabel()})", () => { Close(); _circleSearch.LaunchOverlay(_notify); }, tip: L.T("Выделить часть экрана для оффлайн-распознавания текста (Windows OCR), перевода или поиска в браузере.", "Select a screen region for offline Windows OCR text copy, translation, or browser search.", "框选屏幕区域进行本地 OCR 文字提取、翻译或搜索。"));
+        AddTool($"📌 {L.T("Ярлык «Обведи и найди»...", "Circle Search taskbar icon...", "画圈搜索任务栏快捷方式...")}", () => { Close(); CircleSearchShortcutService.CreateAndRevealShortcut(_notify); }, tip: L.T("Создаёт ярлык быстрого запуска «Обведи и найди» (удобно закрепить на панели задач).", "Creates a quick launch shortcut for Circle to Search (pin to taskbar).", "创建画圈搜索快捷方式，便于固定到任务栏。"));
+        AddTool(L.T("Редактор 5 профилей...", "Edit 5 profiles...", "编辑 5 组配置..."), () => RunModalChild(_profiles.ShowManagerDialog), tip: L.T("Настроить до 5 временных профилей производительности и привязку автосценариев (зарядка, монитор, блокировка).", "Configure up to 5 session profiles and event-driven automation triggers.", "配置最多 5 组会话方案及自动触发场景。"));
+        AddTool(L.T("Автопрофили игр (.exe)...", "App auto-profiles...", "应用自动配置..."), () => RunModalChild(_openAppProfiles), tip: L.T("Автоматически менять режим CPU/GPU и цвет при запуске выбранных игр или программ.", "Automatically switch CPU/GPU and color profiles when chosen apps launch.", "在运行指定应用时自动切换性能与色彩方案。"));
+        if (hw.HasHonorWmi)
+        {
+            AddTool("⌨ " + L.T("Подсветка и ALS...", "Backlight & ALS...", "键盘背光与光感..."), () => RunModalChild(() => HubDialogs.ShowKeyboardHub(_smartBacklight, _schedule, _notify)), tip: L.T("Уровень подсветки клавиатуры, авторегулировка по датчику света (ALS), ночное расписание и Fn-Lock.", "Keyboard backlight brightness, ALS auto-backlight, schedule, and Fn-Lock.", "键盘背光亮度、光感自动背光、定时计划与 Fn 锁定。"));
+            AddTool(L.T("Драйверы и BIOS HONOR...", "HONOR Drivers & BIOS...", "HONOR 驱动与 BIOS..."), () => RunModalChild(_openDrivers), tip: L.T("Проверка и скачивание актуальных драйверов и BIOS с серверов HONOR.", "Check and download official HONOR drivers and BIOS updates.", "从 HONOR 服务器检查并下载驱动与 BIOS 更新。"));
+        }
+        AddTool(L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局..."), () => RunModalChild(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
+        AddTool(L.T("Анализатор шума вентиляторов...", "Fan noise analyzer...", "风扇噪音分析器..."), () => RunModalChild(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Находит причины нагрева и шума в простое: фоновую нагрузку CPU, опросы видеокарты (D0/D3), быструю зарядку и агрессивный Turbo Boost.", "Diagnoses idle fan noise and heat: hidden CPU load, dGPU polling loops (D0/D3), fast charging heat, and Turbo Boost spikes.", "诊断空闲风扇噪音与发热原因：后台 CPU 占用、独显唤醒循环 (D0/D3)、快充发热与睿频峰值。"));
+        AddTool(L.T("Справка, тема и бэкап...", "Help, theme & backup...", "帮助、主题与备份..."), () => RunModalChild(_openHelp), tip: L.T("Износ батареи, количество циклов, переключение темы, экспорт/импорт настроек и отчёт диагностики.", "Battery health/cycles, theme toggle, settings backup/restore, and diagnostics report.", "电池健康与循环次数、主题切换及配置备份。"));
+
+        if (hw.HasHonorWmi && HardwareSettings.DustCleanSupported != false)
+        {
+            AddTool(
+                HardwareSettings.DustCleanActive ? L.T("Остановить продувку пыли", "Stop dust cleaning", "停止风扇除尘") : L.T("Продувка вентиляторов", "Fan dust clean", "风扇除尘"),
+                async () =>
+                {
+                    bool target = !HardwareSettings.DustCleanActive;
+                    await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunDustCleanTaskAsync(target), "--set-dust-clean", target.ToString(), L.T("Продувка не поддерживается.", "Dust clean unsupported.", "不支持风扇除尘。"), () => HardwareSettings.DustCleanActive = target);
+                },
+                tip: L.T("Кратковременно раскручивает кулеры на максимум (функция BIOS) для выдувания пыли из решётки.", "Spins fans at maximum speed via BIOS to help clear dust from vents.", "通过 BIOS 全速运转风扇以辅助清灰。"));
+        }
+
+        if (hw.HasHonorWmi)
+        {
+            AddTool(L.T("Перезагрузка в BIOS...", "Reboot to BIOS...", "重启进入 BIOS..."), () =>
+            {
+                RunModalChild(ExtendedTools.LidAndBiosTools.RebootToBiosInteractive);
+            }, tag: "danger", tip: L.T("Перезагрузить ноутбук сразу в экран настройки BIOS/UEFI без нажатия F2 при старте.", "Reboot directly into UEFI/BIOS setup without pressing F2.", "直接重启进入 BIOS/UEFI 设置界面，无需按 F2。"));
+        }
+
+        AddTool(L.T("Бэкап драйверов (.zip)...", "Driver backup (.zip)...", "驱动备份 (.zip)..."),
+            () => RunModalChild(ExtendedTools.DriverBackupTool.RunBackupInteractive),
+            tip: L.T("Сохранить установленные сторонние драйверы и цветовые профили калибровки в архив .zip для переустановки Windows.", "Back up third-party drivers and calibration ICC profiles into a .zip archive.", "将第三方驱动与屏幕校色文件打包备份为 .zip。"));
+        AddTool(L.T("Лицензия Office (OEM)...", "Repair Office OEM...", "修复 Office OEM..."),
+            () => RunModalChild(ExtendedTools.OfficeLicenseFixer.RunInteractive),
+            tip: L.T("Перерегистрирует предустановленную заводскую OEM-лицензию Microsoft Office при сбое активации.", "Helps restore preinstalled OEM Microsoft Office activation.", "辅助修复原厂预装 Office OEM 激活状态。"));
+
+        stack.Controls.Add(MakeCard(L.T("Быстрый запуск разделов и обслуживания", "Tools & Maintenance", "工具与维护"), grid));
+
+        if (TouchpadHapticsController.IsSupported())
+        {
+            var tpFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+            var bLow = new Button { Text = L.T("Слабо", "Soft", "轻"), Tag = HardwareSettings.TouchpadHaptics == TouchpadHapticsLevel.Low ? "primary" : null, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            var bMid = new Button { Text = L.T("Средне", "Medium", "中"), Tag = HardwareSettings.TouchpadHaptics == TouchpadHapticsLevel.Medium ? "primary" : null, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            var bHigh = new Button { Text = L.T("Сильно", "Strong", "强"), Tag = HardwareSettings.TouchpadHaptics == TouchpadHapticsLevel.High ? "primary" : null, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2) };
+            var tpBtns = new List<Button> { bLow, bMid, bHigh };
+            void SetTp(TouchpadHapticsLevel s, Button active)
+            {
+                try
+                {
+                    TouchpadHapticsController.SetLevel(s);
+                    HardwareSettings.TouchpadHaptics = s;
+                    RefreshButtonGroup(tpBtns, active);
+                }
+                catch { }
+            }
+            bLow.Click += (_, _) => SetTp(TouchpadHapticsLevel.Low, bLow);
+            bMid.Click += (_, _) => SetTp(TouchpadHapticsLevel.Medium, bMid);
+            bHigh.Click += (_, _) => SetTp(TouchpadHapticsLevel.High, bHigh);
+            tpFlow.Controls.AddRange([new Label { Text = L.T("Виброотклик:", "Haptics:", "触觉强度："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) }, bLow, bMid, bHigh]);
+            Tip(bLow, L.T("Лёгкий тактильный отклик тачпада Goodix при нажатии.", "Soft tactile click feedback for Goodix touchpad.", "较轻的 Goodix 触控板震动反馈。"));
+            Tip(bMid, L.T("Стандартная сила виброотклика тачпада.", "Medium tactile click feedback.", "适中的触控板震动反馈。"));
+            Tip(bHigh, L.T("Максимально чёткий отклик нажатия тачпада.", "Strong tactile click feedback.", "强烈的触控板震动反馈。"));
+            stack.Controls.Add(MakeCard(L.T("Тачпад", "Touchpad", "触控板"), tpFlow));
+        }
+
+        var competing = PcManagerCompatService.DetectLive();
+        if (hw.IsHonorDevice || hw.HasHonorWmi || competing.Detected)
+        {
+            var lblCompatStatus = new Label
+            {
+                AutoSize = true,
+                Font = ThemePalette.SmallFont,
+                MaximumSize = new Size(_contentAreaWidth - ThemePalette.Scale(this, 60), 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+            };
+
+            void SyncCompatStatus(bool bypassCache = false)
+            {
+                var live = bypassCache ? PcManagerCompatService.DetectLive(bypassCache: true) : competing;
+                var m = HardwareSettings.PcManagerCompatMode;
+                string detectedText = live.Detected
+                    ? L.T($"Запущена фирменная программа: {live.PrimaryAppName}", $"Official manager running: {live.PrimaryAppName}", $"官方管家运行中：{live.PrimaryAppName}")
+                    : L.T("Фирменная программа менеджера не запущена", "Official PC Manager is not running", "未运行官方电脑管家");
+                lblCompatStatus.Text = $"{detectedText}\n{L.T("Режим:", "Mode:", "模式：")} {PcManagerCompatService.FormatModeLabel(m)}";
+                lblCompatStatus.Tag = live.Detected ? "accent" : "muted";
+                ThemePalette.Apply(lblCompatStatus);
+            }
+
+            SyncCompatStatus(bypassCache: false);
+            var btnCompat = new Button
+            {
+                Text = L.T("Настроить совместимость и действия…", "Configure compatibility & actions...", "配置兼容模式与操作..."),
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4)
+            };
+            Tip(btnCompat, L.T("Выберите, как MagicTray взаимодействует с запущенным HONOR PC Manager (уступать Fn+F7…F12, подсветку и зарядку или полностью управлять самому).", "Choose how MagicTray coexists with HONOR PC Manager (yield Fn keys/charging or take full control).", "设置 MagicTray 与官方 HONOR PC Manager 共存时的功能让渡策略。"));
+            btnCompat.Click += (_, _) =>
+            {
+                RunModalChild(() => PcManagerCompatService.ShowConflictDialog(this, _notify, triggeredByStartup: false));
+                SyncCompatStatus(bypassCache: true);
+            };
+
+            stack.Controls.Add(MakeCard(
+                L.T("Совместимость с фирменной программой менеджера", "Official PC Manager Compatibility", "与官方电脑管家兼容"),
+                lblCompatStatus,
+                btnCompat));
+        }
+
+        var posFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        void AddPosBtn(string text, PopupTabPosition pos)
+        {
+            var b = new Button
+            {
+                Text = text,
+                Tag = _tabPosition == pos ? "primary" : null,
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2)
+            };
+            b.Click += (_, _) => SwitchTabPosition(pos);
+            posFlow.Controls.Add(b);
+        }
+        AddPosBtn(L.T("↓ Снизу (по умолч.)", "↓ Bottom (default)", "↓ 底部（默认）"), PopupTabPosition.Bottom);
+        AddPosBtn(L.T("← Слева", "← Left", "← 左侧"), PopupTabPosition.Left);
+        AddPosBtn(L.T("↑ Сверху", "↑ Top", "↑ 顶部"), PopupTabPosition.Top);
+        foreach (Control c in posFlow.Controls)
+            Tip(c, L.T("Расположение панели вкладок пульта: снизу, слева или сверху.", "Switch where Control Deck tabs are anchored: bottom, left, or top.", "切换控制台选项卡位置：底部、左侧或顶部。"));
+
+        var btnPinTray = new Button
+        {
+            Text = L.T("📌 Всегда показывать значок в трее", "📌 Always show tray icon", "📌 始终显示托盘图标"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4),
+            Margin = ThemePalette.ScalePadding(this, 0, 6, 0, 0)
+        };
+        Tip(btnPinTray, L.T("Закрепить значок MagicTray на видном месте панели задач Windows 11, чтобы он не прятался под стрелкой ^.", "Promote MagicTray icon out of the Windows 11 overflow area onto the visible taskbar.", "将 MagicTray 固定在 Windows 11 任务栏托盘区，不隐藏进折叠菜单。"));
+        btnPinTray.Click += (_, _) =>
+        {
+            if (StartupManager.TryPromoteCurrentTrayIcon())
+            {
+                if (!string.IsNullOrWhiteSpace(Environment.ProcessPath))
+                    HardwareSettings.TrayIconAutoPromotedPath = Environment.ProcessPath;
+                _notify(L.T(
+                    "Значок MagicTray закреплён на панели задач.",
+                    "MagicTray tray icon pinned to the taskbar.",
+                    "MagicTray 托盘图标已固定显示在任务栏。"));
+                return;
+            }
+
+            try
+            {
+                using var _ = Process.Start(new ProcessStartInfo("ms-settings:taskbar") { UseShellExecute = true });
+                _notify(L.T(
+                    "Откройте «Другие значки на панели задач» и включите MagicTray.",
+                    "Open \"Other system tray icons\" and enable MagicTray.",
+                    "请展开“其他系统托盘图标”并开启 MagicTray。"));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Failed to open ms-settings:taskbar", ex);
+                _notify(L.T(
+                    "Не удалось открыть параметры панели задач Windows.",
+                    "Could not open Windows taskbar settings.",
+                    "无法打开 Windows 任务栏设置。"));
+            }
+        };
+
+        stack.Controls.Add(MakeCard(
+            L.T("Расположение вкладок пульта", "Control Deck Tab Position", "控制台选项卡位置"),
+            posFlow,
+            btnPinTray));
+    }
+
+    private static string BuildCompactTelemetryText()
+    {
+        try
+        {
+            var ps = SystemInformation.PowerStatus;
+            int pct = Math.Clamp((int)Math.Round(ps.BatteryLifePercent * 100f), 0, 100);
+            int hz = GpuController.GetCurrentRefreshRate();
+            string ac = ps.PowerLineStatus == PowerLineStatus.Online ? "AC" : $"{pct}%";
+            string mode = HardwareCapabilities.Current.SupportsHonorWinModes
+                ? BiosPowerModeController.GetShortLabel(BiosPowerModeController.GetCurrentMode(true))
+                : HardwareSettings.HunterModeActive
+                    ? "HUNTER"
+                    : HardwareSettings.PerformanceModeActive
+                        ? L.T("Произв.", "Perf", "性能")
+                        : L.T("Умный", "Smart", "智能");
+            return hz > 0 ? $"{ac} • {mode} • {hz} {L.T("Гц", "Hz", "Hz")}" : $"{ac} • {mode}";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+}

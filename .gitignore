@@ -1,0 +1,20 @@
+bin/
+obj/
+publish/
+dist/
+out/
+.vs/
+*.user
+*.suo
+*.log
+*.tmp
+
+# Local session & agent planning docs (excluded from public Git repo)
+AUDIT_HANDOFF.md
+GEMINI.md
+HANDOFF_NEXT_SESSION.md
+HANDOFF_REVIEW.md
+HARDWARE_TEST_PLAN.md
+NEXT_AGENT_PLAN.md
+PROJECT_CONTEXT.md
+ROADMAP.md

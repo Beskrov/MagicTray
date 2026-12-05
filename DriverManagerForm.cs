@@ -1,0 +1,1477 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Management;
+using Microsoft.Win32;
+
+namespace MagicTray;
+
+/// <summary>
+/// Окно обновлений BIOS, MagicTray и драйверов HONOR:
+/// современный карточный интерфейс с сортировкой от наиболее важных к второстепенным,
+/// кратким описанием назначения каждого драйвера, фильтром обновлений и бэкапом.
+/// </summary>
+internal sealed class DriverManagerForm : Form
+{
+    private sealed record DriverRow(
+        DriverComponent Component,
+        Control RowPanel,
+        Label DateLabel,
+        LinkLabel VersionLink,
+        bool HasUpdate);
+
+    private sealed record UpdateCheck(DriverCheckResult Drivers, ApplicationUpdateCheck? Application);
+
+    private static readonly Lock UpdateCheckLock = new();
+    private static Task<UpdateCheck>? _firstUpdateCheckTask;
+    private static readonly TimeSpan InitialListTimeout = TimeSpan.FromSeconds(5);
+
+    private static readonly Font TitleFont = new("Segoe UI", 11F, FontStyle.Bold);
+    private static readonly Font SectionFont = new("Segoe UI", 9.25F, FontStyle.Bold);
+    private static readonly Font BaseFont = new("Segoe UI", 9F);
+    private static readonly Font BoldFont = new("Segoe UI", 9F, FontStyle.Bold);
+    private static readonly Font SmallFont = new("Segoe UI", 8.25F);
+    private static readonly Font BadgeFont = new("Segoe UI", 7.75F, FontStyle.Bold);
+    private static readonly Font LinkFont = new("Segoe UI", 9F, FontStyle.Bold);
+
+    private readonly DriverUpdateService _service = new();
+    private readonly ApplicationUpdateService _applicationUpdateService = new();
+    private readonly ThemeColors _colors = ThemePalette.Current;
+
+    private readonly Label _modelHeader = new();
+    private readonly Label _statusLabel = new();
+    private readonly CheckBox _onlyUpdatesCheck = new();
+    private readonly Button _updateAllButton = new();
+    private readonly Button _refreshButton = new();
+    private readonly Button _exportButton = new();
+    private readonly Button _importButton = new();
+
+    private readonly Panel _scrollHost = new();
+    private readonly TableLayoutPanel _cardsStack = new();
+    private readonly ProgressBar _progress = new();
+    private readonly TextBox _serialBox = new();
+    private readonly Button _copySerialButton = new();
+    private readonly ToolTip _toolTip = new();
+
+    private readonly Color _okColor = Color.FromArgb(16, 185, 129);
+    private readonly Color _updateColor = Color.FromArgb(239, 68, 68);
+    private readonly Color _highPrioBg;
+    private readonly Color _midPrioBg;
+    private readonly Color _lowPrioBg;
+
+    private CancellationTokenSource? _scanCancellation;
+    private readonly CancellationTokenSource _transferCancellation = new();
+    private Task<IReadOnlyList<DriverComponent>>? _initialComponentsTask;
+    private IReadOnlyList<DriverComponent> _components = [];
+    private IReadOnlyList<DriverUpdate> _lastUpdates = [];
+    private ApplicationUpdateCheck? _lastAppCheck;
+    private bool _initialListRendered;
+    private readonly Dictionary<int, DriverRow> _driverRows = [];
+    private LinkLabel? _applicationVersion;
+    private ApplicationUpdate? _requestedApplicationUpdate;
+
+    internal DriverManagerForm(Task<IReadOnlyList<DriverComponent>>? initialComponentsTask = null)
+    {
+        _initialComponentsTask = initialComponentsTask;
+        _highPrioBg = _colors.IsDark ? Color.FromArgb(78, 38, 42) : Color.FromArgb(254, 226, 226);
+        _midPrioBg = _colors.IsDark ? Color.FromArgb(35, 58, 86) : Color.FromArgb(219, 234, 254);
+        _lowPrioBg = _colors.IsDark ? Color.FromArgb(52, 56, 66) : Color.FromArgb(232, 236, 242);
+
+        Text = L.T("MagicTray — BIOS и обновления драйверов", "MagicTray — BIOS & Driver Updates", "MagicTray — BIOS 与驱动程序更新");
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ShowIcon = false;
+        Font = BaseFont;
+        BackColor = _colors.Background;
+        ForeColor = _colors.Foreground;
+        MinimumSize = ThemePalette.ScaleSize(this, 760, 520);
+        ClientSize = ThemePalette.ScaleSize(this, 1060, 700);
+
+        var layout = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 4,
+            Dock = DockStyle.Fill,
+            BackColor = _colors.Background,
+            Padding = new Padding(12, 10, 12, 10)
+        };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        layout.Controls.Add(BuildHeaderPanel(), 0, 0);
+        layout.Controls.Add(BuildScrollListPanel(), 0, 1);
+
+        _progress.Dock = DockStyle.Fill;
+        _progress.Height = 4;
+        _progress.Style = ProgressBarStyle.Marquee;
+        _progress.Visible = false;
+        _progress.Margin = new Padding(0, 6, 0, 2);
+        layout.Controls.Add(_progress, 0, 2);
+
+        layout.Controls.Add(BuildFooterPanel(), 0, 3);
+        Controls.Add(layout);
+        ThemePalette.ClampFormToWorkingArea(this);
+
+        _updateAllButton.Click += async (_, _) => await UpdateAllAsync();
+        _refreshButton.Click += async (_, _) => await ScanAsync(force: true);
+        _exportButton.Click += async (_, _) => await ExportDriversAsync();
+        _importButton.Click += async (_, _) => await ImportDriversAsync();
+        _onlyUpdatesCheck.CheckedChanged += (_, _) => RenderRows(_components, _lastUpdates, _lastAppCheck);
+
+        Shown += (_, _) =>
+        {
+            ThemePalette.ApplyTitleBar(Handle, _colors.IsDark);
+            BeginInvoke(async () => await InitializeAsync());
+        };
+        FormClosed += (_, _) =>
+        {
+            _scanCancellation?.Cancel();
+            _scanCancellation?.Dispose();
+            _transferCancellation.Cancel();
+            _transferCancellation.Dispose();
+            _toolTip.Dispose();
+            ProcessEfficiency.TrimWorkingSet();
+        };
+    }
+
+    private Control BuildHeaderPanel()
+    {
+        var card = new Panel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = _colors.Surface,
+            Padding = new Padding(14, 10, 14, 10),
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        card.Paint += (_, e) =>
+        {
+            using var pen = new Pen(_colors.Border, 1f);
+            e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
+        };
+
+        var grid = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 3,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = _colors.Surface
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        _modelHeader.Text = $"{ReadModel()}  •  {L.T("Драйверы и прошивка BIOS", "Drivers & BIOS Firmware", "驱动程序与 BIOS 固件")}";
+        _modelHeader.Font = TitleFont;
+        _modelHeader.ForeColor = _colors.Foreground;
+        _modelHeader.AutoSize = true;
+        _modelHeader.Margin = new Padding(0, 0, 0, S(2));
+
+        _statusLabel.Text = L.T("Подготовка списка устройств…", "Preparing device list…", "正在准备设备列表…");
+        _statusLabel.Font = BoldFont;
+        _statusLabel.ForeColor = _colors.MutedForeground;
+        _statusLabel.AutoSize = true;
+        _statusLabel.Margin = new Padding(0, S(2), 0, S(8));
+
+        var actions = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0)
+        };
+
+        _updateAllButton.Enabled = false;
+        StyleHeaderButton(_updateAllButton, L.T("Обновить всё", "Update all", "全部更新"),
+            L.T("Скачать и проверить все доступные обновления драйверов (и по желанию установить по очереди).", "Download and verify all available updates (and optionally run installers sequentially).", "下载并验证所有可用更新（可选按顺序安装）。"), primary: false);
+        StyleHeaderButton(_refreshButton, L.T("Проверить", "Check", "检查更新"),
+            L.T("Заново сверить версии с сервером HONOR и GitHub.", "Re-check versions against HONOR servers and GitHub.", "重新从 HONOR 服务器和 GitHub 检查版本。"), primary: true);
+        StyleHeaderButton(_exportButton, L.T("Экспорт .zip", "Export .zip", "导出 .zip"),
+            L.T("Сохранить все сторонние драйверы системы в один ZIP-архив.", "Export all installed third-party drivers to a single ZIP archive.", "将所有第三方驱动导出为一个 ZIP 存档。"));
+        StyleHeaderButton(_importButton, L.T("Импорт", "Import", "导入"),
+            L.T("Установить драйверы из ZIP-архива или INF-файла.", "Install drivers from a ZIP archive or INF file.", "从 ZIP 存档或 INF 文件安装驱动。"));
+
+        _onlyUpdatesCheck.Text = L.T("Только обновления", "Updates only", "仅显示更新");
+        _onlyUpdatesCheck.AutoSize = true;
+        _onlyUpdatesCheck.ForeColor = _colors.Foreground;
+        _onlyUpdatesCheck.Margin = new Padding(S(8), S(6), 0, 0);
+
+        actions.Controls.AddRange([_updateAllButton, _refreshButton, _exportButton, _importButton, _onlyUpdatesCheck]);
+
+        grid.Controls.Add(_modelHeader, 0, 0);
+        grid.Controls.Add(_statusLabel, 0, 1);
+        grid.Controls.Add(actions, 0, 2);
+
+        card.Controls.Add(grid);
+        return card;
+    }
+
+    private void StyleHeaderButton(Button btn, string text, string tip, bool primary = false)
+    {
+        btn.Text = text;
+        btn.AutoSize = true;
+        btn.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        btn.FlatStyle = FlatStyle.Flat;
+        btn.FlatAppearance.BorderSize = 1;
+        btn.FlatAppearance.BorderColor = primary ? _colors.Accent : _colors.Border;
+        btn.BackColor = primary ? _colors.Accent : _colors.ButtonBack;
+        btn.ForeColor = primary ? Color.White : _colors.Foreground;
+        btn.FlatAppearance.MouseOverBackColor = primary ? ControlPaint.Light(_colors.Accent, 0.1f) : _colors.ButtonHover;
+        btn.Padding = new Padding(10, 4, 10, 4);
+        btn.Margin = new Padding(0, 2, 6, 0);
+        btn.Cursor = Cursors.Hand;
+        _toolTip.SetToolTip(btn, tip);
+    }
+
+    private Control BuildScrollListPanel()
+    {
+        _scrollHost.Dock = DockStyle.Fill;
+        _scrollHost.AutoScroll = true;
+        _scrollHost.BackColor = _colors.Surface;
+        _scrollHost.Padding = new Padding(1);
+        _scrollHost.Paint += (_, e) =>
+        {
+            using var pen = new Pen(_colors.Border, 1f);
+            e.Graphics.DrawRectangle(pen, 0, 0, _scrollHost.Width - 1, _scrollHost.Height - 1);
+        };
+
+        _cardsStack.ColumnCount = 1;
+        _cardsStack.RowCount = 0;
+        _cardsStack.Dock = DockStyle.Top;
+        _cardsStack.AutoSize = true;
+        _cardsStack.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _cardsStack.BackColor = _colors.Surface;
+        _cardsStack.Padding = new Padding(8, 6, 8, 8);
+        _cardsStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+        _scrollHost.Controls.Add(_cardsStack);
+        return _scrollHost;
+    }
+
+    private Control BuildFooterPanel()
+    {
+        var footer = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            RowCount = 1,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = _colors.Background,
+            Margin = new Padding(0, 8, 0, 0)
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var legendFlow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 12, 0)
+        };
+        legendFlow.Controls.Add(BuildLegendItem(_okColor, L.T("Актуально", "Up to date", "已是最新")));
+        legendFlow.Controls.Add(BuildLegendItem(_updateColor, L.T("Есть обновление (клик — скачать)", "Update available (click to download)", "有可用更新（点击下载）")));
+        legendFlow.Controls.Add(BuildLegendItem(_colors.MutedForeground, L.T("Версия не определена", "Local version unknown", "本地版本未知")));
+
+        var serialFlow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            AutoSize = true,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(0)
+        };
+        serialFlow.Controls.Add(new Label
+        {
+            Text = L.T("S/N:", "S/N:", "序列号："),
+            Font = BoldFont,
+            ForeColor = _colors.MutedForeground,
+            AutoSize = true,
+            Margin = new Padding(0, 5, 6, 0)
+        });
+
+        _serialBox.Text = "...";
+        _serialBox.ReadOnly = true;
+        _serialBox.Width = S(160);
+        _serialBox.BorderStyle = BorderStyle.FixedSingle;
+        _serialBox.BackColor = _colors.InputBackground;
+        _serialBox.ForeColor = _colors.Foreground;
+        _serialBox.Margin = new Padding(0, 2, 6, 0);
+
+        _copySerialButton.Text = L.T("Копировать", "Copy", "复制");
+        _copySerialButton.AutoSize = true;
+        _copySerialButton.FlatStyle = FlatStyle.Flat;
+        _copySerialButton.FlatAppearance.BorderColor = _colors.Border;
+        _copySerialButton.BackColor = _colors.ButtonBack;
+        _copySerialButton.ForeColor = _colors.Foreground;
+        _copySerialButton.Padding = new Padding(8, 2, 8, 2);
+        _copySerialButton.Cursor = Cursors.Hand;
+        _copySerialButton.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_serialBox.Text) && _serialBox.Text is not "..." and not "—")
+            {
+                try
+                {
+                    Clipboard.SetText(_serialBox.Text);
+                    ExtendedTools.Notify(L.T("Серийный номер скопирован.", "Serial number copied.", "序列号已复制。"));
+                }
+                catch { }
+            }
+        };
+
+        serialFlow.Controls.Add(_serialBox);
+        serialFlow.Controls.Add(_copySerialButton);
+
+        footer.Controls.Add(legendFlow, 0, 0);
+        footer.Controls.Add(serialFlow, 1, 0);
+        return footer;
+    }
+
+    private Control BuildLegendItem(Color dotColor, string text)
+    {
+        var p = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 14, 0)
+        };
+        var dot = new Label
+        {
+            Text = "●",
+            ForeColor = dotColor,
+            Font = BoldFont,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 3, 0)
+        };
+        var lbl = new Label
+        {
+            Text = text,
+            ForeColor = _colors.MutedForeground,
+            Font = SmallFont,
+            AutoSize = true,
+            Margin = new Padding(0, 1, 0, 0)
+        };
+        p.Controls.Add(dot);
+        p.Controls.Add(lbl);
+        return p;
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        var initialTask = _initialComponentsTask;
+        if (initialTask is not { IsCompletedSuccessfully: true }) return;
+        _initialComponentsTask = null;
+        _components = initialTask.Result;
+        RenderRows(_components, [], null);
+        SetCheckingLabel();
+    }
+
+    private async Task InitializeAsync()
+    {
+        _ = LoadSerialNumberAsync();
+        if (!_initialListRendered)
+        {
+            var loading = LoadInitialListAsync();
+            try { await loading.WaitAsync(InitialListTimeout); }
+            catch (TimeoutException) { }
+            catch (Exception exception) { AppLog.Error("Initial driver list failed", exception); }
+            if (IsDisposed) return;
+            try { await loading; }
+            catch { }
+        }
+        if (!IsDisposed)
+            await ScanAsync(force: false);
+    }
+
+    private async Task LoadInitialListAsync()
+    {
+        var initialTask = Interlocked.Exchange(ref _initialComponentsTask, null);
+        try
+        {
+            _components = initialTask is null
+                ? await _service.BuildDeviceListAsync()
+                : await initialTask;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Initial driver device inventory failed; retrying", exception);
+            _components = await _service.BuildDeviceListAsync();
+        }
+        RenderRows(_components, [], null);
+        SetCheckingLabel();
+    }
+
+    private void SetCheckingLabel()
+    {
+        _statusLabel.Text = L.T("Проверка обновлений на сервере HONOR…", "Checking updates on HONOR server…", "正在检查 HONOR 服务器更新…");
+        _statusLabel.ForeColor = _colors.Accent;
+    }
+
+    private async Task LoadSerialNumberAsync()
+    {
+        try
+        {
+            var serialNumber = await Task.Run(ReadSerialNumber);
+            if (!IsDisposed) _serialBox.Text = serialNumber;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("BIOS serial number lookup failed", exception);
+            if (!IsDisposed) _serialBox.Text = "—";
+        }
+    }
+
+    private Task<UpdateCheck> GetUpdateCheckTask(bool force, IReadOnlyList<DriverComponent> components)
+    {
+        lock (UpdateCheckLock)
+        {
+            if (!force && _firstUpdateCheckTask is not null)
+                return _firstUpdateCheckTask;
+            _firstUpdateCheckTask = RunUpdateCheckAsync(components);
+            return _firstUpdateCheckTask;
+        }
+    }
+
+    private async Task<UpdateCheck> RunUpdateCheckAsync(IReadOnlyList<DriverComponent> components)
+    {
+        var driverTask = Task.Run(() => _service.CheckAsync(components));
+        var applicationTask = Task.Run(() => _applicationUpdateService.CheckAsync());
+        ApplicationUpdateCheck? application = null;
+        try { application = await applicationTask; }
+        catch (Exception exception) { AppLog.Error("Application update check failed", exception); }
+        if (application is not null)
+            ApplicationUpdateWatcher.Publish(application.Update);
+        return new UpdateCheck(await driverTask, application);
+    }
+
+    private async Task ScanAsync(bool force)
+    {
+        _scanCancellation?.Cancel();
+        _scanCancellation?.Dispose();
+        _scanCancellation = new CancellationTokenSource();
+        var cancellation = _scanCancellation.Token;
+        SetBusy(true);
+        SetCheckingLabel();
+        try
+        {
+            var checkTask = GetUpdateCheckTask(force, _components);
+            var check = await checkTask.WaitAsync(cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            var result = check.Drivers;
+            var applicationCheck = check.Application;
+            if (!result.IsComplete)
+            {
+                _statusLabel.Text = L.T("Сервер HONOR не ответил, попробуйте позже", "HONOR server did not respond, try again later", "荣耀服务器无响应，请稍后再试");
+                _statusLabel.ForeColor = _updateColor;
+                return;
+            }
+            _components = result.Components;
+            _lastUpdates = result.Updates;
+            _lastAppCheck = applicationCheck;
+            RenderRows(_components, _lastUpdates, _lastAppCheck);
+
+            var visibleIds = _components.Where(IsDisplayedComponent).Select(c => c.Id).ToHashSet();
+            var count = result.Updates.Count(u => u.IsUpdate && visibleIds.Contains(u.Component.Id))
+                + (applicationCheck?.Update is null ? 0 : 1);
+            if (!result.CatalogMatched)
+            {
+                _statusLabel.Text = applicationCheck?.Update is not null
+                    ? L.T($"Модель не найдена в каталоге HONOR (доступно обновление MagicTray)",
+                          $"Model not matched in HONOR catalog (MagicTray update available)",
+                          $"未在 HONOR 目录中匹配到型号（MagicTray 有可用更新）")
+                    : L.T("Модель не найдена в каталоге HONOR — показаны локальные версии драйверов",
+                          "Model not matched in HONOR catalog — showing local driver versions only",
+                          "未在 HONOR 支持目录中匹配到当前型号 — 仅显示本地驱动版本");
+                _statusLabel.ForeColor = applicationCheck?.Update is not null ? _updateColor : _colors.MutedForeground;
+            }
+            else
+            {
+                _statusLabel.Text = count == 0
+                    ? L.T("Все драйверы и прошивка актуальны", "All drivers and firmware are up to date", "所有驱动与固件均为最新")
+                    : L.T($"Доступно обновлений: {count} (отсортировано по важности)", $"Updates available: {count} (sorted by importance)", $"有 {count} 个可用更新（按重要性排序）");
+                _statusLabel.ForeColor = count == 0 ? _okColor : _updateColor;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            AppLog.Error("Driver update check failed", exception);
+            _statusLabel.Text = L.T("Ошибка проверки обновлений", "Update check failed", "检查更新失败");
+            _statusLabel.ForeColor = _updateColor;
+        }
+        finally
+        {
+            SetBusy(false);
+            SyncUpdateAllButton();
+        }
+    }
+
+    internal void PopulateForLayoutTest(IReadOnlyList<DriverComponent> components, IReadOnlyList<DriverUpdate> updates)
+    {
+        _components = components;
+        _lastUpdates = updates;
+        RenderRows(components, updates, null);
+    }
+
+    private static bool IsDisplayedComponent(DriverComponent c)
+        => c.Id > 0 && c.Id is not 87 and not 88;
+
+    private void RenderRows(
+        IReadOnlyList<DriverComponent> components,
+        IReadOnlyList<DriverUpdate> updates,
+        ApplicationUpdateCheck? applicationCheck)
+    {
+        _scrollHost.SuspendLayout();
+        _cardsStack.SuspendLayout();
+        try
+        {
+            while (_cardsStack.Controls.Count > 0)
+                _cardsStack.Controls[0].Dispose();
+            _cardsStack.RowCount = 0;
+            _cardsStack.RowStyles.Clear();
+            _driverRows.Clear();
+            _applicationVersion = null;
+
+            bool onlyUpdates = _onlyUpdatesCheck.Checked;
+            var updatesById = updates
+                .GroupBy(u => u.Component.Id)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var bios = components.FirstOrDefault(c => c.Id == 23);
+            if (bios is not null)
+            {
+                _modelHeader.Text = $"{ReadModel()}  •  BIOS {bios.CurrentVersion}";
+                Text = $"{L.T("MagicTray — BIOS и обновления драйверов", "MagicTray — BIOS & Driver Updates", "MagicTray — BIOS 与驱动程序更新")}: {ReadModel()}";
+            }
+
+            // 1. Ключевой раздел: BIOS и сама утилита MagicTray.
+            bool showBios = bios is not null && (!onlyUpdates || updatesById.GetValueOrDefault(23)?.IsUpdate == true);
+            bool showApp = !onlyUpdates || applicationCheck?.Update is not null;
+            if (showBios || showApp)
+            {
+                AddGroupHeader(L.T("1. Прошивка платы и утилита", "1. System Firmware & App", "1. 系统固件与工具"));
+                if (showBios && bios is not null)
+                    AddDriverCard(bios, updatesById.GetValueOrDefault(23), isEven: false);
+                if (showApp)
+                    AddApplicationCard(applicationCheck, isEven: showBios);
+            }
+
+            // 2. Все драйверы, отсортированные от наиболее важных к менее важным!
+            var sortedDrivers = components
+                .Where(c => c.Id > 0 && c.Id != 23 && c.Id is not 87 and not 88)
+                .OrderBy(c => GetPriorityRank(c.Id))
+                .ThenBy(c => ComponentTitle(c), StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            var filteredDrivers = onlyUpdates
+                ? sortedDrivers.Where(c => updatesById.GetValueOrDefault(c.Id)?.IsUpdate == true).ToList()
+                : sortedDrivers;
+
+            if (filteredDrivers.Count > 0)
+            {
+                AddGroupHeader(L.T("2. Драйверы устройств (от наиболее важных к дополнительным)", "2. Device Drivers (most important to optional)", "2. 设备驱动程序（按重要程度排序）"));
+                for (int i = 0; i < filteredDrivers.Count; i++)
+                {
+                    var comp = filteredDrivers[i];
+                    AddDriverCard(comp, updatesById.GetValueOrDefault(comp.Id), isEven: i % 2 == 1);
+                }
+            }
+            else if (onlyUpdates && !showBios && !showApp)
+            {
+                var emptyLbl = new Label
+                {
+                    Text = L.T("Новых обновлений не найдено — снимите галочку «Только обновления», чтобы увидеть весь список.", "No updates available — uncheck \"Updates only\" to view all drivers.", "暂无可用更新 — 取消勾选“仅显示更新”可查看全部驱动。"),
+                    ForeColor = _colors.MutedForeground,
+                    AutoSize = true,
+                    Padding = new Padding(10, 24, 10, 24)
+                };
+                int r = _cardsStack.RowCount++;
+                _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                _cardsStack.Controls.Add(emptyLbl, 0, r);
+            }
+
+            _initialListRendered = true;
+        }
+        finally
+        {
+            _cardsStack.ResumeLayout(true);
+            _scrollHost.ResumeLayout(true);
+        }
+
+        SyncUpdateAllButton();
+
+        if (_requestedApplicationUpdate is not null && IsHandleCreated)
+            BeginInvoke(StartRequestedApplicationUpdate);
+    }
+
+    private int S(int px) => LogicalToDeviceUnits(px);
+
+    private void AddGroupHeader(string text)
+    {
+        int r = _cardsStack.RowCount++;
+        _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var lbl = new Label
+        {
+            Text = text,
+            Font = SectionFont,
+            ForeColor = _colors.Accent,
+            AutoSize = true,
+            Margin = new Padding(S(4), r == 0 ? S(4) : S(12), S(4), S(4))
+        };
+        _cardsStack.Controls.Add(lbl, 0, r);
+    }
+
+    private void AddDriverCard(DriverComponent component, DriverUpdate? update, bool isEven)
+    {
+        Color rowBg = isEven
+            ? (_colors.IsDark ? Color.FromArgb(40, 44, 54) : Color.FromArgb(247, 249, 252))
+            : _colors.Surface;
+
+        var row = new TableLayoutPanel
+        {
+            ColumnCount = 4,
+            RowCount = 2,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = rowBg,
+            Padding = new Padding(S(8), S(7), S(10), S(7)),
+            Margin = new Padding(0, 0, 0, S(3))
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(104))); // Важность / бейдж
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));   // Название + описание
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(96)));  // Дата релиза
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(195))); // Версия / ссылка
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var (tierText, tierBg, tierFg) = GetPriorityBadge(component.Id);
+        var badge = new Label
+        {
+            Text = tierText,
+            Font = BadgeFont,
+            BackColor = tierBg,
+            ForeColor = tierFg,
+            TextAlign = ContentAlignment.MiddleCenter,
+            AutoSize = false,
+            Size = new Size(S(92), S(24)),
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 0, S(8), 0)
+        };
+
+        string titleText = $"{Category(component)}  •  {RowTitle(component)}";
+        var lblTitle = new Label
+        {
+            Text = titleText,
+            Font = BoldFont,
+            ForeColor = _colors.Foreground,
+            AutoSize = true,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, S(8), S(2))
+        };
+
+        var lblPurpose = new Label
+        {
+            Text = GetComponentPurpose(component.Id),
+            Font = SmallFont,
+            ForeColor = _colors.MutedForeground,
+            AutoSize = true,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, S(8), 0)
+        };
+
+        var lblDate = new Label
+        {
+            Text = FormatDate(update?.ReleaseDate),
+            Font = SmallFont,
+            ForeColor = _colors.MutedForeground,
+            AutoSize = true,
+            TextAlign = ContentAlignment.MiddleRight,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, S(8), 0)
+        };
+
+        bool hasUpdate = update?.IsUpdate == true;
+        Color linkCol = component.CurrentVersion == "0"
+            ? _colors.MutedForeground
+            : hasUpdate ? _updateColor : _okColor;
+
+        var versionLink = new LinkLabel
+        {
+            Text = FormatVersionText(update, component),
+            Font = LinkFont,
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleRight,
+            LinkColor = linkCol,
+            ActiveLinkColor = linkCol,
+            VisitedLinkColor = linkCol,
+            Cursor = update is null ? Cursors.Default : Cursors.Hand,
+            LinkBehavior = update is null ? LinkBehavior.NeverUnderline : LinkBehavior.HoverUnderline,
+            Tag = update,
+            Margin = Padding.Empty
+        };
+
+        string installedVersion = component.CurrentVersion == "0" ? "—" : component.CurrentVersion;
+        if (update is not null)
+        {
+            _toolTip.SetToolTip(versionLink, L.T(
+                $"Нажмите, чтобы скачать версию {update.Version}\nУстановлено: {installedVersion}",
+                $"Click to download version {update.Version}\nInstalled: {installedVersion}",
+                $"点击下载版本 {update.Version}\n已安装：{installedVersion}"));
+        }
+        else
+        {
+            _toolTip.SetToolTip(versionLink, L.T($"Установлено: {installedVersion}", $"Installed: {installedVersion}", $"已安装：{installedVersion}"));
+        }
+
+        versionLink.LinkClicked += async (_, _) =>
+        {
+            if (versionLink.Tag is DriverUpdate driverUpdate)
+                await DownloadDriverAsync(driverUpdate, versionLink);
+        };
+
+        row.Controls.Add(badge, 0, 0);
+        row.SetRowSpan(badge, 2);
+        row.Controls.Add(lblTitle, 1, 0);
+        row.Controls.Add(lblPurpose, 1, 1);
+        row.Controls.Add(lblDate, 2, 0);
+        row.SetRowSpan(lblDate, 2);
+        row.Controls.Add(versionLink, 3, 0);
+        row.SetRowSpan(versionLink, 2);
+
+        int stackRow = _cardsStack.RowCount++;
+        _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _cardsStack.Controls.Add(row, 0, stackRow);
+
+        _driverRows[component.Id] = new DriverRow(component, row, lblDate, versionLink, hasUpdate);
+    }
+
+    private void AddApplicationCard(ApplicationUpdateCheck? check, bool isEven)
+    {
+        Color rowBg = isEven
+            ? (_colors.IsDark ? Color.FromArgb(40, 44, 54) : Color.FromArgb(247, 249, 252))
+            : _colors.Surface;
+
+        var row = new TableLayoutPanel
+        {
+            ColumnCount = 4,
+            RowCount = 2,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = rowBg,
+            Padding = new Padding(S(8), S(7), S(10), S(7)),
+            Margin = new Padding(0, 0, 0, S(3))
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(104)));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(96)));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(195)));
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var badge = new Label
+        {
+            Text = L.T("УТИЛИТА", "APP", "工具"),
+            Font = BadgeFont,
+            BackColor = _midPrioBg,
+            ForeColor = _colors.Accent,
+            TextAlign = ContentAlignment.MiddleCenter,
+            AutoSize = false,
+            Size = new Size(S(92), S(24)),
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 0, S(8), 0)
+        };
+
+        var lblTitle = new Label
+        {
+            Text = "MagicTray",
+            Font = BoldFont,
+            ForeColor = _colors.Foreground,
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, S(8), S(2))
+        };
+
+        var lblPurpose = new Label
+        {
+            Text = L.T("Текущая утилита в трее — проверка свежих релизов на GitHub", "This tray utility — checks for new releases on GitHub", "当前托盘工具 — 从 GitHub 检查新版本"),
+            Font = SmallFont,
+            ForeColor = _colors.MutedForeground,
+            AutoSize = true,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, S(8), 0)
+        };
+
+        var update = check?.Update;
+        var displayedVersion = update?.Version ?? check?.LatestVersion ?? _applicationUpdateService.CurrentVersion;
+        Color col = update is null ? _okColor : _updateColor;
+        var link = new LinkLabel
+        {
+            Text = update is not null
+                ? L.T($"Обновить → {displayedVersion.ToString(3)}", $"Update → {displayedVersion.ToString(3)}", $"更新 → {displayedVersion.ToString(3)}")
+                : displayedVersion.ToString(3),
+            Font = LinkFont,
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleRight,
+            LinkColor = col,
+            ActiveLinkColor = col,
+            VisitedLinkColor = col,
+            Cursor = update is null ? Cursors.Default : Cursors.Hand,
+            LinkBehavior = update is null ? LinkBehavior.NeverUnderline : LinkBehavior.HoverUnderline,
+            Tag = update,
+            Margin = Padding.Empty
+        };
+        if (update is not null)
+        {
+            _toolTip.SetToolTip(link, L.T(
+                $"Нажмите, чтобы скачать и установить MagicTray {update.Version}.",
+                $"Click to download and install MagicTray {update.Version}.",
+                $"点击下载并安装 MagicTray {update.Version}。"));
+        }
+        link.LinkClicked += async (_, _) =>
+        {
+            if (link.Tag is ApplicationUpdate appUpdate)
+                await DownloadApplicationUpdateAsync(appUpdate, link);
+        };
+
+        row.Controls.Add(badge, 0, 0);
+        row.SetRowSpan(badge, 2);
+        row.Controls.Add(lblTitle, 1, 0);
+        row.Controls.Add(lblPurpose, 1, 1);
+        row.Controls.Add(new Label { Text = string.Empty, Dock = DockStyle.Fill }, 2, 0);
+        row.Controls.Add(link, 3, 0);
+        row.SetRowSpan(link, 2);
+
+        int stackRow = _cardsStack.RowCount++;
+        _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _cardsStack.Controls.Add(row, 0, stackRow);
+        _applicationVersion = link;
+    }
+
+    /// <summary>
+    /// Приоритет сортировки (чем меньше число — тем важнее драйвер и выше он в списке).
+    /// </summary>
+    internal static int GetPriorityRank(int componentId) => componentId switch
+    {
+        23 => 0,   // BIOS
+        3 => 10,   // Graphics (iGPU)
+        301 => 15, // NVIDIA Discrete Graphics
+        1 => 20,   // Chipset
+        6 => 30,   // DPTF / Platform thermal framework
+        2 => 40,   // Intel Management Engine
+        15 => 50,  // Wi-Fi
+        16 => 60,  // Bluetooth
+        14 => 70,  // Audio
+        65 => 80,  // Intel Smart Sound
+        4 => 90,   // Serial IO (touchpad/sensors)
+        41 => 100, // Monitor EDID
+        76 => 110, // Camera
+        18 => 120, // Fingerprint
+        74 => 130, // Intel NPU
+        78 => 140, // Windows Studio Effects
+        55 => 150, // Intel PPM
+        73 => 160, // Intel PMT
+        12 => 170, // Watchdog
+        56 => 180, // Intel TXT
+        52 => 190, // NFC
+        _ => 500
+    };
+
+    private (string Label, Color Bg, Color Fg) GetPriorityBadge(int componentId)
+    {
+        int rank = GetPriorityRank(componentId);
+        if (componentId == 23)
+            return ("BIOS", _highPrioBg, _updateColor);
+        if (rank <= 40)
+            return (L.T("ВАЖНЫЙ", "CRITICAL", "核心"), _highPrioBg, _colors.IsDark ? Color.FromArgb(252, 165, 165) : Color.FromArgb(185, 28, 28));
+        if (rank <= 120)
+            return (L.T("ОСНОВНОЙ", "CORE", "常用"), _midPrioBg, _colors.IsDark ? Color.FromArgb(147, 197, 253) : Color.FromArgb(29, 78, 216));
+        return (L.T("ДОП.", "EXTRA", "附加"), _lowPrioBg, _colors.MutedForeground);
+    }
+
+    /// <summary>Краткое и понятное описание назначения каждого драйвера для пользователя.</summary>
+    internal static string GetComponentPurpose(int componentId) => componentId switch
+    {
+        23 => L.T("Прошивка материнской платы: управление питанием, вентиляторами, батареей и стабильностью",
+                  "Motherboard firmware: power limits, cooling fans, battery thresholds, and stability",
+                  "主板固件：电源管理、风扇调速、电池保护与系统稳定性"),
+        3 => L.T("Встроенная видеокарта: вывод изображения, HDR, аппаратное видео и экономия батареи",
+                 "Integrated GPU: display output, HDR, hardware video decoding, and battery efficiency",
+                 "集成显卡：画面输出、HDR、硬件视频解码与续航优化"),
+        301 => L.T("Дискретная видеокарта NVIDIA: 3D-графика, игры, CUDA и аппаратный рендеринг",
+                   "Discrete NVIDIA GPU: 3D gaming, CUDA acceleration, and hardware rendering",
+                   "NVIDIA 独立显卡：3D 游戏、CUDA 加速与硬件渲染"),
+        1 => L.T("Ядро материнской платы: корректная работа шин PCIe, USB-портов, SSD и режимов сна",
+                 "Motherboard core: proper PCIe, USB ports, NVMe SSD, and sleep state operation",
+                 "主板核心：确保 PCIe、USB 接口、SSD 及睡眠状态正常工作"),
+        6 => L.T("Термоконтроль и лимиты мощности (PL1/PL2): баланс температур, шума и производительности",
+                 "Thermal & power management (PL1/PL2): balances temperatures, fan noise, and performance",
+                 "温控与功耗调度 (PL1/PL2)：平衡温度、风扇噪音与性能释放"),
+        2 => L.T("Микроконтроллер платформы Intel: быстрое пробуждение, защита и связь подсистем",
+                 "Intel platform controller: fast wake, security services, and subsystem coordination",
+                 "Intel 平台管理引擎：快速唤醒、安全服务与子系统协同"),
+        15 => L.T("Беспроводная сеть Wi-Fi: стабильность связи, скорость и низкий расход батареи",
+                  "Wireless Wi-Fi adapter: connection stability, speed, and low power draw",
+                  "无线 Wi-Fi 网卡：网络连接稳定性、速度与低功耗"),
+        16 => L.T("Беспроводное подключение наушников, мышек, геймпадов и телефонов",
+                  "Wireless connectivity for headphones, mice, controllers, and phones",
+                  "用于连接无线耳机、鼠标、手柄与手机等外设"),
+        14 => L.T("Аудиокодек: встроенные динамики, разъём наушников и микрофон ноутбука",
+                  "Audio codec: built-in speakers, headphone jack, and laptop microphone",
+                  "音频编解码器：内置扬声器、耳机接口与麦克风"),
+        65 => L.T("Аппаратная обработка звука Intel: шумоподавление микрофона и низкая задержка",
+                  "Intel hardware audio DSP: microphone noise suppression and low-latency playback",
+                  "Intel 硬件音频处理：麦克风降噪与低延迟播放"),
+        4 => L.T("Шина I2C/SPI: работа тачпада, датчиков освещённости и функциональных клавиш",
+                 "I2C/SPI controller: touchpad, ambient light sensor, and function key support",
+                 "I2C/SPI 总线驱动：保障触控板、光线传感器与功能键正常"),
+        41 => L.T("Паспорт матрицы дисплея (EDID): корректные разрешения, частота и цветовые профили",
+                  "Display panel descriptor (EDID): accurate resolutions, refresh rates, and color profiles",
+                  "屏幕面板信息 (EDID)：提供准确的分辨率、刷新率与色彩配置"),
+        76 => L.T("Веб-камера ноутбука и аппаратная шторка приватности (F8)",
+                  "Built-in webcam and hardware privacy shutter (F8)",
+                  "内置摄像头及隐私开关 (F8)"),
+        18 => L.T("Сканер отпечатка пальца в кнопке питания для быстрого входа Windows Hello",
+                  "Fingerprint sensor in the power button for Windows Hello sign-in",
+                  "电源键指纹识别模块，用于 Windows Hello 快速登录"),
+        74 => L.T("Нейропроцессор Intel AI Boost: ускорение локальных ИИ-задач без нагрузки на CPU",
+                  "Intel AI Boost NPU: accelerates local AI workloads with minimal CPU load",
+                  "Intel AI Boost 神经处理器：低功耗加速本地 AI 计算"),
+        78 => L.T("Эффекты камеры Windows Studio: размытие фона, зрительный контакт и автокадрирование",
+                  "Windows Studio Effects: background blur, eye contact, and automatic framing",
+                  "Windows 工作室效果：背景虚化、眼神交流与自动取景"),
+        55 => L.T("Тонкая настройка профилей энергосбережения и частот процессора в Windows",
+                  "Fine-tunes Windows processor power management and frequency states",
+                  "优化 Windows 处理器电源管理与频率调度配置"),
+        73 => L.T("Датчики телеметрии Intel: чтение энергопотребления и тепловых метрик платформы",
+                  "Intel telemetry sensors: platform power and thermal reporting",
+                  "Intel 平台遥测传感器：读取功耗与热管理指标"),
+        12 => L.T("Аппаратный сторожевой таймер: отслеживает критические зависания системы",
+                  "Hardware watchdog timer: monitors critical system lockups",
+                  "硬件看门狗定时器：监控系统严重死机"),
+        56 => L.T("Аппаратная проверка доверенной загрузки (корпоративная защита платформы)",
+                  "Hardware trusted boot verification (enterprise platform security)",
+                  "硬件可信启动验证（企业级平台安全）"),
+        52 => L.T("Бесконтактный модуль NFC у тачпада для быстрого сопряжения Honor Share",
+                  "Near-field NFC module near touchpad for Honor Share tap-to-connect",
+                  "触控板区域 NFC 模块，支持荣耀分享一碰传"),
+        _ => L.T("Системный компонент оборудования HONOR", "HONOR system hardware component", "HONOR 系统硬件组件")
+    };
+
+    internal void RequestApplicationUpdate(ApplicationUpdate update)
+    {
+        _requestedApplicationUpdate = update;
+        if (_applicationVersion is not null)
+            StartRequestedApplicationUpdate();
+    }
+
+    private void StartRequestedApplicationUpdate()
+    {
+        var update = _requestedApplicationUpdate;
+        _requestedApplicationUpdate = null;
+        if (update is null || IsDisposed || _applicationVersion is not { Enabled: true } link)
+            return;
+        _ = DownloadApplicationUpdateAsync(update, link);
+    }
+
+    private async Task ExportDriversAsync()
+    {
+        using var dialog = new SaveFileDialog
+        {
+            Title = L.T("Экспорт драйверов", "Export drivers", "导出驱动程序"),
+            FileName = $"{ReadModel()}-drivers-{DateTime.Now:yyyy-MM-dd}.zip",
+            Filter = $"{L.T("Архив драйверов", "Driver archive", "驱动程序存档")} (*.zip)|*.zip",
+            AddExtension = true,
+            DefaultExt = "zip",
+            OverwritePrompt = true
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        var archivePath = dialog.FileName;
+        await RunTransferAsync(
+            L.T("Экспорт драйверов…", "Exporting drivers…", "正在导出驱动程序…"),
+            token => DriverTransferService.ExportAsync(archivePath, token),
+            result => L.T(
+                $"Сохранено пакетов драйверов: {result.PackageCount}.\n{archivePath}",
+                $"Driver packages saved: {result.PackageCount}.\n{archivePath}",
+                $"已保存驱动程序包：{result.PackageCount}。\n{archivePath}"),
+            refreshAfterwards: false);
+    }
+
+    private async Task ImportDriversAsync()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = L.T("Импорт драйверов", "Import drivers", "导入驱动程序"),
+            Filter = $"{L.T("Драйверы", "Drivers", "驱动程序")} (*.zip;*.inf)|*.zip;*.inf|"
+                + $"{L.T("Все файлы", "All files", "所有文件")} (*.*)|*.*",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        var sourcePath = dialog.FileName;
+        await RunTransferAsync(
+            L.T("Импорт драйверов…", "Importing drivers…", "正在导入驱动程序…"),
+            token => DriverTransferService.ImportAsync(sourcePath, token),
+            result => L.T(
+                $"Установлено пакетов драйверов: {result.PackageCount}.",
+                $"Driver packages installed: {result.PackageCount}.",
+                $"已安装驱动程序包：{result.PackageCount}。")
+                + (result.RebootRequired
+                    ? L.T("\nДля завершения установки нужна перезагрузка.", "\nA restart is required to finish the installation.", "\n需要重新启动以完成安装。")
+                    : string.Empty),
+            refreshAfterwards: true);
+    }
+
+    private async Task RunTransferAsync(
+        string busyText,
+        Func<CancellationToken, Task<DriverTransferResult>> operation,
+        Func<DriverTransferResult, string> describe,
+        bool refreshAfterwards)
+    {
+        var previousText = _statusLabel.Text;
+        var previousColor = _statusLabel.ForeColor;
+        SetBusy(true);
+        _exportButton.Enabled = false;
+        _importButton.Enabled = false;
+        _statusLabel.Text = busyText;
+        _statusLabel.ForeColor = _colors.Accent;
+        var succeeded = false;
+        try
+        {
+            var result = await operation(_transferCancellation.Token);
+            if (IsDisposed) return;
+            succeeded = result.Succeeded;
+            MessageBox.Show(this,
+                result.Succeeded
+                    ? describe(result)
+                    : result.Error ?? L.T("Не удалось перенести драйверы.", "The drivers could not be transferred.", "无法传输驱动程序。"),
+                Text, MessageBoxButtons.OK,
+                result.Succeeded ? MessageBoxIcon.Information : MessageBoxIcon.Error);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            AppLog.Error("Driver transfer failed", exception);
+            if (!IsDisposed)
+                MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                SetBusy(false);
+                _statusLabel.Text = previousText;
+                _statusLabel.ForeColor = previousColor;
+                _exportButton.Enabled = true;
+                _importButton.Enabled = true;
+            }
+        }
+
+        if (succeeded && refreshAfterwards && !IsDisposed)
+        {
+            _components = await _service.BuildDeviceListAsync();
+            RenderRows(_components, [], null);
+            await ScanAsync(force: true);
+        }
+    }
+
+    private async Task DownloadApplicationUpdateAsync(ApplicationUpdate update, LinkLabel link)
+    {
+        var versionText = link.Text;
+        link.Enabled = false;
+        link.Text = L.T("Загрузка… 0%", "Downloading… 0%", "正在下载… 0%");
+        _progress.Style = ProgressBarStyle.Continuous;
+        _progress.Value = 0;
+        _progress.Visible = true;
+        try
+        {
+            await _applicationUpdateService.DownloadAndRestartAsync(update, new Progress<int>(percent =>
+            {
+                percent = Math.Clamp(percent, _progress.Minimum, _progress.Maximum);
+                _progress.Value = percent;
+                link.Text = percent < 100
+                    ? L.T($"Загрузка… {percent}%", $"Downloading… {percent}%", $"正在下载… {percent}%")
+                    : L.T("Установка…", "Installing…", "正在安装…");
+            }));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            AppLog.Error("Application update download failed", exception);
+            if (!IsDisposed)
+                MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _progress.Visible = false;
+                _progress.Style = ProgressBarStyle.Marquee;
+                link.Text = versionText;
+                link.Enabled = true;
+            }
+        }
+    }
+
+    private async Task DownloadDriverAsync(DriverUpdate update, LinkLabel link)
+    {
+        var versionText = link.Text;
+        link.Enabled = false;
+        link.Text = L.T("Загрузка… 0%", "Downloading… 0%", "正在下载… 0%");
+        _progress.Style = ProgressBarStyle.Continuous;
+        _progress.Value = 0;
+        _progress.Visible = true;
+        try
+        {
+            await _service.DownloadAsync(update, new Progress<int>(percent =>
+            {
+                percent = Math.Clamp(percent, _progress.Minimum, _progress.Maximum);
+                _progress.Value = percent;
+                link.Text = percent < 100
+                    ? L.T($"Загрузка… {percent}%", $"Downloading… {percent}%", $"正在下载… {percent}%")
+                    : L.T("Проверка файла…", "Verifying file…", "正在验证文件…");
+            }));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            AppLog.Error("Driver download failed", exception);
+            if (!IsDisposed)
+                MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _progress.Visible = false;
+                _progress.Style = ProgressBarStyle.Marquee;
+                link.Text = versionText;
+                link.Enabled = true;
+            }
+        }
+    }
+
+    private IReadOnlyList<DriverUpdate> GetPendingDriverUpdates()
+    {
+        var visibleIds = _components.Where(IsDisplayedComponent).Select(c => c.Id).ToHashSet();
+        return _lastUpdates
+            .Where(u => u.IsUpdate && visibleIds.Contains(u.Component.Id))
+            .OrderBy(u => u.Component.Id == 23 ? 1 : 0) // BIOS всегда последним шагом
+            .ThenBy(u => GetPriorityRank(u.Component.Id))
+            .ToList();
+    }
+
+    private void SyncUpdateAllButton()
+    {
+        var pending = GetPendingDriverUpdates();
+        _updateAllButton.Enabled = pending.Count > 0 && _refreshButton.Enabled;
+        _updateAllButton.Text = pending.Count > 0
+            ? L.T($"Обновить всё ({pending.Count})", $"Update all ({pending.Count})", $"全部更新 ({pending.Count})")
+            : L.T("Обновить всё", "Update all", "全部更新");
+        ApplyButtonAccent(_updateAllButton, primary: pending.Count > 0);
+        ApplyButtonAccent(_refreshButton, primary: pending.Count == 0);
+        ThemePalette.EnsureFormFitsContent(this);
+    }
+
+    private void ApplyButtonAccent(Button btn, bool primary)
+    {
+        btn.FlatAppearance.BorderColor = primary ? _colors.Accent : _colors.Border;
+        btn.BackColor = primary ? _colors.Accent : _colors.ButtonBack;
+        btn.ForeColor = primary ? Color.White : _colors.Foreground;
+        btn.FlatAppearance.MouseOverBackColor = primary ? ControlPaint.Light(_colors.Accent, 0.1f) : _colors.ButtonHover;
+    }
+
+    private async Task UpdateAllAsync()
+    {
+        var pending = GetPendingDriverUpdates();
+        if (pending.Count == 0)
+            return;
+
+        string defaultDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Downloads",
+            $"HONOR-Drivers-{DateTime.Now:yyyy-MM-dd}");
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = L.T(
+                "Выберите папку для сохранения всех проверенных установщиков драйверов",
+                "Select a folder to save all verified driver installers",
+                "选择保存所有已验证驱动程序安装包的文件夹"),
+            InitialDirectory = Directory.Exists(defaultDir) ? defaultDir : Path.GetDirectoryName(defaultDir)!,
+            ShowNewFolderButton = true
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+            return;
+
+        string targetFolder = dialog.SelectedPath;
+        var prevStatus = _statusLabel.Text;
+        var prevColor = _statusLabel.ForeColor;
+        SetBusy(true);
+        _updateAllButton.Enabled = false;
+        _exportButton.Enabled = false;
+        _importButton.Enabled = false;
+        _progress.Style = ProgressBarStyle.Continuous;
+        _progress.Value = 0;
+        _progress.Visible = true;
+
+        var downloaded = new List<(DriverUpdate Update, string FilePath)>();
+        var failed = new List<string>();
+        try
+        {
+            for (int i = 0; i < pending.Count; i++)
+            {
+                var u = pending[i];
+                string compName = ComponentTitle(u.Component);
+                _statusLabel.Text = L.T(
+                    $"Загрузка {i + 1} из {pending.Count}: {compName} ({u.Version})…",
+                    $"Downloading {i + 1} of {pending.Count}: {compName} ({u.Version})…",
+                    $"正在下载 {i + 1}/{pending.Count}: {compName} ({u.Version})…");
+                _statusLabel.ForeColor = _colors.Accent;
+                _progress.Value = 0;
+
+                _driverRows.TryGetValue(u.Component.Id, out var row);
+                try
+                {
+                    var path = await _service.DownloadToFolderAsync(u, targetFolder, new Progress<int>(percent =>
+                    {
+                        if (IsDisposed) return;
+                        percent = Math.Clamp(percent, _progress.Minimum, _progress.Maximum);
+                        _progress.Value = percent;
+                        if (row is not null)
+                        {
+                            row.VersionLink.Text = percent < 100
+                                ? L.T($"Загрузка… {percent}%", $"Downloading… {percent}%", $"正在下载… {percent}%")
+                                : L.T("Проверка…", "Verifying…", "验证中…");
+                        }
+                    }), _transferCancellation.Token);
+
+                    downloaded.Add((u, path));
+                    if (row is not null)
+                        row.VersionLink.Text = L.T("✓ Скачано", "✓ Downloaded", "✓ 已下载");
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    AppLog.Error($"Batch download failed for {u.Component.Name} {u.Version}", ex);
+                    failed.Add($"{compName} ({ex.Message})");
+                    if (row is not null)
+                        row.VersionLink.Text = L.T("Ошибка", "Error", "失败");
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _progress.Visible = false;
+                _progress.Style = ProgressBarStyle.Marquee;
+                _statusLabel.Text = prevStatus;
+                _statusLabel.ForeColor = prevColor;
+                _exportButton.Enabled = true;
+                _importButton.Enabled = true;
+                SetBusy(false);
+                SyncUpdateAllButton();
+            }
+        }
+
+        if (IsDisposed) return;
+        if (downloaded.Count == 0)
+        {
+            if (failed.Count > 0)
+                MessageBox.Show(this, string.Join(Environment.NewLine, failed), Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        string summary = L.T(
+            $"Скачано и проверено пакетов: {downloaded.Count} из {pending.Count}.\nПапка: {targetFolder}"
+            + (failed.Count > 0 ? $"\n\nОшибки ({failed.Count}):\n" + string.Join("\n", failed) : "")
+            + "\n\nЗапустить установщики по очереди сейчас?\n(«Нет» — просто открыть папку с загруженными файлами)",
+            $"Downloaded and verified {downloaded.Count} of {pending.Count} packages.\nFolder: {targetFolder}"
+            + (failed.Count > 0 ? $"\n\nErrors ({failed.Count}):\n" + string.Join("\n", failed) : "")
+            + "\n\nRun installers sequentially now?\n(\"No\" simply opens the download folder)",
+            $"已下载并验证 {downloaded.Count}/{pending.Count} 个更新包。\n目录：{targetFolder}"
+            + (failed.Count > 0 ? $"\n\n失败 ({failed.Count})：\n" + string.Join("\n", failed) : "")
+            + "\n\n是否按顺序立即启动安装程序？（选择“否”将打开下载文件夹）");
+
+        var choice = MessageBox.Show(this, summary, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (choice == DialogResult.No)
+        {
+            try { Process.Start(new ProcessStartInfo(targetFolder) { UseShellExecute = true }); }
+            catch (Exception ex) { AppLog.Error("Failed to open driver download folder", ex); }
+            return;
+        }
+
+        var driverInstallers = downloaded.Where(x => x.Update.Component.Id != 23).ToList();
+        var biosInstaller = downloaded.FirstOrDefault(x => x.Update.Component.Id == 23);
+        foreach (var (u, filePath) in driverInstallers)
+        {
+            try
+            {
+                using var proc = Process.Start(new ProcessStartInfo(filePath) { UseShellExecute = true });
+                if (proc is not null)
+                    await proc.WaitForExitAsync(_transferCancellation.Token);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex) { AppLog.Error($"Failed to launch installer {filePath}", ex); }
+        }
+
+        if (biosInstaller.FilePath is not null && !IsDisposed)
+        {
+            var runBios = MessageBox.Show(this,
+                L.T($"Готово к установке обновления BIOS {biosInstaller.Update.Version}.\n\nПеред запуском обязательно подключите зарядное устройство (AC) и сохраните открытые документы.\nЗапустить прошивку BIOS?",
+                    $"Ready to run BIOS update {biosInstaller.Update.Version}.\n\nConnect your AC charger and save all open work before proceeding.\nLaunch BIOS installer?",
+                    $"准备安装 BIOS 更新 {biosInstaller.Update.Version}。\n\n继续前请务必接通电源适配器并保存所有未保存工作。\n是否立即启动 BIOS 安装程序？"),
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (runBios == DialogResult.Yes)
+            {
+                try
+                {
+                    using var proc = Process.Start(new ProcessStartInfo(biosInstaller.FilePath) { UseShellExecute = true });
+                    if (proc is not null)
+                        await proc.WaitForExitAsync(_transferCancellation.Token);
+                }
+                catch (Exception ex) { AppLog.Error($"Failed to launch BIOS installer {biosInstaller.FilePath}", ex); }
+            }
+        }
+
+        if (!IsDisposed)
+        {
+            _components = await _service.BuildDeviceListAsync();
+            RenderRows(_components, [], null);
+            await ScanAsync(force: true);
+        }
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _refreshButton.Enabled = !busy;
+        _updateAllButton.Enabled = !busy && GetPendingDriverUpdates().Count > 0;
+        _progress.Visible = busy;
+    }
+
+    private static string Category(DriverComponent component) => component.Id switch
+    {
+        1 or 2 or 4 or 6 or 12 or 55 or 56 or 65 or 73 or 74 => L.T("Чипсет", "Chipset", "芯片组"),
+        3 or 87 or 301 => L.T("Графика", "Graphics", "显卡"),
+        14 => L.T("Аудио", "Audio", "音频"),
+        15 => L.T("Сеть", "Networking", "网络"),
+        16 => "Bluetooth",
+        18 => L.T("Отпечаток", "Fingerprint", "指纹识别"),
+        41 => L.T("Монитор", "Monitor", "显示器"),
+        52 => "NFC",
+        76 or 78 => L.T("Камера", "Camera", "摄像头"),
+        88 => L.T("Программы", "Software", "软件"),
+        23 => "BIOS",
+        _ => component.DisplayName
+    };
+
+    private static string RowTitle(DriverComponent component)
+        => string.IsNullOrWhiteSpace(component.DeviceName)
+            ? ComponentTitle(component)
+            : component.DeviceName;
+
+    private static string ComponentTitle(DriverComponent component) => component.Id switch
+    {
+        1 => L.T("Чипсет", "Chipset", "芯片组"),
+        2 => "Intel Management Engine",
+        3 => L.T("Графика", "Graphics", "显卡"),
+        301 => "NVIDIA Graphics",
+        4 => "Serial IO",
+        6 => L.T("Платформенная служба (DPTF)", "Platform framework (DPTF)", "平台框架 (DPTF)"),
+        12 => L.T("Сторожевой таймер", "Watchdog", "看门狗"),
+        14 => L.T("Аудио", "Audio", "音频"),
+        15 => "Wi-Fi",
+        16 => "Bluetooth",
+        18 => L.T("Сканер отпечатка", "Fingerprint", "指纹识别"),
+        23 => "BIOS",
+        41 => L.T("Монитор", "Monitor", "显示器"),
+        52 => "NFC",
+        55 => "Intel PPM",
+        56 => "Intel TXT",
+        65 => "Intel Smart Sound",
+        73 => "Intel PMT",
+        74 => "Intel NPU",
+        76 => L.T("Камера", "Camera", "摄像头"),
+        78 => "Windows Studio Effects",
+        87 => L.T("Виртуальный дисплей", "Virtual Display", "虚拟显示器"),
+        88 => L.T("Виртуальное HID-устройство", "Virtual HID", "虚拟 HID 设备"),
+        _ => component.DisplayName
+    };
+
+    private static string FormatDate(string? value)
+        => DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var date)
+            ? date.ToString("d", CultureInfo.CurrentCulture)
+            : string.Empty;
+
+    private static string FormatVersionText(DriverUpdate? update, DriverComponent component)
+    {
+        if (update is { IsUpdate: true })
+            return $"↓ {update.Version}";
+        if (update is not null && component.CurrentVersion == "0")
+            return update.Version;
+        return component.CurrentVersion == "0" ? "—" : component.CurrentVersion;
+    }
+
+    private static string? _cachedModel;
+
+    private static string ReadModel()
+    {
+        if (!string.IsNullOrWhiteSpace(_cachedModel))
+            return _cachedModel;
+
+        try
+        {
+            using var searcher = new ManagementObjectSearcher("SELECT Model FROM Win32_ComputerSystem");
+            using var results = searcher.Get();
+            var wmiModel = results.Cast<ManagementObject>()
+                .Select(item => Convert.ToString(item["Model"])?.Trim())
+                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)
+                    && !v.Equals("To be filled by O.E.M.", StringComparison.OrdinalIgnoreCase)
+                    && !v.Equals("Default string", StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrWhiteSpace(wmiModel))
+            {
+                _cachedModel = wmiModel;
+                return wmiModel;
+            }
+        }
+        catch { }
+
+        _cachedModel = Convert.ToString(Registry.GetValue(
+            @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName", "HONOR")) ?? "HONOR";
+        return _cachedModel;
+    }
+
+    private static string ReadSerialNumber()
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher("SELECT SerialNumber FROM Win32_BIOS");
+            using var results = searcher.Get();
+            return results.Cast<ManagementObject>().Select(i => Convert.ToString(i["SerialNumber"]))
+                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? "—";
+        }
+        catch { return "—"; }
+    }
+}
