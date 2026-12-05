@@ -182,9 +182,9 @@ public class Wave2Tests
         var findings = FanNoiseDiagnosticsService.EvaluateFindings(snap);
         var ok = Assert.Single(findings);
         Assert.Equal(FanFindingSeverity.Ok, ok.Severity);
-        Assert.Contains("пыл", ok.Details, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("термоинтерфейс", ok.Details, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("администратора", ok.Details, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(L.T("пыл", "dust", "灰尘"), ok.Details, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(L.T("термоинтерфейс", "thermal interface", "导热界面"), ok.Details, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(L.T("администратора", "admin", "管理员"), ok.Details, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
