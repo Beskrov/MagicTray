@@ -28,3 +28,4 @@ First public release of **MagicTray** — a lightweight, independent Windows tra
   Get-FileHash .\MagicTray.exe -Algorithm SHA256
   ```
   Compare the output with `SHA256SUMS.txt` attached to this release.
+- **VirusTotal (`MagicTray.exe`):** [View public scan report](https://www.virustotal.com/gui/file/6cbeaa943b5b44264a763d54eeed5aa1a102cf8d2565b98f0bd27fcb384a2c47)
