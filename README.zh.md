@@ -1,3 +1,5 @@
+<p align="center"><img src="Assets/banner.jpg" alt="MagicTray" width="760"></p>
+
 # MagicTray — 面向 HONOR 笔记本的轻量级 Windows 托盘工具
 
 [English](README.md) | [Русский](README.ru.md)
@@ -65,6 +67,8 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 - 零遥测、零统计分析、无需登录账号。
 - 仅在检查 GitHub Releases 更新或用户主动打开**驱动更新**界面时访问网络。
 - 针对 Windows Defender 安全性设计：全部采用原生 Win32 API（不调用 `sc.exe`、`net.exe`，不向 `%TEMP%` 复制自身，不篡改系统服务）。
+- **关于 Windows SmartScreen（“未知发布者”）提示：** 由于 `v1.0.0` 为独立开源版本且暂未附加商业数字签名（我们正在申请 **SignPath Foundation** 开源免费代码签名），首次运行从网络下载的 `.exe` 时 Windows 可能会弹出蓝色 SmartScreen 提示。可点击 **更多信息 → 仍要运行**。所有官方发布文件均由 [GitHub Actions](.github/workflows/build.yml) 从公开源码自动构建，并附带 `SHA256SUMS.txt` 校验和（`Get-FileHash .\MagicTray.exe -Algorithm SHA256`）。
+- 文件校验与漏洞反馈详情请参阅 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [SECURITY.md](SECURITY.md)。
 
 ## 致谢与项目渊源
 MagicTray 最初受 [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) 启发并在此基础上进行了深度重构（注：原上游仓库未附带正式 `LICENSE` 文件）；随后围绕独立架构重写了控制台界面、风扇噪音分析器、NVIDIA/AMD/Intel 控制及多项工具，作为独立开源项目持续演进。

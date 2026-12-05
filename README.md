@@ -1,3 +1,5 @@
+<p align="center"><img src="Assets/banner.jpg" alt="MagicTray" width="760"></p>
+
 # MagicTray — Lightweight Windows Tray Utility for HONOR Laptops
 
 [Русский](README.ru.md) | [中文](README.zh.md)
@@ -65,6 +67,8 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 - Zero telemetry, zero analytics, zero accounts.
 - Network access occurs only when checking GitHub Releases for app updates or when opening **Drivers**.
 - Built with Windows Defender safety in mind: uses native Win32 APIs (no `sc.exe`, no `net.exe`, no `%TEMP%` self-copying, no tampering with OEM services).
+- **Windows Defender SmartScreen ("Unknown publisher"):** Because `v1.0.0` is an independent open-source release that is not yet digitally signed (we are applying for free open-source code signing via **SignPath Foundation**), Windows may display a blue SmartScreen prompt on first launch. To proceed safely, click **More info → Run anyway**. Every official release binary is built transparently from this repository by [GitHub Actions](.github/workflows/build.yml) and paired with `SHA256SUMS.txt` (`Get-FileHash .\MagicTray.exe -Algorithm SHA256`).
+- See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [SECURITY.md](SECURITY.md) for verification details and private vulnerability reporting.
 
 ## Acknowledgments & Provenance
 MagicTray was originally created as a deep rework inspired by [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) *(note: the original repository did not publish a formal `LICENSE` file; MagicTray replaces and extends the codebase with an independent architecture, Control Deck UI, Fan Noise Analyzer, NVIDIA/AMD/Intel controls, and standalone tools)*.

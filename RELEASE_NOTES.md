@@ -17,3 +17,14 @@ First public release of **MagicTray** — a lightweight, independent Windows tra
 - **Охлаждение, процессор и диагностика шума:** 4 режима Turbo Boost CPU (включая *Игровой ≤3.6 ГГц*), управление iGPU + слайдер питания Windows 11 и **Анализатор шума вентиляторов** (`PROCTHROTTLEMIN`, `PCIe ASPM`, цикл `D0↔D3`, выборочное исправление триггеров и диагностика датчиков EC).
 - **Батарея и питание:** лимиты заряда (`40–70%`, `70–90%`, `95–100%`, `Выкл`), *«До 100% один раз»*, быстрые ватты через `IOCTL`, таймер **«Уснуть через...»**, режим удалённой работы, включение по открытию крышки (BIOS), продувка вентиляторов от пыли и экономичный режим `EcoQoS`.
 - **Экран, ввод и инструменты:** цветовые профили (`Native / sRGB / DCI-P3 / ICC / 3D LUT`), отключение встроенного экрана и чёрная шторка, умная подсветка клавиатуры + ALS + `Fn-Lock`, тачпад Goodix, история буфера обмена, **Обведи и найди (OCR)**, пространственный звук Honor, светлая/тёмная тема, конструктор меню трея 2.0, **58 глобальных хоткеев** и загрузчик драйверов/BIOS HONOR с функцией **«Обновить всё»**.
+
+---
+
+### Download Verification & Windows SmartScreen / Проверка файлов и Windows SmartScreen
+- **Builds / Сборки:** Both `MagicTray.exe` (standalone self-contained, no .NET install needed) and `MagicTray-lite-net10.exe` (requires `.NET 10 Desktop Runtime`) are built automatically from public source code by GitHub Actions (`.github/workflows/build.yml`).
+- **Windows SmartScreen ("Unknown publisher / Неизвестный издатель"):** `v1.0.0` is an unsigned independent open-source release (we are applying to **SignPath Foundation** for free open-source code signing — see [`CODE_SIGNING_POLICY.md`](https://github.com/Beskrov/MagicTray/blob/main/CODE_SIGNING_POLICY.md)). Until signed or sufficient download reputation is built, Windows may show a blue SmartScreen prompt on first launch. Click **More info → Run anyway** (*«Подробнее → Выполнить в любом случае»*).
+- **Verify SHA-256 / Проверка хэша (PowerShell):**
+  ```powershell
+  Get-FileHash .\MagicTray.exe -Algorithm SHA256
+  ```
+  Compare the output with `SHA256SUMS.txt` attached to this release.

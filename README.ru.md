@@ -1,3 +1,5 @@
+<p align="center"><img src="Assets/banner.jpg" alt="MagicTray" width="760"></p>
+
 # MagicTray — лёгкая утилита в трее Windows для ноутбуков HONOR
 
 [English](README.md) | [中文](README.zh.md)
@@ -65,6 +67,8 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 - Без телеметрии, учётных записей и фоновых служб.
 - Выход в сеть происходит только при проверке обновлений на GitHub Releases или когда вы сами открываете раздел **Драйверы**.
 - Безопасно для Windows Defender: используются только нативные Win32 API (без `sc.exe`, `net.exe`, самокопирования в `%TEMP%` и вмешательства в системные службы).
+- **Предупреждение Windows SmartScreen («Неизвестный издатель»):** Релиз `v1.0.0` — открытый и ещё не имеет платной цифровой подписи (мы готовим заявку на бесплатную подпись для открытых проектов через **SignPath Foundation**), поэтому Windows может показать синее окно SmartScreen при первом запуске скачанного `.exe`. Нажмите **Подробнее → Выполнить в любом случае**. Все официальные релизы собираются публично из исходного кода на серверах [GitHub Actions](.github/workflows/build.yml) и проверяются по контрольным суммам `SHA256SUMS.txt` (`Get-FileHash .\MagicTray.exe -Algorithm SHA256`).
+- Подробности о проверке подлинности, политике подписи и сообщении об уязвимостях см. в [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) и [SECURITY.md](SECURITY.md).
 
 ## Происхождение проекта и благодарности
 MagicTray изначально вырос из глубокой переработки идей [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) *(примечание: у исходного репозитория отсутствует формальный файл `LICENSE`)*. Кодовая база, Пульт управления, анализатор шума, управление NVIDIA/AMD/Intel и все дополнительные сервисы были радикально переработаны и развиваются как самостоятельный проект.
