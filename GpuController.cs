@@ -1089,18 +1089,47 @@ internal static class GpuController
     public static Action? ToggleDgpuCallback;
     public static Action? ToggleHunterCallback;
     public static Action? LaunchCircleSearchCallback;
+    public static Action? OpenControlDeckCallback;
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    internal static int GetDefaultFnKeyAction(string keyTag) => keyTag?.ToUpperInvariant() switch
+    {
+        "F10" => 11, // Открыть Пульт MagicTray
+        "F11" => 10, // Обведи и найди (OCR)
+        "F12" => 1,  // Ножницы (Snipping Tool)
+        _ => 0
+    };
+
+    internal static int ResolveFnKeyAction(string keyTag, object? storedValue)
+    {
+        if (storedValue is null)
+            return GetDefaultFnKeyAction(keyTag);
+
+        try
+        {
+            int parsed = Convert.ToInt32(storedValue);
+            return parsed >= 0 ? parsed : GetDefaultFnKeyAction(keyTag);
+        }
+        catch
+        {
+            return GetDefaultFnKeyAction(keyTag);
+        }
+    }
 
     public static int GetFnKeyAction(string keyTag)
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-            return Convert.ToInt32(key?.GetValue($"FnKey_{keyTag}_Action", 0));
+            object? raw = key?.GetValue($"FnKey_{keyTag}_Action", null);
+            return ResolveFnKeyAction(keyTag, raw);
         }
-        catch { return 0; }
+        catch
+        {
+            return GetDefaultFnKeyAction(keyTag);
+        }
     }
 
     public static string GetFnKeyExePath(string keyTag)
@@ -1143,7 +1172,8 @@ internal static class GpuController
             8 => L.T("Режим HUNTER", "HUNTER mode", "HUNTER 模式"),
             9 => L.T("Тени для шутеров (цикл)", "Shooter shadow boost (cycle)", "射击暗部提亮（循环）"),
             10 => L.T("Обведи и найди (OCR)", "Circle to Search (OCR)", "画圈搜索 (OCR)"),
-            _ => keyTag == "F12" ? L.T("По умолчанию", "Default", "默认") : L.T("Выкл", "Off", "关闭")
+            11 => L.T("Пульт MagicTray", "MagicTray Control Deck", "MagicTray 控制台"),
+            _ => L.T("Выкл", "Off", "关闭")
         };
     }
 
@@ -1159,7 +1189,17 @@ internal static class GpuController
                 switch (action)
                 {
                     case 1:
-                        Process.Start(new ProcessStartInfo("ms-screenclip:") { UseShellExecute = true });
+                        _ = System.Threading.Tasks.Task.Run(() =>
+                        {
+                            try
+                            {
+                                using var _ = Process.Start(new ProcessStartInfo("ms-screenclip:") { UseShellExecute = true });
+                            }
+                            catch (Exception ex)
+                            {
+                                AppLog.Error("Screen snip launch failed", ex);
+                            }
+                        });
                         break;
                     case 2:
                         var bounds = SystemInformation.VirtualScreen;
@@ -1200,6 +1240,9 @@ internal static class GpuController
                         break;
                     case 10:
                         LaunchCircleSearchCallback?.Invoke();
+                        break;
+                    case 11:
+                        OpenControlDeckCallback?.Invoke();
                         break;
                 }
             }
@@ -1250,9 +1293,7 @@ internal static class GpuController
         };
         combo.Items.AddRange(new object[]
         {
-            keyTag == "F12"
-                ? L.T("По умолчанию (встроенный скриншот)", "Default (built-in screenshot)", "默认（内置截图）")
-                : L.T("Выкл (не назначено)", "Off (unassigned)", "关闭（未分配）"),
+            L.T("Выкл (не назначено)", "Off (unassigned)", "关闭（未分配）"),
             L.T("Ножницы (Snipping Tool)", "Snipping Tool", "截图工具 (Snipping Tool)"),
             L.T("Скриншот в буфер обмена", "Screenshot to clipboard", "截图到剪贴板"),
             L.T("Калькулятор", "Calculator", "计算器"),
@@ -1265,6 +1306,7 @@ internal static class GpuController
         combo.Items.Add(L.T("Режим HUNTER (переключить)", "HUNTER mode (toggle)", "HUNTER 模式 (切换)"));
         combo.Items.Add(L.T("Тени для шутеров (Выкл → Мягко → Сильно)", "Shooter shadow boost (Off → Soft → Strong)", "射击暗部提亮（关 → 柔和 → 强力）"));
         combo.Items.Add(L.T("Обведи и найди (OCR и поиск с экрана)", "Circle to Search (screen OCR & search)", "画圈搜索（屏幕文字识别与搜索）"));
+        combo.Items.Add(L.T("Открыть Пульт MagicTray", "Open MagicTray Control Deck", "打开 MagicTray 控制台"));
 
         int maxTextWidth = 0;
         foreach (var item in combo.Items)

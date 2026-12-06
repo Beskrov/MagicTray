@@ -13,12 +13,70 @@ internal static class TrayIconFactory
     /// <summary>Оранжевый акцент для индикатора обновления в трее.</summary>
     private static readonly Color UpdateAccent = Color.FromArgb(255, 140, 0);
 
+    /// <summary>Мягкий голубой акцент для значка «Справка и батарея» в меню трея.</summary>
+    private static readonly Color InfoAccent = Color.FromArgb(255, 59, 130, 246);
+
     /// <summary>
     /// Рисует яркий оранжевый значок-бейдж (HBITMAP 32bpp PArgb) с белой стрелкой вверх
     /// для пункта «Обновить MagicTray» в системном контекстном меню трея.
     /// Вызывающий код (или <see cref="NativePopupMenu"/>) освобождает дескриптор через DeleteObject.
     /// </summary>
     internal static IntPtr CreateUpdateMenuBadgeBitmap(int? explicitSize = null)
+        => CreateMenuBadgeBitmap(explicitSize, (g, size) =>
+        {
+            float pad = Math.Max(1.25f, size * 0.08f);
+            var rect = new RectangleF(pad, pad, size - pad * 2f, size - pad * 2f);
+            using var badgeBrush = new SolidBrush(UpdateAccent);
+            g.FillEllipse(badgeBrush, rect);
+
+            float stroke = Math.Max(1.5f, size * 0.12f);
+            using var arrowPen = new Pen(Color.White, stroke)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            float cx = size * 0.5f;
+            float topY = size * 0.27f;
+            float botY = size * 0.73f;
+            float wingDx = size * 0.20f;
+            float wingY = topY + size * 0.20f;
+            g.DrawLine(arrowPen, cx, botY, cx, topY);
+            g.DrawLines(arrowPen,
+            [
+                new PointF(cx - wingDx, wingY),
+                new PointF(cx, topY),
+                new PointF(cx + wingDx, wingY)
+            ]);
+        });
+
+    /// <summary>
+    /// Рисует аккуратный голубой значок-бейдж (HBITMAP 32bpp PArgb) со знаком «i»
+    /// для выделения пункта «Справка и батарея...» в контекстном меню трея.
+    /// </summary>
+    internal static IntPtr CreateInfoMenuBadgeBitmap(int? explicitSize = null)
+        => CreateMenuBadgeBitmap(explicitSize, (g, size) =>
+        {
+            float pad = Math.Max(1.25f, size * 0.08f);
+            var rect = new RectangleF(pad, pad, size - pad * 2f, size - pad * 2f);
+            using var badgeBrush = new SolidBrush(InfoAccent);
+            g.FillEllipse(badgeBrush, rect);
+
+            float cx = size * 0.5f;
+            float dotR = Math.Max(1.0f, size * 0.08f);
+            using var dotBrush = new SolidBrush(Color.White);
+            g.FillEllipse(dotBrush, cx - dotR, size * 0.27f - dotR, dotR * 2f, dotR * 2f);
+
+            float stroke = Math.Max(1.6f, size * 0.13f);
+            using var stemPen = new Pen(Color.White, stroke)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round
+            };
+            g.DrawLine(stemPen, cx, size * 0.45f, cx, size * 0.74f);
+        });
+
+    private static IntPtr CreateMenuBadgeBitmap(int? explicitSize, Action<Graphics, int> paint)
     {
         int size = Math.Max(16, explicitSize ?? NativeMethods.GetSystemMetrics(49));
         var header = new NativeMethods.BitmapInfoHeader
@@ -45,31 +103,7 @@ internal static class TrayIconFactory
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(Color.Transparent);
-
-            float pad = Math.Max(1.25f, size * 0.08f);
-            var rect = new RectangleF(pad, pad, size - pad * 2f, size - pad * 2f);
-            using var badgeBrush = new SolidBrush(UpdateAccent);
-            g.FillEllipse(badgeBrush, rect);
-
-            float stroke = Math.Max(1.5f, size * 0.12f);
-            using var arrowPen = new Pen(Color.White, stroke)
-            {
-                StartCap = LineCap.Round,
-                EndCap = LineCap.Round,
-                LineJoin = LineJoin.Round
-            };
-            float cx = size * 0.5f;
-            float topY = size * 0.27f;
-            float botY = size * 0.73f;
-            float wingDx = size * 0.20f;
-            float wingY = topY + size * 0.20f;
-            g.DrawLine(arrowPen, cx, botY, cx, topY);
-            g.DrawLines(arrowPen,
-            [
-                new PointF(cx - wingDx, wingY),
-                new PointF(cx, topY),
-                new PointF(cx + wingDx, wingY)
-            ]);
+            paint(g, size);
         }
 
         return hBitmap;

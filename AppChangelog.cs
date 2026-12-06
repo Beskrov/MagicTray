@@ -13,129 +13,145 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.0.7",
+            "2026-12-06",
+            () => L.T(
+                "• Настроили удобные действия по умолчанию для клавиш Fn+F10, Fn+F11 и Fn+F12 (которые обычно не работают без фирменной программы HONOR): Fn+F10 открывает Пульт MagicTray, Fn+F11 запускает «Обведи и найди», Fn+F12 открывает «Ножницы». Ваши прежние настройки кнопок при обновлении не сбиваются.\r\n" +
+                "• Добавили новое действие «Открыть Пульт MagicTray» в выбор для кнопок Fn+F10–F12 (оно же есть и в своих горячих клавишах).\r\n" +
+                "• Переписали историю обновлений простым и понятным языком — без сложных технических терминов.\r\n" +
+                "• Выделили пункт «Справка и батарея…» в меню трея аккуратным голубым значком, чтобы его было проще найти.\r\n" +
+                "• Навели порядок в окне «Справка и батарея»: объединили экспорт и импорт настроек в одну кнопку, перенесли создание ярлыка с правами администратора во вкладку «Сервис» Пульта, а после копирования диагностики добавили предложение сразу открыть страницу GitHub, чтобы удобно прикрепить отчёт к вопросу.\r\n" +
+                "• Расширили отчёт диагностики для разбора ошибок (добавили модель платы, версию BIOS, параметры экрана и последние ошибки журнала — без серийных номеров и личных данных).",
+                "• Added helpful default actions for Fn+F10, Fn+F11, and Fn+F12 (which normally do nothing without HONOR's bundled software): Fn+F10 opens the MagicTray Control Deck, Fn+F11 launches Circle to Search, and Fn+F12 opens Snipping Tool. Existing user choices are never overwritten.\r\n" +
+                "• Added \"Open MagicTray Control Deck\" as an assignable action for Fn+F10–F12 (also available in custom hotkeys).\r\n" +
+                "• Rewrote the in-app version history in plain, everyday language without technical jargon.\r\n" +
+                "• Highlighted the \"Help & Battery...\" tray menu item with a clean blue info icon so it is easier to spot.\r\n" +
+                "• Tidied up \"Help & Battery\": combined Export and Import settings into a single button, moved Admin shortcut creation to the Control Deck's Tools tab, and added a prompt to open GitHub Issues right after copying diagnostics.\r\n" +
+                "• Expanded the copied diagnostics report with board model, BIOS version, screen details, compatibility status, and recent error log lines — still with zero serial numbers or personal data.",
+                "• 为 Fn+F10、Fn+F11 和 Fn+F12 设置了实用的默认动作（卸载官方电脑管家后这些按键通常无效）：Fn+F10 打开 MagicTray 控制台，Fn+F11 启动画圈搜索，Fn+F12 打开系统截图工具。更新后不会覆盖您已保存的按键设置。\r\n" +
+                "• 在 Fn+F10–F12 可选动作中新增“打开 MagicTray 控制台”（自定义快捷键中同样支持）。\r\n" +
+                "• 用更通俗易懂的日常语言重写了全部版本更新说明，去除晦涩的技术术语。\r\n" +
+                "• 为托盘菜单中的“帮助与电池…”添加了醒目的蓝色信息小图标，方便快速定位。\r\n" +
+                "• 精简“帮助与电池”窗口：将导出与导入合并为单个按钮，把“管理员快捷方式”移至控制台“工具”页，并在复制诊断报告后提示直接打开 GitHub 问题反馈页面。\r\n" +
+                "• 丰富了诊断报告内容（补充主板型号、BIOS 版本、屏幕缩放参数、兼容状态及近期错误日志），依然严格不含序列号与个人隐私。")),
+        new(
             "1.0.6",
             "2026-12-06",
             () => L.T(
-                "• Улучшен подбор драйверов и прошивок HONOR: жёсткая привязка по аппаратному коду платы исключает перекрёстное совпадение моделей по строке «HONOR MagicBook», отфильтрованы витринные BIOS (включая «BIOS 9.00» / демо-сборки) в пользу релизов (Service), добавлена сверка производителя (Intel/Qualcomm/Realtek/MediaTek/AMD), разделены поддрайверы AMD (cat=631), исправлены Windows Studio Effects (MEP), Audio, CSME и подсказки каталога.\r\n" +
-                "• Улучшена совместимость с HONOR PC Manager: если программа установлена, её фоновые службы OSD (OSD_Daemon / osdservice) и сервисы учитываются даже при закрытом окне, чтобы Fn+F10 не срабатывала дважды; уточнены подсказки в диалоге совместимости и на вкладке «Хоткеи».\r\n" +
-                "• Возвращены подписи вкладок Пульта при расположении сверху или снизу — высота панели теперь рассчитывается по реальному размеру двухстрочных кнопок.\r\n" +
-                "• Добавлен яркий оранжевый значок со стрелкой перед пунктом «Обновить MagicTray» в меню трея и оранжевое выделение кнопки обновления в шапке Пульта.",
-                "• Hardened HONOR driver & BIOS matching: strict hardware board-code gating prevents cross-model matches via \"HONOR MagicBook\", filters out retail store-demo BIOS packages (including BIOS 9.00 / demo builds) in favor of (Service) releases, validates package vendor against installed hardware (Intel/Qualcomm/Realtek/MediaTek/AMD), separates AMD chipset sub-drivers (cat=631), fixes Windows Studio Effects (MEP), Audio, CSME, truncated versions, and shows matched catalog details in tooltips.\r\n" +
-                "• Improved HONOR PC Manager compatibility: background OSD daemons (OSD_Daemon / osdservice) and service processes are now detected even when the PC Manager window is closed, preventing Fn+F10 double-triggers in Auto mode without affecting standalone OSD setups; clarified compatibility prompts and Hotkeys tab status.\r\n" +
-                "• Restored Control Deck tab labels when tabs are positioned at Top or Bottom by sizing the row dynamically to fit both emoji icon and text.\r\n" +
-                "• Added a bright orange circular up-arrow badge in front of the tray menu's \"Update MagicTray\" item and matching bright orange button styling in the Control Deck header.",
-                "• 强化 HONOR 驱动与 BIOS 匹配：按主板硬件型号严格匹配，避免通过“HONOR MagicBook”跨机型误判，过滤门店演示版 BIOS（如 9.00 演示固件）并优先正式 (Service) 版本，按网卡/声卡/芯片组厂商（Intel/Qualcomm/Realtek/MediaTek/AMD）校验更新包，分离 AMD 芯片组子驱动（cat=631），修复 Windows 工作室效果（MEP）、声卡与 CSME 版本识别，并在悬停提示中展示匹配目录与包名。\r\n" +
-                "• 优化 HONOR 电脑管家兼容逻辑：即使关闭管家窗口，只要检测到已安装管家且其后台 OSD 服务（OSD_Daemon / osdservice）仍在运行，自动模式也会让出 Fn+F10–F12 避免双重触发（不影响仅安装独立 OSD 的机型），并完善兼容说明与快捷键页提示。\r\n" +
-                "• 修复控制台标签栏置于顶部或底部时文字被裁切的问题，按双行图标与标题自适应行高。\r\n" +
-                "• 在托盘菜单“更新 MagicTray”前添加醒目的橙色圆形上箭头图标，并将控制台顶部更新按钮改为橙色高亮。")),
+                "• Починили поиск обновлений драйверов и BIOS: убрали ошибочные совпадения от других моделей ноутбуков, скрыли тестовые витринные версии BIOS (например «9.00») и уточнили проверку обновлений чипсета, звука, камеры и беспроводных модулей.\r\n" +
+                "• Исправили двойное нажатие Fn+F10 при установленной, но закрытой фирменной программе HONOR PC Manager: в авторежиме MagicTray корректно уступает ей управление клавишами.\r\n" +
+                "• Вернули названия вкладок Пульта, когда панель вкладок расположена сверху или снизу.\r\n" +
+                "• Добавили заметный оранжевый значок и кнопку, когда выходит новая версия MagicTray.",
+                "• Fixed HONOR driver and BIOS update matching: stopped matching packages meant for other laptop models, hid store-demo BIOS builds (such as \"9.00\"), and improved matching for chipset, audio, camera effects, Wi-Fi, and Bluetooth updates.\r\n" +
+                "• Fixed Fn+F10 triggering twice when HONOR PC Manager is installed but its window is closed.\r\n" +
+                "• Restored Control Deck tab titles when tabs are placed at the top or bottom.\r\n" +
+                "• Added a bright orange badge and button whenever a MagicTray update is available.",
+                "• 修复了 HONOR 驱动与 BIOS 更新匹配问题：避免跨机型误判，过滤门店演示版 BIOS（如 9.00），并优化芯片组、声卡、摄像头特效及无线网卡的匹配。\r\n" +
+                "• 修复了安装 HONOR 电脑管家但关闭主窗口时按 Fn+F10 会双重触发的问题。\r\n" +
+                "• 修复了控制台标签页放在顶部或底部时文字被遮挡的问题。\r\n" +
+                "• 有新版可用时，在托盘菜单和控制台顶部显示醒目的橙色更新提示。")),
         new(
             "1.0.5",
             "2026-12-06",
             () => L.T(
-                "• Критическое исправление безопасности зарядки (Charge Turbo): удалён небезопасный запасной путь WMI 0x1203 / 0x1303 (относившийся к группе порогов батареи 0x03 и способный останавливать зарядку на моделях без быстрой зарядки 0x3406/0x3306).\r\n" +
-                "• Теперь используется только проверенный протокол 0x3406 / 0x3306; если BIOS модели его отклоняет, пункт «Быстрая зарядка» автоматически скрывается (включая миграцию кэша после старых версий).",
-                "• Critical Charge Turbo safety fix: removed the unsafe 0x1203 / 0x1303 WMI fallback (which belonged to battery threshold group 0x03 and could pause battery charging on models without 0x3406/0x3306).\r\n" +
-                "• Now uses only the verified 0x3406 / 0x3306 protocol; models whose BIOS rejects 0x3406 automatically hide Fast Charging (including automatic cache migration from older versions).",
-                "• 极速充电 (Charge Turbo) 重要安全修复：移除存在风险的 0x1203 / 0x1303 WMI 回退命令（该命令属于电池阈值组 0x03，可能导致不支持 0x3406/0x3306 的机型停止充电）。\r\n" +
-                "• 现仅使用已验证的 0x3406 / 0x3306 协议；若机型 BIOS 拒绝 0x3406，将自动隐藏极速充电开关并自动迁移旧版缓存状态。")),
+                "• Починили важный баг с быстрой зарядкой: на ноутбуках без этой функции её включение больше не может случайно остановить зарядку батареи.\r\n" +
+                "• Если ноутбук не поддерживает быструю зарядку, переключатель теперь автоматически скрывается из меню и Пульта.",
+                "• Fixed an important fast charging bug where enabling it on unsupported laptops could pause battery charging.\r\n" +
+                "• If a laptop does not support fast charging, the toggle now hides itself automatically.",
+                "• 修复了极速充电的重要隐患：在不支持该功能的笔记本上不再误暂停充电。\r\n" +
+                "• 若机型不支持极速充电，开关将自动隐藏。")),
         new(
             "1.0.4",
             "2026-12-06",
             () => L.T(
-                "• Очищен список драйверов: на ноутбуках AMD убраны сугубо Intel-компоненты (ME, DPTF, PPM, TXT, ISST, iPMT, Serial IO), скрыты пустые заглушки без пакетов от HONOR и исключён HONOR PC Manager.\r\n" +
-                "• Настройка пользовательских хоткеев, клавиш Fn+F10–F12 и быстрый переход на вкладку «Хоткеи» перенесены в группу «Клавиатура и подсветка» основного меню трея.\r\n" +
-                "• Действие «Обведи и найди (OCR)» добавлено в список выбора для кнопок Fn+F10 / F11 / F12.",
-                "• Cleaned up the Driver Manager list: Intel-only components (ME, DPTF, PPM, TXT, ISST, iPMT, Serial IO) are omitted on AMD laptops, empty \"0\" catalog placeholders without HONOR server packages are hidden, and HONOR PC Manager is filtered out.\r\n" +
-                "• Moved Custom Hotkeys, Fn+F10–F12 key remapping, and a quick link to the Hotkeys Deck tab into the \"Keyboard & Backlight\" tray menu group.\r\n" +
-                "• Added \"Circle to Search (OCR)\" as an assignable action for Fn+F10 / F11 / F12.",
-                "• 精简驱动检测列表：AMD 笔记本不再显示 Intel 专属组件（ME、DPTF、PPM、TXT、ISST、iPMT、Serial IO），隐藏无官方匹配包的空占位项，并过滤掉 HONOR 电脑管家安装包。\r\n" +
-                "• 将自定义快捷键、Fn+F10–F12 按键设置及控制台快捷键页入口统一放入托盘“键盘与背光”分组。\r\n" +
-                "• 在 Fn+F10 / F11 / F12 动作列表中新增“画圈搜索 (OCR)”。")),
+                "• Убрали лишние пункты из списка драйверов: на ноутбуках AMD больше не показываются драйверы только для Intel, пустые строки без файлов и установщик HONOR PC Manager.\r\n" +
+                "• Перенесли настройки клавиш Fn+F10–F12 и своих горячих клавиш в раздел «Клавиатура и подсветка» в меню трея.\r\n" +
+                "• Добавили функцию «Обведи и найди» (распознавание текста с экрана) в выбор действий для кнопок Fn+F10–F12.",
+                "• Cleaned up the driver update list: removed Intel-only items on AMD laptops, empty rows without downloads, and the HONOR PC Manager installer.\r\n" +
+                "• Moved Fn+F10–F12 and custom hotkey settings under Keyboard & Backlight in the tray menu.\r\n" +
+                "• Added Circle to Search (screen text grab & search) to the Fn+F10–F12 action list.",
+                "• 精简了驱动列表：AMD 机型不再显示 Intel 专属项目、无下载包的空项以及 HONOR 电脑管家安装包。\r\n" +
+                "• 将 Fn+F10–F12 与自定义快捷键设置移入托盘菜单的“键盘与背光”分组。\r\n" +
+                "• 在 Fn+F10–F12 可选操作中新增“画圈搜索”功能。")),
         new(
             "1.0.3",
             "2026-12-06",
             () => L.T(
-                "• Укреплено окно совместимости с HONOR PC Manager: больше не закрывается при потере фокуса, нажатии Esc на старте или случайном Space/Enter в первые 2 секунды.\r\n" +
-                "• Добавлена настройка «Высветление теней (шутеры)» для встроенного экрана (Выкл / Мягко / Сильно, через 1D-гамму с запасом на программный фильтр; работает на любых матрицах и Intel/AMD, доступна в Пульте, трее, хоткеях и на Fn+F10–F12).\r\n" +
-                "• Во все настройки лимита FPS добавлено предупреждение не использовать их одновременно с генерацией кадров (DLSS / FSR FG / Lossless Scaling).",
-                "• Hardened Official PC Manager Compatibility dialog: stays open on focus loss, blocks accidental Esc/Space/Enter right after startup, and detaches from transient popups.\r\n" +
-                "• Added Shooter Shadow Boost for built-in displays (Off / Soft / Strong via GDI gamma LUT with Magnification fallback; works on any panel and Intel/AMD CPUs; available in Deck, tray, custom hotkeys, and Fn+F10–F12).\r\n" +
-                "• Added Frame Generation (DLSS / FSR FG / Lossless Scaling) warnings across all NVIDIA FPS cap controls.",
-                "• 加固 HONOR 电脑管家兼容窗口：失去焦点不自动关闭，启动提示前 2 秒拦截误触 Space/Enter 及 Esc，脱离临时弹窗生命周期。\r\n" +
-                "• 新增“射击游戏暗部提亮”（关 / 柔和 / 强力）：仅作用于内置屏幕（兼容 Intel 与 AMD 及各类面板，GDI 伽马表优先并带软件滤镜兜底），可在控制台、托盘、自定义快捷键和 Fn+F10–F12 中使用。\r\n" +
-                "• 在所有 NVIDIA FPS 上限设置处新增帧生成（DLSS / FSR FG / Lossless Scaling）冲突提示。")),
+                "• Исправили окно совместимости с HONOR PC Manager: оно больше не пропадает при переключении окон и случайном нажатии клавиш в первые секунды.\r\n" +
+                "• Добавили настройку «Высветление теней для шутеров» (Выкл / Мягко / Сильно) — помогает лучше видеть в тёмных сценах на любых экранах Intel и AMD.\r\n" +
+                "• Добавили подсказку у настройки лимита FPS, чтобы не включать его вместе с генерацией кадров в играх.",
+                "• Fixed the HONOR PC Manager compatibility prompt closing on focus loss or accidental key presses right after startup.\r\n" +
+                "• Added Shooter Shadow Boost (Off / Soft / Strong) for built-in displays on both Intel and AMD laptops.\r\n" +
+                "• Added a warning near NVIDIA FPS limit settings not to combine them with in-game Frame Generation.",
+                "• 修复了电脑管家兼容提示窗在失去焦点或启动误触按键时意外关闭的问题。\r\n" +
+                "• 新增“射击游戏暗部提亮”（关 / 柔和 / 强力），兼容 Intel 与 AMD 内置屏幕。\r\n" +
+                "• 在帧率限制设置旁增加提示，提醒勿与游戏内帧生成功能同时使用。")),
         new(
             "1.0.2",
             "2026-12-06",
             () => L.T(
-                "• Включена мягкая фоновая проверка обновлений на GitHub: через 5 сек после старта и далее раз в 24 часа, с точкой на иконке, пунктом меню в трее и кнопкой ⬆ v… в шапке Пульта.\r\n" +
-                "• Скрыты встроенные цветовые профили чужой матрицы LHC90E2 на ноутбуках с другими экранами (в том числе на AMD без Intel 3D LUT); остались свои .icc/.icm и генератор по EDID.\r\n" +
-                "• Исправлена работа планов питания CPU на однородных процессорах AMD Ryzen (PROCFREQMAX1 больше не блокирует активацию временных профилей), а при строгом доступе к WMI HONOR больше не теряются разделы Fn.\r\n" +
-                "• Доработана геометрия Пульта для 14\" экранов 1920×1200 (125%–175% DPI): двухстрочная шапка, отсутствие горизонтальной прокрутки и подрезания кнопок; блок Fn+F10–F12 поднят выше во вкладке «Хоткеи».",
-                "• Enabled gentle background GitHub update checks (5s after launch and every 24h) with tray icon dot, tray menu item, and ⬆ v… badge in the Control Deck header.\r\n" +
-                "• Hid built-in LHC90E2 color presets on laptops with different display panels (including AMD laptops without Intel 3D LUT); custom .icc/.icm and EDID base profile generation remain available.\r\n" +
-                "• Fixed CPU power-plan commits on homogeneous AMD Ryzen CPUs (PROCFREQMAX1 no longer blocks PowerSetActiveScheme) and handled strict non-admin WMI ACL checks cleanly.\r\n" +
-                "• Tuned Control Deck dimensions and card widths for 14\" 1920×1200 displays (125%–175% DPI) with two-line header, no horizontal scrollbars, and Fn+F10–F12 moved above custom hotkeys.",
-                "• 启用温和后台更新检查（启动 5 秒后及每 24 小时一次），在托盘图标、托盘菜单及控制台顶部显示 ⬆ v… 更新提示。\r\n" +
-                "• 在非 LHC90E2 屏幕（含无 Intel 3D LUT 的 AMD 机型）自动隐藏内置色彩预设，仅保留自定义 .icc/.icm 与 EDID 基础配置生成。\r\n" +
-                "• 修复 AMD Ryzen 均质核心处理器上因 PROCFREQMAX1 缺失导致电源方案未提交的问题，并兼容无管理员权限时的 WMI 访问探测。\r\n" +
-                "• 优化 14 英寸 1920×1200 高分屏（125%–175% 缩放）的控制台布局、顶部栏与双列按钮宽度，并将 Fn+F10–F12 上移至自定义快捷键上方。")),
+                "• Добавили тихую проверку обновлений MagicTray на GitHub и кнопку обновления прямо в Пульте и меню трея.\r\n" +
+                "• Убрали неподходящие цветовые профили экрана на моделях с другими матрицами, оставив свои файлы цветов и быстрое создание базового профиля.\r\n" +
+                "• Починили переключение режимов питания процессора на ноутбуках AMD Ryzen.\r\n" +
+                "• Подправили размер и расположение кнопок Пульта, чтобы всё аккуратно помещалось на 14-дюймовых экранах без прокрутки вбок.",
+                "• Added quiet background update checks on GitHub with an update indicator in the tray menu and Control Deck header.\r\n" +
+                "• Hid mismatched built-in display color presets on laptops with different screens while keeping custom color files.\r\n" +
+                "• Fixed CPU power mode switching on AMD Ryzen laptops.\r\n" +
+                "• Adjusted Control Deck sizing so everything fits cleanly on 14-inch laptops without horizontal scrolling.",
+                "• 新增静默后台更新检查，在托盘与控制台顶部提示新版本。\r\n" +
+                "• 在其他屏幕面板机型上隐藏不匹配的内置色彩预设，同时保留自定义校色文件。\r\n" +
+                "• 修复了 AMD Ryzen 笔记本上处理器电源方案切换失败的问题。\r\n" +
+                "• 优化控制台窗口布局，使 14 英寸笔记本高分屏显示更整齐、无横向滚动条。")),
         new(
             "1.0.1",
             "2026-12-06",
             () => L.T(
-                "• Исправлена быстрая зарядка (Charge Turbo) через актуальные WMI-команды BIOS (0x3406 / 0x3306).\r\n" +
-                "• Автоподсветка (ALS) автоматически скрывается в меню, на Пульте и в окне подсветки, если на модели нет датчика света.\r\n" +
-                "• Исправлено открытие окна «Совместимость и действия» и других диалогов поверх закреплённого Пульта.\r\n" +
-                "• Убрана привязка Fn+F9 к Wi-Fi (на многих моделях F9 переключает режимы экрана; Wi-Fi остался в настраиваемых хоткеях).\r\n" +
-                "• Упрощена компоновка вкладок: звук и Bluetooth перенесены в «Сервис», убран дубль Fn-Lock из настроек подсветки.\r\n" +
-                "• Вкладка «Графика» синхронизируется с активным профилем сессии и показывает текущие временные режимы CPU/iGPU; потолок МГц в редакторе расширен до 6500.\r\n" +
-                "• Улучшена синхронизация лимитов заряда между вкладками и распознавание порогов EC/PC Manager.\r\n" +
-                "• Клавиша камеры (Fn+F8) теперь поддерживает универсальный fallback через приватность камеры Windows.\r\n" +
-                "• Улучшена работа ICC-профилей экрана через Per-User WCS и понятный статус ACM/ICC для AMD/Intel.\r\n" +
-                "• Удалён вызов PowerShell из самообновления (чистая нативная замена `.exe`), добавлена эта история версий.",
-                "• Fixed Fast Charging (Charge Turbo) via BIOS WMI commands 0x3406 / 0x3306.\r\n" +
-                "• Auto ALS backlight toggle is hidden across menus, Deck, and Backlight hub when no ambient light sensor is present.\r\n" +
-                "• Fixed child dialogs (such as Official PC Manager Compatibility) opening behind the always-on-top Control Deck.\r\n" +
-                "• Removed hardcoded Fn+F9 → Wi-Fi hijacking (F9 stays model-native; Wi-Fi remains available as a custom hotkey).\r\n" +
-                "• Cleaner tab layout: Audio & Bluetooth moved from Display to Tools, duplicate Fn-Lock removed from Backlight Hub.\r\n" +
-                "• Graphics tab now syncs with active session profiles (CPU/iGPU) and shows live override notice; CPU cap range raised to 6500 MHz.\r\n" +
-                "• Synced battery charge limits across Deck and Power tabs with EC/PC Manager threshold range matching.\r\n" +
-                "• Camera privacy toggle (Fn+F8) now falls back cleanly to Windows Camera Privacy settings on models without Honor ASvidDMFT.\r\n" +
-                "• Improved ICC color profile activation via Per-User WCS and clearer ACM/ICC guidance on AMD/Intel displays.\r\n" +
-                "• Replaced PowerShell self-updater elevation with native C# file replacement and added this changelog.",
-                "• 修复了极速充电 (Charge Turbo)，改用 BIOS WMI 命令 0x3406 / 0x3306。\r\n" +
-                "• 当机型未配备环境光传感器 (ALS) 时，自动在托盘、面板与背光中心隐藏“自动 ALS”选项。\r\n" +
-                "• 修复了“兼容模式与操作”等子窗口被置顶控制台遮挡导致无法点击的问题。\r\n" +
-                "• 移除了 Fn+F9 强行绑定 Wi-Fi 开关的行为（保留机型原生功能，Wi-Fi 开关仍可通过自定义快捷键绑定）。\r\n" +
-                "• 优化界面分组：将音频与蓝牙设置移至“工具”页，并移除键盘背光中心重复的 Fn-Lock。\r\n" +
-                "• “显卡”页现可实时同步当前会话配置中的 CPU/iGPU 模式并显示状态提示，处理器频率上限调整至 6500 MHz。\r\n" +
-                "• 同步“面板”与“电源”页的电池充电限制状态，并兼容 EC / 电脑管家常见阈值区间。\r\n" +
-                "• 摄像头开关 (Fn+F8) 新增 Windows 隐私开关兜底支持，适配无 Honor ASvidDMFT 驱动的机型。\r\n" +
-                "• 优化 Windows ICC 色彩配置启用方式（WcsSetUsePerUserProfiles），并明确 AMD/Intel ACM 状态提示。\r\n" +
-                "• 移除自动更新中的 PowerShell 调用，改为原生 C# 文件替换，并新增更新日志窗口。")),
+                "• Починили быструю зарядку на новых ноутбуках HONOR.\r\n" +
+                "• Убрали переключатель автоподсветки клавиатуры на моделях без датчика освещённости.\r\n" +
+                "• Исправили проблему, когда вспомогательные окна открывались позади закреплённого Пульта.\r\n" +
+                "• Перестали перехватывать клавишу Fn+F9 (чтобы работало её родное действие на ноутбуке).\r\n" +
+                "• Навели порядок во вкладках Пульта: перенесли звук и Bluetooth в «Сервис» и убрали лишний дубль настройки Fn-Lock.\r\n" +
+                "• Исправили показ активного профиля во вкладке «Графика» и синхронизацию лимитов заряда батареи.\r\n" +
+                "• Починили отключение камеры по Fn+F8 через стандартный переключатель Windows на моделях без фирменного драйвера.\r\n" +
+                "• Улучшили применение цветовых профилей экрана и добавили эту историю обновлений.",
+                "• Fixed fast charging on newer HONOR laptops.\r\n" +
+                "• Hid the auto keyboard backlight toggle on models without a light sensor.\r\n" +
+                "• Fixed settings dialogs opening behind an always-on-top Control Deck.\r\n" +
+                "• Stopped overriding Fn+F9 so the laptop's built-in screen/key behavior keeps working.\r\n" +
+                "• Tidied up Control Deck tabs: moved Audio & Bluetooth to Tools and removed a duplicate Fn-Lock toggle.\r\n" +
+                "• Synced active session profiles on the Graphics tab and battery charge limits across tabs.\r\n" +
+                "• Made the Fn+F8 camera switch fall back cleanly to Windows Camera Privacy when needed.\r\n" +
+                "• Improved display color profile switching and added this version history window.",
+                "• 修复了新款 HONOR 笔记本的极速充电功能。\r\n" +
+                "• 在没有环境光传感器的机型上自动隐藏键盘自动背光开关。\r\n" +
+                "• 修复了子窗口被置顶控制台遮挡的问题。\r\n" +
+                "• 不再拦截 Fn+F9，保留笔记本原本的快捷键功能。\r\n" +
+                "• 整理控制台分页：将音频与蓝牙移至“工具”页，并移除重复的 Fn-Lock 开关。\r\n" +
+                "• 让“显卡”页与当前方案保持同步，并统一各处的电池充电上限状态。\r\n" +
+                "• 为无专属驱动的机型增加通过 Windows 系统隐私开关控制摄像头 (Fn+F8) 的支持。\r\n" +
+                "• 改进屏幕色彩配置切换并新增本更新日志窗口。")),
         new(
             "1.0.0",
             "2026-12-06",
             () => L.T(
-                "• Первый публичный релиз MagicTray на GitHub (GNU GPL-3.0).\r\n" +
-                "• Пульт управления (6 вкладок), 5 профилей сессии со сценариями, автопрофили под игры (.exe).\r\n" +
-                "• Контроль NVIDIA dGPU без пробуждения из D3cold, NVAPI-разгон и лимит FPS, гид Optimus/MUX.\r\n" +
-                "• 4 режима CPU Turbo Boost, управление iGPU Intel/AMD, Анализатор шума вентиляторов и датчики EC.\r\n" +
-                "• Лимиты заряда (40–70% / 70–90% / 95–100% / До 100% один раз), таймер сна, удалённая работа.\r\n" +
-                "• Цветовые профили (Native / sRGB / DCI-P3 / ICC / 3D LUT), подсветка клавиатуры, Goodix-тачпад, история буфера обмена, Обведи и найди (OCR), 58 хоткеев и загрузчик драйверов HONOR.",
-                "• First public release of MagicTray on GitHub (GNU GPL-3.0).\r\n" +
-                "• 6-tab Control Deck, 5 customizable session profiles with triggers, and per-app .exe auto-profiles.\r\n" +
-                "• Zero-wake NVIDIA dGPU control (D3cold), NVAPI overclock & FPS cap, and Optimus/MUX display mode guide.\r\n" +
-                "• 4-mode CPU Turbo Boost, Intel/AMD iGPU power plans, Fan Noise Analyzer, and EC sensor telemetry.\r\n" +
-                "• Hardware battery charge limits (+ 100% once), Sleep in... timer, and Remote Work mode.\r\n" +
-                "• Display color profiles (Native / sRGB / DCI-P3 / ICC / 3D LUT), smart keyboard backlight, Goodix touchpad, Clipboard History, Circle to Search (OCR), 58 global hotkeys, and HONOR Drivers & BIOS updater.",
-                "• MagicTray 首个 GitHub 公开发布版本 (GNU GPL-3.0)。\r\n" +
-                "• 6 页控制台面板、5 组带触发场景的会话配置以及应用自动配置 (.exe)。\r\n" +
-                "• NVIDIA 独显 D3cold 零唤醒控制、NVAPI 超频与帧率上限、Optimus/MUX 模式指南。\r\n" +
-                "• 4 档 CPU 睿频、Intel/AMD 核显策略、风扇噪音分析器与 EC 传感器读取。\r\n" +
-                "• 硬件充电限制（含单次 100%）、定时休眠与远程工作模式。\r\n" +
-                "• 屏幕色彩配置、智能键盘背光、Goodix 触控板、剪贴板历史、画圈搜索 (OCR)、58 项全局快捷键及 HONOR 官方驱动/BIOS 更新器。"))
+                "• Первый публичный выпуск MagicTray на GitHub.\r\n" +
+                "• Удобный Пульт управления, 5 профилей настроек под разные задачи и автопрофили для игр и программ.\r\n" +
+                "• Управление дискретной видеокартой NVIDIA, безопасный разгон, лимит FPS и подсказка по выводу изображения.\r\n" +
+                "• Настройка турбо-режима процессора, экономии встроенной графики, анализатор шума вентиляторов и датчики температуры.\r\n" +
+                "• Ограничение заряда батареи для продления срока службы (+ разовый заряд до 100%), таймер сна и режим удалённой работы.\r\n" +
+                "• Цветовые профили экрана, умная подсветка клавиатуры, настройка тачпада, история буфера обмена, «Обведи и найди», горячие клавиши и загрузка драйверов HONOR.",
+                "• First public release of MagicTray on GitHub.\r\n" +
+                "• Tabbed Control Deck, 5 customizable profiles with automation triggers, and per-game auto-profiles.\r\n" +
+                "• NVIDIA discrete graphics control without waking a sleeping GPU, overclocking, FPS cap, and display routing guide.\r\n" +
+                "• CPU Turbo Boost modes, integrated graphics power plans, Fan Noise Analyzer, and temperature/fan telemetry.\r\n" +
+                "• Battery charge limits (+ charge to 100% once), Sleep timer, and Remote Work mode.\r\n" +
+                "• Display color profiles, smart keyboard backlight, touchpad settings, Clipboard History, Circle to Search, global hotkeys, and HONOR driver updater.",
+                "• MagicTray 在 GitHub 首次公开发布。\r\n" +
+                "• 提供分栏控制台、5 组可自动触发的使用方案以及游戏/应用专属自动配置。\r\n" +
+                "• 独立显卡启停控制（不唤醒休眠显卡）、显卡调频、帧率上限与输出接口指引。\r\n" +
+                "• 处理器睿频与核显功耗管理、风扇噪音分析器与温度转速监测。\r\n" +
+                "• 电池充电上限保护（含单次充至 100%）、定时休眠与远程办公模式。\r\n" +
+                "• 屏幕色彩模式、智能键盘背光、触控板设置、剪贴板历史、画圈搜索、全局快捷键与官方驱动更新。"))
     ];
 
     internal static void ShowDialog(IWin32Window? owner = null)

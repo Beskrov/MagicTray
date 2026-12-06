@@ -31,7 +31,6 @@ internal sealed class PowerModeEventService : IDisposable
     private readonly Action<KeyboardBacklightLevel> _onBacklightChanged;
     private readonly Action _onMicMuteKey;
     private readonly Action _onCameraKey;
-    private readonly Action _onScreenshotKey;
     private readonly Action? _onWifiKey;
     private readonly Action<string>? _onFirmwareAlert;
     private readonly Func<bool>? _shouldIgnoreBacklightEvent;
@@ -54,7 +53,7 @@ internal sealed class PowerModeEventService : IDisposable
         Action<KeyboardBacklightLevel> onBacklightChanged,
         Action onMicMuteKey,
         Action onCameraKey,
-        Action onScreenshotKey,
+        Action? onScreenshotKey,
         Func<bool>? shouldIgnoreBacklightEvent = null,
         Action? onWifiKey = null,
         Action<string>? onFirmwareAlert = null,
@@ -64,7 +63,7 @@ internal sealed class PowerModeEventService : IDisposable
         _onBacklightChanged = onBacklightChanged;
         _onMicMuteKey = onMicMuteKey;
         _onCameraKey = onCameraKey;
-        _onScreenshotKey = onScreenshotKey;
+        _ = onScreenshotKey;
         _shouldIgnoreBacklightEvent = shouldIgnoreBacklightEvent;
         _onWifiKey = onWifiKey;
         _onFirmwareAlert = onFirmwareAlert;
@@ -191,12 +190,7 @@ internal sealed class PowerModeEventService : IDisposable
         if (code == ScreenshotKeyCode)
         {
             if (Accept(ref _lastScreenshotKeyTime))
-            {
-                if (GpuController.HasCustomFnKeyAction("F12"))
-                    GpuController.ExecuteFnKeyAction("F12");
-                else
-                    _onScreenshotKey();
-            }
+                GpuController.ExecuteFnKeyAction("F12");
             return;
         }
 

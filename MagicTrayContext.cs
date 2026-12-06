@@ -230,6 +230,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         GpuController.UiInvoke = act => { if (!_disposed && !_uiDispatcher.IsDisposed) _uiDispatcher.BeginInvoke(act); };
         GpuController.ToggleDgpuCallback = () => { if (GpuController.HasDiscreteGpu()) _ = ToggleDgpuAsync(!GpuController.IsDgpuEnabled(), changeRefreshRate: false); }; // Auto-update disabled
         GpuController.LaunchCircleSearchCallback = () => _circleSearch.LaunchOverlay(ShowGpuBalloon);
+        GpuController.OpenControlDeckCallback = () => ShowCommandPopup(0);
 
         // Право записи выключателя камеры выдаётся заранее и в стороне от
         // остального запуска: секунда на привилегированную задачу иначе
@@ -446,7 +447,9 @@ internal sealed class MagicTrayContext : ApplicationContext
         menu.AddItem(
             L.T("Справка и батарея...", "Help & Battery...", "帮助与电池..."),
             ExtendedTools.ShowInfoAndHelpDialog,
-            tooltip: L.T("Состояние износа батареи, светлая/тёмная тема, бэкап настроек и справка.", "Battery health, light/dark theme, settings backup, and quick help.", "显示电池健康度、主题、配置备份及工具简要说明。"));
+            tooltip: L.T("Состояние износа батареи, светлая/тёмная тема, бэкап настроек, диагностика и справка.", "Battery health, light/dark theme, settings backup, diagnostics, and quick help.", "显示电池健康度、主题、配置备份、诊断及工具简要说明。"),
+            iconBitmap: TrayIconFactory.CreateInfoMenuBadgeBitmap());
+        menu.AddSeparator();
         menu.AddItem(
             L.T("Запускать вместе с Windows", "Start with Windows", "开机自启动"),
             ToggleStartup,

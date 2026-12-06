@@ -745,4 +745,66 @@ public class Wave2Tests
         Assert.True(id >= 1000);
         Assert.Equal(1, menu.ItemCount);
     }
+
+    [Fact]
+    public void GpuController_ResolveFnKeyAction_AppliesDefaultsOnlyWhenUnset()
+    {
+        Assert.Equal(11, GpuController.ResolveFnKeyAction("F10", null));
+        Assert.Equal(10, GpuController.ResolveFnKeyAction("F11", null));
+        Assert.Equal(1, GpuController.ResolveFnKeyAction("F12", null));
+        Assert.Equal(0, GpuController.ResolveFnKeyAction("F9", null));
+
+        // Явный 0 («Выкл») и сохранённые действия пользователя при обновлении сохраняются.
+        Assert.Equal(0, GpuController.ResolveFnKeyAction("F10", 0));
+        Assert.Equal(0, GpuController.ResolveFnKeyAction("F11", 0));
+        Assert.Equal(0, GpuController.ResolveFnKeyAction("F12", 0));
+        Assert.Equal(5, GpuController.ResolveFnKeyAction("F10", 5));
+        Assert.Equal(3, GpuController.ResolveFnKeyAction("F11", 3));
+        Assert.Equal(2, GpuController.ResolveFnKeyAction("F12", 2));
+        Assert.Equal(11, GpuController.ResolveFnKeyAction("F11", 11));
+    }
+
+    [Fact]
+    public void TrayIconFactory_CreateInfoMenuBadgeBitmap_ReturnsValidBitmap()
+    {
+        IntPtr hbmp = TrayIconFactory.CreateInfoMenuBadgeBitmap(16);
+        Assert.NotEqual(IntPtr.Zero, hbmp);
+
+        using var menu = new NativePopupMenu();
+        int id = menu.AddItem("Справка и батарея...", null, iconBitmap: hbmp);
+        Assert.True(id >= 1000);
+        Assert.Equal(1, menu.ItemCount);
+    }
+
+    [Fact]
+    public void SettingsBackupService_SanitizeDiagnosticsLine_MasksUserProfilePath()
+    {
+        string raw = @"2026-12-06 10:00:00.000 [ERROR] Failed reading C:\Users\Alice\AppData\Local\MagicTray\MagicTray.log";
+        string sanitized = SettingsBackupService.SanitizeDiagnosticsLine(raw);
+        Assert.Contains(@"C:\Users\<user>\AppData\Local\MagicTray\MagicTray.log", sanitized);
+        Assert.DoesNotContain("Alice", sanitized);
+
+        string longLine = new('A', 260);
+        string truncated = SettingsBackupService.SanitizeDiagnosticsLine(longLine);
+        Assert.EndsWith("...", truncated);
+        Assert.Equal(203, truncated.Length);
+    }
+
+    [Fact]
+    public void SettingsBackupService_BuildDiagnosticsReport_IncludesRichFieldsWithoutSerialNumber()
+    {
+        string report = SettingsBackupService.BuildDiagnosticsReport();
+        Assert.Contains("MagicTray:", report);
+        Assert.Contains("Runtime:", report);
+        Assert.Contains("Model:", report);
+        Assert.Contains("Hardware:", report);
+        Assert.Contains("Display:", report);
+        Assert.Contains("dGPU:", report);
+        Assert.Contains("Power:", report);
+        Assert.Contains("BatteryLimit:", report);
+        Assert.Contains("Input:", report);
+        Assert.Contains("PcManagerCompat:", report);
+        Assert.Contains("RecentErrors:", report);
+        Assert.DoesNotContain("SerialNumber", report, StringComparison.OrdinalIgnoreCase);
+    }
 }

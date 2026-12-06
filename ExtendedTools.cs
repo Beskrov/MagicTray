@@ -1964,37 +1964,17 @@ internal static class ExtendedTools
             Padding = new Padding(8, 3, 8, 3),
             Margin = new Padding(0, 0, 6, 0)
         };
-        btnDiag.Click += (_, _) => SettingsBackupService.CopyDiagnosticsToClipboard();
+        btnDiag.Click += (_, _) => SettingsBackupService.CopyDiagnosticsToClipboard(form);
 
-        var btnExport = new Button
+        var btnExportImport = new Button
         {
-            Text = L.T("Экспорт (.json)", "Export (.json)", "导出 (.json)"),
+            Text = L.T("Экспорт / импорт настроек…", "Export / Import settings…", "导出 / 导入设置…"),
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Padding = new Padding(8, 3, 8, 3),
             Margin = new Padding(0, 0, 6, 0)
         };
-        btnExport.Click += (_, _) => SettingsBackupService.ExportInteractive(form);
-
-        var btnImport = new Button
-        {
-            Text = L.T("Импорт (.json)", "Import (.json)", "导入 (.json)"),
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(8, 3, 8, 3),
-            Margin = new Padding(0)
-        };
-        btnImport.Click += (_, _) => SettingsBackupService.ImportInteractive(form);
-
-        var btnAdminShortcut = new Button
-        {
-            Text = L.T("Ярлык (Админ)...", "Admin shortcut...", "管理员快捷方式..."),
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(8, 3, 8, 3),
-            Margin = new Padding(0, 0, 6, 0)
-        };
-        btnAdminShortcut.Click += (_, _) => AdminShortcutService.ShowCreateShortcutDialog(form);
+        btnExportImport.Click += (_, _) => SettingsBackupService.ShowBackupDialog(form);
 
         var btnChangelog = new Button
         {
@@ -2014,7 +1994,7 @@ internal static class ExtendedTools
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = new Padding(0, 0, 0, 6)
         };
-        batButtons.Controls.AddRange(new Control[] { btnReport, btnDiag, btnExport, btnImport, btnAdminShortcut, btnChangelog });
+        batButtons.Controls.AddRange(new Control[] { btnReport, btnDiag, btnExportImport, btnChangelog });
 
         var themeRow = new FlowLayoutPanel
         {
