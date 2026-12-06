@@ -170,10 +170,15 @@ internal static class PcManagerCompatService
                 MaximizeBox = false,
                 MinimizeBox = false,
                 ShowInTaskbar = true,
-                TopMost = triggeredByStartup,
+                TopMost = true,
                 ClientSize = new Size(520, 415)
             };
             dlg.ClientSize = ThemePalette.ScaleSize(dlg, 520, 415);
+            dlg.Shown += (_, _) =>
+            {
+                dlg.BringToFront();
+                dlg.Activate();
+            };
             ThemePalette.Apply(dlg);
 
             int pad = ThemePalette.Scale(dlg, 14);

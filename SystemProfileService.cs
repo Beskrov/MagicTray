@@ -119,6 +119,8 @@ internal sealed class SystemProfileService : IDisposable
 
     internal int ActiveSlot => _activeSlot;
 
+    internal event Action? ActiveStateChanged;
+
     internal static bool ScenariosEnabled
     {
         get
@@ -599,6 +601,7 @@ internal sealed class SystemProfileService : IDisposable
                 await RestoreSuppressedServicesIfAnyAsync();
 
                 _updateTrayIcon();
+                ActiveStateChanged?.Invoke();
                 _notify(L.T(
                     "Активный профиль сброшен — восстановлены базовые настройки.",
                     "Active profile reset — baseline settings restored.",
@@ -879,6 +882,7 @@ internal sealed class SystemProfileService : IDisposable
 
             _activeSlot = p.SlotIndex;
             _updateTrayIcon();
+            ActiveStateChanged?.Invoke();
 
             _notify(FormatApplySummary(p.Name, triggerReason, appliedParts, biosSkippedNote));
         }
@@ -1402,7 +1406,21 @@ internal sealed class SystemProfileService : IDisposable
         });
         cmbTurbo.Width = ThemePalette.MeasureComboWidth(cmbTurbo, form, 240);
 
-        var numMaxMhz = new NumericUpDown { Minimum = 0, Maximum = 5500, Increment = 100, Width = ThemePalette.Scale(form, 115) };
+        var numMaxMhz = new NumericUpDown { Minimum = 0, Maximum = 6500, Increment = 100, Width = ThemePalette.Scale(form, 115) };
+        var lblMaxMhzHint = new Label
+        {
+            Text = L.T(
+                "0 = без ограничения (полный авто-буст вашей модели CPU, напр. 5100+ МГц); число > 0 = потолок частоты в МГц для снижения нагрева и шума.",
+                "0 = uncapped (full auto-boost for your CPU, e.g. 5100+ MHz); > 0 = MHz cap to reduce heat and fan noise.",
+                "0 = 不限频（保持当前 CPU 满血睿频，如 5100+ MHz）；> 0 = 限制最高频率 (MHz) 以降低发热与噪音。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 480), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 0)
+        };
+        var maxMhzWrap = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = new Padding(0) };
+        maxMhzWrap.Controls.AddRange([numMaxMhz, lblMaxMhzHint]);
         var numEpp = new NumericUpDown { Minimum = -1, Maximum = 100, Increment = 5, Width = ThemePalette.Scale(form, 115) };
         var numThrottle = new NumericUpDown { Minimum = 0, Maximum = 100, Increment = 5, Width = ThemePalette.Scale(form, 115) };
 
@@ -1482,7 +1500,7 @@ internal sealed class SystemProfileService : IDisposable
         if (hw.HasHonorWmi)
             AddRow(L.T("Режим BIOS:", "BIOS power mode:", "BIOS 性能模式："), cmbPower);
         AddRow(L.T("CPU Turbo Boost:", "CPU Turbo Boost:", "CPU 睿频模式："), cmbTurbo);
-        AddRow(L.T("Потолок CPU (МГц, 0=авто):", "CPU max MHz (0=auto):", "CPU 上限 (MHz, 0=自动)："), numMaxMhz);
+        AddRow(L.T("Потолок CPU (МГц, 0=авто):", "CPU max MHz (0=auto):", "CPU 上限 (MHz, 0=自动)："), maxMhzWrap);
         AddRow(L.T("CPU EPP (-1=авто, 0..100):", "CPU EPP (-1=auto, 0..100):", "CPU 能效 EPP (-1=自动)："), numEpp);
         AddRow(L.T("Макс. % CPU (0=авто):", "CPU max % (0=auto):", "CPU 最大百分比 (0=自动)："), numThrottle);
         AddRow(L.T("Встроенная iGPU:", "Integrated iGPU:", "核显模式 (iGPU)："), cmbIgpu);
@@ -1540,7 +1558,7 @@ internal sealed class SystemProfileService : IDisposable
             int pIdx = powerModeMap.IndexOf(p.PowerMode);
             cmbPower.SelectedIndex = pIdx >= 0 ? pIdx : 0;
             cmbTurbo.SelectedIndex = p.CpuTurboMode.HasValue ? (int)p.CpuTurboMode.Value + 1 : 0;
-            numMaxMhz.Value = Math.Clamp(p.CpuMaxFreqMhz, 0, 5500);
+            numMaxMhz.Value = Math.Clamp(p.CpuMaxFreqMhz, 0, 6500);
             numEpp.Value = Math.Clamp(p.CpuEppPercent, -1, 100);
             numThrottle.Value = Math.Clamp(p.CpuMaxThrottlePercent, 0, 100);
             cmbIgpu.SelectedIndex = p.IgpuMode.HasValue ? (int)p.IgpuMode.Value + 1 : 0;

@@ -203,7 +203,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                 HandleCameraKey,
                 HandleScreenshotKey,
                 ShouldIgnoreBacklightEvent,
-                HandleWifiKey,
+                null,
                 ShowGpuBalloon,
                 PcManagerCompatService.ShouldYieldFirmwareHotkeys);
             events.Start();
@@ -754,17 +754,25 @@ internal sealed class MagicTrayContext : ApplicationContext
                     kbSub.AddItem(L.T("Подсветка: Выключена", "Backlight: Off", "背光：关"), () => _ = KeyboardBacklightMenu.ApplyLevelAsync(KeyboardBacklightLevel.Off, _backlightSchedule, _smartBacklight), @checked: curKb == KeyboardBacklightLevel.Off);
                     kbSub.AddItem(L.T("Подсветка: Слабая", "Backlight: Weak", "背光：弱"), () => _ = KeyboardBacklightMenu.ApplyLevelAsync(KeyboardBacklightLevel.Low, _backlightSchedule, _smartBacklight), @checked: curKb == KeyboardBacklightLevel.Low);
                     kbSub.AddItem(L.T("Подсветка: Сильная", "Backlight: Strong", "背光：强"), () => _ = KeyboardBacklightMenu.ApplyLevelAsync(KeyboardBacklightLevel.High, _backlightSchedule, _smartBacklight), @checked: curKb == KeyboardBacklightLevel.High);
-                    kbSub.AddSeparator();
 
-                    bool alsOn = HardwareSettings.SmartBacklightAlsEnabled;
-                    kbSub.AddItem(
-                        L.T("Автоподсветка по датчику света (ALS)", "Auto backlight via ambient sensor (ALS)", "光感自动调节 (ALS)"),
-                        () =>
-                        {
-                            HardwareSettings.SmartBacklightAlsEnabled = !alsOn;
-                            _smartBacklight.SyncTimerState();
-                        },
-                        @checked: alsOn);
+                    if (AmbientLightSensor.IsSensorAvailable())
+                    {
+                        kbSub.AddSeparator();
+                        bool alsOn = HardwareSettings.SmartBacklightAlsEnabled;
+                        kbSub.AddItem(
+                            L.T("Автоподсветка по датчику света (ALS)", "Auto backlight via ambient sensor (ALS)", "光感自动调节 (ALS)"),
+                            () =>
+                            {
+                                HardwareSettings.SmartBacklightAlsEnabled = !alsOn;
+                                _smartBacklight.SyncTimerState();
+                            },
+                            @checked: alsOn);
+                    }
+                    else if (HardwareSettings.SmartBacklightAlsEnabled)
+                    {
+                        HardwareSettings.SmartBacklightAlsEnabled = false;
+                        _smartBacklight.SyncTimerState();
+                    }
 
                     if (HardwareSettings.FnLockSupported != false)
                     {
@@ -1732,17 +1740,26 @@ internal sealed class MagicTrayContext : ApplicationContext
     /// </summary>
     private void ShowCameraNotification(bool off)
     {
+        bool privacyFallback = CameraMuteController.UsesWindowsPrivacyFallback;
         ShowNotification(
             off
                 ? L.T("Камера выключена", "Camera is off", "摄像头已关闭")
                 : L.T("Камера включена", "Camera is on", "摄像头已开启"),
-            off
-                ? L.T("Приложения получают чёрный кадр.",
-                    "Apps receive a black frame.",
-                    "应用程序只会收到黑屏画面。")
-                : L.T("Изображение снова доступно приложениям.",
-                    "Video is available to apps again.",
-                    "应用程序可以再次获取画面。"));
+            privacyFallback
+                ? (off
+                    ? L.T("Доступ приложений к камере заблокирован (приватность Windows).",
+                        "Camera access blocked for apps (Windows Privacy).",
+                        "已通过 Windows 隐私设置阻止应用访问摄像头。")
+                    : L.T("Доступ приложений к камере восстановлен.",
+                        "Camera access restored for apps.",
+                        "已恢复应用对摄像头的访问。"))
+                : (off
+                    ? L.T("Приложения получают чёрный кадр.",
+                        "Apps receive a black frame.",
+                        "应用程序只会收到黑屏画面。")
+                    : L.T("Изображение снова доступно приложениям.",
+                        "Video is available to apps again.",
+                        "应用程序可以再次获取画面。")));
     }
 
     // Клавиша F9. Переключает Wi-Fi нативно через wlanapi.dll.
@@ -2726,6 +2743,14 @@ private void HideNativeTooltip()
             case "kb_als_toggle":
                 if (HardwareCapabilities.Current.HasHonorWmi)
                 {
+                    if (!AmbientLightSensor.IsSensorAvailable())
+                    {
+                        ShowGpuBalloon(L.T(
+                            "Датчик освещённости (ALS) не обнаружен на этом ноутбуке.",
+                            "Ambient light sensor (ALS) is not detected on this laptop.",
+                            "此笔记本未检测到环境光传感器 (ALS)。"));
+                        break;
+                    }
                     bool nextAls = !HardwareSettings.SmartBacklightAlsEnabled;
                     HardwareSettings.SmartBacklightAlsEnabled = nextAls;
                     _smartBacklight.SyncTimerState();

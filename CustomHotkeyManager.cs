@@ -73,7 +73,7 @@ internal static class CustomHotkeyManager
         new("touchpad_haptics_cycle", L.T("Тачпад: Виброотклик (Слабо → Средне → Сильно)", "Touchpad: Haptics level (Soft → Medium → Strong)", "触控板：震动反馈强度（循环）")),
         new("mic_mute_toggle", L.T("Микрофон: Вкл / Выкл (+ индикатор F7)", "Microphone: Mute toggle (+ F7 LED)", "麦克风：静音切换（含 F7 指示灯）")),
         new("camera_mute_toggle", L.T("Камера: Шторка приватности (вкл/выкл F8)", "Camera: Privacy shutter toggle (F8)", "摄像头：隐私开关切换 (F8)")),
-        new("wifi_toggle", L.T("Сеть: Wi-Fi (вкл/выкл F9)", "Network: Wi-Fi toggle (F9)", "网络：Wi-Fi 开关 (F9)")),
+        new("wifi_toggle", L.T("Сеть: Wi-Fi (вкл/выкл)", "Network: Wi-Fi (toggle)", "网络：Wi-Fi（开/关）")),
         new("spatial_audio_toggle", L.T("Звук: Пространственный звук Honor (вкл/выкл)", "Audio: Honor Spatial Audio (toggle)", "音频：荣耀空间音频（开关）")),
         new("refresh_rate_cycle", L.T("Экран: Переключить частоту (60 Гц ↔ макс. Гц)", "Display: Toggle refresh rate (60 Hz ↔ max Hz)", "屏幕：切换刷新率（60 Hz ↔ 最高）")),
         new("color_cycle", L.T("Цветовой профиль (Native → sRGB → DCI-P3)", "Color profile (Native → sRGB → DCI-P3)", "色彩配置（Native → sRGB → DCI-P3）")),

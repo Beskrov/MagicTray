@@ -305,4 +305,20 @@ public sealed partial class UiLayoutGuardTests
             }
         }
     }
+
+    [Fact]
+    public void AppChangelog_Entries_ExistAndHaveNoCyrillicInEnAndZh()
+    {
+        Assert.True(AppChangelog.Entries.Count >= 2);
+        ForAllLanguages(lang =>
+        {
+            foreach (var entry in AppChangelog.Entries)
+            {
+                string text = entry.HighlightsProvider();
+                Assert.False(string.IsNullOrWhiteSpace(text), $"Empty changelog entry {entry.Version} for {lang}");
+                if (lang is AppLanguage.English or AppLanguage.Chinese)
+                    Assert.False(CyrillicRegex().IsMatch(text), $"Cyrillic leaked into [{lang}] changelog {entry.Version}");
+            }
+        });
+    }
 }

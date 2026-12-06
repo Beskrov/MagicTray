@@ -1537,8 +1537,28 @@ internal static class GpuController
                 "CPU 睿频：已开启（标准）。")
     };
 
+    private static CpuTurboMode? _activeSessionTurboMode;
+    private static int? _activeSessionCpuMaxFreqMhz;
+    private static IntegratedGpuPowerMode? _activeSessionIgpuMode;
+
+    internal static CpuTurboMode CurrentEffectiveTurboBoostMode => _activeSessionTurboMode ?? TurboBoostMode;
+    internal static int? CurrentEffectiveCpuMaxFreqMhz => _activeSessionCpuMaxFreqMhz;
+    internal static IntegratedGpuPowerMode CurrentEffectiveIgpuPowerMode => _activeSessionIgpuMode ?? IgpuPowerMode;
+
+    internal static void SetSessionOverridesForTest(
+        CpuTurboMode? turbo,
+        int? maxFreqMhz,
+        IntegratedGpuPowerMode? igpu)
+    {
+        _activeSessionTurboMode = turbo;
+        _activeSessionCpuMaxFreqMhz = maxFreqMhz;
+        _activeSessionIgpuMode = igpu;
+    }
+
     public static void ApplyTurboBoostPolicy()
     {
+        _activeSessionTurboMode = null;
+        _activeSessionCpuMaxFreqMhz = null;
         var values = ResolveTurboBoostValues(TurboBoostMode, AutoPowerModeEnabled);
         if (TryApplyTurboBoostViaPowrProf(values))
             return;
@@ -1858,7 +1878,14 @@ internal static class GpuController
     internal static bool ApplyIntegratedGpuPowerMode(IntegratedGpuPowerMode mode, bool persist = true)
     {
         if (persist)
+        {
             IgpuPowerMode = mode;
+            _activeSessionIgpuMode = null;
+        }
+        else
+        {
+            _activeSessionIgpuMode = mode;
+        }
 
         bool overlayOk = TrySetPowerOverlayMode(mode);
 
@@ -1962,6 +1989,12 @@ internal static class GpuController
 
                 if (ok)
                     ok = PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
+
+                if (ok)
+                {
+                    _activeSessionTurboMode = boostMode;
+                    _activeSessionCpuMaxFreqMhz = maxFreqMhz > 0 ? (int)maxFreqMhz : null;
+                }
 
                 return ok;
             }

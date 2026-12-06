@@ -276,20 +276,77 @@ internal sealed class ApplicationUpdateService
         }
     }
 
+    internal static bool ReplaceBinaryCore(string sourcePath, string targetPath, string backupPath)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath)
+            || string.IsNullOrWhiteSpace(targetPath)
+            || string.IsNullOrWhiteSpace(backupPath))
+            return false;
+
+        if (!string.Equals(Path.GetExtension(sourcePath), ".exe", StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(Path.GetExtension(targetPath), ".exe", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string fullSource = Path.GetFullPath(sourcePath);
+        string fullTarget = Path.GetFullPath(targetPath);
+        string fullBackup = Path.GetFullPath(backupPath);
+
+        string localAppDir = Path.GetFullPath(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MagicTray"));
+        string tempDir = Path.GetFullPath(Path.GetTempPath());
+        bool inSafeStagingDir = IsPathUnderDirectory(fullSource, localAppDir)
+            || IsPathUnderDirectory(fullSource, tempDir);
+        if (!inSafeStagingDir || !File.Exists(fullSource) || !File.Exists(fullTarget))
+            return false;
+
+        if (File.Exists(fullBackup))
+            File.Delete(fullBackup);
+
+        File.Move(fullTarget, fullBackup);
+        try
+        {
+            File.Copy(fullSource, fullTarget, overwrite: true);
+            return true;
+        }
+        catch
+        {
+            TryRestore(fullBackup, fullTarget);
+            throw;
+        }
+    }
+
+    private static bool IsPathUnderDirectory(string candidatePath, string directoryPath)
+    {
+        string normalizedDir = directoryPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        return candidatePath.StartsWith(normalizedDir, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static int RunReplaceCli(string? sourcePath, string? targetPath, string? backupPath)
+    {
+        try
+        {
+            if (sourcePath is null || targetPath is null || backupPath is null)
+                return 2;
+            return ReplaceBinaryCore(sourcePath, targetPath, backupPath) ? 0 : 2;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Elevated application replace failed", exception);
+            return 1;
+        }
+    }
+
     private static async Task ReplaceElevatedAsync(
         string downloadedPath,
         string targetPath,
         string backupPath,
         CancellationToken cancellationToken)
     {
-        static string PsLiteral(string value) => "'" + value.Replace("'", "''") + "'";
-        var script = "$ErrorActionPreference='Stop';"
-            + $"Move-Item -LiteralPath {PsLiteral(targetPath)} -Destination {PsLiteral(backupPath)} -Force;"
-            + $"Copy-Item -LiteralPath {PsLiteral(downloadedPath)} -Destination {PsLiteral(targetPath)} -Force";
-        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-        var startInfo = new ProcessStartInfo("powershell.exe")
+        var startInfo = new ProcessStartInfo(ResolveTargetPath())
         {
-            Arguments = $"-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded}",
+            Arguments = $"--replace-app \"{downloadedPath}\" \"{targetPath}\" \"{backupPath}\"",
             UseShellExecute = true,
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden

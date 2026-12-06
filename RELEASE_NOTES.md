@@ -1,31 +1,40 @@
-## MagicTray v1.0.0
+## MagicTray v1.0.1
 
-First public release of **MagicTray** — a lightweight, independent Windows tray utility for HONOR laptops.
+Bugfix, UI cleanup, and antivirus-cleanliness update based on early user feedback.
 
 ### Highlights (EN)
-- **Control Deck & 5 Session Profiles:** fast 6-tab popup (*Deck / GPU / Power / Display / Hotkeys / Tools*) with lazy loading, configurable tab position (*bottom / left / top*), event-driven automation scenarios, and per-app `.exe` auto-profiles.
-- **Zero-wake NVIDIA dGPU (`D3cold`) & Display Modes:** passive `SetupAPI` / `CfgMgr32` power state detection (never wakes a sleeping dGPU), direct HONOR BIOS WMI dGPU toggle with external-monitor protection, NVAPI Core/Memory overclock + FPS cap (`NVDRS`), NVIDIA Display Mode launcher + Optimus / Advanced Optimus / MUX Pros/Cons guide.
-- **CPU, iGPU & Thermal Optimization:** 4-mode CPU Turbo Boost (`Full / Gaming ≤3.6 GHz / Efficient / Off`), Intel/AMD iGPU power plans + Windows 11 Power Mode Overlay, plus **Fan Noise Analyzer** (`PROCTHROTTLEMIN`, `PCIe ASPM`, `D0↔D3` polling detection, selective idle-trigger fixes, UAC sensor reading, and hardware maintenance guidance).
-- **Battery & Power Tools:** hardware EC charge limits (`40–70%`, `70–90%`, `95–100%`, `Off`), **Charge to 100% once**, fast `IOCTL` battery wattage & ETA, **Sleep in...** timer with idle-sleep guard and custom time, Remote Work mode, BIOS lid power-on (`SPLO`/`GPLO`), Fan Dust Clean, and Windows 11 `EcoQoS` efficiency mode.
-- **Display, Input & Utilities:** Intel `ControlLib.dll` 3D LUT / ICC profiles, built-in panel toggle + Blackout screen overlay, Smart Keyboard Backlight + ALS + `Fn-Lock`, Goodix Force Pad, Clipboard History, Circle to Search (offline Windows OCR), Honor Spatial Audio, Light/Dark/System theme, Tray Menu Constructor 2.0, 58 global hotkeys, and **HONOR Drivers & BIOS Updater** with SHA-256/Authenticode verification and batch **Update all**.
+- **Fast Charging (`Charge Turbo`) fixed:** Switched primary HONOR BIOS WMI commands to `0x3406` (read) and `0x3306` (write) with fallback to legacy commands and readback verification.
+- **Hide unsupported `Auto ALS`:** Automatically hides the Ambient Light Sensor keyboard backlight controls across the tray menu, Control Deck, and Backlight Hub on laptops without an ALS sensor.
+- **Fixed modal dialog z-order:** Child dialogs such as *Official PC Manager Compatibility* now open cleanly in front of the always-on-top Control Deck instead of behind it.
+- **Removed hardcoded `Fn+F9 → Wi-Fi` hijacking:** `F9` keeps its model-native hardware behavior (e.g. display projection switch on MagicBook X16 Plus 2024); Wi-Fi toggle remains available for custom hotkeys.
+- **Cleaner tab layout:** Moved *Audio & Bluetooth* from the Display tab to Tools; removed duplicate *Fn-Lock* from Keyboard Backlight Hub (kept under Hotkeys).
+- **Session Profile ↔ Graphics tab sync:** Opening *Graphics* now reflects live temporary CPU Turbo Boost and iGPU states applied by the active session profile with a clear override banner; profile CPU frequency cap increased to `6500 MHz` with clearer `0 = auto` guidance.
+- **Battery charge limit sync:** Synchronized charge limit indicators across Deck and Power tabs, expanded EC/PC Manager threshold range matching, and added a warning when HONOR PC Manager may overwrite thresholds.
+- **Universal Camera privacy toggle (`Fn+F8`):** Falls back to native Windows Camera Privacy (`ConsentStore\webcam`) on models without Honor's `ASvidDMFT` camera MFT driver.
+- **Display Color Profiles (`ICC`):** Added `WcsSetUsePerUserProfiles` activation and clearer Windows ACM / ICC guidance on AMD and Intel displays.
+- **Self-updater & Changelog:** Replaced `powershell.exe -EncodedCommand` elevation with native C# binary replacement (`--replace-app`) and added the in-app **Changelog** viewer in *Help & Battery*.
 
 ---
 
-### Основные возможности (RU)
-- **Пульт управления и 5 профилей сессии:** быстрая панель с 6 вкладками (*Пульт / Графика / Питание / Экран / Хоткеи / Сервис*), настраиваемым положением вкладок, событийными сценариями и автопрофилями под `.exe`.
-- **Видеокарта NVIDIA без лишних пробуждений (`D3cold`):** пассивный контроль состояния, переключение dGPU через BIOS WMI с защитой внешнего монитора, безопасный разгон NVAPI + лимит FPS, быстрый переход в Панель NVIDIA и сравнительный справочник режимов (*Optimus / Advanced Optimus / Только ГП NVIDIA / Только iGPU*).
-- **Охлаждение, процессор и диагностика шума:** 4 режима Turbo Boost CPU (включая *Игровой ≤3.6 ГГц*), управление iGPU + слайдер питания Windows 11 и **Анализатор шума вентиляторов** (`PROCTHROTTLEMIN`, `PCIe ASPM`, цикл `D0↔D3`, выборочное исправление триггеров и диагностика датчиков EC).
-- **Батарея и питание:** лимиты заряда (`40–70%`, `70–90%`, `95–100%`, `Выкл`), *«До 100% один раз»*, быстрые ватты через `IOCTL`, таймер **«Уснуть через...»**, режим удалённой работы, включение по открытию крышки (BIOS), продувка вентиляторов от пыли и экономичный режим `EcoQoS`.
-- **Экран, ввод и инструменты:** цветовые профили (`Native / sRGB / DCI-P3 / ICC / 3D LUT`), отключение встроенного экрана и чёрная шторка, умная подсветка клавиатуры + ALS + `Fn-Lock`, тачпад Goodix, история буфера обмена, **Обведи и найди (OCR)**, пространственный звук Honor, светлая/тёмная тема, конструктор меню трея 2.0, **58 глобальных хоткеев** и загрузчик драйверов/BIOS HONOR с функцией **«Обновить всё»**.
+### Основные изменения (RU)
+- **Исправлена быстрая зарядка (`Charge Turbo`):** переведены команды BIOS WMI на `0x3406` (чтение) и `0x3306` (запись) с проверкой состояния и поддержкой старых прошивок.
+- **Скрытие неподдерживаемого «Авто ALS»:** на ноутбуках без датчика освещённости (например, Honor MagicBook X16 Plus 2024 AMD) переключатель ALS больше не показывается в меню трея, на Пульте и в окне подсветки.
+- **Исправлен порядок окон (Z-order):** дочерние окна («Совместимость с PC Manager» и др.) больше не прячутся за закреплённым поверх всех окон Пультом.
+- **Убрана ошибочная привязка `Fn+F9` к Wi-Fi:** клавиша `F9` больше не перехватывается (остаётся штатное поведение модели), переключение Wi-Fi доступно в настраиваемых хоткеях.
+- **Порядок во вкладках:** звук и Bluetooth перенесены из «Экрана» во вкладку «Сервис», из настроек подсветки убран дубль `Fn-Lock` (остался в «Хоткеях»).
+- **Синхронизация профилей со вкладкой «Графика»:** теперь «Графика» сразу показывает текущие временные режимы CPU и iGPU активного профиля с пояснением; потолок частоты CPU в редакторе профилей расширен до `6500 МГц` с подсказкой `0 = авто`.
+- **Стабильность лимита заряда:** синхронизированы кнопки на вкладках «Пульт» и «Питание», добавлено распознавание порогов EC/PC Manager и предупреждение при запущенном HONOR PC Manager.
+- **Универсальное отключение камеры (`Fn+F8`):** на моделях без фирменного MFT-драйвера камеры (`ASvidDMFT`) используется нативный переключатель приватности Windows.
+- **Цветовые профили экрана (`ICC`):** включение пользовательских профилей через `WcsSetUsePerUserProfiles` и понятный статус `ACM / ICC` для AMD и Intel.
+- **Автообновление без PowerShell и история версий:** убран вызов `powershell.exe -EncodedCommand` (чистая замена `.exe` средствами самого приложения) и добавлена кнопка **«История версий…»** в «Справке и батарее».
 
 ---
 
 ### Download Verification & Windows SmartScreen / Проверка файлов и Windows SmartScreen
 - **Builds / Сборки:** Both `MagicTray.exe` (standalone self-contained, no .NET install needed) and `MagicTray-lite-net10.exe` (requires `.NET 10 Desktop Runtime`) are built automatically from public source code by GitHub Actions (`.github/workflows/build.yml`).
-- **Windows SmartScreen ("Unknown publisher / Неизвестный издатель"):** `v1.0.0` is an unsigned independent open-source release (we are applying to **SignPath Foundation** for free open-source code signing — see [`CODE_SIGNING_POLICY.md`](https://github.com/Beskrov/MagicTray/blob/main/CODE_SIGNING_POLICY.md)). Until signed or sufficient download reputation is built, Windows may show a blue SmartScreen prompt on first launch. Click **More info → Run anyway** (*«Подробнее → Выполнить в любом случае»*).
+- **Windows SmartScreen ("Unknown publisher / Неизвестный издатель"):** Until signed via **SignPath Foundation** (application in progress — see [`CODE_SIGNING_POLICY.md`](https://github.com/Beskrov/MagicTray/blob/main/CODE_SIGNING_POLICY.md)), Windows may show a blue SmartScreen prompt on first launch. Click **More info → Run anyway** (*«Подробнее → Выполнить в любом случае»*).
 - **Verify SHA-256 / Проверка хэша (PowerShell):**
   ```powershell
   Get-FileHash .\MagicTray.exe -Algorithm SHA256
   ```
   Compare the output with `SHA256SUMS.txt` attached to this release.
-- **VirusTotal (`MagicTray.exe`):** [View public scan report](https://www.virustotal.com/gui/file/6cbeaa943b5b44264a763d54eeed5aa1a102cf8d2565b98f0bd27fcb384a2c47)

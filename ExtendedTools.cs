@@ -798,6 +798,22 @@ internal static class ExtendedTools
         [DllImport("mscms.dll", CharSet = CharSet.Unicode)]
         private static extern int ColorProfileAddDisplayAssociation(int scope, string profile, AdapterId adapter, uint sourceId, int setAsDefault, int advancedColor);
 
+        private const uint ClassMonitor = 0x6D6E7472u; // 'mntr'
+
+        [DllImport("mscms.dll", CharSet = CharSet.Unicode)]
+        private static extern bool WcsSetUsePerUserProfiles(string pDeviceName, uint dwDeviceClass, bool usePerUserProfiles);
+
+        private static void TryEnablePerUserProfiles(PanelInfo panel)
+        {
+            if (string.IsNullOrWhiteSpace(panel.DevicePath))
+                return;
+            try
+            {
+                _ = WcsSetUsePerUserProfiles(panel.DevicePath, ClassMonitor, true);
+            }
+            catch { }
+        }
+
         public static DisplayColorPreset CurrentPreset
         {
             get
@@ -836,13 +852,19 @@ internal static class ExtendedTools
             var panel = FindBuiltInPanel();
             if (panel is null)
                 return (false, L.T("Встроенный экран отключён", "Built-in display disabled", "内置屏幕已关闭"));
-            if (QueryPanelColorPipeline(panel) == DisplayColorPipelineState.Hdr)
+            var pipeline = QueryPanelColorPipeline(panel);
+            if (pipeline == DisplayColorPipelineState.Hdr)
                 return (false, L.T("Встроенный экран: активен HDR (SDR-профили отключены)", "Built-in display: HDR active (SDR profiles disabled)", "内置屏幕：已开启 HDR（SDR 校色已停用）"));
+            if (pipeline == DisplayColorPipelineState.Acm)
+                return (true, L.T("Встроенный экран: Windows ACM + ICC (меняет цвета сразу)", "Built-in display: Windows ACM + ICC (live desktop gamut)", "内置屏幕：Windows ACM + ICC（即时生效）"));
             if (IsBuiltInPresetPanel(panel))
                 return (true, L.T($"Только встроенный экран ({BuiltInPresetPanelId})", $"Built-in display only ({BuiltInPresetPanelId})", $"仅内置屏幕 ({BuiltInPresetPanelId})"));
             if (IsIntelControlLibAvailable())
                 return (true, L.T("Только встроенный экран (Intel 3D LUT)", "Built-in display only (Intel 3D LUT)", "仅内置屏幕 (Intel 3D LUT)"));
-            return (true, L.T("Встроенный экран (Windows ICC)", "Built-in display (Windows ICC)", "内置屏幕 (Windows ICC)"));
+            return (true, L.T(
+                "Встроенный экран (Windows ICC; на AMD для всего рабочего стола включите «Автоуправление цветом» в Windows)",
+                "Built-in display (Windows ICC; on AMD enable Windows Auto Color Management for full desktop effect)",
+                "内置屏幕（Windows ICC；AMD 平台建议在 Windows 显示设置中开启“自动管理应用颜色”以对桌面全局生效）"));
         }
 
         private static bool IsIntelControlLibAvailable()
@@ -907,6 +929,7 @@ internal static class ExtendedTools
                     return;
                 }
 
+                TryEnablePerUserProfiles(panel);
                 int hrUser = CallMscms(() => ColorProfileAddDisplayAssociation(1, iccName, panel.Adapter, panel.SourceId, 1, 0));
                 int hrSys = CallMscms(() => ColorProfileAddDisplayAssociation(0, iccName, panel.Adapter, panel.SourceId, 1, 0));
 
@@ -1107,6 +1130,7 @@ internal static class ExtendedTools
                 return;
             }
 
+            TryEnablePerUserProfiles(panel);
             int hrUser = CallMscms(() => ColorProfileAddDisplayAssociation(1, fileName, panel.Adapter, panel.SourceId, 1, 0));
             int hrSys  = CallMscms(() => ColorProfileAddDisplayAssociation(0, fileName, panel.Adapter, panel.SourceId, 1, 0));
 
@@ -1940,9 +1964,19 @@ internal static class ExtendedTools
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Padding = new Padding(8, 3, 8, 3),
-            Margin = new Padding(6, 0, 0, 0)
+            Margin = new Padding(0, 0, 6, 0)
         };
         btnAdminShortcut.Click += (_, _) => AdminShortcutService.ShowCreateShortcutDialog(form);
+
+        var btnChangelog = new Button
+        {
+            Text = L.T("История версий…", "Changelog…", "更新日志…"),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(8, 3, 8, 3),
+            Margin = new Padding(0)
+        };
+        btnChangelog.Click += (_, _) => AppChangelog.ShowDialog(form);
 
         var batButtons = new FlowLayoutPanel
         {
@@ -1952,7 +1986,7 @@ internal static class ExtendedTools
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = new Padding(0, 0, 0, 6)
         };
-        batButtons.Controls.AddRange(new Control[] { btnReport, btnDiag, btnExport, btnImport, btnAdminShortcut });
+        batButtons.Controls.AddRange(new Control[] { btnReport, btnDiag, btnExport, btnImport, btnAdminShortcut, btnChangelog });
 
         var themeRow = new FlowLayoutPanel
         {
@@ -2058,16 +2092,17 @@ internal static class ExtendedTools
             "https://4pda.to/forum/index.php?showtopic=1110319&view=findpost&p=138779011",
             new Padding(0));
 
+        var appVer = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.1";
         var lblBrand = new Label
         {
-            Text = L.T("MagicTray — утилита от beskrov", "MagicTray — utility by beskrov", "MagicTray — beskrov 开发的工具"),
+            Text = L.T($"MagicTray v{appVer} — утилита от beskrov", $"MagicTray v{appVer} — utility by beskrov", $"MagicTray v{appVer} — beskrov 开发的工具"),
             Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
             Tag = "accent",
             AutoSize = true,
             Margin = new Padding(0, 2, 0, 6)
         };
 
-        var lnkGitHub = MakeLink("GitHub: github.com/Beskrov", "https://github.com/Beskrov", new Padding(0, 0, 0, 4));
+        var lnkGitHub = MakeLink("GitHub: github.com/Beskrov/MagicTray", "https://github.com/Beskrov/MagicTray", new Padding(0, 0, 0, 4));
         var lnkTg = MakeLink("Telegram: @beskrov", "https://t.me/beskrov", new Padding(0, 0, 0, 4));
         var lnkMail = MakeLink(
             L.T("Почта: frozencorehc24@gmail.com", "Email: frozencorehc24@gmail.com", "邮箱：frozencorehc24@gmail.com"),

@@ -868,7 +868,7 @@ internal static class HubDialogs
     {
         var hub = new HubBuilder(
             L.T("MagicTray — Центр подсветки клавиатуры", "MagicTray — Keyboard Backlight Hub", "MagicTray — 键盘背光中心"),
-            L.T("Подсветка клавиатуры, умный таймер и Fn-Lock", "Keyboard Backlight, Smart Timer & Fn-Lock", "键盘背光、智能定时与 Fn 锁定"));
+            L.T("Подсветка клавиатуры и умный таймер", "Keyboard Backlight & Smart Timer", "键盘背光与智能定时"));
 
         var lvlFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true };
         var lvlButtons = new List<Button>();
@@ -895,42 +895,13 @@ internal static class HubDialogs
         AddLvlBtn(L.T("Слабая", "Weak", "弱光"), KeyboardBacklightLevel.Low);
         AddLvlBtn(L.T("Сильная", "Strong", "强光"), KeyboardBacklightLevel.High);
 
-        if (HardwareSettings.FnLockSupported != false)
-        {
-            var cbFnLock = new CheckBox
-            {
-                Text = L.T("Fn-Lock (приоритет F1–F12)", "Fn-Lock (F1–F12 priority)", "Fn 锁定（F1–F12 优先）"),
-                Checked = HardwareSettings.FnLockEnabled == true,
-                AutoSize = true,
-                Margin = new Padding(10, 5, 0, 0)
-            };
-            cbFnLock.Click += async (_, _) =>
-            {
-                bool target = cbFnLock.Checked;
-                bool applied = false;
-                await HardwareCommand.ApplyAsync(
-                    () => PrivilegedHardware.TryRunFnLockTaskAsync(target),
-                    "--set-fn-lock",
-                    target.ToString(),
-                    L.T("Не удалось переключить Fn-Lock.", "Failed to toggle Fn-Lock.", "无法切换 Fn 锁定。"),
-                    () =>
-                    {
-                        applied = true;
-                        HardwareSettings.FnLockEnabled = target;
-                    });
-                if (!applied)
-                    cbFnLock.Checked = !target;
-            };
-            lvlFlow.Controls.Add(cbFnLock);
-        }
-
         hub.AddSection(
-            L.T("Ручное управление и Fn-Lock", "Manual Brightness & Fn-Lock", "手动亮度与 Fn 锁定"),
+            L.T("Ручное управление подсветкой", "Manual Brightness Control", "手动亮度控制"),
             lvlFlow,
             hub.MakeHint(L.T(
-                "Ручной уровень и Fn-Lock записываются напрямую в BIOS — они сохраняются даже если закрыть MagicTray.",
-                "Manual brightness and Fn-Lock are written directly to BIOS and persist even after closing MagicTray.",
-                "手动亮度与 Fn 锁定直接写入 BIOS，关闭程序后依然有效。")));
+                "Ручной уровень записывается напрямую в BIOS и сохраняется даже после закрытия MagicTray (настройку Fn-Lock см. во вкладке «Хоткеи»).",
+                "Manual brightness is written directly to BIOS and persists after closing MagicTray (configure Fn-Lock under the Hotkeys tab).",
+                "手动亮度直接写入 BIOS，关闭程序后依然有效（Fn 锁定可在“快捷键”页设置）。")));
 
         var cbMouse = new CheckBox
         {
@@ -991,44 +962,18 @@ internal static class HubDialogs
 
         // --- Датчик освещённости (ALS) ---
         var initialAls = AmbientLightSensor.TryReadLux();
-        var cbAls = new CheckBox
+        if (!initialAls.SensorFound && HardwareSettings.SmartBacklightAlsEnabled)
         {
-            Text = L.T("Автоподсветка по датчику освещённости (включать в темноте)", "Auto backlight via ambient light sensor (turn on in dark)", "根据环境光传感器自动背光（暗处自动开启）"),
-            Checked = HardwareSettings.SmartBacklightAlsEnabled,
-            Enabled = initialAls.SensorFound,
-            AutoSize = true,
-            Margin = ThemePalette.ScalePadding(hub.Form, 0, 4, 0, 2)
-        };
-        cbAls.CheckedChanged += (_, _) =>
-        {
-            HardwareSettings.SmartBacklightAlsEnabled = cbAls.Checked;
+            HardwareSettings.SmartBacklightAlsEnabled = false;
             smartBacklight.SyncTimerState();
-        };
-
-        var alsRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 4) };
-        int[] luxPresets = [10, 20, 40];
-        var cmbAlsThreshold = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Enabled = initialAls.SensorFound };
-        cmbAlsThreshold.Items.AddRange(new object[]
-        {
-            L.T("Темно (< 10 лк)", "Dark (< 10 lux)", "较暗 (< 10 lx)"),
-            L.T("Сумерки (< 20 лк)", "Dim (< 20 lux)", "微暗 (< 20 lx)"),
-            L.T("Комната (< 40 лк)", "Indoor (< 40 lux)", "室内 (< 40 lx)")
-        });
-        cmbAlsThreshold.Width = ThemePalette.MeasureComboWidth(cmbAlsThreshold, hub.Form, 165);
-        int curLuxIdx = Array.IndexOf(luxPresets, HardwareSettings.SmartBacklightAlsThresholdLux);
-        cmbAlsThreshold.SelectedIndex = curLuxIdx >= 0 ? curLuxIdx : 1;
-        cmbAlsThreshold.SelectedIndexChanged += (_, _) =>
-        {
-            if (cmbAlsThreshold.SelectedIndex >= 0 && cmbAlsThreshold.SelectedIndex < luxPresets.Length)
-                HardwareSettings.SmartBacklightAlsThresholdLux = luxPresets[cmbAlsThreshold.SelectedIndex];
-        };
+        }
 
         var lblAlsStatus = new Label
         {
             Tag = "muted",
             AutoSize = true,
             Font = ThemePalette.SmallFont,
-            Margin = ThemePalette.ScalePadding(hub.Form, 10, 5, 0, 0)
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 2, 0, 2)
         };
 
         void RefreshAlsStatus()
@@ -1037,9 +982,9 @@ internal static class HubDialogs
             if (!r.SensorFound)
             {
                 lblAlsStatus.Text = L.T(
-                    "Датчик освещённости не обнаружен (нет аппаратного сенсора или драйвера)",
-                    "No ambient light sensor detected",
-                    "未检测到环境光传感器");
+                    "Датчик освещённости (ALS) не обнаружен на этой модели.",
+                    "No ambient light sensor (ALS) detected on this model.",
+                    "当前机型未检测到环境光传感器 (ALS)。");
             }
             else if (!r.HasReading)
             {
@@ -1061,17 +1006,6 @@ internal static class HubDialogs
         }
         RefreshAlsStatus();
 
-        var alsPreviewTimer = new System.Windows.Forms.Timer { Interval = 2000 };
-        alsPreviewTimer.Tick += (_, _) => RefreshAlsStatus();
-        alsPreviewTimer.Start();
-        hub.Form.Disposed += (_, _) => { alsPreviewTimer.Stop(); alsPreviewTimer.Dispose(); };
-
-        alsRow.Controls.AddRange([
-            new Label { Text = L.T("Порог датчика:", "Sensor threshold:", "光感阈值："), AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 6, 0) },
-            cmbAlsThreshold,
-            lblAlsStatus
-        ]);
-
         var cbSched = new CheckBox
         {
             Text = L.T(
@@ -1091,13 +1025,69 @@ internal static class HubDialogs
                 : L.T("Расписание подсветки выключено.", "Backlight schedule disabled.", "已关闭定时背光。"));
         };
 
-        hub.AddSection(
-            L.T("Умная подсветка (требует работы в фоне)", "Smart Backlight (requires background app)", "智能背光（需后台运行）"),
-            cbMouse, cbLock, cbLowBat, idleRow, cbAls, alsRow, cbSched,
-            hub.MakeHint(L.T(
-                "Если «Пробуждение от мыши» и датчик освещённости выключены, фоновый таймер не тикает и не расходует батарею.",
-                "When \"Wake on mouse\" and ALS auto-backlight are disabled, the background timer does not run.",
-                "关闭「鼠标唤醒」和环境光自动背光后，后台定时器将停止运行。")));
+        if (initialAls.SensorFound)
+        {
+            var cbAls = new CheckBox
+            {
+                Text = L.T("Автоподсветка по датчику освещённости (включать в темноте)", "Auto backlight via ambient light sensor (turn on in dark)", "根据环境光传感器自动背光（暗处自动开启）"),
+                Checked = HardwareSettings.SmartBacklightAlsEnabled,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(hub.Form, 0, 4, 0, 2)
+            };
+            cbAls.CheckedChanged += (_, _) =>
+            {
+                HardwareSettings.SmartBacklightAlsEnabled = cbAls.Checked;
+                smartBacklight.SyncTimerState();
+            };
+
+            var alsRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 4) };
+            int[] luxPresets = [10, 20, 40];
+            var cmbAlsThreshold = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbAlsThreshold.Items.AddRange(new object[]
+            {
+                L.T("Темно (< 10 лк)", "Dark (< 10 lux)", "较暗 (< 10 lx)"),
+                L.T("Сумерки (< 20 лк)", "Dim (< 20 lux)", "微暗 (< 20 lx)"),
+                L.T("Комната (< 40 лк)", "Indoor (< 40 lux)", "室内 (< 40 lx)")
+            });
+            cmbAlsThreshold.Width = ThemePalette.MeasureComboWidth(cmbAlsThreshold, hub.Form, 165);
+            int curLuxIdx = Array.IndexOf(luxPresets, HardwareSettings.SmartBacklightAlsThresholdLux);
+            cmbAlsThreshold.SelectedIndex = curLuxIdx >= 0 ? curLuxIdx : 1;
+            cmbAlsThreshold.SelectedIndexChanged += (_, _) =>
+            {
+                if (cmbAlsThreshold.SelectedIndex >= 0 && cmbAlsThreshold.SelectedIndex < luxPresets.Length)
+                    HardwareSettings.SmartBacklightAlsThresholdLux = luxPresets[cmbAlsThreshold.SelectedIndex];
+            };
+
+            lblAlsStatus.Margin = ThemePalette.ScalePadding(hub.Form, 10, 5, 0, 0);
+            var alsPreviewTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+            alsPreviewTimer.Tick += (_, _) => RefreshAlsStatus();
+            alsPreviewTimer.Start();
+            hub.Form.Disposed += (_, _) => { alsPreviewTimer.Stop(); alsPreviewTimer.Dispose(); };
+
+            alsRow.Controls.AddRange([
+                new Label { Text = L.T("Порог датчика:", "Sensor threshold:", "光感阈值："), AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 6, 0) },
+                cmbAlsThreshold,
+                lblAlsStatus
+            ]);
+
+            hub.AddSection(
+                L.T("Умная подсветка (требует работы в фоне)", "Smart Backlight (requires background app)", "智能背光（需后台运行）"),
+                cbMouse, cbLock, cbLowBat, idleRow, cbAls, alsRow, cbSched,
+                hub.MakeHint(L.T(
+                    "Если «Пробуждение от мыши» и датчик освещённости выключены, фоновый таймер не тикает и не расходует батарею.",
+                    "When \"Wake on mouse\" and ALS auto-backlight are disabled, the background timer does not run.",
+                    "关闭「鼠标唤醒」和环境光自动背光后，后台定时器将停止运行。")));
+        }
+        else
+        {
+            hub.AddSection(
+                L.T("Умная подсветка (требует работы в фоне)", "Smart Backlight (requires background app)", "智能背光（需后台运行）"),
+                cbMouse, cbLock, cbLowBat, idleRow, lblAlsStatus, cbSched,
+                hub.MakeHint(L.T(
+                    "Если «Пробуждение от мыши» выключено, фоновый таймер не тикает и не расходует батарею.",
+                    "When \"Wake on mouse\" is disabled, the background timer does not run.",
+                    "关闭「鼠标唤醒」后，后台定时器将停止运行。")));
+        }
 
         hub.ShowAndCleanup();
     }

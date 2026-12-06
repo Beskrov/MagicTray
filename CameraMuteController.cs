@@ -25,14 +25,103 @@ namespace MagicTray;
 internal static class CameraMuteController
 {
     private const string SettingsPath = @"SOFTWARE\HONOR\ASvidDMFT\Settings";
+    private const string RootAsVidPath = @"SOFTWARE\HONOR\ASvidDMFT";
     private const string CameraStatusValue = "CameraStatus";
+    private const string WindowsWebcamConsentPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
+    private const string WindowsWebcamNonPackagedPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged";
+
+    internal static bool UsesWindowsPrivacyFallback => !HasHonorCameraMftDriver();
 
     /// <summary>
-    /// true - камера сейчас выключена. Значения нет (драйвер с этим MFT
-    /// не установлен) - считаем камеру включённой.
+    /// Проверяет, действительно ли установлен драйвер HONOR Camera MFT (SonixDeviceMFT / multipinmft)
+    /// либо ветка ASvidDMFT содержит значения драйвера (а не только созданный нами ключ).
+    /// </summary>
+    internal static bool HasHonorCameraMftDriver()
+    {
+        try
+        {
+            string sysDir = Environment.SystemDirectory;
+            if (File.Exists(Path.Combine(sysDir, "SonixDeviceMFT.dll"))
+                || File.Exists(Path.Combine(sysDir, "multipinmft.dll")))
+                return true;
+
+            using var root = Registry.LocalMachine.OpenSubKey(RootAsVidPath);
+            if (root is not null)
+            {
+                if (root.ValueCount > 0)
+                    return true;
+                foreach (string subName in root.GetSubKeyNames())
+                {
+                    if (!string.Equals(subName, "Settings", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+
+            using var settings = Registry.LocalMachine.OpenSubKey(SettingsPath);
+            if (settings is not null)
+            {
+                foreach (string valName in settings.GetValueNames())
+                {
+                    if (!string.Equals(valName, CameraStatusValue, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    internal static bool ParseWindowsPrivacyDenied(object? rawValue)
+        => string.Equals(rawValue as string, "Deny", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsWindowsPrivacyCameraDenied()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(WindowsWebcamConsentPath);
+            if (ParseWindowsPrivacyDenied(key?.GetValue("Value")))
+                return true;
+
+            using var nonPkg = Registry.CurrentUser.OpenSubKey(WindowsWebcamNonPackagedPath);
+            return ParseWindowsPrivacyDenied(nonPkg?.GetValue("Value"));
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not read Windows camera privacy switch", exception);
+            return false;
+        }
+    }
+
+    internal static bool TrySetWindowsPrivacyCameraDenied(bool denied)
+    {
+        try
+        {
+            string targetVal = denied ? "Deny" : "Allow";
+            using (var key = Registry.CurrentUser.CreateSubKey(WindowsWebcamConsentPath, true))
+                key?.SetValue("Value", targetVal, RegistryValueKind.String);
+            using (var nonPkg = Registry.CurrentUser.CreateSubKey(WindowsWebcamNonPackagedPath, true))
+                nonPkg?.SetValue("Value", targetVal, RegistryValueKind.String);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not write Windows camera privacy switch", exception);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// true - камера сейчас выключена. Если фирменный MFT-драйвер не найден,
+    /// состояние читается из переключателя приватности Windows (ConsentStore\webcam).
     /// </summary>
     internal static bool IsCameraOff()
     {
+        if (!HasHonorCameraMftDriver())
+            return IsWindowsPrivacyCameraDenied();
+
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(SettingsPath);
@@ -46,11 +135,13 @@ internal static class CameraMuteController
     }
 
     /// <summary>
-    /// true - право записи уже выдано и значение пишется прямо отсюда.
-    /// Проверка ничего не меняет: ветка только открывается на запись.
+    /// true - право записи уже выдано (или используется HKCU Windows Privacy) и значение пишется прямо отсюда.
     /// </summary>
     internal static bool IsWriteAllowed()
     {
+        if (!HasHonorCameraMftDriver())
+            return true;
+
         using var key = OpenForWrite();
         return key is not null;
     }
@@ -61,6 +152,9 @@ internal static class CameraMuteController
     /// </summary>
     internal static bool TrySetCameraOff(bool off)
     {
+        if (!HasHonorCameraMftDriver())
+            return TrySetWindowsPrivacyCameraDenied(off);
+
         using var key = OpenForWrite();
         if (key is null)
             return false;

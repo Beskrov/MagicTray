@@ -290,4 +290,131 @@ public class Wave2Tests
                 Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void ApplicationUpdateService_ReplaceBinaryCore_ReplacesSafelyAndRejectsUnsafePaths()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "MagicTray_UpdateTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            var targetExe = Path.Combine(tempDir, "MagicTray.exe");
+            var newExe = Path.Combine(tempDir, "MagicTray_new.exe");
+            var backupExe = Path.Combine(tempDir, "MagicTray.exe.old");
+            var nonExe = Path.Combine(tempDir, "payload.txt");
+
+            File.WriteAllText(targetExe, "old-binary");
+            File.WriteAllText(newExe, "new-binary");
+            File.WriteAllText(nonExe, "not-exe");
+
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore("", targetExe, backupExe));
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(nonExe, targetExe, backupExe));
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(@"C:\Windows\System32\notepad.exe", targetExe, backupExe));
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(Path.Combine(tempDir, "missing.exe"), targetExe, backupExe));
+
+            Assert.True(ApplicationUpdateService.ReplaceBinaryCore(newExe, targetExe, backupExe));
+            Assert.Equal("new-binary", File.ReadAllText(targetExe));
+            Assert.Equal("old-binary", File.ReadAllText(backupExe));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ApplicationUpdateService_SourceCode_ContainsNoPowerShellOrEncodedCommand()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? updaterPath = null;
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, "ApplicationUpdateService.cs");
+            if (File.Exists(candidate) && File.Exists(Path.Combine(dir.FullName, "MagicTray.csproj")))
+            {
+                updaterPath = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+
+        if (updaterPath is null)
+            return;
+
+        string source = File.ReadAllText(updaterPath);
+        Assert.DoesNotContain("powershell.exe", source, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("-EncodedCommand", source, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ChargeTurboController_BuildSetCommandAndParseReadOutput_Match0x3306And0x3406()
+    {
+        Assert.Equal(0x00003406UL, ChargeTurboController.ReadChargeSpeedCommand);
+        Assert.Equal(0x00003306UL, ChargeTurboController.SetChargeSpeedCommand);
+        Assert.Equal(0x00013306UL, ChargeTurboController.BuildSetCommand(ChargeTurboController.SetChargeSpeedCommand, 1));
+        Assert.Equal(0x00003306UL, ChargeTurboController.BuildSetCommand(ChargeTurboController.SetChargeSpeedCommand, 0));
+
+        Assert.True(ChargeTurboController.ParseReadOutput([0x00, 0x01]));
+        Assert.False(ChargeTurboController.ParseReadOutput([0x00, 0x00]));
+        Assert.False(ChargeTurboController.ParseReadOutput([0x00, 0x02]));
+        Assert.Null(ChargeTurboController.ParseReadOutput([0x01, 0x01]));
+        Assert.Null(ChargeTurboController.ParseReadOutput(null));
+    }
+
+    [Fact]
+    public void BatteryProtectionController_FromThresholds_SupportsExactAndPcManagerRanges()
+    {
+        Assert.Equal(BatteryProtectionMode.Home, BatteryProtectionController.FromThresholds(40, 70));
+        Assert.Equal(BatteryProtectionMode.Office, BatteryProtectionController.FromThresholds(70, 90));
+        Assert.Equal(BatteryProtectionMode.Travel, BatteryProtectionController.FromThresholds(95, 100));
+        Assert.Equal(BatteryProtectionMode.Disabled, BatteryProtectionController.FromThresholds(0, 100));
+        Assert.Equal(BatteryProtectionMode.Disabled, BatteryProtectionController.FromThresholds(0, 0));
+
+        Assert.Equal(BatteryProtectionMode.Home, BatteryProtectionController.FromThresholds(60, 70));
+        Assert.Equal(BatteryProtectionMode.Home, BatteryProtectionController.FromThresholds(50, 75));
+        Assert.Equal(BatteryProtectionMode.Office, BatteryProtectionController.FromThresholds(80, 90));
+        Assert.Equal(BatteryProtectionMode.Office, BatteryProtectionController.FromThresholds(75, 85));
+        Assert.Equal(BatteryProtectionMode.Travel, BatteryProtectionController.FromThresholds(90, 100));
+
+        Assert.Null(BatteryProtectionController.FromThresholds(null, null));
+        Assert.Null(BatteryProtectionController.FromThresholds(20, 40));
+    }
+
+    [Fact]
+    public void GpuController_EffectiveSessionOverrides_ReflectTemporaryProfileAndClear()
+    {
+        var savedTurbo = GpuController.TurboBoostMode;
+        var savedIgpu = GpuController.IgpuPowerMode;
+        try
+        {
+            GpuController.SetSessionOverridesForTest(
+                GpuController.CpuTurboMode.Efficient,
+                2600,
+                GpuController.IntegratedGpuPowerMode.MaxBattery);
+
+            Assert.Equal(GpuController.CpuTurboMode.Efficient, GpuController.CurrentEffectiveTurboBoostMode);
+            Assert.Equal(2600, GpuController.CurrentEffectiveCpuMaxFreqMhz);
+            Assert.Equal(GpuController.IntegratedGpuPowerMode.MaxBattery, GpuController.CurrentEffectiveIgpuPowerMode);
+
+            GpuController.SetSessionOverridesForTest(null, null, null);
+            Assert.Equal(savedTurbo, GpuController.CurrentEffectiveTurboBoostMode);
+            Assert.Null(GpuController.CurrentEffectiveCpuMaxFreqMhz);
+            Assert.Equal(savedIgpu, GpuController.CurrentEffectiveIgpuPowerMode);
+        }
+        finally
+        {
+            GpuController.SetSessionOverridesForTest(null, null, null);
+        }
+    }
+
+    [Fact]
+    public void CameraMuteController_ParseWindowsPrivacyDenied_HandlesDenyAllowAndNull()
+    {
+        Assert.True(CameraMuteController.ParseWindowsPrivacyDenied("Deny"));
+        Assert.True(CameraMuteController.ParseWindowsPrivacyDenied("deny"));
+        Assert.False(CameraMuteController.ParseWindowsPrivacyDenied("Allow"));
+        Assert.False(CameraMuteController.ParseWindowsPrivacyDenied(string.Empty));
+        Assert.False(CameraMuteController.ParseWindowsPrivacyDenied(null));
+    }
 }

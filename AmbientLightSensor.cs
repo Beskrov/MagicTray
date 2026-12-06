@@ -79,6 +79,23 @@ internal static class AmbientLightSensor
         [FieldOffset(8)] public uint uintVal;
     }
 
+    private static readonly Lock SensorCacheLock = new();
+    private static bool? _cachedSensorAvailable;
+
+    /// <summary>Кэшированная проверка наличия физического датчика освещённости (ALS) в системе.</summary>
+    internal static bool IsSensorAvailable()
+    {
+        lock (SensorCacheLock)
+        {
+            if (_cachedSensorAvailable.HasValue)
+                return _cachedSensorAvailable.Value;
+
+            bool available = TryReadLux().SensorFound;
+            _cachedSensorAvailable = available;
+            return available;
+        }
+    }
+
     internal static AmbientLightReading TryReadLux()
     {
         ISensorManager? mgr = null;

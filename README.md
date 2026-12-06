@@ -34,7 +34,7 @@
 
 ### Keyboard, Touchpad, Productivity & Maintenance
 - **Smart keyboard backlight & `Fn-Lock`:** brightness levels, ALS light-sensor auto mode, mouse/touchpad wake, schedule, `Win+L` / `< 20%` auto-off, and BIOS `Fn-Lock`.
-- **Goodix Force Pad & Hotkeys:** haptics, sensitivity, edge brightness/volume swipes, `F7` mic + LED, `F8` camera privacy shutter, `F9` Wi-Fi, `F10–F12` custom actions, and **58 Win32 global hotkeys** (`RegisterHotKey`).
+- **Goodix Force Pad & Hotkeys:** haptics, sensitivity, edge brightness/volume swipes, `F7` mic + LED, `F8` camera privacy shutter, `F10–F12` custom actions, and **58 Win32 global hotkeys** (`RegisterHotKey`).
 - **Productivity tools:** **Sleep in...** countdown timer (blocks idle sleep until timer ends, custom hours/minutes), **Remote Work mode** (lid closed on AC), **Clipboard History** (last 25 text/image items), **Circle to Search** (offline Windows OCR + translate + search), **Honor Spatial Audio**, and **Light / Dark / System** theme (with native Win11 dark tray menus & titlebars).
 - **HONOR Drivers & BIOS Manager:** checks official HONOR servers + GitHub app updates with `SHA-256` & Authenticode verification, one-click **Update all** batch downloader/installer, `.zip` driver backup/import, and **Tray Menu Constructor 2.0**.
 
