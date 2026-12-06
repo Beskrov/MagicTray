@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace MagicTray;
 
@@ -23,11 +25,26 @@ internal static class PcManagerCompatService
     private static readonly HashSet<string> OfficialManagerProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "PCManager",
+        "PCManager.Client",
         "HonorPCManager",
+        "HonorPCManagerService",
+        "HonorDeviceManager",
+        "HwDeviceManager",
+        "HiConnectivityService",
         "MBAMessageCenter",
         "MBAOSD",
         "HnFrontNavigator",
-        "HwOSD"
+        "HwOSD",
+        "OSDMainService",
+        "OSDListener"
+    };
+
+    // Standalone OSD daemons (installed on machines without PC Manager too) can still
+    // launch HONOR PC Manager on Fn+F10 when PC Manager itself is installed and its GUI is closed.
+    private static readonly HashSet<string> BackgroundOsdProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OSD_Daemon",
+        "osdservice"
     };
 
     private static readonly Lock Gate = new();
@@ -45,7 +62,76 @@ internal static class PcManagerCompatService
         long guardDurationMs = 2000)
         => triggeredByStartup && shownTickMs > 0 && (nowTickMs - shownTickMs) < guardDurationMs;
 
-    internal static CompetingSoftwareInfo DetectFromProcessNames(IEnumerable<string> processNames)
+    internal static bool IsPcManagerDisplayName(string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+            return false;
+
+        string trimmed = displayName.Trim();
+        return trimmed.Equals("PC Manager", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("HONOR PC Manager", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("Honor PCManager", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("HUAWEI PC Manager", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("荣耀电脑管家", StringComparison.Ordinal)
+            || trimmed.Contains("电脑管家", StringComparison.Ordinal);
+    }
+
+    internal static bool IsOfficialManagerInstalled()
+    {
+        try
+        {
+            string[] roots =
+            [
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+            ];
+            string[] relativeExes =
+            [
+                @"HONOR\PCManager\PCManager.exe",
+                @"HONOR\PCManager\HonorPCManager.exe",
+                @"HONOR\PCManager\PCManager.Client.exe",
+                @"Huawei\PCManager\PCManager.exe"
+            ];
+
+            foreach (var root in roots)
+            {
+                if (string.IsNullOrWhiteSpace(root))
+                    continue;
+                foreach (var rel in relativeExes)
+                {
+                    if (File.Exists(Path.Combine(root, rel)))
+                        return true;
+                }
+            }
+
+            string[] uninstallKeys =
+            [
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+            ];
+            foreach (var keyPath in uninstallKeys)
+            {
+                using var uninstall = Registry.LocalMachine.OpenSubKey(keyPath);
+                if (uninstall is null)
+                    continue;
+                foreach (var subName in uninstall.GetSubKeyNames())
+                {
+                    using var sub = uninstall.OpenSubKey(subName);
+                    if (sub?.GetValue("DisplayName") is string dn && IsPcManagerDisplayName(dn))
+                        return true;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    internal static CompetingSoftwareInfo DetectFromProcessNames(
+        IEnumerable<string> processNames,
+        bool officialManagerInstalled = false)
     {
         if (processNames is null)
             return new CompetingSoftwareInfo(false, "", []);
@@ -61,7 +147,8 @@ internal static class PcManagerCompatService
             if (normalized.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 normalized = normalized[..^4];
 
-            if (OfficialManagerProcesses.Contains(normalized))
+            if (OfficialManagerProcesses.Contains(normalized)
+                || (officialManagerInstalled && BackgroundOsdProcesses.Contains(normalized)))
                 matched.Add(normalized);
         }
 
@@ -122,7 +209,7 @@ internal static class PcManagerCompatService
             }
         }
 
-        var result = DetectFromProcessNames(names);
+        var result = DetectFromProcessNames(names, IsOfficialManagerInstalled());
         lock (Gate)
         {
             _cached = result;
@@ -188,9 +275,9 @@ internal static class PcManagerCompatService
                 KeyPreview = true,
                 AcceptButton = null,
                 CancelButton = null,
-                ClientSize = new Size(520, 415)
+                ClientSize = new Size(540, 465)
             };
-            dlg.ClientSize = ThemePalette.ScaleSize(dlg, 520, 415);
+            dlg.ClientSize = ThemePalette.ScaleSize(dlg, 540, 465);
             long shownTick = 0;
 
             int pad = ThemePalette.Scale(dlg, 14);
@@ -226,21 +313,24 @@ internal static class PcManagerCompatService
             string procList = info.Detected ? string.Join(", ", info.MatchedProcesses) : "—";
             string descriptionText = info.Detected
                 ? L.T(
-                    $"Активные процессы: {procList}.\n" +
-                    "Клавиши Fn+F7…F12 передаются прошивкой через WMI сразу всем программам, а настройки BIOS и тачпада перезаписываются по принципу «кто последний».\n" +
-                    "Чтобы избежать двойных срабатываний и конфликтов (или если вы хотите оставить HONOR Connect), выберите удобный режим:",
-                    $"Active processes: {procList}.\n" +
-                    "Firmware Fn+F7…F12 WMI events broadcast to both utilities at once, and BIOS/touchpad settings follow the last write.\n" +
-                    "To avoid double triggers and conflicts (or while keeping HONOR Connect), choose how MagicTray should behave:",
-                    $"活动进程：{procList}。\n" +
-                    "固件 Fn+F7…F12 的 WMI 按键事件会同时广播给两个程序，BIOS 与触控板设置按“最后写入”生效。\n" +
-                    "为避免重复触发与冲突（或继续保留荣耀互联），请选择 MagicTray 的工作方式：")
+                    $"Активные процессы/службы: {procList}.\n" +
+                    "Прошивка отправляет нажатия Fn+F7…F12 сразу всем программам. MagicTray НЕ отключает штатные команды PC Manager: даже когда его окно закрыто, фоновая служба OSD (OSD_Daemon / osdservice) всё равно открывает PC Manager по Fn+F10.\n" +
+                    "Чтобы избежать двойных срабатываний (например, одновременного открытия PC Manager и выключения экрана), в режиме совместимости Fn+F7…F12 уступаются фирменному ПО — для управления только через MagicTray удалите PC Manager или используйте свои хоткеи (Ctrl+Alt+…).",
+                    $"Active processes/services: {procList}.\n" +
+                    "Firmware broadcasts Fn+F7…F12 to both apps at once. MagicTray does NOT block PC Manager's own commands: even when its window is closed, its background OSD service (OSD_Daemon / osdservice) still opens PC Manager on Fn+F10.\n" +
+                    "To prevent double triggers (e.g. opening PC Manager and turning off the display together), Compatibility Mode disables MagicTray's Fn+F7…F12 handling — uninstall PC Manager to use Fn+F10–F12 exclusively in MagicTray, or use Custom Hotkeys (Ctrl+Alt+…).",
+                    $"活动进程/服务：{procList}。\n" +
+                    "固件会同时向所有程序广播 Fn+F7…F12 按键。MagicTray 不会拦截 PC Manager 自身命令：即使关闭其窗口，后台 OSD 服务（OSD_Daemon / osdservice）仍会响应 Fn+F10 启动管家。\n" +
+                    "为避免同时打开管家与熄屏等双重触发，兼容模式会关闭 MagicTray 对 Fn+F7…F12 的响应；若需仅由 MagicTray 接管 Fn+F10–F12，请卸载 PC Manager 或改用自定义快捷键（Ctrl+Alt+…）。")
                 : L.T(
                     $"Сейчас фирменная программа менеджера не обнаружена.\nТекущий режим: {FormatModeLabel(mode)}.\n" +
+                    "Примечание: режим совместимости отключает обработку Fn+F7…F12 внутри MagicTray, но не блокирует сам PC Manager, если он установлен.\n" +
                     "Вы можете заранее задать правило поведения на случай запуска HONOR PC Manager:",
-                    $"Official PC Manager is not currently running.\nCurrent mode: {FormatModeLabel(mode)}.\n" +
+                    $"Official PC Manager is not currently detected.\nCurrent mode: {FormatModeLabel(mode)}.\n" +
+                    "Note: Compatibility mode yields Fn+F7…F12 inside MagicTray, but cannot block PC Manager itself while it is installed.\n" +
                     "You can pre-configure how MagicTray behaves if HONOR PC Manager is launched later:",
                     $"当前未检测到官方电脑管家。\n当前模式：{FormatModeLabel(mode)}。\n" +
+                    "注意：兼容模式会让出 MagicTray 对 Fn+F7…F12 的处理，但无法屏蔽已安装的 PC Manager 本身。\n" +
                     "您可以预先设置当 HONOR 电脑管家运行时的处理方式：");
 
             var lblDesc = new Label
@@ -298,9 +388,9 @@ internal static class PcManagerCompatService
                     "已启用自动兼容模式。"));
 
             var btnFull = MakeChoiceButton(
-                L.T("Полный контроль MagicTray (не уступать клавиши)",
-                    "Full MagicTray control (never yield Fn keys)",
-                    "MagicTray 完全控制（不让出快捷键）"),
+                L.T("Полный контроль MagicTray (не уступать — риск двойного срабатывания с PC Manager)",
+                    "Full MagicTray control (never yield — may double-trigger alongside PC Manager)",
+                    "MagicTray 完全控制（不让出 — 若装有 PC Manager 可能双重触发）"),
                 PcManagerCompatMode.FullControl,
                 L.T("Включён полный контроль MagicTray над клавишами и профилями.",
                     "Full MagicTray control enabled for hotkeys and profiles.",

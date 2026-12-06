@@ -515,7 +515,7 @@ internal sealed class TrayCommandPopup : Form
         _btnUpdate = new Button
         {
             Text = "⬆",
-            Tag = "primary",
+            Tag = "update",
             Font = ThemePalette.SmallFont,
             AutoSize = true,
             Visible = false,
@@ -742,6 +742,9 @@ internal sealed class TrayCommandPopup : Form
         SelectTab(_activeTab);
     }
 
+    internal static int ComputeHorizontalTabBarHeight(int scaledMinimumHeight, int maxButtonPreferredHeight)
+        => Math.Max(scaledMinimumHeight, maxButtonPreferredHeight);
+
     private Control BuildTabNavigation(PopupTabPosition position)
     {
         (string Icon, string Label)[] tabSpecs =
@@ -809,14 +812,16 @@ internal sealed class TrayCommandPopup : Form
                 ? ThemePalette.ScalePadding(this, 0, 6, 0, 0)
                 : ThemePalette.ScalePadding(this, 0, 0, 0, 6)
         };
-        bar.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 38)));
 
+        var horizontalButtons = new List<Button>(tabSpecs.Length);
+        int maxPreferredHeight = 0;
         for (int i = 0; i < tabSpecs.Length; i++)
         {
             int idx = i;
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / tabSpecs.Length));
             var btn = new Button
             {
+                FlatStyle = FlatStyle.Flat,
                 Text = $"{tabSpecs[i].Icon}\n{tabSpecs[i].Label}",
                 Font = ThemePalette.SmallFont,
                 Dock = DockStyle.Fill,
@@ -824,10 +829,17 @@ internal sealed class TrayCommandPopup : Form
                 Padding = ThemePalette.ScalePadding(this, 2, 2, 2, 2),
                 Margin = ThemePalette.ScalePadding(this, i == 0 ? 0 : 2, 0, i == tabSpecs.Length - 1 ? 0 : 2, 0)
             };
+            maxPreferredHeight = Math.Max(maxPreferredHeight, btn.GetPreferredSize(Size.Empty).Height);
             btn.Click += (_, _) => SelectTab(idx);
             _tabButtons.Add(btn);
-            bar.Controls.Add(btn, i, 0);
+            horizontalButtons.Add(btn);
         }
+
+        int rowHeight = ComputeHorizontalTabBarHeight(ThemePalette.Scale(this, 48), maxPreferredHeight);
+        bar.RowStyles.Add(new RowStyle(SizeType.Absolute, rowHeight));
+        bar.MinimumSize = new Size(0, rowHeight);
+        for (int i = 0; i < horizontalButtons.Count; i++)
+            bar.Controls.Add(horizontalButtons[i], i, 0);
 
         return bar;
     }
@@ -2395,13 +2407,26 @@ internal sealed class TrayCommandPopup : Form
             if (lblCompatNote is not null)
             {
                 bool yield = PcManagerCompatService.ShouldYieldFirmwareHotkeys();
-                lblCompatNote.Visible = yield;
-                lblCompatNote.Text = yield
-                    ? L.T(
-                        "Активен режим совместимости: обработка Fn+F7…F12 уступается HONOR PC Manager.",
-                        "Compatibility mode active: Fn+F7…F12 events are yielded to HONOR PC Manager.",
-                        "兼容模式已开启：Fn+F7…F12 按键事件已让出给 HONOR PC Manager。")
-                    : "";
+                bool detected = PcManagerCompatService.DetectLive().Detected;
+                lblCompatNote.Visible = yield || detected;
+                if (yield)
+                {
+                    lblCompatNote.Text = L.T(
+                        "Активен режим совместимости: MagicTray уступает клавиши Fn+F7…F12 программе HONOR PC Manager (включая её фоновую службу OSD при закрытом окне), чтобы не было двойных срабатываний. Для действий MagicTray используйте свои хоткеи ниже.",
+                        "Compatibility mode active: MagicTray yields Fn+F7…F12 to HONOR PC Manager (including its background OSD service while closed) to prevent double triggers. Use Custom Hotkeys below for MagicTray actions.",
+                        "兼容模式已开启：MagicTray 已将 Fn+F7…F12 让出给 HONOR PC Manager（含窗口关闭时的后台 OSD 服务），以避免双重触发。请使用下方的自定义快捷键。");
+                }
+                else if (detected)
+                {
+                    lblCompatNote.Text = L.T(
+                        "Обнаружен HONOR PC Manager (режим «Полный контроль»): нажатие Fn+F10–F12 может срабатывать сразу в обеих программах (MagicTray не блокирует команды PC Manager).",
+                        "HONOR PC Manager detected (Full Control mode): Fn+F10–F12 may trigger in both apps at once (MagicTray does not block PC Manager's own handlers).",
+                        "检测到 HONOR PC Manager（完全控制模式）：按下 Fn+F10–F12 可能同时在两个软件中触发（MagicTray 不会拦截 PC Manager 自身响应）。");
+                }
+                else
+                {
+                    lblCompatNote.Text = "";
+                }
                 ThemePalette.Apply(lblCompatNote);
             }
         };
@@ -2570,8 +2595,11 @@ internal sealed class TrayCommandPopup : Form
                 var live = bypassCache ? PcManagerCompatService.DetectLive(bypassCache: true) : competing;
                 var m = HardwareSettings.PcManagerCompatMode;
                 string detectedText = live.Detected
-                    ? L.T($"Запущена фирменная программа: {live.PrimaryAppName}", $"Official manager running: {live.PrimaryAppName}", $"官方管家运行中：{live.PrimaryAppName}")
-                    : L.T("Фирменная программа менеджера не запущена", "Official PC Manager is not running", "未运行官方电脑管家");
+                    ? L.T(
+                        $"Обнаружен {live.PrimaryAppName} ({string.Join(", ", live.MatchedProcesses)})",
+                        $"Detected {live.PrimaryAppName} ({string.Join(", ", live.MatchedProcesses)})",
+                        $"检测到 {live.PrimaryAppName}（{string.Join(", ", live.MatchedProcesses)}）")
+                    : L.T("Фирменная программа менеджера не обнаружена", "Official PC Manager is not detected", "未检测到官方电脑管家");
                 lblCompatStatus.Text = $"{detectedText}\n{L.T("Режим:", "Mode:", "模式：")} {PcManagerCompatService.FormatModeLabel(m)}";
                 lblCompatStatus.Tag = live.Detected ? "accent" : "muted";
                 ThemePalette.Apply(lblCompatStatus);
@@ -2589,6 +2617,7 @@ internal sealed class TrayCommandPopup : Form
             {
                 RunModalChild(() => PcManagerCompatService.ShowConflictDialog(null, _notify, triggeredByStartup: false));
                 SyncCompatStatus(bypassCache: true);
+                _syncHotkeysTabUi?.Invoke();
             };
 
             stack.Controls.Add(MakeCard(

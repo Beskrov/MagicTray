@@ -501,6 +501,13 @@ internal sealed class DriverManagerForm : Form
                     ? L.T("Все драйверы и прошивка актуальны", "All drivers and firmware are up to date", "所有驱动与固件均为最新")
                     : L.T($"Доступно обновлений: {count} (отсортировано по важности)", $"Updates available: {count} (sorted by importance)", $"有 {count} 个可用更新（按重要性排序）");
                 _statusLabel.ForeColor = count == 0 ? _okColor : _updateColor;
+                if (!string.IsNullOrWhiteSpace(result.MatchedCatalogDescription))
+                {
+                    _toolTip.SetToolTip(_statusLabel, L.T(
+                        $"Сопоставленный каталог HONOR: {result.MatchedCatalogDescription}",
+                        $"Matched HONOR catalog: {result.MatchedCatalogDescription}",
+                        $"已匹配的 HONOR 目录：{result.MatchedCatalogDescription}"));
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -729,10 +736,13 @@ internal sealed class DriverManagerForm : Form
         string installedVersion = component.CurrentVersion == "0" ? "—" : component.CurrentVersion;
         if (update is not null)
         {
+            string pkgLine = string.IsNullOrWhiteSpace(update.PackageTitle)
+                ? string.Empty
+                : L.T($"Пакет: {update.PackageTitle}\n", $"Package: {update.PackageTitle}\n", $"更新包：{update.PackageTitle}\n");
             _toolTip.SetToolTip(versionLink, L.T(
-                $"Нажмите, чтобы скачать версию {update.Version}\nУстановлено: {installedVersion}",
-                $"Click to download version {update.Version}\nInstalled: {installedVersion}",
-                $"点击下载版本 {update.Version}\n已安装：{installedVersion}"));
+                $"{pkgLine}Нажмите, чтобы скачать версию {update.Version}\nУстановлено: {installedVersion}",
+                $"{pkgLine}Click to download version {update.Version}\nInstalled: {installedVersion}",
+                $"{pkgLine}点击下载版本 {update.Version}\n已安装：{installedVersion}"));
         }
         else
         {
@@ -953,7 +963,11 @@ internal sealed class DriverManagerForm : Form
         18 => L.T("Сканер отпечатка пальца в кнопке питания для быстрого входа Windows Hello",
                   "Fingerprint sensor in the power button for Windows Hello sign-in",
                   "电源键指纹识别模块，用于 Windows Hello 快速登录"),
-        74 => L.T("Нейропроцессор Intel AI Boost: ускорение локальных ИИ-задач без нагрузки на CPU",
+        74 => HardwareCapabilities.Current.CpuVendor == CpuVendor.Amd
+            ? L.T("Нейропроцессор AMD Ryzen AI (NPU): ускорение локальных ИИ-задач без нагрузки на CPU",
+                  "AMD Ryzen AI NPU: accelerates local AI workloads with minimal CPU load",
+                  "AMD Ryzen AI 神经处理器：低功耗加速本地 AI 计算")
+            : L.T("Нейропроцессор Intel AI Boost: ускорение локальных ИИ-задач без нагрузки на CPU",
                   "Intel AI Boost NPU: accelerates local AI workloads with minimal CPU load",
                   "Intel AI Boost 神经处理器：低功耗加速本地 AI 计算"),
         78 => L.T("Эффекты камеры Windows Studio: размытие фона, зрительный контакт и автокадрирование",
@@ -1412,7 +1426,9 @@ internal sealed class DriverManagerForm : Form
         56 => "Intel TXT",
         65 => "Intel Smart Sound",
         73 => "Intel PMT",
-        74 => "Intel NPU",
+        74 => HardwareCapabilities.Current.CpuVendor == CpuVendor.Amd
+            ? L.T("Нейропроцессор (NPU)", "NPU", "神经处理器 (NPU)")
+            : "Intel NPU",
         76 => L.T("Камера", "Camera", "摄像头"),
         78 => "Windows Studio Effects",
         87 => L.T("Виртуальный дисплей", "Virtual Display", "虚拟显示器"),

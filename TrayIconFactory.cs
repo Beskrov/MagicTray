@@ -1,5 +1,7 @@
 using Microsoft.Win32;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 
 namespace MagicTray;
 
@@ -10,6 +12,68 @@ internal static class TrayIconFactory
 
     /// <summary>Оранжевый акцент для индикатора обновления в трее.</summary>
     private static readonly Color UpdateAccent = Color.FromArgb(255, 140, 0);
+
+    /// <summary>
+    /// Рисует яркий оранжевый значок-бейдж (HBITMAP 32bpp PArgb) с белой стрелкой вверх
+    /// для пункта «Обновить MagicTray» в системном контекстном меню трея.
+    /// Вызывающий код (или <see cref="NativePopupMenu"/>) освобождает дескриптор через DeleteObject.
+    /// </summary>
+    internal static IntPtr CreateUpdateMenuBadgeBitmap(int? explicitSize = null)
+    {
+        int size = Math.Max(16, explicitSize ?? NativeMethods.GetSystemMetrics(49));
+        var header = new NativeMethods.BitmapInfoHeader
+        {
+            biSize = (uint)Marshal.SizeOf<NativeMethods.BitmapInfoHeader>(),
+            biWidth = size,
+            biHeight = -size, // top-down DIB с альфа-каналом
+            biPlanes = 1,
+            biBitCount = 32,
+            biCompression = 0 // BI_RGB
+        };
+
+        IntPtr hBitmap = NativeMethods.CreateDIBSection(IntPtr.Zero, ref header, 0, out IntPtr bits, IntPtr.Zero, 0);
+        if (hBitmap == IntPtr.Zero || bits == IntPtr.Zero)
+        {
+            if (hBitmap != IntPtr.Zero)
+                NativeMethods.DeleteObject(hBitmap);
+            return IntPtr.Zero;
+        }
+
+        using (var bmp = new Bitmap(size, size, size * 4, PixelFormat.Format32bppPArgb, bits))
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.Clear(Color.Transparent);
+
+            float pad = Math.Max(1.25f, size * 0.08f);
+            var rect = new RectangleF(pad, pad, size - pad * 2f, size - pad * 2f);
+            using var badgeBrush = new SolidBrush(UpdateAccent);
+            g.FillEllipse(badgeBrush, rect);
+
+            float stroke = Math.Max(1.5f, size * 0.12f);
+            using var arrowPen = new Pen(Color.White, stroke)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            float cx = size * 0.5f;
+            float topY = size * 0.27f;
+            float botY = size * 0.73f;
+            float wingDx = size * 0.20f;
+            float wingY = topY + size * 0.20f;
+            g.DrawLine(arrowPen, cx, botY, cx, topY);
+            g.DrawLines(arrowPen,
+            [
+                new PointF(cx - wingDx, wingY),
+                new PointF(cx, topY),
+                new PointF(cx + wingDx, wingY)
+            ]);
+        }
+
+        return hBitmap;
+    }
 
     internal static bool IsDarkTheme
     {

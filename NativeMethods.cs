@@ -14,6 +14,7 @@ internal static partial class NativeMethods
     internal const uint MfDisabled = 0x00000002;
     internal const uint MfChecked = 0x00000008;
     internal const uint MfByPosition = 0x00000400;
+    internal const uint MiimBitmap = 0x00000080;
     internal const uint TpmReturnCmd = 0x0100;
     internal const uint TpmLeftAlign = 0x0000;
     internal const uint TpmTopAlign = 0x0000;
@@ -189,9 +190,63 @@ internal static partial class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool DeleteMenu(IntPtr menu, uint position, uint flags);
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MenuItemInfo
+    {
+        internal uint cbSize;
+        internal uint fMask;
+        internal uint fType;
+        internal uint fState;
+        internal uint wID;
+        internal IntPtr hSubMenu;
+        internal IntPtr hbmpChecked;
+        internal IntPtr hbmpUnchecked;
+        internal UIntPtr dwItemData;
+        internal IntPtr dwTypeData;
+        internal uint cch;
+        internal IntPtr hbmpItem;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BitmapInfoHeader
+    {
+        internal uint biSize;
+        internal int biWidth;
+        internal int biHeight;
+        internal ushort biPlanes;
+        internal ushort biBitCount;
+        internal uint biCompression;
+        internal uint biSizeImage;
+        internal int biXPelsPerMeter;
+        internal int biYPelsPerMeter;
+        internal uint biClrUsed;
+        internal uint biClrImportant;
+    }
+
     [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool AppendMenuW(IntPtr menu, uint flags, IntPtr idNewItem, string? newItem);
+
+    [LibraryImport("user32.dll", EntryPoint = "SetMenuItemInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool SetMenuItemInfo(
+        IntPtr hMenu,
+        uint item,
+        [MarshalAs(UnmanagedType.Bool)] bool fByPosition,
+        ref MenuItemInfo lpmii);
+
+    [LibraryImport("gdi32.dll")]
+    internal static partial IntPtr CreateDIBSection(
+        IntPtr hdc,
+        ref BitmapInfoHeader pbmi,
+        uint usage,
+        out IntPtr ppvBits,
+        IntPtr hSection,
+        uint offset);
+
+    [LibraryImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool DeleteObject(IntPtr hObject);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

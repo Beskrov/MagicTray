@@ -1,16 +1,20 @@
-## MagicTray v1.0.5
+## MagicTray v1.0.6
 
-Critical battery charging safety fix for **Charge Turbo** across HONOR laptop generations.
+Driver/BIOS matching hardening (blocking store-demo `BIOS 9.00` & cross-model mismatches), closed-window HONOR PC Manager `Fn+F10` compatibility fix, restored Control Deck top/bottom tab labels, and a high-visibility orange tray update badge.
 
 ### Highlights (EN)
-- **Removed unsafe `0x1203` / `0x1303` Charge Turbo fallback:** On models where BIOS does not support `0x3406` / `0x3306`, falling back to `0x1203` / `0x1303` (battery protection group `0x03`) could interfere with EC charging thresholds and pause battery charging until a charge threshold (`0x1003`) was reapplied.
-- **Verified `0x3406` / `0x3306` only + Auto-hide & Cache Migration:** MagicTray now exclusively uses `0x3406` / `0x3306`. If a model's BIOS rejects `0x3406`, `ChargeTurboSupported` is automatically set to `false` (including migrating stale cached protocol entries from `v1.0.0–v1.0.4`) and the Fast Charging toggle is cleanly hidden.
+- **Driver & BIOS matching hardening:** Enforces hardware board-code matching so generic `"HONOR MagicBook"` strings never cross-match unrelated models, filters out store-demo BIOS packages (such as `BIOS 9.00` / `门店演示`) in favor of `(Service)` releases, checks package vendor against installed hardware (`Intel`/`Qualcomm`/`Realtek`/`MediaTek`/`AMD`), separates AMD `cat=631` sub-drivers from `Chipset`/`MEP`/`Intel PPM`, picks the highest version for `Windows Studio Effects (MEP)`, prefers onboard codecs for `Audio`, parses `CSME`/`Intel ME` and truncated version strings, and surfaces the matched catalog and package title in tooltips.
+- **PC Manager `Fn+F10` compatibility when window is closed:** Detects background OSD daemons (`OSD_Daemon` / `osdservice`) and service processes whenever HONOR PC Manager is installed (while never misdetecting standalone `OSD`-only setups), preventing `Fn+F10` double-triggers in `Auto` mode and clarifying yield behavior in the compatibility dialog and Hotkeys tab.
+- **Restored Control Deck top/bottom tab labels:** Dynamically sizes the horizontal tab bar to fit both the emoji icon and label text across Windows DPI scales (`100%`–`175%`).
+- **Orange update indicators:** Adds a crisp 32-bit ARGB orange circular up-arrow badge before the tray menu's **"Update MagicTray"** item and matching bright orange button styling in the Control Deck header.
 
 ---
 
 ### Основные изменения (RU)
-- **Удалён небезопасный запасной путь `0x1203` / `0x1303` для Charge Turbo:** на моделях, чей BIOS не поддерживает `0x3406` / `0x3306`, обращение к `0x1203` / `0x1303` (относящимся к группе порогов батареи `0x03`) могло блокировать зарядку аккумулятора контроллером EC до переприменения лимита заряда (`0x1003`).
-- **Только проверенный протокол `0x3406` / `0x3306` и автоскрытие:** если BIOS ноутбука отклоняет `0x3406`, быстрая зарядка автоматически помечается неподдерживаемой и скрывается из интерфейса (с автоматической миграцией старого кэша от `v1.0.0–v1.0.4`).
+- **Надёжный подбор драйверов и защита от витринного `BIOS 9.00`:** жёсткая привязка по аппаратному коду платы исключает перекрёстное совпадение моделей по общей строке `"HONOR MagicBook"`, отфильтровываются витринные/демо прошивки BIOS (например, `BIOS 9.00` / `门店演示`) в пользу релизов `(Service)`, добавлена проверка производителя пакета (`Intel`/`Qualcomm`/`Realtek`/`MediaTek`/`AMD`), разделены поддрайверы AMD в категории чипсета (`cat=631`), исправлены версии `Windows Studio Effects (MEP)`, встроенного `Audio`, `CSME` и обрезанных строк версий, а в подсказках отображаются сопоставленный каталог HONOR и имя пакета.
+- **Совместимость `Fn+F10` при закрытом окне HONOR PC Manager:** фоновые службы `OSD_Daemon` / `osdservice` и сервисные процессы теперь определяются при установленном PC Manager даже после закрытия его окна (без ложных срабатываний на ноутбуках только с отдельным `OSD`), исключая двойное срабатывание на `Fn+F10`; уточнены подсказки в окне совместимости и во вкладке «Хоткеи».
+- **Восстановлены названия вкладок Пульта сверху и снизу:** высота горизонтальной панели вкладок рассчитывается по фактическому размеру двухстрочных кнопок с учётом масштаба DPI.
+- **Оранжевые индикаторы обновления:** добавлен яркий оранжевый значок со стрелкой перед пунктом меню трея **«Обновить MagicTray»** и оранжевое выделение кнопки обновления в шапке Пульта.
 
 ---
 

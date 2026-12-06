@@ -21,7 +21,9 @@ internal sealed record DriverComponent(
     string CurrentVersion,
     string PackageType,
     string? DeviceName = null,
-    string? AppName = null);
+    string? AppName = null,
+    string? Provider = null,
+    string? DeviceId = null);
 
 internal sealed record DriverUpdate(
     DriverComponent Component,
@@ -32,14 +34,16 @@ internal sealed record DriverUpdate(
     string? Sha256,
     string? ReleaseDate = null,
     bool IsUpdate = true,
-    string? PackageTitle = null);
+    string? PackageTitle = null,
+    bool IsServiceRelease = false);
 
 internal sealed record DriverCheckResult(
     IReadOnlyList<DriverComponent> Components,
     IReadOnlyList<DriverUpdate> Updates,
     IReadOnlyDictionary<int, string> AvailableVersions,
     bool IsComplete = true,
-    bool CatalogMatched = true);
+    bool CatalogMatched = true,
+    string? MatchedCatalogDescription = null);
 
 internal sealed partial class DriverUpdateService
 {
@@ -124,19 +128,20 @@ internal sealed partial class DriverUpdateService
             request, serverRequestComponents, cancellationToken);
         var availableApiUpdates = await FilterAvailableDownloadsAsync(apiUpdates, cancellationToken);
         var platformHasMissingDownloads = availableApiUpdates.Count < apiUpdates.Count;
-        var (siteComponents, siteUpdates, siteVersions, siteCheckComplete, siteCatalogMatched) = !platformHasMissingDownloads
+        var (siteComponents, siteUpdates, siteVersions, siteCheckComplete, siteCatalogMatched, siteMatchedDescription) = !platformHasMissingDownloads
             && (availableApiUpdates.Count > 0 || apiVersions.Count > 0)
             ? (Array.Empty<DriverComponent>(), Array.Empty<DriverUpdate>(),
-                (IReadOnlyDictionary<int, string>)new Dictionary<int, string>(), true, true)
+                (IReadOnlyDictionary<int, string>)new Dictionary<int, string>(), true, true, (string?)null)
             : await CheckSupportSiteAsync(machine, serverRequestComponents, cancellationToken);
         var availableSiteUpdates = await FilterAvailableDownloadsAsync(siteUpdates, cancellationToken);
         // When several packages map to the same component, prefer one whose version
-        // can be compared with the installed driver at all: a build-date package
-        // sorts above the real driver version but says nothing about it.
+        // can be compared with the installed driver at all (and prefer "(Service)"
+        // releases for BIOS so factory/retail demo images cannot outrank production BIOS).
         var updates = availableApiUpdates.Concat(availableSiteUpdates)
             .GroupBy(update => update.Component.Id)
             .Select(group => group
-                .OrderByDescending(update =>
+                .OrderByDescending(update => update.Component.Id == 23 && update.IsServiceRelease)
+                .ThenByDescending(update =>
                     IsComparableVersion(update.Version, update.Component.CurrentVersion))
                 .ThenByDescending(update => VersionParts(update.Version), VersionPartComparer.Instance)
                 .First())
@@ -158,7 +163,7 @@ internal sealed partial class DriverUpdateService
             + $"{updates.Count(update => update.IsUpdate)} update(s), "
             + $"{updates.Count} package(s)");
         var catalogMatched = availableApiUpdates.Count > 0 || apiVersions.Count > 0 || siteCatalogMatched;
-        return new DriverCheckResult(components, updates, availableVersions, siteCheckComplete, catalogMatched);
+        return new DriverCheckResult(components, updates, availableVersions, siteCheckComplete, catalogMatched, siteMatchedDescription);
     }
 
     private static async Task<IReadOnlyList<DriverUpdate>> FilterAvailableDownloadsAsync(
@@ -481,8 +486,13 @@ internal sealed partial class DriverUpdateService
         Add(components, drivers, 6, "DPTF", "Platform framework", d =>
             Has(d, "innovation platform framework manager")
             || Has(d, "dynamic platform and thermal framework"));
-        Add(components, drivers, 14, "Audio", "Audio", d =>
-            IdHas(d, "FUNC_01") && Has(d, "audio"));
+        Add(components, drivers, 14, "Audio", "Audio",
+        [
+            d => IdHas(d, "FUNC_01") && Has(d, "audio")
+                && !Has(d, "display audio")
+                && !IdHas(d, "VEN_8086") && !IdHas(d, "VEN_10DE") && !IdHas(d, "VEN_1002"),
+            d => IdHas(d, "FUNC_01") && Has(d, "audio")
+        ]);
         Add(components, drivers, 15, "WiFi", "Wi-Fi", d =>
             ClassIs(d, "NET")
             && (d.DeviceId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase)
@@ -519,7 +529,9 @@ internal sealed partial class DriverUpdateService
             (ClassIs(d, "CAMERA") || ClassIs(d, "IMAGE") || Has(d, "camera")) && !IsGenericProvider(d),
             appName: "HonorCamera");
         Add(components, drivers, 78, "MEP", "Windows Studio Effects", d =>
-            IdHas(d, "MEP_") && (Has(d, "windows camera effects") || Has(d, "windows studio effects")));
+            (IdHas(d, "MEP_") || IdHas(d, "MEP&") || IdHas(d, "MEP_CAM") || IdHas(d, "MEP_VEN"))
+            && (Has(d, "windows camera effects") || Has(d, "windows studio effects")),
+            preferHighestVersion: true);
 
         using var biosSearcher = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS");
         using var biosResults = biosSearcher.Get();
@@ -636,8 +648,9 @@ internal sealed partial class DriverUpdateService
         string displayName,
         Func<PnpDriver, bool> predicate,
         Func<PnpDriver, string>? packageType = null,
-        string? appName = null)
-        => Add(components, drivers, id, name, displayName, [predicate], packageType, appName);
+        string? appName = null,
+        bool preferHighestVersion = false)
+        => Add(components, drivers, id, name, displayName, [predicate], packageType, appName, preferHighestVersion);
 
     // Records the installed version of one HONOR component.  The predicates are
     // tried in order and the first one matching any device wins, so a precise rule
@@ -650,15 +663,17 @@ internal sealed partial class DriverUpdateService
         string displayName,
         Func<PnpDriver, bool>[] predicates,
         Func<PnpDriver, string>? packageType = null,
-        string? appName = null)
+        string? appName = null,
+        bool preferHighestVersion = false)
     {
         foreach (var predicate in predicates)
         {
-            var match = SelectRepresentative(drivers.Where(predicate).ToArray());
+            var match = SelectRepresentative(drivers.Where(predicate).ToArray(), preferHighestVersion);
             if (match is null)
                 continue;
             components.Add(new DriverComponent(id, name, displayName, match.Version,
-                packageType?.Invoke(match) ?? string.Empty, match.DeviceName, appName));
+                packageType?.Invoke(match) ?? string.Empty, match.DeviceName, appName,
+                match.Provider, match.DeviceId));
             return;
         }
     }
@@ -668,17 +683,25 @@ internal sealed partial class DriverUpdateService
     // version shared by most of the matched devices is the reliable answer; taking
     // the highest one instead used to pick an unrelated device that merely shared a
     // keyword, which made the component look out of date.
-    private static PnpDriver? SelectRepresentative(IReadOnlyCollection<PnpDriver> matches)
+    // For Windows Studio Effects (MEP), inbox stub subcomponents share 1.0.41.0 and
+    // can outnumber a newer 3.0.6.0 MEP update, so preferHighestVersion overrides count.
+    private static PnpDriver? SelectRepresentative(IReadOnlyCollection<PnpDriver> matches, bool preferHighestVersion = false)
     {
         if (matches.Count == 0)
             return null;
         var vendorMatches = matches.Where(driver => !IsGenericProvider(driver)).ToArray();
         var candidates = vendorMatches.Length > 0 ? vendorMatches : matches;
-        return candidates
-            .GroupBy(driver => driver.Version, StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(group => group.Count())
-            .ThenByDescending(group => VersionParts(group.Key), VersionPartComparer.Instance)
-            .First()
+        var grouped = candidates.GroupBy(driver => driver.Version, StringComparer.OrdinalIgnoreCase);
+        var bestGroup = preferHighestVersion
+            ? grouped
+                .OrderByDescending(group => VersionParts(group.Key), VersionPartComparer.Instance)
+                .ThenByDescending(group => group.Count())
+                .First()
+            : grouped
+                .OrderByDescending(group => group.Count())
+                .ThenByDescending(group => VersionParts(group.Key), VersionPartComparer.Instance)
+                .First();
+        return bestGroup
             .OrderBy(driver => driver.DeviceName, StringComparer.OrdinalIgnoreCase)
             .First();
     }
@@ -724,7 +747,8 @@ internal sealed partial class DriverUpdateService
         IReadOnlyList<DriverUpdate> Updates,
         IReadOnlyDictionary<int, string> AvailableVersions,
         bool IsComplete,
-        bool CatalogMatched)> CheckSupportSiteAsync(
+        bool CatalogMatched,
+        string? MatchedCatalogDescription)> CheckSupportSiteAsync(
         MachineIdentity machine,
         IReadOnlyList<DriverComponent> components,
         CancellationToken cancellationToken)
@@ -752,8 +776,8 @@ internal sealed partial class DriverUpdateService
                     // check and occasionally stalls.  Prefer a verified model to
                     // offering mapping when one is available; package metadata is
                     // still fetched live from the official catalog.
-                    var offerings = knownOfferings.Count > 0
-                        ? knownOfferings
+                    var (offerings, matchedDescription) = knownOfferings.Count > 0
+                        ? (knownOfferings, KnownSupportDescription(machine))
                         : await ResolveSupportOfferingsAsync(endpoint, machine, timeout.Token);
                     if (offerings.Count == 0)
                         break;
@@ -762,9 +786,9 @@ internal sealed partial class DriverUpdateService
                         endpoint, offerings, components, timeout.Token);
                     if (result.Updates.Count > 0)
                     {
-                        AppLog.Info($"Official HONOR support matched {string.Join(',', offerings)}; "
-                            + $"{result.Updates.Count} package(s)");
-                        return (result.Components, result.Updates, result.AvailableVersions, true, true);
+                        AppLog.Info($"Official HONOR support matched {string.Join(',', offerings)} "
+                            + $"({matchedDescription ?? machine.DeviceName}); {result.Updates.Count} package(s)");
+                        return (result.Components, result.Updates, result.AvailableVersions, true, true, matchedDescription);
                     }
                     break;
                 }
@@ -787,7 +811,7 @@ internal sealed partial class DriverUpdateService
             }
         }
         AppLog.Info($"Official HONOR support has no catalog match for {machine.DeviceName}/{machine.CVersion}");
-        return ([], [], new Dictionary<int, string>(), !hadFailure, false);
+        return ([], [], new Dictionary<int, string>(), !hadFailure, false, null);
     }
 
     // A verified model to offering shortcut for the machine this project is
@@ -812,7 +836,19 @@ internal sealed partial class DriverUpdateService
             : [];
     }
 
-    private static async Task<IReadOnlyList<string>> ResolveSupportOfferingsAsync(
+    private static string? KnownSupportDescription(MachineIdentity machine)
+    {
+        var identifiers = machine.Identifiers
+            .Append(machine.DeviceName)
+            .Select(NormalizeIdentity)
+            .ToHashSet(StringComparer.Ordinal);
+        return (identifiers.Contains("ZQCP") || identifiers.Contains("ZHUQUEC"))
+            && ProcessorIdentityTokens(machine.ProcessorName).Contains("358H")
+            ? "HONOR MagicBook Pro 14 2026 Ultra X7-358H (ZQC-P) ZhuqueC-7211T"
+            : null;
+    }
+
+    private static async Task<(IReadOnlyList<string> Offerings, string? MatchedDescription)> ResolveSupportOfferingsAsync(
         SupportEndpoint endpoint,
         MachineIdentity machine,
         CancellationToken cancellationToken)
@@ -825,7 +861,7 @@ internal sealed partial class DriverUpdateService
                 ["productId"] = LaptopProductId
             }, cancellationToken);
         if (!TryProductList(seriesDocument.RootElement, out var series))
-            return [];
+            return ([], null);
 
         var productIds = series.EnumerateArray()
             .Select(item => Text(item, "productId"))
@@ -870,39 +906,107 @@ internal sealed partial class DriverUpdateService
             .OrderByDescending(item => item.Score)
             .ToList();
         if (scored.Count == 0)
-            return [];
+            return ([], null);
         var bestScore = scored[0].Score;
-        if (bestScore < 130 && scored.Count(item => item.Score == bestScore) > 1
-            && ProcessorIdentityTokens(machine.ProcessorName).Count > 0)
-            return [];
-        return scored.Where(item => item.Score == bestScore)
-            .Select(item => item.Product.OfferingCode)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var topMatches = scored.Where(item => item.Score == bestScore).ToList();
+        if (bestScore < 130 && topMatches.Count > 1 && ProcessorIdentityTokens(machine.ProcessorName).Count > 0)
+        {
+            bool conflictingVariants = topMatches.Select(m => (
+                Discrete: ContainsDiscreteGpuHint(m.Product.Description),
+                Uma: ContainsUmaHint(m.Product.Description),
+                Cpu: ExtractCatalogCpuSignature(m.Product.Description)))
+                .Distinct()
+                .Count() > 1;
+            if (conflictingVariants)
+                return ([], null);
+        }
+        return (
+            topMatches.Select(item => item.Product.OfferingCode)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList(),
+            topMatches[0].Product.Description);
+    }
+
+    private static string ExtractCatalogCpuSignature(string description)
+    {
+        var norm = NormalizeIdentity(description).Replace("UITRA", "ULTRA", StringComparison.Ordinal);
+        foreach (var tier in new[] { "ULTRAX9", "ULTRAX7", "ULTRA9", "ULTRA7", "ULTRA5", "I9", "I7", "I5", "I3", "RYZEN9", "RYZEN7", "RYZEN5" })
+        {
+            if (norm.Contains(tier, StringComparison.Ordinal))
+                return tier;
+        }
+        var ryzenShort = ShortRyzenPattern().Match(description);
+        return ryzenShort.Success ? ryzenShort.Value.ToUpperInvariant() : string.Empty;
+    }
+
+    internal static bool IsGenericMachineIdentifier(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return true;
+        var norm = NormalizeIdentity(value);
+        if (norm.Length < 4)
+            return true;
+        if (norm is "HONOR" or "HONORMAGICBOOK" or "MAGICBOOK" or "HONORNOTEBOOK" or "NOTEBOOK"
+            or "LAPTOP" or "PCCOMPUTER" or "COMPUTER" or "DEFAULTSTRING" or "TOBEFILLEDBYOEM" or "SYSTEMPRODUCTNAME")
+            return true;
+        return GenericCVersionPattern().IsMatch(norm) || GenericBiosRevisionPattern().IsMatch(norm);
+    }
+
+    internal static bool IsHardwareModelCode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+        var trimmed = value.Trim();
+        if (IsGenericMachineIdentifier(trimmed))
+            return false;
+        return !trimmed.Any(char.IsWhiteSpace)
+            && (trimmed.Contains('-') || trimmed.Any(char.IsDigit));
     }
 
     internal static int ScoreProduct(SupportProduct product, MachineIdentity machine)
     {
-        var productText = NormalizeIdentity(product.Description);
+        var productText = NormalizeIdentity(product.Description)
+            .Replace("UITRA", "ULTRA", StringComparison.Ordinal);
         var score = 0;
+        var machineHasHardwareCode = machine.Identifiers.Any(IsHardwareModelCode);
+        var matchedHardwareCode = false;
+
         foreach (var identifier in machine.Identifiers)
         {
-            var normalized = NormalizeIdentity(identifier);
+            if (IsGenericMachineIdentifier(identifier))
+                continue;
+
+            var trimmed = identifier.Trim();
+            var normalized = NormalizeIdentity(trimmed);
             if (normalized.Length >= 4 && productText.Contains(normalized, StringComparison.Ordinal))
             {
-                var hardwareCode = !identifier.Any(char.IsWhiteSpace)
-                    && (identifier.Contains('-') || identifier.Any(char.IsDigit));
+                var hardwareCode = IsHardwareModelCode(trimmed);
                 score = Math.Max(score, (hardwareCode ? 100 : 70) + Math.Min(normalized.Length, 20));
+                if (hardwareCode)
+                    matchedHardwareCode = true;
             }
-            var wildcardMatch = WildcardModelPattern().Match(identifier.Trim());
+            var wildcardMatch = WildcardModelPattern().Match(trimmed);
             if (wildcardMatch.Success)
             {
                 var prefix = wildcardMatch.Groups[1].Value;
                 if (Regex.IsMatch(product.Description, $@"(?<![A-Za-z0-9]){Regex.Escape(prefix)}-[A-Za-z0-9]+(?![A-Za-z0-9])", RegexOptions.IgnoreCase))
+                {
                     score = Math.Max(score, 95 + prefix.Length);
+                    matchedHardwareCode = true;
+                }
+            }
+            else if (trimmed.EndsWith("-PCB", StringComparison.OrdinalIgnoreCase))
+            {
+                var boardModel = trimmed[..^4].TrimEnd('-');
+                var boardNorm = NormalizeIdentity(boardModel);
+                if (boardNorm.Length >= 4 && productText.Contains(boardNorm, StringComparison.Ordinal))
+                {
+                    score = Math.Max(score, 100 + Math.Min(boardNorm.Length, 20));
+                    matchedHardwareCode = true;
+                }
             }
         }
-        if (score < 70)
+        if (score < 70 || (machineHasHardwareCode && !matchedHardwareCode))
             return 0;
 
         bool exactCpuMatched = false;
@@ -916,9 +1020,9 @@ internal sealed partial class DriverUpdateService
         }
         if (!exactCpuMatched && TryGetProcessorTierToken(machine.ProcessorName, out var cpuTier, out var opposingTiers))
         {
-            if (productText.Contains(cpuTier, StringComparison.Ordinal))
+            if (MatchesCpuTier(product.Description, productText, cpuTier))
                 score += 25;
-            else if (opposingTiers.Any(t => productText.Contains(t, StringComparison.Ordinal)))
+            else if (opposingTiers.Any(t => MatchesCpuTier(product.Description, productText, t)))
                 score -= 15;
         }
 
@@ -943,6 +1047,19 @@ internal sealed partial class DriverUpdateService
             && Regex.IsMatch(product.Description, $@"(?<!\d){machine.MemoryGb}\s*G(?:B)?(?![A-Za-z0-9])", RegexOptions.IgnoreCase))
             score += 10;
         return score;
+    }
+
+    private static bool MatchesCpuTier(string rawDescription, string normalizedDescription, string tier)
+    {
+        if (normalizedDescription.Contains(tier, StringComparison.Ordinal))
+            return true;
+        return tier switch
+        {
+            "RYZEN9" => Regex.IsMatch(rawDescription, @"(?<![A-Za-z0-9])R9(?![A-Za-z0-9])", RegexOptions.IgnoreCase),
+            "RYZEN7" => Regex.IsMatch(rawDescription, @"(?<![A-Za-z0-9])R7(?![A-Za-z0-9])", RegexOptions.IgnoreCase),
+            "RYZEN5" => Regex.IsMatch(rawDescription, @"(?<![A-Za-z0-9])R5(?![A-Za-z0-9])", RegexOptions.IgnoreCase),
+            _ => false
+        };
     }
 
     private static bool TryGetProcessorTierToken(string processorName, out string tier, out string[] opposing)
@@ -1064,11 +1181,17 @@ internal sealed partial class DriverUpdateService
                         || !data.TryGetProperty("detailList", out var details))
                         return Array.Empty<SupportPackage>();
                     return details.EnumerateArray()
-                        .Select(item => new SupportPackage(
-                            Text(item, "resourceTitle") ?? category.Name,
-                            NormalizeSupportVersion(Text(item, "versionNumber") ?? string.Empty),
-                            Text(item, "downloadUrl") ?? string.Empty,
-                            Text(item, "updateTime"), category.Id, category.Name))
+                        .Select(item =>
+                        {
+                            var title = Text(item, "resourceTitle") ?? category.Name;
+                            var rawVersion = Text(item, "versionNumber") ?? string.Empty;
+                            return new SupportPackage(
+                                title,
+                                rawVersion,
+                                ExtractSupportVersion(rawVersion, title),
+                                Text(item, "downloadUrl") ?? string.Empty,
+                                Text(item, "updateTime"), category.Id, category.Name);
+                        })
                         .Where(package => !string.IsNullOrWhiteSpace(package.Version)
                             && !string.IsNullOrWhiteSpace(package.Url))
                         .ToArray();
@@ -1085,9 +1208,26 @@ internal sealed partial class DriverUpdateService
                 var id = SupportComponentId(package.Title, package.CategoryId, package.CategoryName);
                 DriverComponent component;
                 if (id > 0 && byId.TryGetValue(id, out var installed))
+                {
+                    if (!IsVendorCompatible(installed, package.Title))
+                    {
+                        AppLog.Info($"Skipping vendor-mismatched package '{package.Title}' for {installed.Name} ({installed.Provider})");
+                        continue;
+                    }
+                    if (id == 23 && IsExcludedBiosPackage(package.Title, package.RawVersion, package.Version, installed.CurrentVersion))
+                    {
+                        AppLog.Info($"Skipping non-consumer/demo BIOS package '{package.Title}' ({package.Version}) for installed {installed.CurrentVersion}");
+                        continue;
+                    }
                     component = installed;
+                }
                 else
                 {
+                    if (id == 23 && IsExcludedBiosPackage(package.Title, package.RawVersion, package.Version, null))
+                    {
+                        AppLog.Info($"Skipping non-consumer/demo BIOS package '{package.Title}' ({package.Version})");
+                        continue;
+                    }
                     if (id <= 0)
                         id = StableSupportComponentId(package.CategoryId + "|" + package.Title);
                     var catalogItem = ComponentCatalog.FirstOrDefault(entry => entry.Id == id);
@@ -1098,10 +1238,13 @@ internal sealed partial class DriverUpdateService
                 }
                 if (!versions.TryGetValue(id, out var known) || CompareVersions(package.Version, known) > 0)
                     versions[id] = package.Version;
+                var isServiceRelease = id == 23
+                    && $"{package.Title} {package.RawVersion}".Contains("(Service)", StringComparison.OrdinalIgnoreCase);
                 updates.Add(new DriverUpdate(component, package.Version, string.Empty, package.Url, 0, null,
                     NormalizeReleaseDate(package.UpdateTime),
                     IsNewerVersion(package.Version, component.CurrentVersion),
-                    NormalizeSupportTitle(package.Title, package.Version)));
+                    NormalizeSupportTitle(package.Title, package.Version),
+                    isServiceRelease));
             }
         }
         return (discovered.Values.ToList(), updates, versions);
@@ -1158,21 +1301,33 @@ internal sealed partial class DriverUpdateService
             || (category == "633" && text.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))) return 301;
         if (text.Contains("Camera", StringComparison.OrdinalIgnoreCase)) return 76;
         if (text.Contains("ISST", StringComparison.OrdinalIgnoreCase)) return 65;
-        if (text.Contains("IntelME", StringComparison.OrdinalIgnoreCase)) return 2;
+        if (text.Contains("IntelME", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Intel ME", StringComparison.OrdinalIgnoreCase)
+            || HasWord(text, "CSME")) return 2;
         if (text.Contains("Monitor", StringComparison.OrdinalIgnoreCase)) return 41;
-        if (text.Contains("MEP", StringComparison.OrdinalIgnoreCase)) return 78;
-        if (text.Contains("SerialIO", StringComparison.OrdinalIgnoreCase)) return 4;
+        if (category != "631"
+            && !text.Contains("AMDMEP", StringComparison.OrdinalIgnoreCase)
+            && (text.Contains("MSFTMEP", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Microsoft MEP", StringComparison.OrdinalIgnoreCase)
+                || HasWord(text, "MEP"))) return 78;
+        if (text.Contains("SerialIO", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Serial IO", StringComparison.OrdinalIgnoreCase)) return 4;
         if (text.Contains("VHID", StringComparison.OrdinalIgnoreCase)) return 88;
         if (text.Contains("DPTF", StringComparison.OrdinalIgnoreCase)) return 6;
-        if (text.Contains("PPM", StringComparison.OrdinalIgnoreCase)) return 55;
-        if (text.Contains("TXT", StringComparison.OrdinalIgnoreCase)) return 56;
+        if (!text.Contains("AMDPPM", StringComparison.OrdinalIgnoreCase) && HasWord(text, "PPM")) return 55;
+        if (HasWord(text, "TXT")) return 56;
         if (text.Contains("NPU", StringComparison.OrdinalIgnoreCase)
             || text.Contains("iVPU", StringComparison.OrdinalIgnoreCase)) return 74;
         if (text.Contains("NFC", StringComparison.OrdinalIgnoreCase)) return 52;
         if (text.Contains("iPMT", StringComparison.OrdinalIgnoreCase)) return 73;
         if (text.Contains("VDisplay", StringComparison.OrdinalIgnoreCase)) return 87;
         if (text.Contains("WDT", StringComparison.OrdinalIgnoreCase)) return 12;
-        if (category == "631") return 1;
+        if (category == "631")
+        {
+            if (AmdChipsetSubDriverTokens.Any(token => title.Contains(token, StringComparison.OrdinalIgnoreCase)))
+                return 0;
+            return 1;
+        }
         if (category == "633") return 3;
         if (category == "634") return 15;
         if (category == "635") return 16;
@@ -1180,6 +1335,124 @@ internal sealed partial class DriverUpdateService
         if (category == "639") return 14;
         if (category == "6310") return 23;
         return 0;
+    }
+
+    private static readonly string[] AmdChipsetSubDriverTokens =
+        ["AMDPSP", "AMDPMF", "AMDPPM", "AMDMEP", "AMDI2C", "AMDPEP", "AMDGPIO", "AMDSFH", "AMDUSB"];
+
+    internal static bool IsExcludedBiosPackage(
+        string? title,
+        string? rawVersion,
+        string normalizedVersion,
+        string? installedBiosVersion)
+    {
+        var combined = $"{title} {rawVersion}";
+        if (combined.Contains("门店", StringComparison.Ordinal)
+            || combined.Contains("演示", StringComparison.Ordinal)
+            || combined.Contains("demo", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("factory", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("engineering", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("debug", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("C735", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var availParts = VersionParts(normalizedVersion);
+        if (availParts.Length > 0 && availParts[0] >= 8)
+        {
+            var instParts = string.IsNullOrWhiteSpace(installedBiosVersion) || installedBiosVersion == "0"
+                ? []
+                : VersionParts(installedBiosVersion);
+            if (instParts.Length == 0 || instParts[0] < 8)
+                return true;
+        }
+        return false;
+    }
+
+    internal static bool IsVendorCompatible(DriverComponent installed, string? packageTitle)
+    {
+        if (installed.CurrentVersion == "0" || string.IsNullOrWhiteSpace(packageTitle))
+            return true;
+        if (installed.Id is not (1 or 3 or 14 or 15 or 16 or 18 or 76))
+            return true;
+
+        var packageVendor = DetectPackageVendor(packageTitle);
+        var installedVendor = DetectInstalledVendor(installed);
+        if (packageVendor is null || installedVendor is null)
+            return true;
+        return string.Equals(packageVendor, installedVendor, StringComparison.Ordinal);
+    }
+
+    private static string? DetectPackageVendor(string title)
+    {
+        if (title.Contains("Intel", StringComparison.OrdinalIgnoreCase)) return "INTEL";
+        if (title.Contains("Qualcomm", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("Atheros", StringComparison.OrdinalIgnoreCase)) return "QUALCOMM";
+        if (title.Contains("Realtek", StringComparison.OrdinalIgnoreCase)
+            || HasWord(title, "RTK")) return "REALTEK";
+        if (title.Contains("MediaTek", StringComparison.OrdinalIgnoreCase)
+            || HasWord(title, "MTK")) return "MEDIATEK";
+        if (title.Contains("AMD", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("Radeon", StringComparison.OrdinalIgnoreCase)) return "AMD";
+        if (title.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("NvGraphics", StringComparison.OrdinalIgnoreCase)) return "NVIDIA";
+        if (title.Contains("Senary", StringComparison.OrdinalIgnoreCase)) return "SENARY";
+        if (title.Contains("Conexant", StringComparison.OrdinalIgnoreCase)) return "CONEXANT";
+        return null;
+    }
+
+    private static string? DetectInstalledVendor(DriverComponent installed)
+    {
+        var id = installed.DeviceId ?? string.Empty;
+        var provider = installed.Provider ?? string.Empty;
+        var name = installed.DeviceName ?? string.Empty;
+        var all = $"{id} {provider} {name}";
+
+        if (id.Contains("VEN_8086", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VID_8087", StringComparison.OrdinalIgnoreCase)
+            || all.Contains("Intel", StringComparison.OrdinalIgnoreCase))
+            return "INTEL";
+        if (id.Contains("VEN_17CB", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VEN_168C", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VID_0CF3", StringComparison.OrdinalIgnoreCase)
+            || all.Contains("Qualcomm", StringComparison.OrdinalIgnoreCase)
+            || all.Contains("Atheros", StringComparison.OrdinalIgnoreCase))
+            return "QUALCOMM";
+        if (id.Contains("VEN_10EC", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VID_0BDA", StringComparison.OrdinalIgnoreCase)
+            || all.Contains("Realtek", StringComparison.OrdinalIgnoreCase))
+            return "REALTEK";
+        if (id.Contains("VEN_14C3", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VID_0E8D", StringComparison.OrdinalIgnoreCase)
+            || all.Contains("MediaTek", StringComparison.OrdinalIgnoreCase))
+            return "MEDIATEK";
+        if (id.Contains("VEN_1002", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VEN_1022", StringComparison.OrdinalIgnoreCase)
+            || all.Contains("AMD", StringComparison.OrdinalIgnoreCase)
+            || all.Contains("Radeon", StringComparison.OrdinalIgnoreCase))
+            return "AMD";
+        if (id.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase)
+            || all.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
+            return "NVIDIA";
+        if (id.Contains("VEN_14F1", StringComparison.OrdinalIgnoreCase)
+            || all.Contains("Senary", StringComparison.OrdinalIgnoreCase))
+            return "SENARY";
+        if (all.Contains("Conexant", StringComparison.OrdinalIgnoreCase))
+            return "CONEXANT";
+        return null;
+    }
+
+    internal static string ExtractSupportVersion(string? rawVersion, string? title)
+    {
+        var raw = rawVersion?.Trim() ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(raw) && !raw.StartsWith('.'))
+        {
+            var normalized = NormalizeSupportVersion(raw);
+            if (DottedVersionPattern().IsMatch(normalized) || string.IsNullOrWhiteSpace(title))
+                return normalized;
+            var fromTitle = NormalizeSupportVersion(title);
+            return DottedVersionPattern().IsMatch(fromTitle) ? fromTitle : normalized;
+        }
+        return NormalizeSupportVersion(!string.IsNullOrWhiteSpace(title) ? title : raw);
     }
 
     internal static string NormalizeSupportVersion(string value)
@@ -1248,7 +1521,16 @@ internal sealed partial class DriverUpdateService
         using var boardSearcher = new ManagementObjectSearcher("SELECT Product FROM Win32_BaseBoard");
         using var boardResults = boardSearcher.Get();
         foreach (var board in boardResults.Cast<ManagementObject>())
-            AddIdentity(identifiers, Convert.ToString(board["Product"]));
+        {
+            var boardProduct = Convert.ToString(board["Product"]);
+            AddIdentity(identifiers, boardProduct);
+            if (!string.IsNullOrWhiteSpace(boardProduct))
+            {
+                var trimmedBoard = boardProduct.Trim();
+                if (trimmedBoard.EndsWith("-PCB", StringComparison.OrdinalIgnoreCase))
+                    AddIdentity(identifiers, trimmedBoard[..^4].TrimEnd('-'));
+            }
+        }
 
         if (string.IsNullOrWhiteSpace(deviceName))
             deviceName = systemModel ?? Convert.ToString(Registry.GetValue(
@@ -1292,10 +1574,11 @@ internal sealed partial class DriverUpdateService
 
     private static void AddIdentity(ISet<string> identifiers, string? value)
     {
-        if (!string.IsNullOrWhiteSpace(value)
-            && !value.Equals("To be filled by O.E.M.", StringComparison.OrdinalIgnoreCase)
-            && !value.Equals("Default string", StringComparison.OrdinalIgnoreCase))
-            identifiers.Add(value.Trim());
+        if (string.IsNullOrWhiteSpace(value))
+            return;
+        var trimmed = value.Trim();
+        if (!IsGenericMachineIdentifier(trimmed))
+            identifiers.Add(trimmed);
     }
 
     internal static Uri GetDownloadUrl(string baseUrl)
@@ -1500,6 +1783,15 @@ internal sealed partial class DriverUpdateService
     [GeneratedRegex("VID_[0-9A-F]{4}&PID_[0-9A-F]{4}", RegexOptions.IgnoreCase)]
     private static partial Regex VidPidPattern();
 
+    [GeneratedRegex(@"^C\d{2,4}(?:R\d+)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex GenericCVersionPattern();
+
+    [GeneratedRegex(@"^M\d{4}$", RegexOptions.IgnoreCase)]
+    private static partial Regex GenericBiosRevisionPattern();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9])R[579](?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
+    private static partial Regex ShortRyzenPattern();
+
     private static string? Text(JsonElement element, string name)
         => element.TryGetProperty(name, out var value) ? value.ToString() : null;
 
@@ -1529,6 +1821,7 @@ internal sealed partial class DriverUpdateService
     private sealed record SupportCategory(string Id, string Name);
     private sealed record SupportPackage(
         string Title,
+        string RawVersion,
         string Version,
         string Url,
         string? UpdateTime,

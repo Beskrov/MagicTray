@@ -341,4 +341,36 @@ public sealed partial class UiLayoutGuardTests
         Assert.True(leftSize.Width <= 1097 - 16);
         Assert.True(bottomSize.Height <= 637 - 16);
     }
+
+    [Fact]
+    public void TrayCommandPopup_HorizontalTabBarHeight_FitsTwoLineIconAndLabel()
+    {
+        string[] labels =
+        [
+            "⚡\nПульт",
+            "🎮\nГрафика",
+            "🔋\nПитание",
+            "🖥\nЭкран",
+            "⌨\nХоткеи",
+            "⚙\nСервис"
+        ];
+
+        int maxPref = 0;
+        foreach (string label in labels)
+        {
+            using var btn = new Button
+            {
+                FlatStyle = FlatStyle.Flat,
+                Font = ThemePalette.SmallFont,
+                Padding = new Padding(2),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Text = label
+            };
+            maxPref = Math.Max(maxPref, btn.GetPreferredSize(Size.Empty).Height);
+        }
+
+        int barHeight = TrayCommandPopup.ComputeHorizontalTabBarHeight(48, maxPref);
+        Assert.True(barHeight >= maxPref, $"Expected horizontal tab height {barHeight} >= preferred {maxPref}");
+        Assert.True(barHeight >= 48);
+    }
 }

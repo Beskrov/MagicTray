@@ -13,6 +13,22 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.0.6",
+            "2026-12-06",
+            () => L.T(
+                "• Улучшен подбор драйверов и прошивок HONOR: жёсткая привязка по аппаратному коду платы исключает перекрёстное совпадение моделей по строке «HONOR MagicBook», отфильтрованы витринные BIOS (включая «BIOS 9.00» / демо-сборки) в пользу релизов (Service), добавлена сверка производителя (Intel/Qualcomm/Realtek/MediaTek/AMD), разделены поддрайверы AMD (cat=631), исправлены Windows Studio Effects (MEP), Audio, CSME и подсказки каталога.\r\n" +
+                "• Улучшена совместимость с HONOR PC Manager: если программа установлена, её фоновые службы OSD (OSD_Daemon / osdservice) и сервисы учитываются даже при закрытом окне, чтобы Fn+F10 не срабатывала дважды; уточнены подсказки в диалоге совместимости и на вкладке «Хоткеи».\r\n" +
+                "• Возвращены подписи вкладок Пульта при расположении сверху или снизу — высота панели теперь рассчитывается по реальному размеру двухстрочных кнопок.\r\n" +
+                "• Добавлен яркий оранжевый значок со стрелкой перед пунктом «Обновить MagicTray» в меню трея и оранжевое выделение кнопки обновления в шапке Пульта.",
+                "• Hardened HONOR driver & BIOS matching: strict hardware board-code gating prevents cross-model matches via \"HONOR MagicBook\", filters out retail store-demo BIOS packages (including BIOS 9.00 / demo builds) in favor of (Service) releases, validates package vendor against installed hardware (Intel/Qualcomm/Realtek/MediaTek/AMD), separates AMD chipset sub-drivers (cat=631), fixes Windows Studio Effects (MEP), Audio, CSME, truncated versions, and shows matched catalog details in tooltips.\r\n" +
+                "• Improved HONOR PC Manager compatibility: background OSD daemons (OSD_Daemon / osdservice) and service processes are now detected even when the PC Manager window is closed, preventing Fn+F10 double-triggers in Auto mode without affecting standalone OSD setups; clarified compatibility prompts and Hotkeys tab status.\r\n" +
+                "• Restored Control Deck tab labels when tabs are positioned at Top or Bottom by sizing the row dynamically to fit both emoji icon and text.\r\n" +
+                "• Added a bright orange circular up-arrow badge in front of the tray menu's \"Update MagicTray\" item and matching bright orange button styling in the Control Deck header.",
+                "• 强化 HONOR 驱动与 BIOS 匹配：按主板硬件型号严格匹配，避免通过“HONOR MagicBook”跨机型误判，过滤门店演示版 BIOS（如 9.00 演示固件）并优先正式 (Service) 版本，按网卡/声卡/芯片组厂商（Intel/Qualcomm/Realtek/MediaTek/AMD）校验更新包，分离 AMD 芯片组子驱动（cat=631），修复 Windows 工作室效果（MEP）、声卡与 CSME 版本识别，并在悬停提示中展示匹配目录与包名。\r\n" +
+                "• 优化 HONOR 电脑管家兼容逻辑：即使关闭管家窗口，只要检测到已安装管家且其后台 OSD 服务（OSD_Daemon / osdservice）仍在运行，自动模式也会让出 Fn+F10–F12 避免双重触发（不影响仅安装独立 OSD 的机型），并完善兼容说明与快捷键页提示。\r\n" +
+                "• 修复控制台标签栏置于顶部或底部时文字被裁切的问题，按双行图标与标题自适应行高。\r\n" +
+                "• 在托盘菜单“更新 MagicTray”前添加醒目的橙色圆形上箭头图标，并将控制台顶部更新按钮改为橙色高亮。")),
+        new(
             "1.0.5",
             "2026-12-06",
             () => L.T(

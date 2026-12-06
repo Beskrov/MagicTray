@@ -396,16 +396,19 @@ internal sealed class MagicTrayContext : ApplicationContext
                 "6 个分页快速设置面板（左键点击托盘图标亦可打开）。"));
         if (ApplicationUpdateWatcher.Available is { } availableUpdate)
         {
+            IntPtr updateBadge = TrayIconFactory.CreateUpdateMenuBadgeBitmap();
+            string prefix = updateBadge == IntPtr.Zero ? "⬆ " : string.Empty;
             menu.AddItem(
                 L.T(
-                    $"⬆ Обновить MagicTray до v{availableUpdate.Version}…",
-                    $"⬆ Update MagicTray to v{availableUpdate.Version}...",
-                    $"⬆ 更新 MagicTray 至 v{availableUpdate.Version}..."),
+                    $"{prefix}Обновить MagicTray до v{availableUpdate.Version}…",
+                    $"{prefix}Update MagicTray to v{availableUpdate.Version}...",
+                    $"{prefix}更新 MagicTray 至 v{availableUpdate.Version}..."),
                 () => InstallApplicationUpdate(availableUpdate),
                 tooltip: L.T(
                     "Доступна новая версия MagicTray на GitHub Releases — открыть окно обновления и установить.",
                     "A new MagicTray release is available on GitHub Releases — open updater to install.",
-                    "GitHub Releases 有新版 MagicTray — 点击打开更新窗口并安装。"));
+                    "GitHub Releases 有新版 MagicTray — 点击打开更新窗口并安装。"),
+                iconBitmap: updateBadge);
         }
         menu.AddSeparator();
 

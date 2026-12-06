@@ -591,6 +591,13 @@ internal static class ThemePalette
                         btn.ForeColor = Color.White;
                         btn.FlatAppearance.MouseOverBackColor = ControlPaint.Light(palette.Accent, 0.10f);
                     }
+                    else if (string.Equals(btn.Tag as string, "update", StringComparison.Ordinal))
+                    {
+                        btn.FlatAppearance.BorderSize = 0;
+                        btn.BackColor = Color.FromArgb(234, 88, 12);
+                        btn.ForeColor = Color.White;
+                        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(249, 115, 22);
+                    }
                     else if (string.Equals(btn.Tag as string, "danger", StringComparison.Ordinal))
                     {
                         if (palette.IsDark)

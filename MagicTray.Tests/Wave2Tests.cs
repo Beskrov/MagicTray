@@ -615,4 +615,134 @@ public class Wave2Tests
         Assert.False(DriverUpdateService.IsPcManagerPackage("AMD Chipset Driver", "Chipset"));
         Assert.False(DriverUpdateService.IsPcManagerPackage("Innovation Platform Framework Manager", "DPTF"));
     }
+
+    [Fact]
+    public void DriverUpdateService_ScoreProduct_RequiresHardwareCodeAndPreventsCrossModelMatch()
+    {
+        var draHunter = new DriverUpdateService.MachineIdentity(
+            DeviceName: "DRA-XX",
+            CVersion: "C233",
+            ProcessorName: "Intel(R) Core(TM) Ultra 7 155H",
+            MemoryGb: 32,
+            Identifiers: ["DRA-XX", "HONOR MagicBook", "C233", "M1040", "DRA-XX-PCB", "DRA"],
+            HasDiscreteGpu: true);
+        var art14 = new DriverUpdateService.SupportProduct("OFFE00395205", "HONOR MagicBook Art 14 Intel Ultra7 32GB+1T (MRB-A) MooreB-7211T");
+        var dra72 = new DriverUpdateService.SupportProduct("OFFE00341625", "荣耀MagicBook Pro 16 HUNTER版 2024 Ultra7 独显32G+1T (DRA-72) DarwinA-7216");
+        var mraTypo = new DriverUpdateService.SupportProduct("OFFE00354107", "荣耀MagicBook Art 14 2024 UItra7 集显 32GB+1TB (MRA-721) MooreA-7211");
+
+        Assert.Equal(0, DriverUpdateService.ScoreProduct(art14, draHunter));
+        Assert.Equal(0, DriverUpdateService.ScoreProduct(mraTypo, draHunter));
+        Assert.True(DriverUpdateService.ScoreProduct(dra72, draHunter) >= 140);
+
+        var lhcMachine = new DriverUpdateService.MachineIdentity(
+            DeviceName: "LHC-X",
+            CVersion: "C233",
+            ProcessorName: "Intel(R) Core(TM) Ultra 5 325",
+            MemoryGb: 16,
+            Identifiers: ["LHC-X", "HONOR MagicBook", "C233", "LHC-X-PCB"],
+            HasDiscreteGpu: false);
+        var brgLite = new DriverUpdateService.SupportProduct("OFFE00437173", "HONOR MagicBook X16 2026 16 inch Lite MTL Ultra5 UMA 16GB 512GB (BRG-X) BornG-5651TF");
+        var lhc512 = new DriverUpdateService.SupportProduct("OFFE00413225", "HONOR MagicBook 16 2026 16GB SSD 512GB (LHC-X) LinhaiC-5651F");
+
+        Assert.Equal(0, DriverUpdateService.ScoreProduct(brgLite, lhcMachine));
+        Assert.True(DriverUpdateService.ScoreProduct(lhc512, lhcMachine) >= 100);
+
+        var briAmd = new DriverUpdateService.MachineIdentity(
+            DeviceName: "BRI-XX",
+            CVersion: "C233",
+            ProcessorName: "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+            MemoryGb: 16,
+            Identifiers: ["BRI-XX", "HONOR MagicBook", "C233", "BRI-XX-PCB"],
+            HasDiscreteGpu: false);
+        var briR7 = new DriverUpdateService.SupportProduct("OFFE00354523", "HONOR MagicBook X16 Plus 2024 16 inch R7 UMA 16GB 512GB (BRI-76) BornI-7651");
+        var briR5 = new DriverUpdateService.SupportProduct("OFFE00999999", "HONOR MagicBook X16 Plus 2024 16 inch R5 UMA 16GB 512GB (BRI-56)");
+        var gohR5 = new DriverUpdateService.SupportProduct("OFFE00400043", "HONOR MagicBook X16 2025 AMD 16 inch R5 UMA 16GB 512GB (GOH-X) GordonH-5651L");
+
+        Assert.True(DriverUpdateService.ScoreProduct(briR7, briAmd) > DriverUpdateService.ScoreProduct(briR5, briAmd));
+        Assert.Equal(0, DriverUpdateService.ScoreProduct(gohR5, briAmd));
+
+        var mraMachine = new DriverUpdateService.MachineIdentity(
+            DeviceName: "MRA-721",
+            CVersion: "C233",
+            ProcessorName: "Intel(R) Core(TM) Ultra 7 155H",
+            MemoryGb: 32,
+            Identifiers: ["MRA-721"],
+            HasDiscreteGpu: false);
+        Assert.True(DriverUpdateService.ScoreProduct(mraTypo, mraMachine) >= 150);
+    }
+
+    [Fact]
+    public void DriverUpdateService_ExcludesDemoBios900AndSeparatesAmdSubDriversAndVendors()
+    {
+        Assert.True(DriverUpdateService.IsExcludedBiosPackage("BIOS 9.00_Firmware", "9.00", "9.00", "2.03"));
+        Assert.True(DriverUpdateService.IsExcludedBiosPackage("BIOS 9.00_Firmware", "9.00", "9.00", "1.09"));
+        Assert.True(DriverUpdateService.IsExcludedBiosPackage("BIOS 门店演示_Firmware", "2.05", "2.05", "2.03"));
+        Assert.True(DriverUpdateService.IsExcludedBiosPackage("BIOS C735 Test", "2.05", "2.05", "2.03"));
+        Assert.False(DriverUpdateService.IsExcludedBiosPackage("BIOS 2.04(Service)_ Firmware", "2.04(Service)", "2.04", "2.03"));
+        Assert.False(DriverUpdateService.IsExcludedBiosPackage("BIOS 9.01_Firmware", "9.01", "9.01", "9.00"));
+
+        Assert.Equal(0, DriverUpdateService.SupportComponentId("AMDMEP 10.106.8.80_Firmware", "631", "Chipset"));
+        Assert.Equal(0, DriverUpdateService.SupportComponentId("AMDPPM 8.0.0.26_FirmwareADRG", "631", "Chipset"));
+        Assert.Equal(0, DriverUpdateService.SupportComponentId("AMDPMF 23.5.9.0_FirmwareADRK", "631", "Chipset"));
+        Assert.Equal(0, DriverUpdateService.SupportComponentId("AMDPSP 5.25.0.0_FirmwareADRE", "631", "Chipset"));
+        Assert.Equal(1, DriverUpdateService.SupportComponentId("AMDSMbus 2.0.0.14_FirmwareADRD", "631", "Chipset"));
+        Assert.Equal(78, DriverUpdateService.SupportComponentId("MSFTMEP 1.0.14.0_FirmwareADRW", "6314", "Прочие"));
+        Assert.Equal(78, DriverUpdateService.SupportComponentId("MEP 3.0.6.0 _ Firmware", "6314", "Прочие"));
+        Assert.Equal(2, DriverUpdateService.SupportComponentId("CSME 2546.8.9.0_Firmware", "6314", "Прочие"));
+        Assert.Equal(2, DriverUpdateService.SupportComponentId("Intel ME 2407.6.1.0_Firmware", "6314", "Прочие"));
+
+        var intelWifi = new DriverComponent(15, "WiFi", "Wi-Fi", "24.80.0.2", "", "Intel(R) Wi-Fi 6 AX201 160MHz", null, "Intel", @"PCI\VEN_8086&DEV_7E40");
+        var qualcommBt = new DriverComponent(16, "BT", "Bluetooth", "2.0.0.1051", "", "Qualcomm Bluetooth", null, "Qualcomm", @"USB\VID_0CF3&PID_E300");
+
+        Assert.False(DriverUpdateService.IsVendorCompatible(intelWifi, "QualcommWIFI 2.0.0.1086_Firmware"));
+        Assert.True(DriverUpdateService.IsVendorCompatible(intelWifi, "WLAN 24.30.1.1_Firmware"));
+        Assert.True(DriverUpdateService.IsVendorCompatible(intelWifi, "Intel WLAN 24.30.1.1_Firmware"));
+        Assert.False(DriverUpdateService.IsVendorCompatible(qualcommBt, "IntelBT 24.10.2.1_Firmware"));
+
+        Assert.Equal("24.10.4.1", DriverUpdateService.ExtractSupportVersion(".10.4.1", "WLAN 24.10.4.1_Firmware"));
+        Assert.Equal("24.30.1.1", DriverUpdateService.ExtractSupportVersion("LinhaiC-5611-WLAN 24.30.1.1", "WLAN 24.30.1.1_Firmware"));
+    }
+
+    [Fact]
+    public void PcManagerCompatService_DetectsBackgroundOsdOnlyWhenPcManagerInstalled()
+    {
+        var osdOnly = PcManagerCompatService.DetectFromProcessNames(
+            ["explorer", "OSD_Daemon", "osdservice"],
+            officialManagerInstalled: false);
+        Assert.False(osdOnly.Detected);
+
+        var osdWithPcManager = PcManagerCompatService.DetectFromProcessNames(
+            ["explorer", "OSD_Daemon", "osdservice"],
+            officialManagerInstalled: true);
+        Assert.True(osdWithPcManager.Detected);
+        Assert.Contains("OSD_Daemon", osdWithPcManager.MatchedProcesses);
+        Assert.Contains("osdservice", osdWithPcManager.MatchedProcesses);
+
+        var connectivity = PcManagerCompatService.DetectFromProcessNames(
+            ["explorer", "HiConnectivityService"],
+            officialManagerInstalled: false);
+        Assert.True(connectivity.Detected);
+
+        var client = PcManagerCompatService.DetectFromProcessNames(
+            ["explorer", "PCManager.Client.exe"],
+            officialManagerInstalled: false);
+        Assert.True(client.Detected);
+
+        Assert.True(PcManagerCompatService.IsPcManagerDisplayName("HONOR PC Manager"));
+        Assert.True(PcManagerCompatService.IsPcManagerDisplayName("PC Manager"));
+        Assert.False(PcManagerCompatService.IsPcManagerDisplayName("OSD"));
+        Assert.False(PcManagerCompatService.IsPcManagerDisplayName("MagicTray"));
+    }
+
+    [Fact]
+    public void TrayIconFactory_CreateUpdateMenuBadgeBitmap_ReturnsValidBitmapAndNativeMenuDisposesCleanly()
+    {
+        IntPtr hbmp = TrayIconFactory.CreateUpdateMenuBadgeBitmap(16);
+        Assert.NotEqual(IntPtr.Zero, hbmp);
+
+        using var menu = new NativePopupMenu();
+        int id = menu.AddItem("Обновить MagicTray до v1.0.6…", null, iconBitmap: hbmp);
+        Assert.True(id >= 1000);
+        Assert.Equal(1, menu.ItemCount);
+    }
 }

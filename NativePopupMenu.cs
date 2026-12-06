@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace MagicTray;
 
 internal sealed class NativePopupMenu : IDisposable
@@ -14,6 +16,7 @@ internal sealed class NativePopupMenu : IDisposable
         internal readonly Dictionary<int, Action> Callbacks = [];
         internal readonly Dictionary<int, string> Tooltips = [];
         internal readonly Dictionary<(IntPtr Menu, int Index), string> SubMenuTooltips = [];
+        internal readonly List<IntPtr> OwnedBitmaps = [];
         internal int NextId = FirstItemId;
     }
 
@@ -60,7 +63,7 @@ internal sealed class NativePopupMenu : IDisposable
         return sub;
     }
 
-    internal int AddItem(string text, Action? onClick, bool enabled = true, bool @checked = false, string? tooltip = null)
+    internal int AddItem(string text, Action? onClick, bool enabled = true, bool @checked = false, string? tooltip = null, IntPtr iconBitmap = default)
     {
         var id = _state.NextId++;
         if (_state.NextId > LastItemId)
@@ -77,6 +80,17 @@ internal sealed class NativePopupMenu : IDisposable
         if (@checked)
             flags |= NativeMethods.MfChecked;
         NativeMethods.AppendMenuW(Handle, flags, id, text);
+        if (iconBitmap != IntPtr.Zero)
+        {
+            _state.OwnedBitmaps.Add(iconBitmap);
+            var mii = new NativeMethods.MenuItemInfo
+            {
+                cbSize = (uint)Marshal.SizeOf<NativeMethods.MenuItemInfo>(),
+                fMask = NativeMethods.MiimBitmap,
+                hbmpItem = iconBitmap
+            };
+            NativeMethods.SetMenuItemInfo(Handle, (uint)id, fByPosition: false, ref mii);
+        }
         return id;
     }
 
@@ -123,5 +137,14 @@ internal sealed class NativePopupMenu : IDisposable
         // DestroyMenu рекурсивно уничтожает вложенные подменю.
         if (_ownsHandle && Handle != IntPtr.Zero)
             NativeMethods.DestroyMenu(Handle);
+        if (_ownsHandle)
+        {
+            foreach (var hbmp in _state.OwnedBitmaps)
+            {
+                if (hbmp != IntPtr.Zero)
+                    NativeMethods.DeleteObject(hbmp);
+            }
+            _state.OwnedBitmaps.Clear();
+        }
     }
 }
