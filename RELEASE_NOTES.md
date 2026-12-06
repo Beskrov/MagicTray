@@ -1,18 +1,16 @@
-## MagicTray v1.0.4
+## MagicTray v1.0.5
 
-Cleaner AMD/HONOR Driver Manager list, unified Keyboard & Hotkeys tray group, and Circle to Search on `Fn+F10–F12`.
+Critical battery charging safety fix for **Charge Turbo** across HONOR laptop generations.
 
 ### Highlights (EN)
-- **Clean Driver Manager List:** Intel-only slots (`ME`, `SerialIO`, `DPTF`, `PPM`, `TXT`, `ISST`, `iPMT`) are omitted on AMD laptops; empty catalog placeholders (`0`) without server-offered packages are no longer shown (real unknown Windows devices with error `28` remain visible); and `HONOR PC Manager` packages/categories are excluded.
-- **Hotkeys in «Keyboard & Backlight» Tray Group:** Custom Hotkeys, `Fn+F10–F12` remapping, and a direct link to the Hotkeys tab in Control Deck now live inside **Keyboard & Backlight** by default on HONOR laptops (avoiding extra clutter in *More settings*).
-- **Circle to Search (`OCR`) on `Fn+F10–F12`:** Added *Circle to Search (screen OCR & search)* as a selectable action for hardware `Fn+F10`, `Fn+F11`, and `Fn+F12` keys.
+- **Removed unsafe `0x1203` / `0x1303` Charge Turbo fallback:** On models where BIOS does not support `0x3406` / `0x3306`, falling back to `0x1203` / `0x1303` (battery protection group `0x03`) could interfere with EC charging thresholds and pause battery charging until a charge threshold (`0x1003`) was reapplied.
+- **Verified `0x3406` / `0x3306` only + Auto-hide & Cache Migration:** MagicTray now exclusively uses `0x3406` / `0x3306`. If a model's BIOS rejects `0x3406`, `ChargeTurboSupported` is automatically set to `false` (including migrating stale cached protocol entries from `v1.0.0–v1.0.4`) and the Fast Charging toggle is cleanly hidden.
 
 ---
 
 ### Основные изменения (RU)
-- **Чистый список в окне драйверов:** на ноутбуках AMD убраны сугубо Intel-компоненты (`ME`, `SerialIO`, `DPTF`, `PPM`, `TXT`, `ISST`, `iPMT`), скрыты пустые шаблонные строки без пакетов на сервере HONOR (реальные неопознанные устройства с ошибкой `28` остаются видны), а `HONOR PC Manager` полностью исключён из списка драйверов.
-- **Хоткеи в группе «Клавиатура и подсветка»:** «Пользовательские хоткеи…», `Fn + F10 / F11 / F12` и быстрый переход на вкладку «Хоткеи» перенесены в подменю «Клавиатура и подсветка» по умолчанию.
-- **«Обведи и найди (OCR)» на `Fn+F10–F12`:** добавлена возможность назначить запуск распознавания текста с экрана прямо на `Fn+F10`, `Fn+F11` или `Fn+F12`.
+- **Удалён небезопасный запасной путь `0x1203` / `0x1303` для Charge Turbo:** на моделях, чей BIOS не поддерживает `0x3406` / `0x3306`, обращение к `0x1203` / `0x1303` (относящимся к группе порогов батареи `0x03`) могло блокировать зарядку аккумулятора контроллером EC до переприменения лимита заряда (`0x1003`).
+- **Только проверенный протокол `0x3406` / `0x3306` и автоскрытие:** если BIOS ноутбука отклоняет `0x3406`, быстрая зарядка автоматически помечается неподдерживаемой и скрывается из интерфейса (с автоматической миграцией старого кэша от `v1.0.0–v1.0.4`).
 
 ---
 

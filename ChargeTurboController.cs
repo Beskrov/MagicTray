@@ -7,12 +7,8 @@ internal static class ChargeTurboController
     internal const ulong ReadChargeSpeedCommand = 0x00003406UL;
     internal const ulong SetChargeSpeedCommand = 0x00003306UL;
 
-    internal const ulong LegacyGetStatusCommand = 0x00001303UL;
-    internal const ulong LegacySetStateCommand = 0x00001203UL;
-
     internal const int ProtocolUnsupported = 0;
     internal const int ProtocolChargeSpeed06 = 1;
-    internal const int ProtocolLegacy03 = 2;
 
     private const byte ModeEnabled = 1;
     private const byte ModeOff = 0;
@@ -46,28 +42,22 @@ internal static class ChargeTurboController
             try
             {
                 state = ParseReadOutput(invoke(ReadChargeSpeedCommand));
+                return ProtocolChargeSpeed06;
+            }
+            catch (HonorWmiCommandException)
+            {
+                state = null;
+                return ProtocolUnsupported;
             }
             catch
             {
                 state = null;
+                return ProtocolChargeSpeed06;
             }
-            return ProtocolChargeSpeed06;
         }
 
-        if (cachedProtocol == ProtocolLegacy03)
-        {
-            try
-            {
-                state = ParseReadOutput(invoke(LegacyGetStatusCommand));
-            }
-            catch
-            {
-                state = null;
-            }
-            return ProtocolLegacy03;
-        }
-
-        bool primaryRejected = false;
+        // При cachedProtocol == null или устаревшем значении (например, 2 от старых сборок)
+        // проверяем ТОЛЬКО безопасный протокол группы 0x06 (0x3406).
         try
         {
             var primary = ParseReadOutput(invoke(ReadChargeSpeedCommand));
@@ -76,49 +66,34 @@ internal static class ChargeTurboController
                 state = primary;
                 return ProtocolChargeSpeed06;
             }
+
+            state = null;
+            return null;
         }
         catch (HonorWmiCommandException)
         {
-            primaryRejected = true;
+            state = null;
+            return ProtocolUnsupported;
         }
         catch
         {
             state = null;
             return null;
         }
-
-        try
-        {
-            var legacy = ParseReadOutput(invoke(LegacyGetStatusCommand));
-            if (legacy.HasValue)
-            {
-                state = legacy;
-                return ProtocolLegacy03;
-            }
-        }
-        catch (HonorWmiCommandException)
-        {
-            state = null;
-            return primaryRejected ? ProtocolUnsupported : null;
-        }
-        catch
-        {
-            state = null;
-            return null;
-        }
-
-        state = null;
-        return null;
     }
 
     internal static bool? TryRead(HonorWmiSession session)
     {
         var resolved = ProbeAndRead(HardwareSettings.ChargeTurboProtocol, session.Call, out var state);
-        if (resolved.HasValue && resolved != HardwareSettings.ChargeTurboProtocol)
+        if (resolved == ProtocolUnsupported)
         {
-            HardwareSettings.ChargeTurboProtocol = resolved.Value;
-            if (resolved.Value == ProtocolUnsupported)
-                HardwareSettings.ChargeTurboSupported = false;
+            HardwareSettings.ChargeTurboProtocol = ProtocolUnsupported;
+            HardwareSettings.ChargeTurboSupported = false;
+            HardwareSettings.ChargeTurboEnabled = false;
+        }
+        else if (resolved == ProtocolChargeSpeed06 && HardwareSettings.ChargeTurboProtocol != ProtocolChargeSpeed06)
+        {
+            HardwareSettings.ChargeTurboProtocol = ProtocolChargeSpeed06;
         }
         return state;
     }
@@ -147,79 +122,46 @@ internal static class ChargeTurboController
     internal static void SetEnabled(bool enabled)
     {
         using var session = new HonorWmiSession();
-        int? proto = HardwareSettings.ChargeTurboProtocol;
-        if (proto is null)
-        {
-            TryRead(session);
-            proto = HardwareSettings.ChargeTurboProtocol;
-        }
-
-        bool? verified = null;
-        if (proto == ProtocolLegacy03)
-        {
-            verified = SetLegacy(session, enabled);
-        }
-        else if (proto == ProtocolChargeSpeed06)
+        bool? verified;
+        try
         {
             verified = SetChargeSpeed06(session, enabled);
         }
-        else
+        catch (HonorWmiCommandException ex)
         {
-            bool primarySupported = false;
-            try
-            {
-                verified = SetChargeSpeed06(session, enabled, () => primarySupported = true);
-                HardwareSettings.ChargeTurboProtocol = ProtocolChargeSpeed06;
-            }
-            catch (HonorWmiCommandException) when (!primarySupported)
-            {
-                verified = SetLegacy(session, enabled);
-                HardwareSettings.ChargeTurboProtocol = ProtocolLegacy03;
-            }
+            HardwareSettings.ChargeTurboProtocol = ProtocolUnsupported;
+            HardwareSettings.ChargeTurboSupported = false;
+            HardwareSettings.ChargeTurboEnabled = false;
+            throw new InvalidOperationException(L.T(
+                "Быстрая зарядка (Charge Turbo) не поддерживается BIOS этой модели.",
+                "Fast charging (Charge Turbo) is not supported by this model's BIOS.",
+                "此机型的 BIOS 不支持极速充电 (Charge Turbo)。"), ex);
         }
 
+        HardwareSettings.ChargeTurboProtocol = ProtocolChargeSpeed06;
         HardwareSettings.ChargeTurboSupported = true;
         HardwareSettings.ChargeTurboEnabled = verified ?? enabled;
     }
 
-    private static bool? SetChargeSpeed06(HonorWmiSession session, bool enabled, Action? onAccepted = null)
+    private static bool? SetChargeSpeed06(HonorWmiSession session, bool enabled)
     {
         if (enabled)
         {
             session.Call(BuildSetCommand(SetChargeSpeedCommand, ModeEnabled));
-            onAccepted?.Invoke();
             return TryReadCommand(session, ReadChargeSpeedCommand);
         }
 
-        bool accepted = false;
-        bool? verified;
         try
         {
             session.Call(BuildSetCommand(SetChargeSpeedCommand, ModeOff));
-            accepted = true;
-            onAccepted?.Invoke();
-            verified = TryReadCommand(session, ReadChargeSpeedCommand);
+            return TryReadCommand(session, ReadChargeSpeedCommand);
         }
         catch (HonorWmiCommandException)
         {
-            verified = true;
-        }
-
-        if (verified == true || !accepted)
-        {
+            // Если BIOS отклонил 0 для выключения 0x3306, пробуем 2.
             session.Call(BuildSetCommand(SetChargeSpeedCommand, ModeDisabledOrLimited));
-            onAccepted?.Invoke();
-            verified = TryReadCommand(session, ReadChargeSpeedCommand);
+            return TryReadCommand(session, ReadChargeSpeedCommand);
         }
-
-        return verified;
-    }
-
-    private static bool? SetLegacy(HonorWmiSession session, bool enabled)
-    {
-        byte legacyMode = enabled ? ModeEnabled : ModeDisabledOrLimited;
-        session.Call(BuildSetCommand(LegacySetStateCommand, legacyMode));
-        return TryReadCommand(session, LegacyGetStatusCommand);
     }
 
     private static bool? TryReadCommand(HonorWmiSession session, ulong cmd)

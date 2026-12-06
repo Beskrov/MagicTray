@@ -13,6 +13,16 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.0.5",
+            "2026-12-06",
+            () => L.T(
+                "• Критическое исправление безопасности зарядки (Charge Turbo): удалён небезопасный запасной путь WMI 0x1203 / 0x1303 (относившийся к группе порогов батареи 0x03 и способный останавливать зарядку на моделях без быстрой зарядки 0x3406/0x3306).\r\n" +
+                "• Теперь используется только проверенный протокол 0x3406 / 0x3306; если BIOS модели его отклоняет, пункт «Быстрая зарядка» автоматически скрывается (включая миграцию кэша после старых версий).",
+                "• Critical Charge Turbo safety fix: removed the unsafe 0x1203 / 0x1303 WMI fallback (which belonged to battery threshold group 0x03 and could pause battery charging on models without 0x3406/0x3306).\r\n" +
+                "• Now uses only the verified 0x3406 / 0x3306 protocol; models whose BIOS rejects 0x3406 automatically hide Fast Charging (including automatic cache migration from older versions).",
+                "• 极速充电 (Charge Turbo) 重要安全修复：移除存在风险的 0x1203 / 0x1303 WMI 回退命令（该命令属于电池阈值组 0x03，可能导致不支持 0x3406/0x3306 的机型停止充电）。\r\n" +
+                "• 现仅使用已验证的 0x3406 / 0x3306 协议；若机型 BIOS 拒绝 0x3406，将自动隐藏极速充电开关并自动迁移旧版缓存状态。")),
+        new(
             "1.0.4",
             "2026-12-06",
             () => L.T(

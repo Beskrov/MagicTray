@@ -231,7 +231,7 @@ internal static class HardwareSettings
 
     /// <summary>
     /// Кэш поддерживаемого WMI-протокола быстрой зарядки:
-    /// 0 = не поддерживается, 1 = 0x3406/0x3306, 2 = 0x1303/0x1203, null = ещё не определялся.
+    /// 0 = не поддерживается, 1 = 0x3406/0x3306, null = ещё не определялся.
     /// </summary>
     internal static int? ChargeTurboProtocol
     {

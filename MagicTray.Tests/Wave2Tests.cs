@@ -379,57 +379,47 @@ public class Wave2Tests
         Assert.True(state1);
         Assert.Equal([ChargeTurboController.ReadChargeSpeedCommand], calls1);
 
-        // 2. 0x3406 rejected by BIOS, 0x1303 succeeds -> returns ProtocolLegacy03, state false, called both once.
+        // 2. 0x3406 rejected by BIOS -> returns ProtocolUnsupported immediately, NEVER calls 0x1303/0x1203.
         var calls2 = new List<ulong>();
         int? proto2 = ChargeTurboController.ProbeAndRead(
             null,
             cmd =>
             {
                 calls2.Add(cmd);
-                if (cmd == ChargeTurboController.ReadChargeSpeedCommand)
-                    throw new HonorWmiCommandException(1, "rejected");
-                return [0x00, 0x02];
+                throw new HonorWmiCommandException(1, "rejected");
             },
             out var state2);
-        Assert.Equal(ChargeTurboController.ProtocolLegacy03, proto2);
-        Assert.False(state2);
-        Assert.Equal([ChargeTurboController.ReadChargeSpeedCommand, ChargeTurboController.LegacyGetStatusCommand], calls2);
+        Assert.Equal(ChargeTurboController.ProtocolUnsupported, proto2);
+        Assert.Null(state2);
+        Assert.Equal([ChargeTurboController.ReadChargeSpeedCommand], calls2);
 
-        // 3. Cached ProtocolLegacy03 -> calls ONLY 0x1303, never 0x3406.
+        // 3. Stale legacy cached protocol (2 from v1.0.1-v1.0.4) -> re-probes ONLY 0x3406 and migrates to ProtocolUnsupported when rejected.
         var calls3 = new List<ulong>();
         int? proto3 = ChargeTurboController.ProbeAndRead(
-            ChargeTurboController.ProtocolLegacy03,
+            2,
             cmd =>
             {
                 calls3.Add(cmd);
-                return [0x00, 0x01];
+                throw new HonorWmiCommandException(1, "rejected");
             },
             out var state3);
-        Assert.Equal(ChargeTurboController.ProtocolLegacy03, proto3);
-        Assert.True(state3);
-        Assert.Equal([ChargeTurboController.LegacyGetStatusCommand], calls3);
+        Assert.Equal(ChargeTurboController.ProtocolUnsupported, proto3);
+        Assert.Null(state3);
+        Assert.Equal([ChargeTurboController.ReadChargeSpeedCommand], calls3);
 
-        // 4. Both rejected -> returns ProtocolUnsupported, state null.
+        // 4. Cached ProtocolUnsupported -> invokes nothing, returns ProtocolUnsupported, state null.
+        var calls4 = new List<ulong>();
         int? proto4 = ChargeTurboController.ProbeAndRead(
-            null,
-            _ => throw new HonorWmiCommandException(1, "rejected"),
-            out var state4);
-        Assert.Equal(ChargeTurboController.ProtocolUnsupported, proto4);
-        Assert.Null(state4);
-
-        // 5. Cached ProtocolUnsupported -> invokes nothing, returns ProtocolUnsupported, state null.
-        var calls5 = new List<ulong>();
-        int? proto5 = ChargeTurboController.ProbeAndRead(
             ChargeTurboController.ProtocolUnsupported,
             cmd =>
             {
-                calls5.Add(cmd);
+                calls4.Add(cmd);
                 return [0x00, 0x01];
             },
-            out var state5);
-        Assert.Equal(ChargeTurboController.ProtocolUnsupported, proto5);
-        Assert.Null(state5);
-        Assert.Empty(calls5);
+            out var state4);
+        Assert.Equal(ChargeTurboController.ProtocolUnsupported, proto4);
+        Assert.Null(state4);
+        Assert.Empty(calls4);
     }
 
     [Fact]
