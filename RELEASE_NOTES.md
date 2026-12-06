@@ -1,20 +1,18 @@
-## MagicTray v1.0.2
+## MagicTray v1.0.3
 
-Update visibility, multi-laptop color profile safety, AMD CPU power plan reliability, and 14" 1200p Control Deck layout polish.
+PC Manager compatibility dialog stability, Shooter Shadow Boost for built-in displays, and Frame Generation FPS cap warnings.
 
 ### Highlights (EN)
-- **Soft Background Update Alerts (Startup + Every 24h):** Enabled `ApplicationUpdateWatcher` on startup (checks 5s after launch and then every 24h via GitHub Releases), showing an icon badge, a `⬆ Update MagicTray to v…` tray menu item, and a clickable `⬆ v…` button in the Control Deck header.
-- **Hide Built-in `LHC90E2` Profiles on Other Panels:** Built-in `LHC90E2` ICC presets are now hidden and blocked on non-matching panels (and excluded from backups); custom `.icc/.icm` profiles, EDID base profile generation, and Intel EDID 3D LUT (on Intel iGPU laptops) remain available.
-- **AMD Ryzen CPU & WMI Audit Fix:** Made hybrid-core `PROCFREQMAX1` writes best-effort so `PowerSetActiveScheme` reliably commits temporary profile CPU caps and Turbo Boost policies on homogeneous AMD Ryzen CPUs; also preserved HONOR WMI presence detection when non-admin access hits WMI `AccessDenied`.
-- **14" 1920×1200 Control Deck & `Fn+F10–F12` Visibility:** Adjusted base Deck geometry (`596×596` / `712×596`), stacked the header title/telemetry into two lines, unified card widths without horizontal scrollbars, and moved HONOR `Fn+F10–F12` remapping above custom hotkeys (with a clear explanation on non-HONOR models).
+- **Stable Official PC Manager Compatibility Dialog:** Detached from transient popup owners, focuses the title instead of the first button, protects against accidental `Space`/`Enter` within 2s and `Esc` on startup alerts, and never closes when clicking outside.
+- **Shooter Shadow Boost (All Built-in Panels, Intel & AMD):** Added `Off / Soft / Strong` shadow-lifting modes targeting the built-in laptop panel via hardware 1D gamma ramp (`SetDeviceGammaRamp`) with Windows Magnification fallback; resets automatically on exit. Available in Control Deck (*Display*), Display Hub, Tray menu, Custom Hotkeys, and `Fn+F10–F12`.
+- **Frame Generation Warning on FPS Cap Controls:** Added clear warnings across the Control Deck (*Graphics*), NVAPI Overclock window, Graphics Hub, and 5-Profile Editor not to combine driver FPS caps with Frame Generation (`DLSS FG` / `FSR FG` / `Lossless Scaling`).
 
 ---
 
 ### Основные изменения (RU)
-- **Мягкая проверка обновлений (при запуске и раз в 24 часа):** включена фоновая служба `ApplicationUpdateWatcher` (проверка через 5 сек после старта и далее раз в сутки). При выходе релиза появляются точка на иконке, пункт `⬆ Обновить MagicTray до v…` в меню трея и кнопка `⬆ v…` в шапке Пульта.
-- **Скрытие встроенных профилей `LHC90E2` на других матрицах:** на ноутбуках с иной матрицей (и без Intel 3D LUT) встроенные пресеты от `LHC90E2` полностью скрыты в меню, Пульте, окне дисплея и не добавляются в бэкап; доступны ваши `.icc/.icm` и генератор базовых профилей по EDID.
-- **Исправление планов питания на AMD Ryzen и проверки WMI:** запись индекса `PROCFREQMAX1` (гибридные ядра Intel) переведена в необязательную (`best-effort`), благодаря чему `PowerSetActiveScheme` всегда срабатывает на однородных процессорах AMD Ryzen; также исправлено определение `OemWMIMethod` при ограничении прав доступа (`AccessDenied`).
-- **Удобный Пульт на 14" 1920×1200 и видимость `Fn+F10–F12`:** переработана геометрия (`596×596` / `712×596`), шапка сделана двухстрочной, выровнены ширины карточек и кнопок без горизонтальной прокрутки, а настройка `Fn+F10–F12` поднята над пользовательскими хоткеями.
+- **Надёжное окно совместимости с PC Manager:** окно отвязано от временного владельца (Пульта), фокусируется на заголовке, защищено от случайных `Space`/`Enter` в первые 2 секунды и `Esc` при автопоказе на старте, и больше не исчезает при клике мимо.
+- **Высветление теней для шутеров (все матрицы, Intel и AMD):** добавлены режимы `Выкл / Мягко / Сильно` только для встроенного экрана через аппаратную 1D-гамму (`SetDeviceGammaRamp`) с запасом на программный фильтр; сбрасывается при выходе. Доступно на вкладке «Экран», в меню трея, в пользовательских хоткеях и на `Fn+F10–F12`.
+- **Предупреждение о генерации кадров:** на всех экранах настройки лимита FPS добавлено предупреждение не использовать ограничитель кадров вместе с генерацией кадров (`DLSS FG` / `FSR FG` / `Lossless Scaling`).
 
 ---
 

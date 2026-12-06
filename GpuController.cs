@@ -1140,6 +1140,7 @@ internal static class GpuController
                     : Path.GetFileNameWithoutExtension(GetFnKeyExePath(keyTag)),
             7 => L.T("Защита глаз / Чтение", "Eye care / E-book", "护眼 / 电子书"),
             8 => L.T("Режим HUNTER", "HUNTER mode", "HUNTER 模式"),
+            9 => L.T("Тени для шутеров (цикл)", "Shooter shadow boost (cycle)", "射击暗部提亮（循环）"),
             _ => keyTag == "F12" ? L.T("По умолчанию", "Default", "默认") : L.T("Выкл", "Off", "关闭")
         };
     }
@@ -1191,6 +1192,9 @@ internal static class GpuController
                     case 8:
                         HunterModeController.Toggle();
                         ToggleHunterCallback?.Invoke();
+                        break;
+                    case 9:
+                        DisplayShadowBoostController.Cycle(NotifyCallback);
                         break;
                 }
             }
@@ -1254,6 +1258,7 @@ internal static class GpuController
         });
 
         combo.Items.Add(L.T("Режим HUNTER (переключить)", "HUNTER mode (toggle)", "HUNTER 模式 (切换)"));
+        combo.Items.Add(L.T("Тени для шутеров (Выкл → Мягко → Сильно)", "Shooter shadow boost (Off → Soft → Strong)", "射击暗部提亮（关 → 柔和 → 强力）"));
 
         int maxTextWidth = 0;
         foreach (var item in combo.Items)
@@ -1743,6 +1748,7 @@ internal static class GpuController
 
     private static bool _magInitialized;
     private static int _comfortMode; // 0 = Выкл, 1 = Защита глаз, 2 = Электронная книга
+    private static int _magShadowLiftLevel; // 0 = Выкл, 1 = Мягко, 2 = Сильно
 
     public static void CycleDisplayComfortMode()
     {
@@ -1767,14 +1773,57 @@ internal static class GpuController
         catch { }
     }
 
+    internal static bool SetMagnificationShadowLift(int level)
+    {
+        try
+        {
+            if (level <= 0)
+            {
+                _magShadowLiftLevel = 0;
+                if (!_magInitialized)
+                    return true;
+                ApplyComfortMatrix(_comfortMode);
+                if (_comfortMode == 0)
+                {
+                    MagUninitialize();
+                    _magInitialized = false;
+                }
+                return true;
+            }
+
+            if (!_magInitialized)
+                _magInitialized = MagInitialize();
+            if (!_magInitialized)
+                return false;
+
+            _magShadowLiftLevel = level;
+            (float scale, float offset) = level >= 2 ? (0.84f, 0.14f) : (0.90f, 0.08f);
+            float[] m =
+            [
+                scale, 0.00f, 0.00f, 0.00f, 0.00f,
+                0.00f, scale, 0.00f, 0.00f, 0.00f,
+                0.00f, 0.00f, scale, 0.00f, 0.00f,
+                0.00f, 0.00f, 0.00f, 1.00f, 0.00f,
+                offset, offset, offset, 0.00f, 1.00f
+            ];
+            var effect = new MAGCOLOREFFECT { transform = m };
+            return MagSetFullscreenColorEffect(ref effect);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static void ResetDisplayComfortMode()
     {
         if (!_magInitialized) return;
         try
         {
-            if (_comfortMode != 0)
+            if (_comfortMode != 0 || _magShadowLiftLevel != 0)
             {
                 _comfortMode = 0;
+                _magShadowLiftLevel = 0;
                 ApplyComfortMatrix(0);
             }
             MagUninitialize();

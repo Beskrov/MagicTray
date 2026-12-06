@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.0.3",
+            "2026-12-06",
+            () => L.T(
+                "• Укреплено окно совместимости с HONOR PC Manager: больше не закрывается при потере фокуса, нажатии Esc на старте или случайном Space/Enter в первые 2 секунды.\r\n" +
+                "• Добавлена настройка «Высветление теней (шутеры)» для встроенного экрана (Выкл / Мягко / Сильно, через 1D-гамму с запасом на программный фильтр; работает на любых матрицах и Intel/AMD, доступна в Пульте, трее, хоткеях и на Fn+F10–F12).\r\n" +
+                "• Во все настройки лимита FPS добавлено предупреждение не использовать их одновременно с генерацией кадров (DLSS / FSR FG / Lossless Scaling).",
+                "• Hardened Official PC Manager Compatibility dialog: stays open on focus loss, blocks accidental Esc/Space/Enter right after startup, and detaches from transient popups.\r\n" +
+                "• Added Shooter Shadow Boost for built-in displays (Off / Soft / Strong via GDI gamma LUT with Magnification fallback; works on any panel and Intel/AMD CPUs; available in Deck, tray, custom hotkeys, and Fn+F10–F12).\r\n" +
+                "• Added Frame Generation (DLSS / FSR FG / Lossless Scaling) warnings across all NVIDIA FPS cap controls.",
+                "• 加固 HONOR 电脑管家兼容窗口：失去焦点不自动关闭，启动提示前 2 秒拦截误触 Space/Enter 及 Esc，脱离临时弹窗生命周期。\r\n" +
+                "• 新增“射击游戏暗部提亮”（关 / 柔和 / 强力）：仅作用于内置屏幕（兼容 Intel 与 AMD 及各类面板，GDI 伽马表优先并带软件滤镜兜底），可在控制台、托盘、自定义快捷键和 Fn+F10–F12 中使用。\r\n" +
+                "• 在所有 NVIDIA FPS 上限设置处新增帧生成（DLSS / FSR FG / Lossless Scaling）冲突提示。")),
+        new(
             "1.0.2",
             "2026-12-06",
             () => L.T(

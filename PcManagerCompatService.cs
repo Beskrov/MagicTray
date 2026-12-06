@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace MagicTray;
@@ -33,6 +34,16 @@ internal static class PcManagerCompatService
     private static CompetingSoftwareInfo _cached;
     private static long _cachedTick = -CacheTtlMilliseconds;
     private static bool _dialogOpen;
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    internal static bool IsStartupInputGuardActive(
+        bool triggeredByStartup,
+        long shownTickMs,
+        long nowTickMs,
+        long guardDurationMs = 2000)
+        => triggeredByStartup && shownTickMs > 0 && (nowTickMs - shownTickMs) < guardDurationMs;
 
     internal static CompetingSoftwareInfo DetectFromProcessNames(IEnumerable<string> processNames)
     {
@@ -159,6 +170,9 @@ internal static class PcManagerCompatService
             var info = DetectLive(bypassCache: true);
             var mode = HardwareSettings.PcManagerCompatMode;
 
+            // Показываем диалог как самостоятельное модальное окно поверх всех без привязки
+            // к transient-владельцу (например, всплывающему Пульту), чтобы случайный клик мимо
+            // или автозакрытие владельца не закрыли окно настройки совместимости.
             using var dlg = new Form
             {
                 Text = L.T(
@@ -166,20 +180,18 @@ internal static class PcManagerCompatService
                     "MagicTray — Official PC Manager Compatibility",
                     "MagicTray — 与官方电脑管家兼容"),
                 FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = owner is null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent,
+                StartPosition = FormStartPosition.CenterScreen,
                 MaximizeBox = false,
                 MinimizeBox = false,
                 ShowInTaskbar = true,
                 TopMost = true,
+                KeyPreview = true,
+                AcceptButton = null,
+                CancelButton = null,
                 ClientSize = new Size(520, 415)
             };
             dlg.ClientSize = ThemePalette.ScaleSize(dlg, 520, 415);
-            dlg.Shown += (_, _) =>
-            {
-                dlg.BringToFront();
-                dlg.Activate();
-            };
-            ThemePalette.Apply(dlg);
+            long shownTick = 0;
 
             int pad = ThemePalette.Scale(dlg, 14);
             var root = new FlowLayoutPanel
@@ -253,6 +265,10 @@ internal static class PcManagerCompatService
                 };
                 btn.Click += (_, _) =>
                 {
+                    if (IsStartupInputGuardActive(triggeredByStartup, shownTick, Environment.TickCount64)
+                        && Control.MouseButtons == MouseButtons.None)
+                        return;
+
                     HardwareSettings.PcManagerCompatMode = targetMode;
                     HardwareSettings.PcManagerNoticeDismissed = true;
                     notify?.Invoke(notifyText);
@@ -352,6 +368,10 @@ internal static class PcManagerCompatService
             };
             btnClose.Click += (_, _) =>
             {
+                if (IsStartupInputGuardActive(triggeredByStartup, shownTick, Environment.TickCount64)
+                    && Control.MouseButtons == MouseButtons.None)
+                    return;
+
                 HardwareSettings.PcManagerNoticeDismissed = cbDontAsk.Checked;
                 dlg.Close();
             };
@@ -362,12 +382,39 @@ internal static class PcManagerCompatService
             root.Controls.AddRange([lblTitle, lblDesc, btnCompat, btnAuto, btnFull, settingsRow, bottomRow]);
             dlg.Controls.Add(root);
 
+            dlg.Shown += (_, _) =>
+            {
+                shownTick = Environment.TickCount64;
+                // Фокус на заголовок, чтобы случайное нажатие пробела или Enter не выбрало первую кнопку.
+                dlg.ActiveControl = lblTitle;
+                dlg.BringToFront();
+                dlg.Activate();
+                _ = SetForegroundWindow(dlg.Handle);
+            };
+            dlg.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Escape && triggeredByStartup && info.Detected)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    return;
+                }
+
+                if (e.KeyCode is Keys.Space or Keys.Enter
+                    && IsStartupInputGuardActive(triggeredByStartup, shownTick, Environment.TickCount64))
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+            };
+
             ThemePalette.Apply(dlg);
             ThemePalette.ClampFormToWorkingArea(dlg);
-            if (owner is not null)
-                dlg.ShowDialog(owner);
-            else
-                dlg.ShowDialog();
+            dlg.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("ShowConflictDialog failed", ex);
         }
         finally
         {

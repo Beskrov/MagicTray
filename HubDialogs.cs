@@ -849,9 +849,9 @@ internal static class HubDialogs
                 ocInputsFlow,
                 ocBtnsFlow,
                 hub.MakeHint(L.T(
-                    "Разгон сдвигается безопасно без поднятия напряжения и сбрасывается после перезагрузки Windows. Отключение dGPU заблокировано, если к NVIDIA подключён монитор.",
-                    "Overclocking never raises voltage and resets automatically on reboot. Disabling dGPU is blocked while a monitor is attached to NVIDIA.",
-                    "超频不增加电压且重启后自动恢复。若独显已连接外接显示器，将禁止关闭。")));
+                    "Разгон сдвигается безопасно без поднятия напряжения и сбрасывается после перезагрузки Windows. Отключение dGPU заблокировано, если к NVIDIA подключён монитор. Не используйте лимит FPS при включённой генерации кадров (DLSS / FSR FG).",
+                    "Overclocking never raises voltage and resets automatically on reboot. Disabling dGPU is blocked while a monitor is attached to NVIDIA. Do not use FPS cap with Frame Generation (DLSS / FSR FG).",
+                    "超频不增加电压且重启后自动恢复。若独显已连接外接显示器，将禁止关闭。开启帧生成 (DLSS / FSR FG) 时请勿启用 FPS 上限。")));
         }
 
         hub.ShowAndCleanup();
@@ -1224,6 +1224,25 @@ internal static class HubDialogs
         };
         btnComfort.Click += (_, _) => GpuController.CycleDisplayComfortMode();
 
+        var btnShadowBoost = new Button
+        {
+            Text = L.T(
+                $"Тени (шутеры): {DisplayShadowBoostController.GetLevelLabel(DisplayShadowBoostController.CurrentLevel)}",
+                $"Shadow boost: {DisplayShadowBoostController.GetLevelLabel(DisplayShadowBoostController.CurrentLevel)}",
+                $"暗部提亮：{DisplayShadowBoostController.GetLevelLabel(DisplayShadowBoostController.CurrentLevel)}"),
+            AutoSize = true,
+            Padding = new Padding(9, 3, 9, 3),
+            Margin = new Padding(0, 0, 6, 4)
+        };
+        btnShadowBoost.Click += (_, _) =>
+        {
+            var lvl = DisplayShadowBoostController.Cycle(notify);
+            btnShadowBoost.Text = L.T(
+                $"Тени (шутеры): {DisplayShadowBoostController.GetLevelLabel(lvl)}",
+                $"Shadow boost: {DisplayShadowBoostController.GetLevelLabel(lvl)}",
+                $"暗部提亮：{DisplayShadowBoostController.GetLevelLabel(lvl)}");
+        };
+
         var btnBuiltin = new Button
         {
             Text = L.T("Вкл / Выкл встроенный экран", "Toggle built-in display", "开关内置屏幕"),
@@ -1241,16 +1260,19 @@ internal static class HubDialogs
             Margin = new Padding(0, 0, 0, 4)
         };
         btnBlack.Click += (_, _) => CustomHotkeyManager.TriggerBuiltInScreenOff();
-        extraFlow.Controls.AddRange([btnComfort, btnBuiltin, btnBlack]);
+        extraFlow.Controls.AddRange([btnComfort, btnShadowBoost, btnBuiltin, btnBlack]);
 
         hub.AddSection(
             L.T("Режимы отображения", "Display Modes", "显示模式"),
             extraFlow,
             hub.MakeHint(L.T(
+                "• «Тени (шутеры)»: высветляет тёмные участки только встроенного экрана (Intel и AMD, любая матрица) для лучшей видимости в шутерах; сбрасывается при выходе.\n" +
                 "• «Вкл / Выкл встроенный экран» (монитор / удалёнка): при ≥2 экранах отключает матрицу ноутбука через Windows (SetDisplayConfig); если экран один — безопасно включает шторку.\n" +
                 "• «Чёрная шторка»: перекрывает экран чёрным и снижает яркость до 0% без сна (загрузки/музыка/удалёнка работают). Выход: любая клавиша или клик мыши (яркость вернётся).",
+                "• \"Shadow boost\": lifts dark shadows on the built-in laptop panel only (Intel & AMD, any panel) for dark online shooters; resets on exit.\n" +
                 "• \"Toggle built-in display\" (monitor / remote): when ≥2 screens exist, turns off the laptop panel via Windows (SetDisplayConfig); on 1 display, safely falls back to blackout.\n" +
                 "• \"Black curtain\": overlays black and dims brightness to 0% without sleeping (audio/downloads/remote keep running). Press any key or click to exit (brightness restores).",
+                "• “暗部提亮”：仅针对笔记本内置屏幕提亮暗处细节（兼容 Intel 与 AMD 及各类面板），适合暗黑环境射击游戏，退出自动恢复。\n" +
                 "• “开关内置屏幕”（外接/远程）：连接外接/虚拟屏幕时通过 Windows 关闭笔记本内屏；单屏时自动降级为黑屏遮罩。\n" +
                 "• “黑屏遮罩”：黑色覆盖并将亮度降至 0% 但不休眠（音乐/下载/远程继续）。按任意键或点击鼠标退出（亮度自动恢复）。")));
 

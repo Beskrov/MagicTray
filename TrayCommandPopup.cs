@@ -1573,13 +1573,25 @@ internal sealed class TrayCommandPopup : Form
             btnFull.Click += (_, _) => RunModalChild(GpuOverclockController.ShowDialog);
 
             ocBtns.Controls.AddRange([new Label { Text = "FPS:", AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 4, 0) }, cmbFps, btnApply, btnReset, btnFull]);
-            Tip(cmbFps, L.T("Глобальный лимит FPS в драйвере NVIDIA: ограничивает лишнюю нагрузку и нагрев в меню/играх.", "Global NVIDIA driver FPS cap: prevents unnecessary load and heat in menus/games.", "全局 NVIDIA FPS 上限：限制不必要的高帧率以降低发热。"));
+            Tip(cmbFps, L.T("Глобальный лимит FPS в драйвере NVIDIA: ограничивает лишнюю нагрузку и нагрев в меню/играх. Не используйте при включённой генерации кадров (DLSS / FSR FG).", "Global NVIDIA driver FPS cap: prevents unnecessary load and heat in menus/games. Do not use with Frame Generation (DLSS / FSR FG).", "全局 NVIDIA FPS 上限：限制不必要的高帧率以降低发热。开启帧生成 (DLSS / FSR FG) 时请勿启用。"));
             Tip(btnApply, L.T("Применить выбранные частоты (и лимит FPS, если он менялся) через NVAPI.", "Apply selected clock offsets (and FPS limit if changed) via NVAPI.", "通过 NVAPI 应用当前超频与帧率上限。"));
             Tip(btnReset, L.T("Сбросить сдвиги ядра и памяти в 0 / 0 МГц.", "Reset core and memory offsets back to 0 / 0 MHz.", "将核心与显存偏移重置为 0 / 0 MHz。"));
             Tip(btnFull, L.T("Открыть расширенное окно разгона и диагностики NVAPI.", "Open the full NVAPI overclock & diagnostics window.", "打开完整 NVAPI 超频与诊断窗口。"));
+            var lblFpsFgHint = new Label
+            {
+                Text = L.T(
+                    "⚠ Лимит FPS не используйте при включённой генерации кадров (DLSS / FSR FG).",
+                    "⚠ Do not use FPS cap when Frame Generation (DLSS / FSR FG) is enabled.",
+                    "⚠ 开启帧生成 (DLSS / FSR FG) 时请勿启用 FPS 上限。"),
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(cardInnerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 3, 0, 0)
+            };
             stack.Controls.Add(MakeCard(
                 L.T("Разгон NVIDIA GPU (NVAPI)", "NVIDIA GPU Overclock (NVAPI)", "NVIDIA 显卡超频 (NVAPI)"),
-                presetFlow, coreHdr, coreTrackGrid, memHdr, memTrackGrid, ocBtns));
+                presetFlow, coreHdr, coreTrackGrid, memHdr, memTrackGrid, ocBtns, lblFpsFgHint));
 
             // 5. Режим вывода дисплея NVIDIA (Optimus / Advanced Optimus / Только ГП NVIDIA)
             var lblMuxHint = new Label
@@ -1938,6 +1950,37 @@ internal sealed class TrayCommandPopup : Form
         bBlack.Click += (_, _) => { Close(); CustomHotkeyManager.TriggerBuiltInScreenOff(); };
         dispExtra.Controls.AddRange([bEye, bBuiltin, bBlack]);
         displayControls.Add(dispExtra);
+
+        var shadowRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 0) };
+        shadowRow.Controls.Add(new Label { Text = L.T("Тени (шутеры):", "Shadow boost:", "暗部提亮："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) });
+        var shadowBtns = new List<Button>();
+        void AddShadowBtn(string text, ShadowBoostLevel lvl)
+        {
+            var sbBtn = new Button
+            {
+                Text = text,
+                Tag = DisplayShadowBoostController.CurrentLevel == lvl ? "primary" : null,
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2)
+            };
+            Tip(sbBtn, L.T(
+                "Высветляет тёмные места на встроенном экране ноутбука (работает на Intel и AMD, любой матрице; идеально для тёмных онлайн-шутеров; сбрасывается при выходе).",
+                "Lifts dark shadows on the built-in laptop display (works on Intel & AMD and any panel; great for dark online shooters; resets on exit).",
+                "针对笔记本内置屏幕提亮暗处阴影（兼容 Intel 与 AMD 及各类面板；适合暗黑环境射击游戏；退出自动恢复）。"));
+            sbBtn.Click += (_, _) =>
+            {
+                if (DisplayShadowBoostController.Apply(lvl, _notify))
+                    RefreshButtonGroup(shadowBtns, sbBtn);
+            };
+            shadowBtns.Add(sbBtn);
+            shadowRow.Controls.Add(sbBtn);
+        }
+        AddShadowBtn(L.T("Выкл", "Off", "关"), ShadowBoostLevel.Off);
+        AddShadowBtn(L.T("Мягко", "Soft", "柔和"), ShadowBoostLevel.Soft);
+        AddShadowBtn(L.T("Сильно", "Strong", "强力"), ShadowBoostLevel.Strong);
+        displayControls.Add(shadowRow);
 
         stack.Controls.Add(MakeCard(L.T("Экран и частота обновления", "Display & Refresh Rate", "屏幕与刷新率"), [.. displayControls]));
 
@@ -2544,7 +2587,7 @@ internal sealed class TrayCommandPopup : Form
             Tip(btnCompat, L.T("Выберите, как MagicTray взаимодействует с запущенным HONOR PC Manager (уступать Fn+F7…F12, подсветку и зарядку или полностью управлять самому).", "Choose how MagicTray coexists with HONOR PC Manager (yield Fn keys/charging or take full control).", "设置 MagicTray 与官方 HONOR PC Manager 共存时的功能让渡策略。"));
             btnCompat.Click += (_, _) =>
             {
-                RunModalChild(() => PcManagerCompatService.ShowConflictDialog(this, _notify, triggeredByStartup: false));
+                RunModalChild(() => PcManagerCompatService.ShowConflictDialog(null, _notify, triggeredByStartup: false));
                 SyncCompatStatus(bypassCache: true);
             };
 

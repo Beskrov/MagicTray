@@ -1463,6 +1463,20 @@ internal sealed class SystemProfileService : IDisposable
             new Label { Text = "Mem", AutoSize = true, Margin = ThemePalette.ScalePadding(form, 4, 5, 2, 2) }, numMem,
             new Label { Text = "FPS", AutoSize = true, Margin = ThemePalette.ScalePadding(form, 4, 5, 2, 2) }, numFps
         ]);
+        var ocWrap = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+        ocWrap.Controls.Add(ocFlow);
+        ocWrap.Controls.Add(new Label
+        {
+            Text = L.T(
+                "⚠ Лимит FPS (0 = выкл) не используйте при включённой генерации кадров (DLSS / FSR FG).",
+                "⚠ Do not use FPS cap (0 = off) when Frame Generation (DLSS / FSR FG) is enabled.",
+                "⚠ 开启帧生成 (DLSS / FSR FG) 时请勿启用 FPS 上限（0 = 关闭）。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 480), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 0)
+        });
 
         var cmbHz = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         cmbHz.Items.AddRange(new object[]
@@ -1508,7 +1522,7 @@ internal sealed class SystemProfileService : IDisposable
         if (hw.HasDiscreteNvidiaGpu)
         {
             AddRow(L.T("Дискретная dGPU:", "Discrete dGPU:", "独立显卡 (dGPU)："), cmbDgpu);
-            AddRow(L.T("Разгон NVIDIA:", "NVIDIA Overclock:", "NVIDIA 超频："), ocFlow);
+            AddRow(L.T("Разгон NVIDIA:", "NVIDIA Overclock:", "NVIDIA 超频："), ocWrap);
         }
 
         AddSectionHeader(L.T("Экран и цвет", "Display & Color", "屏幕与色彩"));

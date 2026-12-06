@@ -897,6 +897,20 @@ internal static class GpuOverclockController
         };
         fpsPanel.Controls.AddRange([lblFps, cmbFps, btnFpsApply]);
 
+        var lblFpsFgWarning = new Label
+        {
+            Text = L.T(
+                "⚠ Не используйте лимит FPS при включённой генерации кадров (DLSS FG / FSR FG / Lossless Scaling) — это ломает плавность и сильно повышает задержку.",
+                "⚠ Do not use an FPS cap with Frame Generation enabled (DLSS FG / FSR FG / Lossless Scaling) — it breaks frame pacing and adds heavy latency.",
+                "⚠ 开启帧生成（DLSS FG / FSR FG / Lossless Scaling）时请勿使用 FPS 上限，否则会破坏帧节奏并大幅增加延迟。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 520), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10),
+            Visible = fpsSupported
+        };
+
         var infoBox = new Panel
         {
             Tag = "card",
@@ -1081,6 +1095,7 @@ internal static class GpuOverclockController
         root.Controls.Add(lblMem);
         root.Controls.Add(trkMem);
         if (fpsSupported) root.Controls.Add(fpsPanel);
+        if (fpsSupported) root.Controls.Add(lblFpsFgWarning);
         root.Controls.Add(infoBox);
         root.Controls.Add(btnPanel);
 

@@ -78,6 +78,7 @@ internal static class CustomHotkeyManager
         new("refresh_rate_cycle", L.T("Экран: Переключить частоту (60 Гц ↔ макс. Гц)", "Display: Toggle refresh rate (60 Hz ↔ max Hz)", "屏幕：切换刷新率（60 Hz ↔ 最高）")),
         new("color_cycle", L.T("Цветовой профиль (Native → sRGB → DCI-P3)", "Color profile (Native → sRGB → DCI-P3)", "色彩配置（Native → sRGB → DCI-P3）")),
         new("comfort_display_cycle", L.T("Экран: Защита глаз / Электронная книга (цикл)", "Display: Eye care / E-book (cycle)", "屏幕：护眼 / 电子书模式（循环）")),
+        new("shadow_boost_cycle", L.T("Экран: Высветление теней для шутеров (Выкл → Мягко → Сильно)", "Display: Shooter shadow boost (Off → Soft → Strong)", "屏幕：射击游戏暗部提亮（关 → 柔和 → 强力）")),
         new("printscreen_mode_toggle", L.T("PrintScreen: Ножницы ↔ Сразу в буфер обмена", "PrintScreen: Snipping Tool ↔ Clipboard", "PrintScreen：截图工具 ↔ 剪贴板")),
         new("toggle_builtin_display", L.T("Экран: Отключить встроенную матрицу (внешний/удалёнка)", "Display: Toggle built-in panel (external/remote)", "屏幕：切换内置面板（外接/远程）")),
         new("screen_off", L.T("Экран: Чёрная шторка (выключить подсветку)", "Display: Blackout screen", "屏幕：黑屏关闭背光")),

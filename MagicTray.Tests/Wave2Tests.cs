@@ -541,4 +541,45 @@ public class Wave2Tests
             ApplicationUpdateWatcher.Changed -= OnChanged;
         }
     }
+
+    [Fact]
+    public void DisplayShadowBoostController_BuildRamp_IsMonotonicLiftsShadowsAndPreservesWhite()
+    {
+        ushort[] off = DisplayShadowBoostController.BuildRamp(ShadowBoostLevel.Off);
+        ushort[] soft = DisplayShadowBoostController.BuildRamp(ShadowBoostLevel.Soft);
+        ushort[] strong = DisplayShadowBoostController.BuildRamp(ShadowBoostLevel.Strong);
+
+        Assert.Equal(768, off.Length);
+        Assert.Equal(768, soft.Length);
+        Assert.Equal(768, strong.Length);
+
+        for (int ch = 0; ch < 3; ch++)
+        {
+            int offset = ch * 256;
+            Assert.Equal((ushort)0, off[offset]);
+            Assert.Equal((ushort)65535, off[offset + 255]);
+            Assert.Equal((ushort)65535, soft[offset + 255]);
+            Assert.Equal((ushort)65535, strong[offset + 255]);
+
+            for (int i = 1; i < 256; i++)
+            {
+                Assert.True(soft[offset + i] >= soft[offset + i - 1]);
+                Assert.True(strong[offset + i] >= strong[offset + i - 1]);
+            }
+
+            // Index 13 (~5% gray): Strong > Soft > Identity
+            Assert.True(soft[offset + 13] > off[offset + 13]);
+            Assert.True(strong[offset + 13] > soft[offset + 13]);
+        }
+    }
+
+    [Fact]
+    public void PcManagerCompatService_IsStartupInputGuardActive_BlocksAccidentalEarlyKeys()
+    {
+        Assert.True(PcManagerCompatService.IsStartupInputGuardActive(true, 10_000, 10_500));
+        Assert.True(PcManagerCompatService.IsStartupInputGuardActive(true, 10_000, 11_999));
+        Assert.False(PcManagerCompatService.IsStartupInputGuardActive(true, 10_000, 12_000));
+        Assert.False(PcManagerCompatService.IsStartupInputGuardActive(false, 10_000, 10_500));
+        Assert.False(PcManagerCompatService.IsStartupInputGuardActive(true, 0, 500));
+    }
 }

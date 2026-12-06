@@ -343,6 +343,7 @@ internal sealed class MagicTrayContext : ApplicationContext
             }
             _batteryDelayCts?.Cancel();
             _batteryDelayCts?.Dispose();
+            DisplayShadowBoostController.Reset();
             GpuController.ResetDisplayComfortMode();
             _applicationUpdates.Dispose();
             CustomHotkeyManager.UnregisterAll();
@@ -943,6 +944,17 @@ internal sealed class MagicTrayContext : ApplicationContext
                         dispSub.AddSeparator();
                     }
                     dispSub.AddItem(L.T("Защита глаз / Эл. книга (цикл)", "Eye care / E-book (cycle)", "护眼 / 电子书（循环）"), () => GpuController.CycleDisplayComfortMode());
+                    var sbLevel = DisplayShadowBoostController.CurrentLevel;
+                    dispSub.AddItem(
+                        L.T($"Тени для шутеров: {DisplayShadowBoostController.GetLevelLabel(sbLevel)} (цикл)",
+                            $"Shooter shadow boost: {DisplayShadowBoostController.GetLevelLabel(sbLevel)} (cycle)",
+                            $"射击暗部提亮：{DisplayShadowBoostController.GetLevelLabel(sbLevel)}（循环）"),
+                        () => DisplayShadowBoostController.Cycle(ShowGpuBalloon),
+                        @checked: sbLevel != ShadowBoostLevel.Off,
+                        tooltip: L.T(
+                            "Высветляет тёмные участки встроенного экрана (Intel и AMD, любая матрица) для лучшей видимости в тёмных шутерах; сбрасывается при выходе.",
+                            "Lifts dark shadows on the built-in display (Intel & AMD, any panel) for better visibility in dark shooters; resets on exit.",
+                            "为笔记本内置屏幕提亮暗处阴影（兼容 Intel 与 AMD 及各类面板），提升暗色射击游戏能见度；退出自动恢复。"));
                     dispSub.AddItem(L.T("Вкл / Выкл встроенный экран", "Toggle built-in display", "开关内置屏幕"),
                         () => InternalDisplayController.ToggleBuiltInDisplay(ShowGpuBalloon),
                         @checked: InternalDisplayController.IsExternalOnlyActive,
@@ -1030,6 +1042,18 @@ internal sealed class MagicTrayContext : ApplicationContext
                         delSub.AddItem(profName, () => ExtendedTools.DisplayColorManager.RemoveUserProfile(profName));
                     }
                 }
+                colorSub.AddSeparator();
+                var sbColorLevel = DisplayShadowBoostController.CurrentLevel;
+                colorSub.AddItem(
+                    L.T($"Тени для шутеров: {DisplayShadowBoostController.GetLevelLabel(sbColorLevel)} (цикл)",
+                        $"Shooter shadow boost: {DisplayShadowBoostController.GetLevelLabel(sbColorLevel)} (cycle)",
+                        $"射击暗部提亮：{DisplayShadowBoostController.GetLevelLabel(sbColorLevel)}（循环）"),
+                    () => DisplayShadowBoostController.Cycle(ShowGpuBalloon),
+                    @checked: sbColorLevel != ShadowBoostLevel.Off,
+                    tooltip: L.T(
+                        "Высветляет тёмные участки встроенного экрана (Intel и AMD, любая матрица) для лучшей видимости в тёмных шутерах; сбрасывается при выходе.",
+                        "Lifts dark shadows on the built-in display (Intel & AMD, any panel) for better visibility in dark shooters; resets on exit.",
+                        "为笔记本内置屏幕提亮暗处阴影（兼容 Intel 与 AMD 及各类面板），提升暗色射击游戏能见度；退出自动恢复。"));
                 return true;
             }
 
@@ -2726,6 +2750,9 @@ private void HideNativeTooltip()
                 break;
             case "comfort_display_cycle":
                 GpuController.CycleDisplayComfortMode();
+                break;
+            case "shadow_boost_cycle":
+                DisplayShadowBoostController.Cycle(ShowGpuBalloon);
                 break;
             case "keep_awake_toggle":
                 if (_keepAwake.IsActive) _keepAwake.Stop();
