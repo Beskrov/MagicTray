@@ -1088,6 +1088,7 @@ internal static class GpuController
     public static Action<Action>? UiInvoke;
     public static Action? ToggleDgpuCallback;
     public static Action? ToggleHunterCallback;
+    public static Action? LaunchCircleSearchCallback;
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -1141,6 +1142,7 @@ internal static class GpuController
             7 => L.T("Защита глаз / Чтение", "Eye care / E-book", "护眼 / 电子书"),
             8 => L.T("Режим HUNTER", "HUNTER mode", "HUNTER 模式"),
             9 => L.T("Тени для шутеров (цикл)", "Shooter shadow boost (cycle)", "射击暗部提亮（循环）"),
+            10 => L.T("Обведи и найди (OCR)", "Circle to Search (OCR)", "画圈搜索 (OCR)"),
             _ => keyTag == "F12" ? L.T("По умолчанию", "Default", "默认") : L.T("Выкл", "Off", "关闭")
         };
     }
@@ -1195,6 +1197,9 @@ internal static class GpuController
                         break;
                     case 9:
                         DisplayShadowBoostController.Cycle(NotifyCallback);
+                        break;
+                    case 10:
+                        LaunchCircleSearchCallback?.Invoke();
                         break;
                 }
             }
@@ -1259,6 +1264,7 @@ internal static class GpuController
 
         combo.Items.Add(L.T("Режим HUNTER (переключить)", "HUNTER mode (toggle)", "HUNTER 模式 (切换)"));
         combo.Items.Add(L.T("Тени для шутеров (Выкл → Мягко → Сильно)", "Shooter shadow boost (Off → Soft → Strong)", "射击暗部提亮（关 → 柔和 → 强力）"));
+        combo.Items.Add(L.T("Обведи и найди (OCR и поиск с экрана)", "Circle to Search (screen OCR & search)", "画圈搜索（屏幕文字识别与搜索）"));
 
         int maxTextWidth = 0;
         foreach (var item in combo.Items)

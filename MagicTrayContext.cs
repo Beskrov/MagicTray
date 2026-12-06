@@ -229,6 +229,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         ExtendedTools.Initialize(ShowGpuBalloon);
         GpuController.UiInvoke = act => { if (!_disposed && !_uiDispatcher.IsDisposed) _uiDispatcher.BeginInvoke(act); };
         GpuController.ToggleDgpuCallback = () => { if (GpuController.HasDiscreteGpu()) _ = ToggleDgpuAsync(!GpuController.IsDgpuEnabled(), changeRefreshRate: false); }; // Auto-update disabled
+        GpuController.LaunchCircleSearchCallback = () => _circleSearch.LaunchOverlay(ShowGpuBalloon);
 
         // Право записи выключателя камеры выдаётся заранее и в стороне от
         // остального запуска: секунда на привилегированную задачу иначе
@@ -804,8 +805,33 @@ internal sealed class MagicTrayContext : ApplicationContext
                     }
                     kbSub.AddSeparator();
                     kbSub.AddItem(
+                        L.T("Пользовательские хоткеи...", "Custom hotkeys...", "自定义快捷键..."),
+                        () => CustomHotkeyManager.ShowDialog(),
+                        tooltip: L.T(
+                            "Настройка собственных сочетаний клавиш (Ctrl / Alt / Shift / Win) для функций MagicTray, программ и ссылок.",
+                            "Configure custom global keyboard shortcuts (Ctrl / Alt / Shift / Win) for MagicTray actions, apps, and URLs.",
+                            "为 MagicTray 功能、程序和链接配置自定义全局快捷键。"));
+                    var fnSubInKb = kbSub.AddSubMenu(
+                        L.T("Клавиши Fn + F10 / F11 / F12", "Fn + F10 / F11 / F12 keys", "Fn + F10 / F11 / F12 快捷键"),
+                        L.T("Назначение быстрых действий на функциональные клавиши ноутбука.", "Assign quick actions to laptop Fn keys.", "为笔记本功能键分配快捷操作。"));
+                    foreach (var k in new[] { "F10", "F11", "F12" })
+                    {
+                        var keyTag = k;
+                        fnSubInKb.AddItem(
+                            $"Fn + {keyTag}: {GpuController.GetFnKeyActionLabel(keyTag)}...",
+                            () =>
+                            {
+                                if (GpuController.ShowFnKeyActionDialog(keyTag))
+                                    ShowGpuBalloon($"Fn + {keyTag}: {GpuController.GetFnKeyActionLabel(keyTag)}");
+                            });
+                    }
+                    kbSub.AddSeparator();
+                    kbSub.AddItem(
                         L.T("⊞ Таймер, расписание и порог ALS...", "⊞ Timer, schedule & ALS threshold...", "⊞ 定时、计划与光感阈值..."),
                         () => HubDialogs.ShowKeyboardHub(_smartBacklight, _backlightSchedule, ShowGpuBalloon));
+                    kbSub.AddItem(
+                        L.T("⊞ Вкладка «Хоткеи» в пульте...", "⊞ Open Hotkeys tab in Deck...", "⊞ 打开控制台快捷键页..."),
+                        () => ShowCommandPopup(TrayCommandPopup.HotkeysTabIndex));
                     return true;
                 }
                 var backlightSub = target.AddSubMenu(

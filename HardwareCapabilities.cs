@@ -282,6 +282,13 @@ internal static class HardwareCapabilities
             layout["drivers"] = TrayMenuPlacement.Hidden;
             layout["fn_keys"] = TrayMenuPlacement.Hidden;
         }
+        else
+        {
+            // На ноутбуках HONOR настройка хоткеев и Fn+F10–F12 уже встроена в «Клавиатура и подсветка» (основное меню),
+            // поэтому дублировать их в «Доп. настройках» по умолчанию не нужно.
+            layout["fn_keys"] = TrayMenuPlacement.Hidden;
+            layout["custom_hotkeys"] = TrayMenuPlacement.Hidden;
+        }
 
         return layout;
     }

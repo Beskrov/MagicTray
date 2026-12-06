@@ -77,13 +77,14 @@ internal sealed partial class DriverUpdateService
 
     internal async Task<IReadOnlyList<DriverComponent>> BuildDeviceListAsync(
         CancellationToken cancellationToken = default)
-        => AddMissingCatalogComponents(await ReadInstalledComponentsAsync(cancellationToken));
+        => await ReadInstalledComponentsAsync(cancellationToken);
 
     internal async Task<DriverCheckResult> CheckAsync(
         IReadOnlyList<DriverComponent> installedComponents,
         CancellationToken cancellationToken = default)
     {
-        var requestComponents = AddMissingCatalogComponents(installedComponents);
+        var cpuVendor = HardwareCapabilities.Current.CpuVendor;
+        var requestComponents = AddMissingCatalogComponents(installedComponents, cpuVendor);
         var serverRequestComponents = requestComponents.Where(component => component.Id > 0).ToList();
 
         var machine = ReadMachineIdentity(
@@ -147,14 +148,7 @@ internal sealed partial class DriverUpdateService
                 || CompareVersions(item.Value, version) > 0)
                 availableVersions[item.Key] = item.Value;
         }
-        // Keep missing catalog entries visible even when HONOR has no compatible
-        // package for this particular model. Previously those entries were used
-        // in the request and then discarded unless the server returned a version,
-        // which made devices without a detected driver disappear from the UI.
-        var components = requestComponents.Concat(siteComponents)
-            .GroupBy(component => component.Id)
-            .Select(group => group.First())
-            .ToList();
+        var components = FilterVisibleComponents(requestComponents, siteComponents, updates, availableVersions);
         foreach (var update in updates.Where(update => update.IsUpdate))
         {
             AppLog.Info($"Update available for {update.Component.Name}: "
@@ -516,7 +510,8 @@ internal sealed partial class DriverUpdateService
         // The Gaussian & Neural Accelerator of pre-Meteor Lake platforms shares the
         // ComputeAccelerator class with the NPU but is versioned separately, so
         // reporting it as the NPU would invent an update on every such machine.
-        Add(components, drivers, 74, "NPU", "Intel NPU", d =>
+        var npuDisplayName = HardwareCapabilities.Current.CpuVendor == CpuVendor.Amd ? "NPU" : "Intel NPU";
+        Add(components, drivers, 74, "NPU", npuDisplayName, d =>
             !Has(d, "gaussian") && !Has(d, "gna")
             && (ClassIs(d, "COMPUTEACCELERATOR") || ClassIs(d, "NEURALPROCESSOR")
                 || Has(d, "npu") || Has(d, "neural processor") || Has(d, "ai boost")));
@@ -577,17 +572,60 @@ internal sealed partial class DriverUpdateService
         return components.GroupBy(component => component.Id).Select(group => group.First()).ToList();
     }
 
-    private static List<DriverComponent> AddMissingCatalogComponents(IReadOnlyCollection<DriverComponent> installed)
+    private static readonly HashSet<int> IntelOnlyComponentIds = [2, 4, 6, 55, 56, 65, 73];
+
+    internal static bool IsPcManagerPackage(string? title, string? categoryName)
+    {
+        static bool Matches(string? text) => !string.IsNullOrWhiteSpace(text)
+            && (text.Contains("PC Manager", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("PCManager", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("HonorPCManager", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("HonorDeviceManager", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("电脑管家", StringComparison.Ordinal)
+                || text.Contains("Диспетчер ПК", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Компьютерный менеджер", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Менеджер ПК", StringComparison.OrdinalIgnoreCase));
+
+        return Matches(title) || Matches(categoryName);
+    }
+
+    internal static List<DriverComponent> AddMissingCatalogComponents(
+        IReadOnlyCollection<DriverComponent> installed,
+        CpuVendor cpuVendor = CpuVendor.Unknown)
     {
         var result = installed.ToList();
         var installedIds = installed.Select(component => component.Id).ToHashSet();
         foreach (var item in ComponentCatalog)
         {
+            if (cpuVendor == CpuVendor.Amd && IntelOnlyComponentIds.Contains(item.Id))
+                continue;
+
             if (!installedIds.Contains(item.Id))
+            {
+                var displayName = item.Id == 74 && cpuVendor == CpuVendor.Amd ? "NPU" : item.DisplayName;
                 result.Add(new DriverComponent(
-                    item.Id, item.Name, item.DisplayName, "0", string.Empty, AppName: item.AppName));
+                    item.Id, item.Name, displayName, "0", string.Empty, AppName: item.AppName));
+            }
         }
         return result;
+    }
+
+    internal static List<DriverComponent> FilterVisibleComponents(
+        IEnumerable<DriverComponent> requestComponents,
+        IEnumerable<DriverComponent> siteComponents,
+        IEnumerable<DriverUpdate> updates,
+        IReadOnlyDictionary<int, string> availableVersions)
+    {
+        var updateIds = updates.Select(u => u.Component.Id).ToHashSet();
+        return requestComponents.Concat(siteComponents)
+            .Where(c => !IsPcManagerPackage(c.DeviceName ?? c.Name, c.DisplayName))
+            .Where(c => c.Id < 0
+                || !string.Equals(c.CurrentVersion, "0", StringComparison.Ordinal)
+                || updateIds.Contains(c.Id)
+                || availableVersions.ContainsKey(c.Id))
+            .GroupBy(component => component.Id)
+            .Select(group => group.First())
+            .ToList();
     }
 
     private static void Add(
@@ -661,6 +699,8 @@ internal sealed partial class DriverUpdateService
         foreach (var item in serverComponents.EnumerateArray())
         {
             if (!TryInt(item, "componentID", out var id) || !byId.TryGetValue(id, out var component))
+                continue;
+            if (IsPcManagerPackage(Text(item, "name"), component.DisplayName))
                 continue;
             var version = Text(item, "version") ?? Text(item, "name") ?? string.Empty;
             if (!string.IsNullOrWhiteSpace(version)
@@ -999,7 +1039,8 @@ internal sealed partial class DriverUpdateService
                 .Select(category => new SupportCategory(
                     Text(category, "knowTypeId") ?? string.Empty,
                     Text(category, "knowTypeName") ?? string.Empty))
-                .Where(category => !string.IsNullOrWhiteSpace(category.Id))
+                .Where(category => !string.IsNullOrWhiteSpace(category.Id)
+                    && !IsPcManagerPackage(null, category.Name))
                 .ToList();
             using var requestSlots = new SemaphoreSlim(SupportRequestConcurrency);
             var packageTasks = categories.Select(async category =>
@@ -1039,6 +1080,8 @@ internal sealed partial class DriverUpdateService
             });
             foreach (var package in (await Task.WhenAll(packageTasks)).SelectMany(items => items))
             {
+                if (IsPcManagerPackage(package.Title, package.CategoryName))
+                    continue;
                 var id = SupportComponentId(package.Title, package.CategoryId, package.CategoryName);
                 DriverComponent component;
                 if (id > 0 && byId.TryGetValue(id, out var installed))

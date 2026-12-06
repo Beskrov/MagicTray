@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.0.4",
+            "2026-12-06",
+            () => L.T(
+                "• Очищен список драйверов: на ноутбуках AMD убраны сугубо Intel-компоненты (ME, DPTF, PPM, TXT, ISST, iPMT, Serial IO), скрыты пустые заглушки без пакетов от HONOR и исключён HONOR PC Manager.\r\n" +
+                "• Настройка пользовательских хоткеев, клавиш Fn+F10–F12 и быстрый переход на вкладку «Хоткеи» перенесены в группу «Клавиатура и подсветка» основного меню трея.\r\n" +
+                "• Действие «Обведи и найди (OCR)» добавлено в список выбора для кнопок Fn+F10 / F11 / F12.",
+                "• Cleaned up the Driver Manager list: Intel-only components (ME, DPTF, PPM, TXT, ISST, iPMT, Serial IO) are omitted on AMD laptops, empty \"0\" catalog placeholders without HONOR server packages are hidden, and HONOR PC Manager is filtered out.\r\n" +
+                "• Moved Custom Hotkeys, Fn+F10–F12 key remapping, and a quick link to the Hotkeys Deck tab into the \"Keyboard & Backlight\" tray menu group.\r\n" +
+                "• Added \"Circle to Search (OCR)\" as an assignable action for Fn+F10 / F11 / F12.",
+                "• 精简驱动检测列表：AMD 笔记本不再显示 Intel 专属组件（ME、DPTF、PPM、TXT、ISST、iPMT、Serial IO），隐藏无官方匹配包的空占位项，并过滤掉 HONOR 电脑管家安装包。\r\n" +
+                "• 将自定义快捷键、Fn+F10–F12 按键设置及控制台快捷键页入口统一放入托盘“键盘与背光”分组。\r\n" +
+                "• 在 Fn+F10 / F11 / F12 动作列表中新增“画圈搜索 (OCR)”。")),
+        new(
             "1.0.3",
             "2026-12-06",
             () => L.T(

@@ -1,18 +1,18 @@
-## MagicTray v1.0.3
+## MagicTray v1.0.4
 
-PC Manager compatibility dialog stability, Shooter Shadow Boost for built-in displays, and Frame Generation FPS cap warnings.
+Cleaner AMD/HONOR Driver Manager list, unified Keyboard & Hotkeys tray group, and Circle to Search on `Fn+F10–F12`.
 
 ### Highlights (EN)
-- **Stable Official PC Manager Compatibility Dialog:** Detached from transient popup owners, focuses the title instead of the first button, protects against accidental `Space`/`Enter` within 2s and `Esc` on startup alerts, and never closes when clicking outside.
-- **Shooter Shadow Boost (All Built-in Panels, Intel & AMD):** Added `Off / Soft / Strong` shadow-lifting modes targeting the built-in laptop panel via hardware 1D gamma ramp (`SetDeviceGammaRamp`) with Windows Magnification fallback; resets automatically on exit. Available in Control Deck (*Display*), Display Hub, Tray menu, Custom Hotkeys, and `Fn+F10–F12`.
-- **Frame Generation Warning on FPS Cap Controls:** Added clear warnings across the Control Deck (*Graphics*), NVAPI Overclock window, Graphics Hub, and 5-Profile Editor not to combine driver FPS caps with Frame Generation (`DLSS FG` / `FSR FG` / `Lossless Scaling`).
+- **Clean Driver Manager List:** Intel-only slots (`ME`, `SerialIO`, `DPTF`, `PPM`, `TXT`, `ISST`, `iPMT`) are omitted on AMD laptops; empty catalog placeholders (`0`) without server-offered packages are no longer shown (real unknown Windows devices with error `28` remain visible); and `HONOR PC Manager` packages/categories are excluded.
+- **Hotkeys in «Keyboard & Backlight» Tray Group:** Custom Hotkeys, `Fn+F10–F12` remapping, and a direct link to the Hotkeys tab in Control Deck now live inside **Keyboard & Backlight** by default on HONOR laptops (avoiding extra clutter in *More settings*).
+- **Circle to Search (`OCR`) on `Fn+F10–F12`:** Added *Circle to Search (screen OCR & search)* as a selectable action for hardware `Fn+F10`, `Fn+F11`, and `Fn+F12` keys.
 
 ---
 
 ### Основные изменения (RU)
-- **Надёжное окно совместимости с PC Manager:** окно отвязано от временного владельца (Пульта), фокусируется на заголовке, защищено от случайных `Space`/`Enter` в первые 2 секунды и `Esc` при автопоказе на старте, и больше не исчезает при клике мимо.
-- **Высветление теней для шутеров (все матрицы, Intel и AMD):** добавлены режимы `Выкл / Мягко / Сильно` только для встроенного экрана через аппаратную 1D-гамму (`SetDeviceGammaRamp`) с запасом на программный фильтр; сбрасывается при выходе. Доступно на вкладке «Экран», в меню трея, в пользовательских хоткеях и на `Fn+F10–F12`.
-- **Предупреждение о генерации кадров:** на всех экранах настройки лимита FPS добавлено предупреждение не использовать ограничитель кадров вместе с генерацией кадров (`DLSS FG` / `FSR FG` / `Lossless Scaling`).
+- **Чистый список в окне драйверов:** на ноутбуках AMD убраны сугубо Intel-компоненты (`ME`, `SerialIO`, `DPTF`, `PPM`, `TXT`, `ISST`, `iPMT`), скрыты пустые шаблонные строки без пакетов на сервере HONOR (реальные неопознанные устройства с ошибкой `28` остаются видны), а `HONOR PC Manager` полностью исключён из списка драйверов.
+- **Хоткеи в группе «Клавиатура и подсветка»:** «Пользовательские хоткеи…», `Fn + F10 / F11 / F12` и быстрый переход на вкладку «Хоткеи» перенесены в подменю «Клавиатура и подсветка» по умолчанию.
+- **«Обведи и найди (OCR)» на `Fn+F10–F12`:** добавлена возможность назначить запуск распознавания текста с экрана прямо на `Fn+F10`, `Fn+F11` или `Fn+F12`.
 
 ---
 

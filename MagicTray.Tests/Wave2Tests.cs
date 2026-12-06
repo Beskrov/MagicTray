@@ -582,4 +582,47 @@ public class Wave2Tests
         Assert.False(PcManagerCompatService.IsStartupInputGuardActive(false, 10_000, 10_500));
         Assert.False(PcManagerCompatService.IsStartupInputGuardActive(true, 0, 500));
     }
+
+    [Fact]
+    public void DriverUpdateService_AmdCatalogAndVisibility_HidesIntelSlotsEmptyPlaceholdersAndPcManager()
+    {
+        var amdCatalog = DriverUpdateService.AddMissingCatalogComponents([], CpuVendor.Amd);
+        int[] intelOnlyIds = [2, 4, 6, 55, 56, 65, 73];
+        foreach (int id in intelOnlyIds)
+            Assert.DoesNotContain(amdCatalog, c => c.Id == id);
+
+        var npuSlot = Assert.Single(amdCatalog, c => c.Id == 74);
+        Assert.Equal("NPU", npuSlot.DisplayName);
+
+        var installed = new DriverComponent(1, "Chipset", "Chipset", "6.0.0.1", "");
+        var emptyPlaceholder = new DriverComponent(18, "EgisFingerPrint", "Fingerprint", "0", "");
+        var missingDevice = new DriverComponent(-1, "MissingDevice", "PCI Device", "0", "PCI");
+        var offeredMissingSlot = new DriverComponent(52, "NFC", "NFC", "0", "");
+        var pcManagerPkg = new DriverComponent(999001, "HONOR PC Manager 17.0", "HONOR PC Manager", "17.0.0.1", "");
+
+        var updates = new List<DriverUpdate>
+        {
+            new(offeredMissingSlot, "1.2.3.4", "1", "https://example.invalid/nfc.zip", 100, null)
+        };
+        var availableVersions = new Dictionary<int, string> { [52] = "1.2.3.4" };
+
+        var visible = DriverUpdateService.FilterVisibleComponents(
+            [installed, emptyPlaceholder, missingDevice, offeredMissingSlot],
+            [pcManagerPkg],
+            updates,
+            availableVersions);
+
+        Assert.Contains(visible, c => c.Id == 1);
+        Assert.Contains(visible, c => c.Id == -1);
+        Assert.Contains(visible, c => c.Id == 52);
+        Assert.DoesNotContain(visible, c => c.Id == 18);
+        Assert.DoesNotContain(visible, c => c.Id == 999001);
+
+        Assert.True(DriverUpdateService.IsPcManagerPackage("HONOR PC Manager 17.0", "Software"));
+        Assert.True(DriverUpdateService.IsPcManagerPackage("PCManager_17.0.0.1", "Tools"));
+        Assert.True(DriverUpdateService.IsPcManagerPackage("荣耀电脑管家", "软件"));
+        Assert.True(DriverUpdateService.IsPcManagerPackage("Диспетчер ПК", "ПО"));
+        Assert.False(DriverUpdateService.IsPcManagerPackage("AMD Chipset Driver", "Chipset"));
+        Assert.False(DriverUpdateService.IsPcManagerPackage("Innovation Platform Framework Manager", "DPTF"));
+    }
 }
