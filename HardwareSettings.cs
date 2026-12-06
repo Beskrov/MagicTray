@@ -35,6 +35,7 @@ internal static class HardwareSettings
     private const string HunterModeValue = "HunterModeActive";
     private const string PowerModeMaskValue = "PowerModeMask";
     private const string ActiveBiosPowerModeCodeValue = "ActiveBiosPowerModeCode";
+    private const string LastBiosVersionValue = "LastBiosVersion";
     private const string LastProfilesHardwareKeyValue = "LastProfilesHardwareKey";
     private const string BuiltInMinRefreshHzValue = "BuiltInMinRefreshHz";
     private const string BuiltInMaxRefreshHzValue = "BuiltInMaxRefreshHz";
@@ -455,10 +456,87 @@ internal static class HardwareSettings
         set => WriteInt(ActiveBiosPowerModeCodeValue, value);
     }
 
+    internal static string? LastBiosVersion
+    {
+        get => ReadString(LastBiosVersionValue);
+        set => WriteString(LastBiosVersionValue, value);
+    }
+
     internal static string? LastProfilesHardwareKey
     {
         get => ReadString(LastProfilesHardwareKeyValue);
         set => WriteString(LastProfilesHardwareKeyValue, value);
+    }
+
+    private static string? _processBiosVersion;
+
+    internal static string? ReadCurrentBiosVersion()
+    {
+        if (!string.IsNullOrWhiteSpace(_processBiosVersion))
+            return _processBiosVersion;
+
+        try
+        {
+            using var searcher = new System.Management.ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS");
+            using var results = searcher.Get();
+            var wmiBios = results.Cast<System.Management.ManagementObject>()
+                .Select(item => Convert.ToString(item["SMBIOSBIOSVersion"])?.Trim())
+                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+            if (!string.IsNullOrWhiteSpace(wmiBios))
+            {
+                _processBiosVersion = wmiBios;
+                return wmiBios;
+            }
+        }
+        catch { }
+
+        try
+        {
+            var regBios = Convert.ToString(Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS", "BIOSVersion", string.Empty))?.Trim();
+            if (!string.IsNullOrWhiteSpace(regBios))
+            {
+                _processBiosVersion = regBios;
+                return regBios;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    internal static bool ShouldResetBiosCapabilityCache(string? previousBiosVersion, string? currentBiosVersion)
+    {
+        if (string.IsNullOrWhiteSpace(currentBiosVersion))
+            return false;
+        if (string.IsNullOrWhiteSpace(previousBiosVersion))
+            return true;
+        return !string.Equals(previousBiosVersion.Trim(), currentBiosVersion.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static void ResetBiosCapabilityCache()
+    {
+        ChargeTurboSupported = null;
+        ChargeTurboProtocol = null;
+        DustCleanSupported = null;
+        CustomFanCurveSupported = null;
+        LidPowerOnSupported = null;
+        FnLockSupported = null;
+        PowerModeMask = null;
+        HardwareCapabilities.ResetCache();
+    }
+
+    internal static bool SyncBiosCapabilityCacheForCurrentBios()
+    {
+        string? current = ReadCurrentBiosVersion();
+        string? previous = LastBiosVersion;
+        if (!ShouldResetBiosCapabilityCache(previous, current))
+            return false;
+
+        AppLog.Info($"BIOS version changed ({previous ?? "none"} -> {current}); resetting cached BIOS capability flags for re-probing.");
+        ResetBiosCapabilityCache();
+        LastBiosVersion = current!.Trim();
+        return true;
     }
 
     internal static int? BuiltInMinRefreshHz

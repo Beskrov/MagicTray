@@ -13,6 +13,16 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.1.2",
+            "2026-12-07",
+            () => L.T(
+                "• Научили MagicTray запоминать версию BIOS ноутбука и автоматически сбрасывать сохранённые проверки возможностей, как только выходит и ставится новый BIOS: после обновления прошивки утилита сама заново проверит поддержку быстрой зарядки, продувки вентиляторов, кривой кулеров, 5-режимного BIOS, Fn-Lock и включения по крышке.\r\n" +
+                "• При первом запуске версии 1.1.2 также проходит разовая автоматическая перепроверка — если вы обновляли BIOS раньше, чем поставили это обновление MagicTray, новые возможности прошивки всё равно подхватятся сами.",
+                "• MagicTray now remembers your laptop's BIOS version and automatically resets cached capability flags whenever a new BIOS is installed, immediately re-checking fast charging, fan dust clean, custom fan curve, 5-mode BIOS profiles, Fn-Lock, and lid power-on.\r\n" +
+                "• Performs an automatic one-time re-check on first launch of 1.1.2, so even if you updated your BIOS before installing this release, any newly unlocked BIOS features are still picked up automatically.",
+                "• 新增记录笔记本 BIOS 版本并自动重置硬件能力缓存的功能：一旦升级 BIOS 固件，程序将自动重新检测极速充电、风扇除尘、自定义风扇曲线、5 档 BIOS 模式、Fn 锁定与开盖开机支持。\r\n" +
+                "• 升级至 1.1.2 首次运行时也会自动执行一次全面重检，即使您在安装此版本前已更新过 BIOS，新解锁的功能也会自动生效。")),
+        new(
             "1.1.1",
             "2026-12-07",
             () => L.T(

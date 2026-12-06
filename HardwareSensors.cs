@@ -68,6 +68,7 @@ internal static class HardwareSensorController
 
     internal static void ReadAndStore(string requestId)
     {
+        HardwareSettings.SyncBiosCapabilityCacheForCurrentBios();
         using var session = new HonorWmiSession();
         if (!HardwareSettings.PowerModeMask.HasValue)
         {

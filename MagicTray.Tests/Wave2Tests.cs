@@ -1127,4 +1127,16 @@ public class Wave2Tests
             if (File.Exists(tmp)) File.Delete(tmp);
         }
     }
+
+    [Fact]
+    public void HardwareSettings_ShouldResetBiosCapabilityCache_DetectsBiosUpdateAndFirstSeed()
+    {
+        Assert.True(HardwareSettings.ShouldResetBiosCapabilityCache(null, "1.15"));
+        Assert.True(HardwareSettings.ShouldResetBiosCapabilityCache("", "1.15"));
+        Assert.True(HardwareSettings.ShouldResetBiosCapabilityCache("1.13", "1.15"));
+        Assert.False(HardwareSettings.ShouldResetBiosCapabilityCache("1.15", "1.15"));
+        Assert.False(HardwareSettings.ShouldResetBiosCapabilityCache(" 1.15 ", "1.15"));
+        Assert.False(HardwareSettings.ShouldResetBiosCapabilityCache("1.15", null));
+        Assert.False(HardwareSettings.ShouldResetBiosCapabilityCache("1.15", "   "));
+    }
 }

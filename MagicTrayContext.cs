@@ -1980,10 +1980,14 @@ internal sealed class MagicTrayContext : ApplicationContext
             return;
 
         Interlocked.Exchange(ref _lastSensorRefresh, Environment.TickCount64);
+        int? prevPowerMask = HardwareSettings.PowerModeMask;
         try
         {
             if (!await PrivilegedHardware.TryReadSensorsTaskAsync() || _disposed || _uiDispatcher.IsDisposed)
                 return;
+
+            if (HardwareSettings.PowerModeMask != prevPowerMask)
+                HardwareCapabilities.ResetCache();
 
             // Опрос заодно сверяет режим с прошивкой, поэтому обновляется и значок.
             _uiDispatcher.BeginInvoke(() =>
