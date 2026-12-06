@@ -562,6 +562,16 @@ internal sealed class DriverManagerForm : Form
                 Text = $"{L.T("MagicTray — BIOS и обновления драйверов", "MagicTray — BIOS & Driver Updates", "MagicTray — BIOS 与驱动程序更新")}: {ReadModel()}";
             }
 
+            bool osdInstalled = components.Any(c => c.Id == 38 && c.CurrentVersion != "0")
+                || DriverUpdateService.IsOsdInstalled();
+            bool showMissingOsdBanner = DriverUpdateService.ShouldWarnMissingOsd(
+                HardwareCapabilities.Current.IsHonorDevice,
+                osdInstalled,
+                PcManagerCompatService.IsOfficialManagerInstalled());
+
+            if (showMissingOsdBanner)
+                AddMissingOsdBanner();
+
             // 1. Ключевой раздел: BIOS и сама утилита MagicTray.
             bool showBios = bios is not null && (!onlyUpdates || updatesById.GetValueOrDefault(23)?.IsUpdate == true);
             bool showApp = !onlyUpdates || applicationCheck?.Update is not null;
@@ -582,7 +592,9 @@ internal sealed class DriverManagerForm : Form
                 .ToList();
 
             var filteredDrivers = onlyUpdates
-                ? sortedDrivers.Where(c => updatesById.GetValueOrDefault(c.Id)?.IsUpdate == true).ToList()
+                ? sortedDrivers.Where(c =>
+                    updatesById.GetValueOrDefault(c.Id)?.IsUpdate == true
+                    || (showMissingOsdBanner && c.Id == 38 && updatesById.ContainsKey(38))).ToList()
                 : sortedDrivers;
 
             if (filteredDrivers.Count > 0)
@@ -623,6 +635,54 @@ internal sealed class DriverManagerForm : Form
     }
 
     private int S(int px) => LogicalToDeviceUnits(px);
+
+    private void AddMissingOsdBanner()
+    {
+        var banner = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 2,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = _highPrioBg,
+            Padding = new Padding(S(12), S(9), S(12), S(10)),
+            Margin = new Padding(0, S(2), 0, S(8))
+        };
+        banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        banner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        banner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var lblTitle = new Label
+        {
+            Text = L.T(
+                "Важно: не установлен драйвер HONOR OSD (горячие клавиши)",
+                "Important: HONOR OSD driver (hotkeys & indicators) is missing",
+                "重要提示：未安装荣耀 OSD 驱动（快捷键与屏幕提示）"),
+            Font = BoldFont,
+            ForeColor = _updateColor,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            Margin = new Padding(0, 0, 0, S(4))
+        };
+
+        var lblBody = new Label
+        {
+            Text = DriverUpdateService.GetMissingOsdDetailedWarning(),
+            Font = SmallFont,
+            ForeColor = _colors.Foreground,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            Margin = Padding.Empty
+        };
+
+        banner.Controls.Add(lblTitle, 0, 0);
+        banner.Controls.Add(lblBody, 0, 1);
+
+        int r = _cardsStack.RowCount++;
+        _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _cardsStack.Controls.Add(banner, 0, r);
+    }
 
     private void AddGroupHeader(string text)
     {
@@ -892,13 +952,16 @@ internal sealed class DriverManagerForm : Form
         16 => 60,  // Bluetooth
         14 => 70,  // Audio
         65 => 80,  // Intel Smart Sound
+        38 => 85,  // HONOR OSD (Hotkeys & on-screen indicators)
         4 => 90,   // Serial IO (touchpad/sensors)
         41 => 100, // Monitor EDID
         76 => 110, // Camera
         18 => 120, // Fingerprint
         74 => 130, // Intel NPU
         78 => 140, // Windows Studio Effects
+        79 => 145, // Intel ISH
         55 => 150, // Intel PPM
+        80 => 155, // Intel GNA
         73 => 160, // Intel PMT
         12 => 170, // Watchdog
         56 => 180, // Intel TXT
@@ -982,6 +1045,15 @@ internal sealed class DriverManagerForm : Form
         12 => L.T("Аппаратный сторожевой таймер: отслеживает критические зависания системы",
                   "Hardware watchdog timer: monitors critical system lockups",
                   "硬件看门狗定时器：监控系统严重死机"),
+        38 => L.T("Экранные значки (CapsLock, Fn-Lock, микрофон, тачпад) и корректная работа фирменных клавиш Fn HONOR",
+                  "On-screen indicators (CapsLock, Fn-Lock, mic, touchpad) and proper HONOR Fn hotkey support",
+                  "显示大写锁定、Fn 锁定、麦克风、触控板屏幕提示并保障荣耀 Fn 快捷键正常"),
+        79 => L.T("Концентратор датчиков Intel (ISH): датчик света, крышки и ориентации",
+                  "Intel Integrated Sensor Hub (ISH): ambient light, lid, and orientation sensors",
+                  "Intel 集成传感器中枢 (ISH)：环境光、开合盖与方向传感器"),
+        80 => L.T("Ускоритель Intel GNA: энергоэффективное шумоподавление микрофона и обработка речи",
+                  "Intel GNA accelerator: low-power microphone noise suppression and speech processing",
+                  "Intel GNA 加速器：低功耗麦克风降噪与语音处理"),
         56 => L.T("Аппаратная проверка доверенной загрузки (корпоративная защита платформы)",
                   "Hardware trusted boot verification (enterprise platform security)",
                   "硬件可信启动验证（企业级平台安全）"),
@@ -1420,12 +1492,15 @@ internal sealed class DriverManagerForm : Form
         16 => "Bluetooth",
         18 => L.T("Сканер отпечатка", "Fingerprint", "指纹识别"),
         23 => "BIOS",
+        38 => L.T("Горячие клавиши и индикаторы (OSD)", "Hotkeys & On-Screen Display (OSD)", "快捷键与屏幕提示 (OSD)"),
         41 => L.T("Монитор", "Monitor", "显示器"),
         52 => "NFC",
         55 => "Intel PPM",
         56 => "Intel TXT",
         65 => "Intel Smart Sound",
         73 => "Intel PMT",
+        79 => "Intel ISH",
+        80 => "Intel GNA",
         74 => HardwareCapabilities.Current.CpuVendor == CpuVendor.Amd
             ? L.T("Нейропроцессор (NPU)", "NPU", "神经处理器 (NPU)")
             : "Intel NPU",

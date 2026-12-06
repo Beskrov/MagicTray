@@ -482,6 +482,10 @@ internal sealed partial class DriverUpdateService
         {
             Add(components, drivers, 301, "NvGraphics", "NVIDIA Graphics", d => IsDisplayAdapter(d, "VEN_10DE"));
         }
+        if (!components.Any(c => c.Id == 301) && TryReadNvidiaDisplayDriverFromRegistry() is { } nvReg)
+        {
+            components.Add(nvReg);
+        }
         Add(components, drivers, 4, "SerialIO", "Serial IO", d => Has(d, "serial io"));
         Add(components, drivers, 6, "DPTF", "Platform framework", d =>
             Has(d, "innovation platform framework manager")
@@ -532,6 +536,14 @@ internal sealed partial class DriverUpdateService
             (IdHas(d, "MEP_") || IdHas(d, "MEP&") || IdHas(d, "MEP_CAM") || IdHas(d, "MEP_VEN"))
             && (Has(d, "windows camera effects") || Has(d, "windows studio effects")),
             preferHighestVersion: true);
+        Add(components, drivers, 79, "ISH", "Intel ISH", d =>
+            Has(d, "integrated sensor solution") || Has(d, "integrated sensor hub"));
+        Add(components, drivers, 80, "GNA", "Intel GNA", d =>
+            Has(d, "gna scoring accelerator")
+            || Has(d, "gaussian & neural accelerator")
+            || Has(d, "gaussian and neural accelerator"));
+        if (TryReadInstalledOsdComponent() is { } osdComp)
+            components.Add(osdComp);
 
         using var biosSearcher = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS");
         using var biosResults = biosSearcher.Get();
@@ -584,7 +596,126 @@ internal sealed partial class DriverUpdateService
         return components.GroupBy(component => component.Id).Select(group => group.First()).ToList();
     }
 
-    private static readonly HashSet<int> IntelOnlyComponentIds = [2, 4, 6, 55, 56, 65, 73];
+    private static readonly HashSet<int> IntelOnlyComponentIds = [2, 4, 6, 55, 56, 65, 73, 79, 80];
+
+    internal static bool ShouldWarnMissingOsd(bool isHonorDevice, bool osdInstalled, bool officialManagerInstalled)
+        => isHonorDevice && !osdInstalled && !officialManagerInstalled;
+
+    internal static bool IsOsdInstalled()
+    {
+        try
+        {
+            if (TryReadInstalledOsdComponent() is not null)
+                return true;
+
+            using var svc = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\OSDServer");
+            return svc is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static string GetMissingOsdShortWarning() => L.T(
+        "⚠ Драйвер HONOR OSD не установлен: без него пропадают экранные значки (CapsLock, Fn-Lock, тачпад, подсветка), а на части моделей могут не срабатывать Fn+P (режимы мощности), Fn+F7/F8 (микрофон с индикатором и камера) и назначенные в MagicTray клавиши Fn+F10–F12 (Пульт, «Обведи и найди», «Ножницы»).",
+        "⚠ HONOR OSD driver is not installed: on-screen indicators (CapsLock, Fn-Lock, touchpad, backlight) will be missing, and on some models Fn+P (power modes), Fn+F7/F8 (mic LED & camera), and MagicTray's Fn+F10–F12 actions (Control Deck, Circle to Search, Snipping Tool) may not respond.",
+        "⚠ 未安装荣耀 OSD 驱动：屏幕状态图标（大写锁定、Fn 锁定、触控板、背光）将不显示，且部分机型上 Fn+P（性能模式）、Fn+F7/F8（麦克风指示灯与摄像头）以及 MagicTray 的 Fn+F10–F12 快捷功能（控制台、画圈搜索、截图工具）可能无法响应。");
+
+    internal static string GetMissingOsdDetailedWarning() => GetMissingOsdShortWarning() + "\r\n" + L.T(
+        "Рекомендуется скачать и установить компонент «Горячие клавиши и индикаторы (OSD)» из списка ниже.",
+        "Recommended: download and install \"Hotkeys & On-Screen Display (OSD)\" from the list below.",
+        "建议从下方列表中下载并安装“快捷键与屏幕提示 (OSD)”。");
+
+    private static DriverComponent? TryReadNvidiaDisplayDriverFromRegistry()
+    {
+        try
+        {
+            using var displayClass = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+            if (displayClass is null)
+                return null;
+
+            foreach (var subName in displayClass.GetSubKeyNames())
+            {
+                if (!int.TryParse(subName, out _))
+                    continue;
+                using var sub = displayClass.OpenSubKey(subName);
+                if (sub is null)
+                    continue;
+
+                var desc = Convert.ToString(sub.GetValue("DriverDesc"))?.Trim() ?? string.Empty;
+                var matchingId = Convert.ToString(sub.GetValue("MatchingDeviceId"))?.Trim() ?? string.Empty;
+                if (!desc.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+                    && !matchingId.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var ver = Convert.ToString(sub.GetValue("DriverVersion"))?.Trim();
+                if (string.IsNullOrWhiteSpace(ver))
+                    continue;
+
+                var provider = Convert.ToString(sub.GetValue("ProviderName"))?.Trim();
+                return new DriverComponent(301, "NvGraphics", "NVIDIA Graphics", ver, "DISPLAY",
+                    string.IsNullOrWhiteSpace(desc) ? "NVIDIA Graphics" : desc,
+                    Provider: provider, DeviceId: matchingId);
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
+    private static DriverComponent? TryReadInstalledOsdComponent()
+    {
+        try
+        {
+            bool hasOsdService = false;
+            try
+            {
+                using var svc = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\OSDServer");
+                hasOsdService = svc is not null;
+            }
+            catch { }
+
+            string[] roots =
+            [
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+            ];
+            foreach (var rootPath in roots)
+            {
+                using var root = Registry.LocalMachine.OpenSubKey(rootPath);
+                if (root is null)
+                    continue;
+                foreach (var subName in root.GetSubKeyNames())
+                {
+                    using var sub = root.OpenSubKey(subName);
+                    var displayName = Convert.ToString(sub?.GetValue("DisplayName"))?.Trim();
+                    if (string.IsNullOrWhiteSpace(displayName))
+                        continue;
+
+                    var publisher = Convert.ToString(sub?.GetValue("Publisher"))?.Trim() ?? string.Empty;
+                    bool isHonorOsd = displayName.Equals("OSD", StringComparison.OrdinalIgnoreCase)
+                        && (publisher.Contains("Honor", StringComparison.OrdinalIgnoreCase)
+                            || publisher.Contains("Huawei", StringComparison.OrdinalIgnoreCase)
+                            || hasOsdService);
+                    bool isNamedHonorOsd = displayName.StartsWith("HONOR OSD", StringComparison.OrdinalIgnoreCase)
+                        || displayName.StartsWith("Huawei OSD", StringComparison.OrdinalIgnoreCase);
+                    if (!isHonorOsd && !isNamedHonorOsd)
+                        continue;
+
+                    var ver = Convert.ToString(sub?.GetValue("DisplayVersion"))?.Trim();
+                    if (!string.IsNullOrWhiteSpace(ver))
+                        return new DriverComponent(38, "OSD", "HONOR OSD", ver, "APP", "HONOR OSD", Provider: publisher);
+                }
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
 
     internal static bool IsPcManagerPackage(string? title, string? categoryName)
     {
@@ -1231,8 +1362,16 @@ internal sealed partial class DriverUpdateService
                     if (id <= 0)
                         id = StableSupportComponentId(package.CategoryId + "|" + package.Title);
                     var catalogItem = ComponentCatalog.FirstOrDefault(entry => entry.Id == id);
-                    component = new DriverComponent(id, catalogItem?.Name ?? package.Title,
-                        catalogItem?.DisplayName ?? package.CategoryName, "0", string.Empty,
+                    var (fallbackName, fallbackDisplay) = id switch
+                    {
+                        38 => ("OSD", "HONOR OSD"),
+                        79 => ("ISH", "Intel ISH"),
+                        80 => ("GNA", "Intel GNA"),
+                        301 => ("NvGraphics", "NVIDIA Graphics"),
+                        _ => (package.Title, package.CategoryName)
+                    };
+                    component = new DriverComponent(id, catalogItem?.Name ?? fallbackName,
+                        catalogItem?.DisplayName ?? fallbackDisplay, "0", string.Empty,
                         NormalizeSupportTitle(package.Title, package.Version), catalogItem?.AppName);
                     discovered.TryAdd(id, component);
                 }
@@ -1322,6 +1461,9 @@ internal sealed partial class DriverUpdateService
         if (text.Contains("iPMT", StringComparison.OrdinalIgnoreCase)) return 73;
         if (text.Contains("VDisplay", StringComparison.OrdinalIgnoreCase)) return 87;
         if (text.Contains("WDT", StringComparison.OrdinalIgnoreCase)) return 12;
+        if (category == "638" || HasWord(text, "OSD")) return 38;
+        if (HasWord(text, "ISH") || text.Contains("Integrated Sensor", StringComparison.OrdinalIgnoreCase)) return 79;
+        if (HasWord(text, "GNA")) return 80;
         if (category == "631")
         {
             if (AmdChipsetSubDriverTokens.Any(token => title.Contains(token, StringComparison.OrdinalIgnoreCase)))

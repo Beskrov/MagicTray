@@ -444,7 +444,7 @@ internal static partial class SettingsBackupService
         string powerMaskText = HardwareSettings.PowerModeMask is int mask ? $"0x{mask:X}" : "?";
         sb.AppendLine($"Power: TurboBoost={GpuController.TurboBoostMode}, Performance={HardwareSettings.PerformanceModeActive}, HUNTER={HardwareSettings.HunterModeActive}, PowerModeMask={powerMaskText}, ActiveBiosMode={HardwareSettings.ActiveBiosPowerModeCode?.ToString() ?? "?"}");
         sb.AppendLine($"BatteryLimit: {HardwareSettings.BatteryProtection?.ToString() ?? "?"} (Preferred={HardwareSettings.PreferredBatteryProtection?.ToString() ?? "?"}, ChargeOnceReturn={HardwareSettings.ChargeOnceReturnMode?.ToString() ?? "none"}) | ChargeTurbo: Supported={HardwareSettings.ChargeTurboSupported?.ToString() ?? "?"}, Proto={HardwareSettings.ChargeTurboProtocol?.ToString() ?? "?"}, Enabled={HardwareSettings.ChargeTurboEnabled?.ToString() ?? "?"}");
-        sb.AppendLine($"Input: FnLock(Supported={HardwareSettings.FnLockSupported?.ToString() ?? "?"}, Enabled={HardwareSettings.FnLockEnabled?.ToString() ?? "?"}), FnKeys(F10={GpuController.GetFnKeyAction("F10")}, F11={GpuController.GetFnKeyAction("F11")}, F12={GpuController.GetFnKeyAction("F12")}), CustomHotkeys={CustomHotkeyManager.GetConfiguredSummary().Count}");
+        sb.AppendLine($"Input: FnLock(Supported={HardwareSettings.FnLockSupported?.ToString() ?? "?"}, Enabled={HardwareSettings.FnLockEnabled?.ToString() ?? "?"}), FnKeys(F10={GpuController.GetFnKeyAction("F10")}, F11={GpuController.GetFnKeyAction("F11")}, F12={GpuController.GetFnKeyAction("F12")}), OsdInstalled={DriverUpdateService.IsOsdInstalled()}, CustomHotkeys={CustomHotkeyManager.GetConfiguredSummary().Count}");
 
         try
         {

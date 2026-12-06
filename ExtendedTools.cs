@@ -2052,7 +2052,31 @@ internal static class ExtendedTools
             AutoSize = true,
             Margin = new Padding(0, 2, 0, 0)
         };
-        var grpKeys = MakeGroup(L.T("Быстрые команды ноутбука", "Laptop Quick Shortcuts", "笔记本快捷键"), lblKeys);
+        Control[] keysControls;
+        if (DriverUpdateService.ShouldWarnMissingOsd(
+                HardwareCapabilities.Current.IsHonorDevice,
+                DriverUpdateService.IsOsdInstalled(),
+                PcManagerCompatService.IsOfficialManagerInstalled()))
+        {
+            var lblMissingOsd = new Label
+            {
+                Text = DriverUpdateService.GetMissingOsdShortWarning() + "\r\n" + L.T(
+                    "Установить: Пульт MagicTray → Сервис → Драйверы и BIOS HONOR.",
+                    "Install via: MagicTray Control Deck → Tools → HONOR Drivers & BIOS.",
+                    "安装路径：MagicTray 控制台 → 工具 → HONOR 驱动与 BIOS。"),
+                Tag = "danger",
+                Font = ThemePalette.SmallFont,
+                MaximumSize = new Size(ThemePalette.Scale(form, 520), 0),
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(form, 0, 8, 0, 0)
+            };
+            keysControls = [lblKeys, lblMissingOsd];
+        }
+        else
+        {
+            keysControls = [lblKeys];
+        }
+        var grpKeys = MakeGroup(L.T("Быстрые команды ноутбука", "Laptop Quick Shortcuts", "笔记本快捷键"), keysControls);
 
         using var linkTip = new ToolTip();
         LinkLabel MakeLink(string text, string url, Padding margin, Color? customColor = null)

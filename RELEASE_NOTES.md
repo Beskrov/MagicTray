@@ -1,24 +1,38 @@
-## MagicTray v1.0.7
+## MagicTray v1.1.0
 
-Helpful out-of-the-box `Fn+F10 / F11 / F12` defaults (for systems without HONOR PC Manager), an **"Open MagicTray Control Deck"** action, a plain-language changelog, a tidier Help & Battery window with GitHub Issue reporting, and richer privacy-safe diagnostics.
+Major feature update: **Text Layout Switcher (`RU ↔ EN`) & Case / CapsLock Fixer** (hotkey-only, zero keylogging, unassigned by default), plus **GitHub update check rate-limit fallback**, **HONOR OSD priority & missing-OSD warnings**, and **passive disabled-NVIDIA / ISH / GNA driver detection**.
 
 ### Highlights (EN)
-- **Out-of-the-box `Fn+F10 / F11 / F12` defaults (safe for upgrades):** Unconfigured keys now default to **Fn+F10 → Open MagicTray Control Deck**, **Fn+F11 → Circle to Search**, and **Fn+F12 → Snipping Tool** (those keys otherwise do nothing when HONOR PC Manager is removed). Any existing user settings — including explicitly setting a key to *Off* — are preserved untouched.
-- **New "Open MagicTray Control Deck" hotkey action:** Added directly to the `Fn+F10–F12` action list (and available alongside custom Win32 hotkeys).
-- **Plain-language Changelog:** Rewrote all version history entries (`1.0.0`–`1.0.7`) in simple, everyday language without low-level technical jargon.
-- **Highlighted "Help & Battery..." in the tray menu:** Added a clean blue info badge in front of *"Help & Battery..."* so it is quick to spot.
-- **Cleaner "Help & Battery" & Control Deck Tools tab:** Combined Export and Import into a single **Export / Import settings…** button, moved **Admin shortcut...** into the Control Deck's **Tools** tab, and added a prompt to open GitHub Issues right after copying diagnostics.
-- **Richer privacy-safe diagnostics:** Added board model, BIOS version, HONOR board IDs (`DeviceTypeEx` / `CVersion`), display scaling & refresh range, compatibility state, and sanitized recent error lines — still with zero serial numbers, zero personal paths, and without waking a sleeping dGPU.
+- **Text Layout Switcher (`RU ↔ EN`) without background keylogging:**
+  - Converts selected mistyped text (`ghbdtn, vbh!` ↔ `привет, мир!`, `руддщ` ↔ `hello`, punctuation and mixed words preserved) via a global hotkey (unassigned by default; supports `Ctrl/Alt/Shift + key` or standalone `Pause/Break`, `ScrollLock`, `Insert`, `F1–F24`).
+  - **Auto-switch keyboard layout:** Optionally switches the active window's input language to match the converted text so you can keep typing immediately.
+  - **Smart last-word fallback:** If nothing is selected, MagicTray selects the previous word (`Ctrl+Shift+←`) and converts it automatically.
+  - Clipboard contents are preserved cleanly without polluting Windows Clipboard History.
+- **Accidental CapsLock Fix & Case Cycling:**
+  - Separate hotkey fixes inverted CapsLock and cycles selected text through `Sentence case → lowercase → UPPERCASE` (also unassigned by default; configurable in **Control Deck → Hotkeys** or Custom Hotkeys).
+- **GitHub Update Check Rate-Limit Fallback:**
+  - Automatically falls back to `github.com/.../releases/latest` + `SHA256SUMS.txt` verification whenever `api.github.com` returns `403` / `429` rate limit errors.
+- **HONOR OSD & Driver Manager Improvements:**
+  - Elevated **HONOR OSD (Hotkeys & On-Screen Display)** to **CORE** priority, merged duplicate OSD entries, and added clear contextual warnings across Driver Manager, Hotkeys tab, Help & Battery, and diagnostics when OSD is missing on a HONOR laptop.
+  - Passively detects the installed **NVIDIA** driver version even when the discrete GPU is turned off (without waking `D3cold`), and recognizes **Intel ISH** and **Intel GNA** drivers.
 
 ---
 
 ### Основные изменения (RU)
-- **Полезные действия по умолчанию для `Fn+F10 / F11 / F12` (с сохранением настроек при обновлении):** у пользователей, которые ещё не настраивали эти кнопки, теперь сразу работают **Fn+F10 → Открыть Пульт MagicTray**, **Fn+F11 → Обведи и найди**, **Fn+F12 → Ножницы** (без фирменной программы HONOR эти клавиши иначе не работают). Уже сохранённые настройки — включая явный выбор *«Выкл»* — не перезаписываются.
-- **Новое действие «Открыть Пульт MagicTray»:** добавлено в выбор для кнопок `Fn+F10–F12` (также доступно в пользовательских горячих клавишах).
-- **Понятная история обновлений:** вся история версий (`1.0.0`–`1.0.7`) переписана простым человеческим языком без сложных технических терминов.
-- **Выделенный пункт «Справка и батарея…» в меню трея:** добавлен аккуратный голубой значок и разделитель, чтобы нужный раздел сразу бросался в глаза.
-- **Порядок в окне «Справка и батарея» и во вкладке «Сервис» Пульта:** экспорт и импорт объединены в одну кнопку **«Экспорт / импорт настроек…»**, создание ярлыка с правами администратора перенесено во вкладку **«Сервис»** Пульта, а после копирования диагностики приложение предлагает сразу открыть страницу GitHub для создания темы о проблеме.
-- **Расширенный отчёт диагностики:** добавлены модель платы, версия BIOS, идентификаторы платы HONOR, разрешение и масштаб экрана, статус совместимости и последние ошибки журнала (с маскировкой имени пользователя, без серийных номеров и без пробуждения спящей дискретной видеокарты).
+- **Перевод раскладки выделенного текста (`RU ↔ EN`) без фоновой слежки:**
+  - Мгновенно переводит выделенный текст, набранный не на том языке (`ghbdtn` ↔ `привет`, `руддщ` ↔ `hello`, с учётом знаков препинания и смешанных слов) по вашей горячей клавише.
+  - **Автопереключение языка окна:** после перевода раскладка в активном окне сама переключается на нужную, чтобы можно было сразу продолжить печатать (можно отключить галочкой).
+  - **Умное исправление последнего слова:** если вы забыли выделить текст, MagicTray сам выделит последнее слово перед курсором (`Ctrl+Shift+←`) и исправит его.
+  - Прежнее содержимое буфера обмена аккуратно сохраняется и восстанавливается без засорения Истории буфера обмена Windows.
+- **Исправление случайного `CapsLock` и смена регистра текста:**
+  - Отдельная горячая клавиша исправляет текст вида `пРИВЕТ МИР → Привет мир` и далее переключает регистр по кругу (`Привет мир → привет мир → ПРИВЕТ МИР`).
+  - По умолчанию оба хоткея **не назначены** — при желании задаются во вкладке **«Хоткеи»** Пульта (или в пользовательских хоткеях; можно назначить даже одиночную клавишу `Pause/Break`). Никаких перехватчиков нажатий в фоне (`0%` слежки).
+- **Обход ограничений GitHub при проверке обновлений:**
+  - При ошибке `403 (rate limit exceeded)` на основном сервере API программа автоматически проверяет свежий релиз через веб-страницу GitHub и сверяет контрольную сумму по `SHA256SUMS.txt`.
+- **Повышенная важность `HONOR OSD` и подсказки, если он не установлен:**
+  - Драйвер **`OSD` (Горячие клавиши и индикаторы)** поднят в категорию **ОСНОВНОЙ**, дубли в списке склеены, а на ноутбуках HONOR без `OSD` теперь показывается понятное предупреждение, какие клавиши (`Fn+P`, `Fn+F7/F8`, экранные значки, `Fn+F10–F12`) зависят от этого компонента.
+- **Определение выключенной видеокарты NVIDIA, `Intel ISH` и `GNA`:**
+  - Версия драйвера NVIDIA читается пассивно из реестра без пробуждения видеокарты, а `Intel ISH` и `Intel GNA` корректно определяются со своими версиями.
 
 ---
 

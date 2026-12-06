@@ -27,6 +27,7 @@ internal sealed class MagicTrayContext : ApplicationContext
     private readonly SystemProfileService _systemProfiles;
     private readonly ClipboardHistoryService _clipboardHistory;
     private readonly CircleToSearchService _circleSearch;
+    private readonly TextLayoutSwitchService _textLayout;
     private readonly MicMuteService _micMute;
     private readonly CameraMuteService _cameraMute;
     private readonly ApplicationUpdateWatcher _applicationUpdates;
@@ -66,13 +67,16 @@ internal sealed class MagicTrayContext : ApplicationContext
             OnActivateRunningInstance,
             () => TriggerCircleSearchDelayed(80),
             id => (_clipboardHistory?.HandleHotkeyMessage(id) ?? false)
-               || (_circleSearch?.HandleHotkeyMessage(id) ?? false));
+               || (_circleSearch?.HandleHotkeyMessage(id) ?? false)
+               || (_textLayout?.HandleHotkeyMessage(id) ?? false));
         ThemePalette.ApplyProcessMenuTheme(_window.Handle);
         CustomHotkeyManager.Initialize(_window.Handle, ExecuteCustomHotkeyAction);
         _clipboardHistory = new ClipboardHistoryService(_window.Handle);
         _clipboardHistory.SetNotifier(ShowGpuBalloon);
         _circleSearch = new CircleToSearchService(_window.Handle);
         _circleSearch.SetNotifier(ShowGpuBalloon);
+        _textLayout = new TextLayoutSwitchService(_window.Handle);
+        _textLayout.SetNotifier(ShowGpuBalloon);
         _uiDispatcher = new Control();
         _ = _uiDispatcher.Handle;
         _tooltipHandle = NativeMethods.CreateWindowEx(
@@ -335,6 +339,7 @@ internal sealed class MagicTrayContext : ApplicationContext
             _systemProfiles.Dispose();
             _clipboardHistory.Dispose();
             _circleSearch.Dispose();
+            _textLayout.Dispose();
             _micMute.Dispose();
             ApplicationUpdateWatcher.Changed -= OnApplicationUpdateChanged;
             lock (_powerLineDebounceLock)
@@ -545,6 +550,7 @@ internal sealed class MagicTrayContext : ApplicationContext
             _keepAwake,
             _clipboardHistory,
             _circleSearch,
+            _textLayout,
             UpdateTrayIcon,
             ShowGpuBalloon,
             () => { _ = ShowDriverManager(); },
@@ -2828,6 +2834,12 @@ private void HideNativeTooltip()
                 break;
             case "circle_search":
                 _circleSearch.LaunchOverlay(ShowGpuBalloon);
+                break;
+            case "text_layout_convert":
+                _textLayout.TriggerLayoutConvert();
+                break;
+            case "text_case_cycle":
+                _textLayout.TriggerCaseCycle();
                 break;
             case "fan_noise_tester":
                 FanNoiseDiagnosticsService.ShowDialog(ShowGpuBalloon, () => _systemProfiles.ApplyProfileSlot(1));

@@ -64,6 +64,12 @@ internal static class HardwareSettings
     private const string ClipboardAutoPasteValue = "ClipboardAutoPaste";
     private const string CircleSearchHotkeyModifiersValue = "CircleSearchHotkeyModifiers";
     private const string CircleSearchHotkeyKeyValue = "CircleSearchHotkeyKey";
+    private const string TextLayoutHotkeyModifiersValue = "TextLayoutHotkeyModifiers";
+    private const string TextLayoutHotkeyKeyValue = "TextLayoutHotkeyKey";
+    private const string TextCaseHotkeyModifiersValue = "TextCaseHotkeyModifiers";
+    private const string TextCaseHotkeyKeyValue = "TextCaseHotkeyKey";
+    private const string TextLayoutAutoSwitchKeyboardValue = "TextLayoutAutoSwitchKeyboard";
+    private const string TextLayoutLastWordFallbackValue = "TextLayoutLastWordFallback";
     private const string CircleSearchEngineValue = "CircleSearchEngine";
     private const string CircleSearchOcrLangValue = "CircleSearchOcrLang";
     private const string CircleSearchTranslateTargetValue = "CircleSearchTranslateTarget";
@@ -517,6 +523,42 @@ internal static class HardwareSettings
     {
         get => ReadInt(QuietTriggersMigratedValue) is { } value && value != 0;
         set => WriteInt(QuietTriggersMigratedValue, value ? 1 : 0);
+    }
+
+    internal static uint TextLayoutHotkeyModifiers
+    {
+        get => (uint)(ReadInt(TextLayoutHotkeyModifiersValue) ?? 0);
+        set => WriteInt(TextLayoutHotkeyModifiersValue, unchecked((int)value));
+    }
+
+    internal static uint TextLayoutHotkeyKey
+    {
+        get => (uint)(ReadInt(TextLayoutHotkeyKeyValue) ?? 0);
+        set => WriteInt(TextLayoutHotkeyKeyValue, unchecked((int)value));
+    }
+
+    internal static uint TextCaseHotkeyModifiers
+    {
+        get => (uint)(ReadInt(TextCaseHotkeyModifiersValue) ?? 0);
+        set => WriteInt(TextCaseHotkeyModifiersValue, unchecked((int)value));
+    }
+
+    internal static uint TextCaseHotkeyKey
+    {
+        get => (uint)(ReadInt(TextCaseHotkeyKeyValue) ?? 0);
+        set => WriteInt(TextCaseHotkeyKeyValue, unchecked((int)value));
+    }
+
+    internal static bool TextLayoutAutoSwitchKeyboard
+    {
+        get => ReadInt(TextLayoutAutoSwitchKeyboardValue) is not 0;
+        set => WriteInt(TextLayoutAutoSwitchKeyboardValue, value ? 1 : 0);
+    }
+
+    internal static bool TextLayoutLastWordFallback
+    {
+        get => ReadInt(TextLayoutLastWordFallbackValue) is not 0;
+        set => WriteInt(TextLayoutLastWordFallbackValue, value ? 1 : 0);
     }
 
     private static string? ReadString(string name)

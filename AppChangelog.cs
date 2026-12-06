@@ -13,6 +13,28 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.1.0",
+            "2026-12-06",
+            () => L.T(
+                "• Добавили перевод раскладки выделенного текста (RU ↔ EN): если текст набран не на том языке (например, «ghbdtn» или «руддщ»), по горячей клавише MagicTray мгновенно переведёт его в правильную раскладку и при желании переключит язык ввода в активном окне.\r\n" +
+                "• Добавили умный режим последнего слова: если ничего не выделено, MagicTray сам выделит последнее слово перед курсором и исправит его (можно отключить во вкладке «Хоткеи»).\r\n" +
+                "• Добавили исправление случайного CapsLock и смену регистра по кругу (пРИВЕТ МИР → Привет мир → привет мир → ПРИВЕТ МИР) отдельным хоткеем — всё работает только по нажатию клавиши, без слежки за клавиатурой (по умолчанию клавиши не назначены).\r\n" +
+                "• Починили проверку обновлений MagicTray на GitHub, если основной адрес временно ограничен по числу запросов.\r\n" +
+                "• Повысили важность драйвера горячих клавиш и экранных значков (OSD) в окне драйверов, убрали дубли и добавили понятные предупреждения на ноутбуках HONOR, если он не установлен.\r\n" +
+                "• Научили окно драйверов правильно определять версию выключенной дискретной видеокарты NVIDIA (не пробуждая её), а также датчики Intel ISH и GNA.",
+                "• Added selected text layout conversion (RU ↔ EN): converts mistyped text (e.g. wrong-layout \"ghbdtn\") on hotkey press and optionally switches the active window's keyboard layout so you can keep typing right away.\r\n" +
+                "• Added smart last-word fallback: when no text is selected, MagicTray selects and fixes the last word before the cursor (configurable in the Hotkeys tab).\r\n" +
+                "• Added accidental CapsLock fix & case cycling (inverted Caps → Sentence case → lowercase → UPPERCASE) via a separate hotkey — runs strictly on hotkey press with zero background keylogging (hotkeys are unassigned by default).\r\n" +
+                "• Added a reliable fallback when checking for MagicTray updates on GitHub so rate limits no longer block update notifications.\r\n" +
+                "• Elevated HONOR OSD hotkeys & on-screen indicators priority in Driver Manager, merged duplicate rows, and added helpful warnings if OSD is missing.\r\n" +
+                "• Detected disabled NVIDIA graphics driver versions passively without waking the GPU, along with Intel ISH and GNA drivers.",
+                "• 新增所选文本键盘布局转换（RU ↔ EN）：按快捷键可将误输入错位布局的文字立即转换，并可选择自动切换当前窗口输入法布局。\r\n" +
+                "• 新增末尾单词智能修复：未选中文本时按快捷键可自动选中光标前最后一个词并转换（可在“快捷键”页关闭）。\r\n" +
+                "• 新增误按 CapsLock 修复与字母大小写循环切换（独立快捷键，仅按热键触发，零后台键盘监听，默认未绑定快捷键）。\r\n" +
+                "• 新增 GitHub 版本更新备用检查通道，避免受 API 请求频率限制。\r\n" +
+                "• 提升荣耀 OSD 热键与屏幕提示驱动的重要等级，合并重复条目，并在未安装时提示影响的功能。\r\n" +
+                "• 支持在不唤醒独显的情况下读取已关闭 NVIDIA 显卡的驱动版本，并支持 Intel ISH 与 GNA 驱动识别。")),
+        new(
             "1.0.7",
             "2026-12-06",
             () => L.T(

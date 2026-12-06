@@ -803,8 +803,134 @@ public class Wave2Tests
         Assert.Contains("Power:", report);
         Assert.Contains("BatteryLimit:", report);
         Assert.Contains("Input:", report);
+        Assert.Contains("OsdInstalled=", report);
         Assert.Contains("PcManagerCompat:", report);
         Assert.Contains("RecentErrors:", report);
         Assert.DoesNotContain("SerialNumber", report, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ApplicationUpdateService_WebRedirectHelpers_ParseTagAndSha256Sums()
+    {
+        Assert.True(ApplicationUpdateService.TryExtractTagFromReleaseUrl(
+            new Uri("https://github.com/Beskrov/MagicTray/releases/tag/v1.0.7"), out var tag1));
+        Assert.Equal("v1.0.7", tag1);
+
+        Assert.True(ApplicationUpdateService.TryExtractTagFromReleaseUrl(
+            new Uri("/Beskrov/MagicTray/releases/tag/v1.0.8/", UriKind.Relative), out var tag2));
+        Assert.Equal("v1.0.8", tag2);
+
+        Assert.False(ApplicationUpdateService.TryExtractTagFromReleaseUrl(
+            new Uri("https://github.com/Beskrov/MagicTray/releases/latest"), out _));
+
+        const string sums =
+            "5603e00bd64be12a092348b28ab541d1bf9cf24f7d4008dcfabe698d3edf8f12  MagicTray.exe\n" +
+            "52929bff37a15706b69eadd8c22b66e22c65f42ec130c080d6f9803689fc4ba1  MagicTray-lite-net10.exe\n";
+        Assert.Equal(
+            "5603e00bd64be12a092348b28ab541d1bf9cf24f7d4008dcfabe698d3edf8f12",
+            ApplicationUpdateService.TryParseSha256FromSums(sums, "MagicTray.exe"));
+        Assert.Null(ApplicationUpdateService.TryParseSha256FromSums(sums, "Missing.exe"));
+    }
+
+    [Fact]
+    public void DriverUpdateService_MapsOsdIshGnaAndDeduplicatesOsd()
+    {
+        Assert.Equal(38, DriverUpdateService.SupportComponentId("OSD 11.0.4.4 9", "638", "Горячая кнопка"));
+        Assert.Equal(38, DriverUpdateService.SupportComponentId("OSD", "638", "Горячая кнопка"));
+        Assert.Equal(79, DriverUpdateService.SupportComponentId("ISH", "6314", "Прочие"));
+        Assert.Equal(80, DriverUpdateService.SupportComponentId("GNA", "6314", "Прочие"));
+    }
+
+    [Fact]
+    public void DriverManagerForm_OsdHasCorePriorityAndDescriptionsExist()
+    {
+        Assert.True(DriverManagerForm.GetPriorityRank(38) <= 120);
+        Assert.True(DriverManagerForm.GetPriorityRank(38) < DriverManagerForm.GetPriorityRank(41));
+        Assert.True(DriverManagerForm.GetPriorityRank(38) < DriverManagerForm.GetPriorityRank(12));
+
+        Assert.False(string.IsNullOrWhiteSpace(DriverManagerForm.GetComponentPurpose(38)));
+        Assert.False(string.IsNullOrWhiteSpace(DriverManagerForm.GetComponentPurpose(79)));
+        Assert.False(string.IsNullOrWhiteSpace(DriverManagerForm.GetComponentPurpose(80)));
+    }
+
+    [Fact]
+    public void DriverUpdateService_MissingOsdWarning_GatedProperlyAndLocalized()
+    {
+        Assert.True(DriverUpdateService.ShouldWarnMissingOsd(true, false, false));
+        Assert.False(DriverUpdateService.ShouldWarnMissingOsd(true, true, false));
+        Assert.False(DriverUpdateService.ShouldWarnMissingOsd(true, false, true));
+        Assert.False(DriverUpdateService.ShouldWarnMissingOsd(false, false, false));
+
+        var prev = L.OverrideForTests;
+        try
+        {
+            foreach (var lang in new[] { AppLanguage.Russian, AppLanguage.English, AppLanguage.Chinese })
+            {
+                L.OverrideForTests = lang;
+                string shortMsg = DriverUpdateService.GetMissingOsdShortWarning();
+                string detailMsg = DriverUpdateService.GetMissingOsdDetailedWarning();
+                Assert.False(string.IsNullOrWhiteSpace(shortMsg));
+                Assert.True(detailMsg.Length > shortMsg.Length);
+                if (lang != AppLanguage.Russian)
+                {
+                    Assert.DoesNotContain(shortMsg, ch => ch >= '\u0400' && ch <= '\u04FF');
+                    Assert.DoesNotContain(detailMsg, ch => ch >= '\u0400' && ch <= '\u04FF');
+                }
+            }
+        }
+        finally
+        {
+            L.OverrideForTests = prev;
+        }
+    }
+
+    [Fact]
+    public void TextLayoutSwitchService_ConvertLayout_HandlesEnToRuRuToEnPunctuationAndMixedTokens()
+    {
+        Assert.Equal("привет, мир.", TextLayoutSwitchService.ConvertLayout("ghbdtn? vbh/", out var t1));
+        Assert.Equal(TargetKeyboardLayout.Russian, t1);
+        Assert.Equal("ghbdtn? vbh/", TextLayoutSwitchService.ConvertLayout("привет, мир.", out var t1Back));
+        Assert.Equal(TargetKeyboardLayout.English, t1Back);
+
+        Assert.Equal("hello, world!", TextLayoutSwitchService.ConvertLayout("руддщб цщкдв!", out var t2));
+        Assert.Equal(TargetKeyboardLayout.English, t2);
+        Assert.Equal("руддщб цщкдв!", TextLayoutSwitchService.ConvertLayout("hello, world!", out var t2Back));
+        Assert.Equal(TargetKeyboardLayout.Russian, t2Back);
+
+        Assert.Equal("google.com", TextLayoutSwitchService.ConvertLayout("пщщпдуюсщь", out _));
+        Assert.Equal("user@mail.com", TextLayoutSwitchService.ConvertLayout("гыук\"ьфшдюсщь", out _));
+        Assert.Equal("жёлтый эхо подъезд", TextLayoutSwitchService.ConvertLayout(";`knsq '[j gjl]tpl", out _));
+        Assert.Equal("привет hello", TextLayoutSwitchService.ConvertLayout("ghbdtn руддщ", out _));
+    }
+
+    [Fact]
+    public void TextLayoutSwitchService_CycleCase_FixesInvertedCapsAndCyclesCleanly()
+    {
+        string s1 = TextLayoutSwitchService.CycleCase("пРИВЕТ МИР");
+        Assert.Equal("Привет мир", s1);
+        string s2 = TextLayoutSwitchService.CycleCase(s1);
+        Assert.Equal("привет мир", s2);
+        string s3 = TextLayoutSwitchService.CycleCase(s2);
+        Assert.Equal("ПРИВЕТ МИР", s3);
+        string s4 = TextLayoutSwitchService.CycleCase(s3);
+        Assert.Equal("Привет мир", s4);
+
+        Assert.Equal("Привет. Как дела?", TextLayoutSwitchService.CycleCase("пРИВЕТ. кАК ДЕЛА?"));
+        Assert.Equal("Hello world", TextLayoutSwitchService.CycleCase("hELLO wORLD"));
+    }
+
+    [Fact]
+    public void TextLayoutSwitchService_HotkeyRulesAndCustomActions_AreConsistent()
+    {
+        Assert.True(TextLayoutSwitchService.IsStandaloneKeyAllowed(System.Windows.Forms.Keys.Pause));
+        Assert.True(TextLayoutSwitchService.IsStandaloneKeyAllowed(System.Windows.Forms.Keys.F12));
+        Assert.False(TextLayoutSwitchService.IsStandaloneKeyAllowed(System.Windows.Forms.Keys.A));
+
+        Assert.False(string.IsNullOrWhiteSpace(TextLayoutSwitchService.FormatHotkeyLabel(0, 0)));
+        Assert.Contains("Pause", TextLayoutSwitchService.FormatHotkeyLabel(0, (uint)System.Windows.Forms.Keys.Pause));
+
+        var ids = CustomHotkeyManager.Actions.Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("text_layout_convert", ids);
+        Assert.Contains("text_case_cycle", ids);
     }
 }

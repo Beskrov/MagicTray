@@ -90,6 +90,8 @@ internal static class CustomHotkeyManager
         new("remote_work_toggle", L.T("Режим удалённой работы (вкл/выкл)", "Remote work mode (toggle)", "远程工作模式（开关）")),
         new("clipboard_history", L.T("Открыть: История буфера обмена", "Open: Clipboard History", "打开：剪贴板历史")),
         new("circle_search", L.T("Открыть: Обведи и найди (OCR с экрана)", "Open: Circle to Search (screen OCR)", "打开：画圈搜索（屏幕识别）")),
+        new("text_layout_convert", L.T("Текст: Перевести раскладку (RU ↔ EN)", "Text: Convert keyboard layout (RU ↔ EN)", "文本：转换键盘布局 (RU ↔ EN)")),
+        new("text_case_cycle", L.T("Текст: Сменить регистр (CapsLock)", "Text: Toggle letter case (CapsLock fix)", "文本：切换字母大小写 (修复 CapsLock)")),
         new("fan_noise_tester", L.T("Открыть: Анализатор шума вентиляторов", "Open: Fan Noise Analyzer", "打开：风扇噪音分析器")),
         new("profiles_dialog", L.T("Открыть: Редактор 5 профилей и сценариев", "Open: 5 Profiles & Scenarios Manager", "打开：5 组配置与场景编辑器")),
         new("app_profiles_dialog", L.T("Открыть: Автопрофили игр и программ", "Open: Game & App Auto-Profiles", "打开：游戏与应用自动配置")),

@@ -29,7 +29,11 @@ internal sealed class ApplicationUpdateService
     private static readonly Uri LatestReleaseApi =
         new("https://api.github.com/repos/Beskrov/MagicTray/releases/latest");
 
+    private static readonly Uri LatestReleaseWebUrl =
+        new("https://github.com/Beskrov/MagicTray/releases/latest");
+
     private static readonly HttpClient Http = CreateHttpClient();
+    private static readonly HttpClient RedirectProbeHttp = CreateRedirectProbeHttpClient();
 
     private static string UpdateRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -38,57 +42,177 @@ internal sealed class ApplicationUpdateService
     internal Version CurrentVersion =>
         Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0);
 
+    internal static bool TryExtractTagFromReleaseUrl(Uri? location, out string tag)
+    {
+        tag = string.Empty;
+        if (location is null)
+            return false;
+
+        string path = location.IsAbsoluteUri ? location.AbsolutePath : location.OriginalString;
+        int q = path.IndexOfAny(['?', '#']);
+        if (q >= 0)
+            path = path[..q];
+        path = path.TrimEnd('/');
+
+        const string marker = "/releases/tag/";
+        int idx = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+            return false;
+
+        string candidate = path[(idx + marker.Length)..].Trim('/');
+        if (string.IsNullOrWhiteSpace(candidate) || candidate.Contains('/'))
+            return false;
+
+        tag = candidate;
+        return true;
+    }
+
+    internal static string? TryParseSha256FromSums(string? sumsText, string assetName = "MagicTray.exe")
+    {
+        if (string.IsNullOrWhiteSpace(sumsText) || string.IsNullOrWhiteSpace(assetName))
+            return null;
+
+        foreach (var rawLine in sumsText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (line.Length < 66)
+                continue;
+
+            string hex = line[..64];
+            if (!hex.All(Uri.IsHexDigit))
+                continue;
+
+            if (!char.IsWhiteSpace(line[64]))
+                continue;
+
+            string file = line[64..].TrimStart().TrimStart('*');
+            if (string.Equals(file, assetName, StringComparison.OrdinalIgnoreCase))
+                return hex;
+        }
+
+        return null;
+    }
+
     /// <summary>
-    /// Проверяет последний релиз. Null - GitHub ответил не 2xx (502 прокси,
-    /// 403 лимита запросов): проверка ничего не сказала о наличии обновления.
+    /// Проверяет последний релиз. При 403/429 от REST API (rate limit) или сетевой ошибке
+    /// переключается на запасную проверку через веб-редирект releases/latest + SHA256SUMS.txt.
     /// </summary>
     internal async Task<ApplicationUpdateCheck?> CheckAsync(CancellationToken cancellationToken = default)
     {
         using var checkCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         checkCancellation.CancelAfter(TimeSpan.FromSeconds(30));
-        using var response = await Http.GetAsync(LatestReleaseApi, checkCancellation.Token);
-        if (!response.IsSuccessStatusCode)
+
+        try
         {
-            AppLog.Info($"Application update check got no answer: {(int)response.StatusCode} ({response.ReasonPhrase})");
+            using var response = await Http.GetAsync(LatestReleaseApi, checkCancellation.Token);
+            if (response.IsSuccessStatusCode)
+            {
+                await using var stream = await response.Content.ReadAsStreamAsync(checkCancellation.Token);
+                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: checkCancellation.Token);
+                var root = document.RootElement;
+
+                var tag = root.TryGetProperty("tag_name", out var tagElement) ? tagElement.GetString() : null;
+                if (!TryParseVersion(tag, out var latestVersion))
+                    return new ApplicationUpdateCheck(null, null);
+                if (latestVersion <= CurrentVersion)
+                    return new ApplicationUpdateCheck(latestVersion, null);
+
+                if (!root.TryGetProperty("assets", out var assets))
+                    return new ApplicationUpdateCheck(latestVersion, null);
+                foreach (var asset in assets.EnumerateArray())
+                {
+                    if (!asset.TryGetProperty("name", out var name)
+                        || !string.Equals(name.GetString(), "MagicTray.exe", StringComparison.OrdinalIgnoreCase)
+                        || !asset.TryGetProperty("browser_download_url", out var downloadText)
+                        || !Uri.TryCreate(downloadText.GetString(), UriKind.Absolute, out var downloadUrl))
+                        continue;
+
+                    var pageText = root.TryGetProperty("html_url", out var page) ? page.GetString() : null;
+                    var releasePage = Uri.TryCreate(pageText, UriKind.Absolute, out var pageUrl)
+                        ? pageUrl
+                        : new Uri("https://github.com/Beskrov/MagicTray/releases/latest");
+                    var size = asset.TryGetProperty("size", out var sizeElement) && sizeElement.TryGetInt64(out var value)
+                        ? value
+                        : 0;
+                    var digest = asset.TryGetProperty("digest", out var digestElement)
+                        ? digestElement.GetString()
+                        : null;
+                    var sha256 = digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true
+                        ? digest[7..]
+                        : null;
+                    return new ApplicationUpdateCheck(latestVersion,
+                        new ApplicationUpdate(latestVersion, downloadUrl, releasePage, size, sha256));
+                }
+                return new ApplicationUpdateCheck(latestVersion, null);
+            }
+
+            AppLog.Info($"Application update check got no answer: {(int)response.StatusCode} ({response.ReasonPhrase}); falling back to GitHub releases/latest redirect");
+        }
+        catch (HttpRequestException ex)
+        {
+            AppLog.Info($"GitHub API check failed ({ex.Message}); falling back to GitHub releases/latest redirect");
+        }
+
+        return await CheckViaWebRedirectAsync(checkCancellation.Token);
+    }
+
+    private async Task<ApplicationUpdateCheck?> CheckViaWebRedirectAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            Uri? location = null;
+            using (var headReq = new HttpRequestMessage(HttpMethod.Head, LatestReleaseWebUrl))
+            using (var headResp = await RedirectProbeHttp.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
+            {
+                if ((int)headResp.StatusCode is >= 300 and < 400)
+                    location = headResp.Headers.Location;
+            }
+
+            if (location is null)
+            {
+                using var getReq = new HttpRequestMessage(HttpMethod.Get, LatestReleaseWebUrl);
+                using var getResp = await RedirectProbeHttp.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                if ((int)getResp.StatusCode is >= 300 and < 400)
+                    location = getResp.Headers.Location;
+            }
+
+            if (!TryExtractTagFromReleaseUrl(location, out var tag)
+                || !TryParseVersion(tag, out var latestVersion))
+            {
+                return null;
+            }
+
+            if (latestVersion <= CurrentVersion)
+                return new ApplicationUpdateCheck(latestVersion, null);
+
+            string encodedTag = Uri.EscapeDataString(tag);
+            var releasePage = new Uri($"https://github.com/Beskrov/MagicTray/releases/tag/{encodedTag}");
+            var downloadUrl = new Uri($"https://github.com/Beskrov/MagicTray/releases/download/{encodedTag}/MagicTray.exe");
+            var sumsUrl = new Uri($"https://github.com/Beskrov/MagicTray/releases/download/{encodedTag}/SHA256SUMS.txt");
+
+            string? sha256 = null;
+            try
+            {
+                string sumsText = await Http.GetStringAsync(sumsUrl, cancellationToken);
+                sha256 = TryParseSha256FromSums(sumsText, "MagicTray.exe");
+            }
+            catch
+            {
+            }
+
+            return new ApplicationUpdateCheck(
+                latestVersion,
+                new ApplicationUpdate(latestVersion, downloadUrl, releasePage, 0, sha256));
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Info($"GitHub web redirect fallback failed: {ex.Message}");
             return null;
         }
-        await using var stream = await response.Content.ReadAsStreamAsync(checkCancellation.Token);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: checkCancellation.Token);
-        var root = document.RootElement;
-
-        var tag = root.TryGetProperty("tag_name", out var tagElement) ? tagElement.GetString() : null;
-        if (!TryParseVersion(tag, out var latestVersion))
-            return new ApplicationUpdateCheck(null, null);
-        if (latestVersion <= CurrentVersion)
-            return new ApplicationUpdateCheck(latestVersion, null);
-
-        if (!root.TryGetProperty("assets", out var assets))
-            return new ApplicationUpdateCheck(latestVersion, null);
-        foreach (var asset in assets.EnumerateArray())
-        {
-            if (!asset.TryGetProperty("name", out var name)
-                || !string.Equals(name.GetString(), "MagicTray.exe", StringComparison.OrdinalIgnoreCase)
-                || !asset.TryGetProperty("browser_download_url", out var downloadText)
-                || !Uri.TryCreate(downloadText.GetString(), UriKind.Absolute, out var downloadUrl))
-                continue;
-
-            var pageText = root.TryGetProperty("html_url", out var page) ? page.GetString() : null;
-            var releasePage = Uri.TryCreate(pageText, UriKind.Absolute, out var pageUrl)
-                ? pageUrl
-                : new Uri("https://github.com/Beskrov/MagicTray/releases/latest");
-            var size = asset.TryGetProperty("size", out var sizeElement) && sizeElement.TryGetInt64(out var value)
-                ? value
-                : 0;
-            var digest = asset.TryGetProperty("digest", out var digestElement)
-                ? digestElement.GetString()
-                : null;
-            var sha256 = digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true
-                ? digest[7..]
-                : null;
-            return new ApplicationUpdateCheck(latestVersion,
-                new ApplicationUpdate(latestVersion, downloadUrl, releasePage, size, sha256));
-        }
-        return new ApplicationUpdateCheck(latestVersion, null);
     }
 
     internal async Task DownloadAndRestartAsync(
@@ -486,6 +610,20 @@ internal sealed class ApplicationUpdateService
         };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("MagicTray/1.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return client;
+    }
+
+    private static HttpClient CreateRedirectProbeHttpClient()
+    {
+        var client = new HttpClient(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            AllowAutoRedirect = false
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(30)
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("MagicTray/1.0");
         return client;
     }
 }

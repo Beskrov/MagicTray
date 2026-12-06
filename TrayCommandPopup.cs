@@ -31,6 +31,7 @@ internal sealed class TrayCommandPopup : Form
     private readonly KeepAwakeService _keepAwake;
     private readonly ClipboardHistoryService _clipboard;
     private readonly CircleToSearchService _circleSearch;
+    private readonly TextLayoutSwitchService _textLayout;
     private readonly Action _updateTrayIcon;
     private readonly Action<string> _notify;
     private readonly Action _openDrivers;
@@ -79,6 +80,7 @@ internal sealed class TrayCommandPopup : Form
         KeepAwakeService keepAwake,
         ClipboardHistoryService clipboard,
         CircleToSearchService circleSearch,
+        TextLayoutSwitchService textLayout,
         Action updateTrayIcon,
         Action<string> notify,
         Action openDrivers,
@@ -100,6 +102,7 @@ internal sealed class TrayCommandPopup : Form
         _keepAwake = keepAwake;
         _clipboard = clipboard;
         _circleSearch = circleSearch;
+        _textLayout = textLayout;
         _updateTrayIcon = updateTrayIcon;
         _notify = notify;
         _openDrivers = openDrivers;
@@ -206,6 +209,7 @@ internal sealed class TrayCommandPopup : Form
         KeepAwakeService keepAwake,
         ClipboardHistoryService clipboard,
         CircleToSearchService circleSearch,
+        TextLayoutSwitchService textLayout,
         Action updateTrayIcon,
         Action<string> notify,
         Action openDrivers,
@@ -229,7 +233,7 @@ internal sealed class TrayCommandPopup : Form
         }
 
         var popup = new TrayCommandPopup(
-            initialTab, profiles, smartBacklight, schedule, batteryProtection, keepAwake, clipboard, circleSearch,
+            initialTab, profiles, smartBacklight, schedule, batteryProtection, keepAwake, clipboard, circleSearch, textLayout,
             updateTrayIcon, notify, openDrivers, openConstructor, openHelp, openHotkeys, openAppProfiles, openFnKeys,
             installUpdate);
         _instance = popup;
@@ -285,7 +289,7 @@ internal sealed class TrayCommandPopup : Form
         _modalOpen = true;
 
         var next = new TrayCommandPopup(
-            tab, _profiles, _smartBacklight, _schedule, _batteryProtection, _keepAwake, _clipboard, _circleSearch,
+            tab, _profiles, _smartBacklight, _schedule, _batteryProtection, _keepAwake, _clipboard, _circleSearch, _textLayout,
             _updateTrayIcon, _notify, _openDrivers, _openConstructor, _openHelp, _openHotkeys, _openAppProfiles, _openFnKeys,
             _installUpdate, initialPinned: pinned);
         _instance = next;
@@ -2288,6 +2292,32 @@ internal sealed class TrayCommandPopup : Form
             };
             fnControls.Add(lblCompatNote);
 
+            if (DriverUpdateService.ShouldWarnMissingOsd(
+                    hw.IsHonorDevice,
+                    DriverUpdateService.IsOsdInstalled(),
+                    PcManagerCompatService.IsOfficialManagerInstalled()))
+            {
+                fnControls.Add(new Label
+                {
+                    Text = DriverUpdateService.GetMissingOsdShortWarning(),
+                    Font = ThemePalette.SmallFont,
+                    Tag = "danger",
+                    AutoSize = true,
+                    MaximumSize = new Size(cardInnerW, 0),
+                    Margin = ThemePalette.ScalePadding(this, 0, 6, 0, 4)
+                });
+                var btnInstallOsd = new Button
+                {
+                    Text = L.T("Установить OSD (Драйверы HONOR)…", "Install OSD (HONOR Drivers)…", "安装 OSD（HONOR 驱动）…"),
+                    Font = ThemePalette.SmallFont,
+                    AutoSize = true,
+                    Padding = ThemePalette.ScalePadding(this, 10, 3, 10, 3),
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2)
+                };
+                btnInstallOsd.Click += (_, _) => RunModalChild(_openDrivers);
+                fnControls.Add(btnInstallOsd);
+            }
+
             stack.Controls.Add(MakeCard(
                 L.T("Клавиши HONOR (Fn)", "HONOR Fn Keys", "HONOR Fn 快捷键"),
                 [.. fnControls]));
@@ -2309,7 +2339,125 @@ internal sealed class TrayCommandPopup : Form
                 }));
         }
 
-        // 3. Пользовательские хоткеи (Win32)
+        // 3. Раскладка и регистр текста (RU ↔ EN / CapsLock)
+        var layoutTable = new TableLayoutPanel
+        {
+            ColumnCount = 3,
+            RowCount = 2,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+        };
+        layoutTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, nameColW));
+        layoutTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Math.Max(80, cardInnerW - nameColW - editBtnW - ThemePalette.Scale(this, 8))));
+        layoutTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, editBtnW));
+
+        var lblTextLayoutKey = new Label { Font = ThemePalette.BoldFont, AutoSize = true, Anchor = AnchorStyles.Left };
+        var lblTextCaseKey = new Label { Font = ThemePalette.BoldFont, AutoSize = true, Anchor = AnchorStyles.Left };
+
+        void AddTextTransformRow(int row, string title, Label valueLbl, Action onEdit, string tip)
+        {
+            layoutTable.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 30)));
+            layoutTable.Controls.Add(new Label { Text = title, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+            layoutTable.Controls.Add(valueLbl, 1, row);
+            var btn = new Button
+            {
+                Text = L.T("Изменить…", "Edit...", "修改..."),
+                Font = ThemePalette.SmallFont,
+                Dock = DockStyle.Fill,
+                Margin = ThemePalette.ScalePadding(this, 4, 2, 0, 2)
+            };
+            Tip(btn, tip);
+            btn.Click += (_, _) => onEdit();
+            layoutTable.Controls.Add(btn, 2, row);
+        }
+
+        AddTextTransformRow(
+            0,
+            "🌐 " + L.T("Раскладка (RU ↔ EN)", "Layout (RU ↔ EN)", "布局转换 (RU ↔ EN)"),
+            lblTextLayoutKey,
+            () =>
+            {
+                RunModalChild(() => _textLayout.ShowHotkeyPickerDialog(isCaseAction: false, this));
+                _syncHotkeysTabUi?.Invoke();
+            },
+            L.T(
+                "Переводит выделенный текст между русской и английской раскладками (ghbdtn ↔ привет, руддщ ↔ hello).",
+                "Converts selected text between Russian and English keyboard layouts (ghbdtn ↔ привет, руддщ ↔ hello).",
+                "在俄语和英语键盘布局之间转换所选文本。"));
+
+        AddTextTransformRow(
+            1,
+            "Aa " + L.T("Регистр (CapsLock)", "Case (CapsLock)", "大小写 (CapsLock)"),
+            lblTextCaseKey,
+            () =>
+            {
+                RunModalChild(() => _textLayout.ShowHotkeyPickerDialog(isCaseAction: true, this));
+                _syncHotkeysTabUi?.Invoke();
+            },
+            L.T(
+                "Исправляет случайный CapsLock и меняет регистр выделения по кругу (пРИВЕТ МИР → Привет мир → привет мир → ПРИВЕТ МИР).",
+                "Fixes inverted CapsLock and cycles text case (пРИВЕТ МИР → Привет мир → привет мир → ПРИВЕТ МИР).",
+                "修复误按 CapsLock 并循环切换文本大小写。"));
+
+        var cbAutoSwitchLayout = new CheckBox
+        {
+            Text = L.T(
+                "Автоматически переключать раскладку клавиатуры в окне после перевода",
+                "Automatically switch window keyboard layout after conversion",
+                "转换后自动切换当前窗口输入法布局"),
+            Checked = HardwareSettings.TextLayoutAutoSwitchKeyboard,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+        };
+        Tip(cbAutoSwitchLayout, L.T(
+            "После перевода текста сразу переключает язык ввода в активном окне, чтобы можно было продолжить печатать на нужном языке.",
+            "Switches the active window's input language right after converting text so you can keep typing in the right layout.",
+            "文本转换后自动切换当前窗口输入语言，便于继续输入。"));
+        cbAutoSwitchLayout.Click += (_, _) =>
+        {
+            HardwareSettings.TextLayoutAutoSwitchKeyboard = cbAutoSwitchLayout.Checked;
+        };
+
+        var cbLastWordFallback = new CheckBox
+        {
+            Text = L.T(
+                "Если текст не выделен — исправлять последнее слово перед курсором",
+                "If nothing is selected, fix the last word before the cursor",
+                "未选中文本时自动修复光标前的最后一个词"),
+            Checked = HardwareSettings.TextLayoutLastWordFallback,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+        };
+        Tip(cbLastWordFallback, L.T(
+            "Если нажать хоткей без выделения текста, MagicTray сам выделит последнее слово (Ctrl+Shift+←) и переведёт его раскладку или регистр.",
+            "When pressed with no text selected, MagicTray selects the previous word (Ctrl+Shift+←) and converts it.",
+            "未选中文字直接按快捷键时，自动选中前一个词并转换。"));
+        cbLastWordFallback.Click += (_, _) =>
+        {
+            HardwareSettings.TextLayoutLastWordFallback = cbLastWordFallback.Checked;
+        };
+
+        var lblTextTransformHint = new Label
+        {
+            Text = L.T(
+                "По умолчанию клавиши не назначены. Работает только по нажатию хоткея (0% фоновой слежки за вводом).",
+                "Unassigned by default. Runs only when triggered via hotkey (0% background keylogging).",
+                "默认不绑定快捷键，仅在触发热键时执行（零后台键盘监听）。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(cardInnerW, 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 0)
+        };
+
+        stack.Controls.Add(MakeCard(
+            L.T("Раскладка и регистр текста (RU ↔ EN)", "Text Layout & Case Switcher (RU ↔ EN)", "文本布局与大小写转换"),
+            layoutTable,
+            cbAutoSwitchLayout,
+            cbLastWordFallback,
+            lblTextTransformHint));
+
+        // 4. Пользовательские хоткеи (Win32)
         var lblCustomList = new Label
         {
             AutoSize = true,
@@ -2381,6 +2529,44 @@ internal sealed class TrayCommandPopup : Form
                 _circleSearch.IsHotkeyConflicted,
                 _circleSearch.UsedFallbackHotkey,
                 "Ctrl + Alt + S");
+
+            void ApplyOptionalShortcutStatus(Label label, uint mods, uint key, bool conflicted)
+            {
+                string text = TextLayoutSwitchService.FormatHotkeyLabel(mods, key);
+                if (conflicted)
+                {
+                    label.Text = $"{text}  ⚠ {L.T("занято", "in use", "已被占用")}";
+                    label.Tag = "danger";
+                    _tip?.SetToolTip(label, L.T(
+                        "Это сочетание занято другой программой в Windows. Нажмите «Изменить…» справа.",
+                        "This shortcut is already used by another app in Windows. Click Edit... on the right.",
+                        "此快捷键已被 Windows 中的其他程序占用。请点击右侧“修改...”。"));
+                }
+                else if (key == 0 || (mods == 0 && !TextLayoutSwitchService.IsStandaloneKeyAllowed((Keys)key)))
+                {
+                    label.Text = text;
+                    label.Tag = "muted";
+                    _tip?.SetToolTip(label, "");
+                }
+                else
+                {
+                    label.Text = text;
+                    label.Tag = null;
+                    _tip?.SetToolTip(label, "");
+                }
+                ThemePalette.Apply(label);
+            }
+
+            ApplyOptionalShortcutStatus(
+                lblTextLayoutKey,
+                HardwareSettings.TextLayoutHotkeyModifiers,
+                HardwareSettings.TextLayoutHotkeyKey,
+                _textLayout.LayoutHotkeyConflicted);
+            ApplyOptionalShortcutStatus(
+                lblTextCaseKey,
+                HardwareSettings.TextCaseHotkeyModifiers,
+                HardwareSettings.TextCaseHotkeyKey,
+                _textLayout.CaseHotkeyConflicted);
 
             var custom = CustomHotkeyManager.GetConfiguredSummary();
             if (custom.Count == 0)
