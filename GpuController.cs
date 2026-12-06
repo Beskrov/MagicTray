@@ -2189,7 +2189,8 @@ internal static class GpuController
             {
                 current.dmDisplayFrequency = targetHz;
                 current.dmFields = 0x00400000;
-                ChangeDisplaySettingsEx(dev, ref current, IntPtr.Zero, 0x00000001, IntPtr.Zero);
+                using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+                    ChangeDisplaySettingsEx(dev, ref current, IntPtr.Zero, 0x00000001, IntPtr.Zero);
             }
             return targetHz;
         }
@@ -2231,7 +2232,8 @@ internal static class GpuController
             {
                 current.dmDisplayFrequency = targetHz;
                 current.dmFields = 0x00400000;
-                ChangeDisplaySettingsEx(dev, ref current, IntPtr.Zero, 0x00000001, IntPtr.Zero);
+                using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+                    ChangeDisplaySettingsEx(dev, ref current, IntPtr.Zero, 0x00000001, IntPtr.Zero);
             }
             return targetHz;
         }

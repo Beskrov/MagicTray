@@ -486,6 +486,7 @@ internal static class PrivilegedHardware
 
     private static bool RunElevatedAndInstall(string argument, string value)
     {
+        using var _ = TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 500, restoreFocusOnExit: true);
         var startInfo = new ProcessStartInfo(GetExecutablePath())
         {
             UseShellExecute = true,

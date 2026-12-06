@@ -15,12 +15,19 @@ internal sealed class TrayCommandPopup : Form
 {
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwcpRound = 2;
+    private const int WmDisplayChange = 0x007E;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     private static TrayCommandPopup? _instance;
 
@@ -46,10 +53,17 @@ internal sealed class TrayCommandPopup : Form
     internal const int HotkeysTabIndex = 4;
     internal const int ToolsTabIndex = 5;
 
+    private sealed class AutoCloseState
+    {
+        public int Depth;
+        public long UntilTick;
+    }
+
     private readonly PopupTabPosition _tabPosition;
     private readonly int _contentAreaWidth;
     private bool _pinned;
-    private bool _modalOpen;
+    private readonly AutoCloseState _autoClose = new();
+    private volatile bool _deactivatedWhileSuppressed;
     private int _activeTab;
     private readonly List<Button> _tabButtons = [];
     private readonly List<Panel> _tabPages = [];
@@ -64,11 +78,19 @@ internal sealed class TrayCommandPopup : Form
     private Action? _syncHotkeysTabUi;
     private Action? _syncDeckBatteryUi;
     private Action? _syncPowerBatteryUi;
+    private Action? _syncDeckRefreshUi;
+    private Action? _syncDisplayRefreshUi;
 
     private void SyncAllBatteryUi()
     {
         _syncDeckBatteryUi?.Invoke();
         _syncPowerBatteryUi?.Invoke();
+    }
+
+    private void SyncAllRefreshUi()
+    {
+        _syncDeckRefreshUi?.Invoke();
+        _syncDisplayRefreshUi?.Invoke();
     }
 
     private TrayCommandPopup(
@@ -173,10 +195,24 @@ internal sealed class TrayCommandPopup : Form
                 SelectTab(e.KeyCode - Keys.D1);
             }
         };
+        Activated += (_, _) => _deactivatedWhileSuppressed = false;
         Deactivate += (_, _) =>
         {
-            if (!_pinned && !_modalOpen && !IsDisposed)
-                Close();
+            if (IsDisposed)
+                return;
+
+            if (!ShouldCloseOnDeactivate(
+                _pinned,
+                Volatile.Read(ref _autoClose.Depth),
+                Environment.TickCount64,
+                Volatile.Read(ref _autoClose.UntilTick),
+                IsForegroundOwnedByCurrentProcess()))
+            {
+                _deactivatedWhileSuppressed = true;
+                return;
+            }
+
+            Close();
         };
 
         void OnProfileStateChanged()
@@ -191,6 +227,7 @@ internal sealed class TrayCommandPopup : Form
                     _syncDeckTabUi?.Invoke();
                     _syncGraphicsTabUi?.Invoke();
                     SyncAllBatteryUi();
+                    SyncAllRefreshUi();
                     if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
                 });
             }
@@ -278,6 +315,113 @@ internal sealed class TrayCommandPopup : Form
         return min + (int)Math.Round(ratio * (max - min));
     }
 
+    internal static bool ShouldCloseOnDeactivate(
+        bool pinned,
+        int suppressDepth,
+        long nowTickMs,
+        long suppressUntilTickMs,
+        bool isForegroundOwnedByCurrentProcess)
+    {
+        return !pinned
+            && suppressDepth <= 0
+            && nowTickMs >= suppressUntilTickMs
+            && !isForegroundOwnedByCurrentProcess;
+    }
+
+    private static bool IsForegroundOwnedByCurrentProcess()
+    {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero)
+            return false;
+        _ = GetWindowThreadProcessId(fg, out uint pid);
+        return pid == (uint)Environment.ProcessId;
+    }
+
+    private void ExtendAutoCloseSuppression(int graceMs)
+    {
+        if (graceMs <= 0)
+            return;
+        long target = Environment.TickCount64 + graceMs;
+        while (true)
+        {
+            long current = Volatile.Read(ref _autoClose.UntilTick);
+            if (target <= current)
+                return;
+            if (Interlocked.CompareExchange(ref _autoClose.UntilTick, target, current) == current)
+                return;
+        }
+    }
+
+    private void RestoreFocusAfterSuppressedAction()
+    {
+        if (IsDisposed)
+            return;
+
+        if (InvokeRequired)
+        {
+            try
+            {
+                if (IsHandleCreated)
+                    BeginInvoke(RestoreFocusAfterSuppressedAction);
+            }
+            catch { }
+            return;
+        }
+
+        if (IsDisposed || !Visible || Volatile.Read(ref _autoClose.Depth) > 0 || !_deactivatedWhileSuppressed)
+            return;
+
+        _deactivatedWhileSuppressed = false;
+        Activate();
+        SetForegroundWindow(Handle);
+    }
+
+    private async Task ScheduleDelayedFocusRestoreAsync(int delayMs)
+    {
+        try
+        {
+            await Task.Delay(delayMs).ConfigureAwait(false);
+            RestoreFocusAfterSuppressedAction();
+        }
+        catch { }
+    }
+
+    internal static IDisposable SuppressAutoCloseScope(int postGraceMs = 450, bool restoreFocusOnExit = true)
+    {
+        var inst = _instance;
+        if (inst is null || inst.IsDisposed)
+            return NoOpDisposable.Instance;
+
+        Interlocked.Increment(ref inst._autoClose.Depth);
+        return new AutoCloseSuppressionToken(inst, postGraceMs, restoreFocusOnExit);
+    }
+
+    private sealed class NoOpDisposable : IDisposable
+    {
+        internal static readonly NoOpDisposable Instance = new();
+        public void Dispose() { }
+    }
+
+    private sealed class AutoCloseSuppressionToken(TrayCommandPopup owner, int postGraceMs, bool restoreFocusOnExit) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            owner.ExtendAutoCloseSuppression(postGraceMs);
+            int remaining = Interlocked.Decrement(ref owner._autoClose.Depth);
+            if (remaining <= 0 && restoreFocusOnExit)
+            {
+                owner.RestoreFocusAfterSuppressedAction();
+                if (postGraceMs >= 1000)
+                    _ = owner.ScheduleDelayedFocusRestoreAsync(350);
+            }
+        }
+    }
+
     private void SwitchTabPosition(PopupTabPosition newPosition)
     {
         if (newPosition == _tabPosition)
@@ -286,7 +430,7 @@ internal sealed class TrayCommandPopup : Form
         HardwareSettings.PopupTabPosition = newPosition;
         int tab = _activeTab;
         bool pinned = _pinned;
-        _modalOpen = true;
+        Interlocked.Increment(ref _autoClose.Depth);
 
         var next = new TrayCommandPopup(
             tab, _profiles, _smartBacklight, _schedule, _batteryProtection, _keepAwake, _clipboard, _circleSearch, _textLayout,
@@ -302,6 +446,38 @@ internal sealed class TrayCommandPopup : Form
     {
         if (_instance is { IsDisposed: false } existing)
             existing.Close();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmDisplayChange)
+        {
+            ExtendAutoCloseSuppression(1000);
+            base.WndProc(ref m);
+            if (!IsDisposed && Visible && IsHandleCreated)
+            {
+                try
+                {
+                    BeginInvoke(() =>
+                    {
+                        if (IsDisposed || !Visible)
+                            return;
+                        var wa = Screen.FromControl(this).WorkingArea;
+                        int x = Math.Clamp(Left, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - Width - ThemePalette.Scale(this, 10)));
+                        int y = Math.Clamp(Top, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - Height - ThemePalette.Scale(this, 10)));
+                        if (x != Left || y != Top)
+                            Location = new Point(x, y);
+                        SyncAllRefreshUi();
+                        if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
+                        if (_deactivatedWhileSuppressed && Volatile.Read(ref _autoClose.Depth) == 0)
+                            RestoreFocusAfterSuppressedAction();
+                    });
+                }
+                catch { }
+            }
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -320,16 +496,16 @@ internal sealed class TrayCommandPopup : Form
 
     private void RunModalChild(Action action)
     {
-        _modalOpen = true;
+        using var _ = SuppressAutoCloseScope(postGraceMs: 350, restoreFocusOnExit: false);
         bool prevTopMost = TopMost;
         TopMost = false;
         try { action(); }
         finally
         {
-            _modalOpen = false;
             if (!IsDisposed)
             {
                 TopMost = prevTopMost;
+                _deactivatedWhileSuppressed = false;
                 Activate();
             }
         }
@@ -578,12 +754,15 @@ internal sealed class TrayCommandPopup : Form
 
             try
             {
-                string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
-                Process.Start(new ProcessStartInfo(exePath, BuildRestartElevatedArgs(Environment.ProcessId))
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
                 {
-                    UseShellExecute = true,
-                    Verb = "runas"
-                });
+                    string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
+                    Process.Start(new ProcessStartInfo(exePath, BuildRestartElevatedArgs(Environment.ProcessId))
+                    {
+                        UseShellExecute = true,
+                        Verb = "runas"
+                    });
+                }
                 Close();
                 Application.Exit();
             }
@@ -901,9 +1080,11 @@ internal sealed class TrayCommandPopup : Form
             _tip?.SetToolTip(btnStd, L.T("Сбросить активный временный профиль к базовым настройкам", "Reset active session profile to baseline settings", "重置当前临时配置为默认状态"));
             btnStd.Click += (_, _) =>
             {
-                _profiles.ResetActiveProfile();
+                using (SuppressAutoCloseScope(postGraceMs: 1200, restoreFocusOnExit: true))
+                    _profiles.ResetActiveProfile();
                 RebuildProfileButtons();
                 syncBiosFromDeck?.Invoke();
+                SyncAllRefreshUi();
             };
             profFlow.Controls.Add(btnStd);
 
@@ -925,9 +1106,11 @@ internal sealed class TrayCommandPopup : Form
                 _tip?.SetToolTip(b, $"{slot + 1}. {profile.Name}:\n{SystemProfileService.DescribeProfileShort(profile, hw)}");
                 b.Click += (_, _) =>
                 {
-                    _profiles.ApplyProfileSlot(slot);
+                    using (SuppressAutoCloseScope(postGraceMs: 1200, restoreFocusOnExit: true))
+                        _profiles.ApplyProfileSlot(slot);
                     RebuildProfileButtons();
                     syncBiosFromDeck?.Invoke();
+                    SyncAllRefreshUi();
                 };
                 profFlow.Controls.Add(b);
             }
@@ -1124,7 +1307,17 @@ internal sealed class TrayCommandPopup : Form
             int curHz = GpuController.GetCurrentRefreshRate();
             var hzFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
             hzFlow.Controls.Add(new Label { Text = L.T("Экран:", "Display:", "刷新率："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 6, 0) });
-            var hzBtns = new List<Button>();
+            var deckHzBtns = new List<(int Hz, Button Btn)>();
+            void SyncDeckHz()
+            {
+                int nowHz = GpuController.GetCurrentRefreshRate();
+                foreach (var (h, btn) in deckHzBtns)
+                {
+                    btn.Tag = h == nowHz ? "primary" : null;
+                    ThemePalette.Apply(btn);
+                }
+            }
+            _syncDeckRefreshUi = SyncDeckHz;
             foreach (int hz in rates)
             {
                 int target = hz;
@@ -1132,12 +1325,15 @@ internal sealed class TrayCommandPopup : Form
                 Tip(b, L.T("60 Гц экономит батарею; 120–165 Гц делают прокрутку и игры максимально плавными.", "60 Hz saves battery; 120–165 Hz gives smooth scrolling and gaming.", "60 Hz 更省电；120–165 Hz 画面更流畅。"));
                 b.Click += (_, _) =>
                 {
-                    int applied = GpuController.SetDisplayRefreshRateExact(target);
-                    RefreshButtonGroup(hzBtns, b);
-                    if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
-                    _notify(L.T($"Частота экрана: {applied} Гц.", $"Refresh rate: {applied} Hz.", $"刷新率：{applied} Hz。"));
+                    using (SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+                    {
+                        int applied = GpuController.SetDisplayRefreshRateExact(target);
+                        SyncAllRefreshUi();
+                        if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
+                        _notify(L.T($"Частота экрана: {applied} Гц.", $"Refresh rate: {applied} Hz.", $"刷新率：{applied} Hz。"));
+                    }
                 };
-                hzBtns.Add(b);
+                deckHzBtns.Add((target, b));
                 hzFlow.Controls.Add(b);
             }
             perfControls.Add(hzFlow);
@@ -1290,11 +1486,14 @@ internal sealed class TrayCommandPopup : Form
             if (syncingGraphics) return;
             if (cmbTurbo.SelectedIndex is >= 0 and <= 3)
             {
-                var mode = (GpuController.CpuTurboMode)cmbTurbo.SelectedIndex;
-                GpuController.TurboBoostMode = mode;
-                GpuController.ApplyTurboBoostPolicy();
-                _notify(GpuController.GetTurboBoostModeToast(mode, GpuController.AutoPowerModeEnabled));
-                _syncGraphicsTabUi?.Invoke();
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                {
+                    var mode = (GpuController.CpuTurboMode)cmbTurbo.SelectedIndex;
+                    GpuController.TurboBoostMode = mode;
+                    GpuController.ApplyTurboBoostPolicy();
+                    _notify(GpuController.GetTurboBoostModeToast(mode, GpuController.AutoPowerModeEnabled));
+                    _syncGraphicsTabUi?.Invoke();
+                }
             }
         };
         Tip(cmbTurbo, L.T(
@@ -1323,10 +1522,13 @@ internal sealed class TrayCommandPopup : Form
             if (syncingGraphics) return;
             if (cmbIgpu.SelectedIndex is >= 0 and <= 2)
             {
-                var mode = (GpuController.IntegratedGpuPowerMode)cmbIgpu.SelectedIndex;
-                GpuController.ApplyIntegratedGpuPowerMode(mode, persist: true);
-                _notify(L.T($"Встроенная графика: {GpuController.GetIgpuModeLabel(mode)}.", $"iGPU: {GpuController.GetIgpuModeLabel(mode)}.", $"核显：{GpuController.GetIgpuModeLabel(mode)}。"));
-                _syncGraphicsTabUi?.Invoke();
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                {
+                    var mode = (GpuController.IntegratedGpuPowerMode)cmbIgpu.SelectedIndex;
+                    GpuController.ApplyIntegratedGpuPowerMode(mode, persist: true);
+                    _notify(L.T($"Встроенная графика: {GpuController.GetIgpuModeLabel(mode)}.", $"iGPU: {GpuController.GetIgpuModeLabel(mode)}.", $"核显：{GpuController.GetIgpuModeLabel(mode)}。"));
+                    _syncGraphicsTabUi?.Invoke();
+                }
             }
         };
         Tip(cmbIgpu, L.T(
@@ -1568,23 +1770,29 @@ internal sealed class TrayCommandPopup : Form
 
             btnApply.Click += (_, _) =>
             {
-                int c = trkCore.Value * coreStep, m = trkMem.Value * memStep;
-                if (GpuOverclockController.TrySetOffsetsWithElevation(c, m, out int st))
+                using (SuppressAutoCloseScope(postGraceMs: 500, restoreFocusOnExit: true))
                 {
-                    if (fpsTouched && cmbFps.SelectedIndex >= 0 && cmbFps.SelectedIndex < fpsPresets.Length)
-                        GpuOverclockController.TrySetGlobalFpsCap(fpsPresets[cmbFps.SelectedIndex], out _);
-                    _notify(L.T($"Разгон GPU: +{c} / +{m} МГц.", $"GPU OC: +{c} / +{m} MHz.", $"显卡超频：+{c} / +{m} MHz。"));
-                }
-                else if (st != 1223)
-                {
-                    RunModalChild(() => MessageBox.Show(this, L.T($"Ошибка NVAPI: {st}", $"NVAPI error: {st}", $"NVAPI 错误：{st}"), "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                    int c = trkCore.Value * coreStep, m = trkMem.Value * memStep;
+                    if (GpuOverclockController.TrySetOffsetsWithElevation(c, m, out int st))
+                    {
+                        if (fpsTouched && cmbFps.SelectedIndex >= 0 && cmbFps.SelectedIndex < fpsPresets.Length)
+                            GpuOverclockController.TrySetGlobalFpsCap(fpsPresets[cmbFps.SelectedIndex], out _);
+                        _notify(L.T($"Разгон GPU: +{c} / +{m} МГц.", $"GPU OC: +{c} / +{m} MHz.", $"显卡超频：+{c} / +{m} MHz。"));
+                    }
+                    else if (st != 1223)
+                    {
+                        RunModalChild(() => MessageBox.Show(this, L.T($"Ошибка NVAPI: {st}", $"NVAPI error: {st}", $"NVAPI 错误：{st}"), "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                    }
                 }
             };
             btnReset.Click += (_, _) =>
             {
-                trkCore.Value = 0; trkMem.Value = 0;
-                if (GpuOverclockController.TrySetOffsetsWithElevation(0, 0, out _))
-                    _notify(L.T("Разгон сброшен (0 / 0).", "GPU OC reset (0 / 0).", "超频已重置 (0 / 0)。"));
+                using (SuppressAutoCloseScope(postGraceMs: 500, restoreFocusOnExit: true))
+                {
+                    trkCore.Value = 0; trkMem.Value = 0;
+                    if (GpuOverclockController.TrySetOffsetsWithElevation(0, 0, out _))
+                        _notify(L.T("Разгон сброшен (0 / 0).", "GPU OC reset (0 / 0).", "超频已重置 (0 / 0)。"));
+                }
             };
             btnFull.Click += (_, _) => RunModalChild(GpuOverclockController.ShowDialog);
 
@@ -1774,7 +1982,11 @@ internal sealed class TrayCommandPopup : Form
 
         var cbWake = new CheckBox { Text = L.T("Пробуждать из сна Windows при открытии крышки", "Wake from sleep on lid open (Windows)", "开盖唤醒 (Windows)"), Checked = ExtendedTools.LidAndBiosTools.IsLidOpenWakeEnabled(), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4) };
         Tip(cbWake, L.T("Выводит ноутбук из спящего режима Windows сразу при открытии крышки (без нажатия клавиш).", "Wakes Windows from sleep immediately on lid open (no key press required).", "处于睡眠状态时，开盖即自动唤醒系统。"));
-        cbWake.CheckedChanged += (_, _) => ExtendedTools.LidAndBiosTools.SetLidOpenWakeEnabled(cbWake.Checked);
+        cbWake.CheckedChanged += (_, _) =>
+        {
+            using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                ExtendedTools.LidAndBiosTools.SetLidOpenWakeEnabled(cbWake.Checked);
+        };
         lidControls.Add(cbWake);
 
         var cbRemote = new CheckBox { Text = L.T("Удалённая работа (не засыпать с крышкой от сети)", "Remote work mode (stay awake on AC when closed)", "远程工作模式（仅插电合盖不休眠）"), Checked = ExtendedTools.RemoteWorkMode.IsEnabled, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4) };
@@ -1782,7 +1994,14 @@ internal sealed class TrayCommandPopup : Form
             "Зачем: работа по удалённому рабочему столу или с внешним монитором при закрытой крышке.\nЧто делает: при питании от сети запрещает Windows уводить ноутбук в сон и отключать сеть при закрытии крышки. При отключении зарядки обычный сон возвращается.",
             "Why: remote desktop or external monitor use with the lid closed.\nWhat it does: on AC power, prevents Windows from sleeping or dropping network when closing the lid. Normal lid sleep resumes on battery.",
             "用途：合盖远程桌面或外接显示器使用。\n作用：仅在插电时阻止合盖休眠与断网；拔掉电源后自动恢复正常合盖休眠。"));
-        cbRemote.CheckedChanged += (_, _) => { if (cbRemote.Checked != ExtendedTools.RemoteWorkMode.IsEnabled) ExtendedTools.RemoteWorkMode.Toggle(); };
+        cbRemote.CheckedChanged += (_, _) =>
+        {
+            if (cbRemote.Checked != ExtendedTools.RemoteWorkMode.IsEnabled)
+            {
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                    ExtendedTools.RemoteWorkMode.Toggle();
+            }
+        };
         lidControls.Add(cbRemote);
 
         if (hw.HasHonorWmi && HardwareSettings.ChargeTurboSupported != false)
@@ -1935,7 +2154,17 @@ internal sealed class TrayCommandPopup : Form
             int curHz = GpuController.GetCurrentRefreshRate();
             var hzFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
             hzFlow.Controls.Add(new Label { Text = L.T("Частота экрана:", "Refresh rate:", "刷新率："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 6, 0) });
-            var hzBtns = new List<Button>();
+            var dispHzBtns = new List<(int Hz, Button Btn)>();
+            void SyncDisplayHz()
+            {
+                int nowHz = GpuController.GetCurrentRefreshRate();
+                foreach (var (h, btn) in dispHzBtns)
+                {
+                    btn.Tag = h == nowHz ? "primary" : null;
+                    ThemePalette.Apply(btn);
+                }
+            }
+            _syncDisplayRefreshUi = SyncDisplayHz;
             foreach (int hz in rates)
             {
                 int target = hz;
@@ -1943,12 +2172,15 @@ internal sealed class TrayCommandPopup : Form
                 Tip(b, L.T("Переключить частоту обновления встроенного экрана (60 Гц экономит заряд, выше — плавнее).", "Switch built-in display refresh rate (60 Hz saves battery, higher is smoother).", "切换内置屏幕刷新率（60 Hz 更省电，高刷更流畅）。"));
                 b.Click += (_, _) =>
                 {
-                    int applied = GpuController.SetDisplayRefreshRateExact(target);
-                    RefreshButtonGroup(hzBtns, b);
-                    if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
-                    _notify(L.T($"Частота экрана: {applied} Гц.", $"Refresh rate: {applied} Hz.", $"刷新率：{applied} Hz。"));
+                    using (SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+                    {
+                        int applied = GpuController.SetDisplayRefreshRateExact(target);
+                        SyncAllRefreshUi();
+                        if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
+                        _notify(L.T($"Частота экрана: {applied} Гц.", $"Refresh rate: {applied} Hz.", $"刷新率：{applied} Hz。"));
+                    }
                 };
-                hzBtns.Add(b);
+                dispHzBtns.Add((target, b));
                 hzFlow.Controls.Add(b);
             }
             displayControls.Add(hzFlow);
@@ -1957,7 +2189,11 @@ internal sealed class TrayCommandPopup : Form
         var dispExtra = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
         var bEye = new Button { Text = L.T("Защита глаз", "Eye care", "护眼模式"), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
         Tip(bEye, L.T("Циклически переключает цветовой фильтр экрана: Обычный → Защита глаз → Электронная книга.", "Cycles screen color filter: Normal → Eye care → E-book.", "循环切换屏幕滤镜：标准 → 护眼 → 电子书。"));
-        bEye.Click += (_, _) => GpuController.CycleDisplayComfortMode();
+        bEye.Click += (_, _) =>
+        {
+            using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                GpuController.CycleDisplayComfortMode();
+        };
         var bBuiltin = new Button { Text = L.T("Вкл/Выкл встроенный экран", "Toggle built-in panel", "开关内置屏幕"), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
         Tip(bBuiltin, L.T("То же, что «Отключить встроенный экран / удалёнка»: при ≥2 мониторах отключает матрицу ноутбука через Windows (SetDisplayConfig); на 1 экране включает чёрную шторку + 0% яркости.", "Same as \"Disable built-in screen (monitor/remote)\": turns off the laptop panel via Windows SetDisplayConfig when ≥2 monitors exist; falls back to blackout + 0% brightness on 1 screen.", "同“关闭内置屏幕（外接/远程）”：连接外接/虚拟屏幕时通过 Windows 关闭内置面板；单屏时启用黑屏遮罩 + 0% 亮度。"));
         bBuiltin.Click += (_, _) => InternalDisplayController.ToggleBuiltInDisplay(_notify);
@@ -1987,8 +2223,11 @@ internal sealed class TrayCommandPopup : Form
                 "针对笔记本内置屏幕提亮暗处阴影（兼容 Intel 与 AMD 及各类面板；适合暗黑环境射击游戏；退出自动恢复）。"));
             sbBtn.Click += (_, _) =>
             {
-                if (DisplayShadowBoostController.Apply(lvl, _notify))
-                    RefreshButtonGroup(shadowBtns, sbBtn);
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                {
+                    if (DisplayShadowBoostController.Apply(lvl, _notify))
+                        RefreshButtonGroup(shadowBtns, sbBtn);
+                }
             };
             shadowBtns.Add(sbBtn);
             shadowRow.Controls.Add(sbBtn);
@@ -2024,7 +2263,14 @@ internal sealed class TrayCommandPopup : Form
         {
             var b = new Button { Text = text, Enabled = panelActive, Tag = noCustom && curPreset == p ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
             Tip(b, tip);
-            b.Click += (_, _) => { ExtendedTools.DisplayColorManager.Apply(p); RefreshButtonGroup(colorBtns, b); };
+            b.Click += (_, _) =>
+            {
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                {
+                    ExtendedTools.DisplayColorManager.Apply(p);
+                    RefreshButtonGroup(colorBtns, b);
+                }
+            };
             colorBtns.Add(b);
             colorFlow.Controls.Add(b);
         }
@@ -2037,7 +2283,14 @@ internal sealed class TrayCommandPopup : Form
             {
                 var bNb = new Button { Text = "Notebookcheck", Enabled = panelActive, Tag = string.Equals(curCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase) ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
                 Tip(bNb, L.T("Заводской/измеренный профиль калибровки Notebookcheck для встроенной OLED/IPS-матрицы.", "Measured Notebookcheck calibration ICC profile for the built-in display.", "针对内置屏幕的 Notebookcheck 实测校色 ICC 配置文件。"));
-                bNb.Click += (_, _) => { ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true); RefreshButtonGroup(colorBtns, bNb); };
+                bNb.Click += (_, _) =>
+                {
+                    using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                    {
+                        ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true);
+                        RefreshButtonGroup(colorBtns, bNb);
+                    }
+                };
                 colorBtns.Add(bNb);
                 colorFlow.Controls.Add(bNb);
             }
@@ -2057,7 +2310,14 @@ internal sealed class TrayCommandPopup : Form
                     Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3),
                     Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2)
                 };
-                bUser.Click += (_, _) => { ExtendedTools.DisplayColorManager.ApplyCustomProfile(profName, isEmbedded: false); RefreshButtonGroup(colorBtns, bUser); };
+                bUser.Click += (_, _) =>
+                {
+                    using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                    {
+                        ExtendedTools.DisplayColorManager.ApplyCustomProfile(profName, isEmbedded: false);
+                        RefreshButtonGroup(colorBtns, bUser);
+                    }
+                };
                 colorBtns.Add(bUser);
                 colorFlow.Controls.Add(bUser);
             }

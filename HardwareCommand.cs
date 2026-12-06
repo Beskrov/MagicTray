@@ -25,6 +25,7 @@ internal static class HardwareCommand
         string startFailedMessage,
         Action onApplied)
     {
+        using var _ = TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 500, restoreFocusOnExit: true);
         try
         {
             if (await tryPrivilegedTask() || await RunElevatedAsync(argument, value, startFailedMessage))

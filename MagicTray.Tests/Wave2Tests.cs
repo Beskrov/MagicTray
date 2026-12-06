@@ -1147,4 +1147,50 @@ public class Wave2Tests
         Assert.False(SystemProfileService.ResolveScenariosEnabled(0));
         Assert.True(SystemProfileService.ResolveScenariosEnabled(1));
     }
+
+    [Fact]
+    public void TrayCommandPopup_ShouldCloseOnDeactivate_RespectsPinSuppressionGraceAndSameProcess()
+    {
+        Assert.True(TrayCommandPopup.ShouldCloseOnDeactivate(
+            pinned: false,
+            suppressDepth: 0,
+            nowTickMs: 5000,
+            suppressUntilTickMs: 4000,
+            isForegroundOwnedByCurrentProcess: false));
+
+        Assert.False(TrayCommandPopup.ShouldCloseOnDeactivate(
+            pinned: true,
+            suppressDepth: 0,
+            nowTickMs: 5000,
+            suppressUntilTickMs: 4000,
+            isForegroundOwnedByCurrentProcess: false));
+
+        Assert.False(TrayCommandPopup.ShouldCloseOnDeactivate(
+            pinned: false,
+            suppressDepth: 1,
+            nowTickMs: 5000,
+            suppressUntilTickMs: 4000,
+            isForegroundOwnedByCurrentProcess: false));
+
+        Assert.False(TrayCommandPopup.ShouldCloseOnDeactivate(
+            pinned: false,
+            suppressDepth: 0,
+            nowTickMs: 3999,
+            suppressUntilTickMs: 4000,
+            isForegroundOwnedByCurrentProcess: false));
+
+        Assert.True(TrayCommandPopup.ShouldCloseOnDeactivate(
+            pinned: false,
+            suppressDepth: 0,
+            nowTickMs: 4000,
+            suppressUntilTickMs: 4000,
+            isForegroundOwnedByCurrentProcess: false));
+
+        Assert.False(TrayCommandPopup.ShouldCloseOnDeactivate(
+            pinned: false,
+            suppressDepth: 0,
+            nowTickMs: 5000,
+            suppressUntilTickMs: 4000,
+            isForegroundOwnedByCurrentProcess: true));
+    }
 }

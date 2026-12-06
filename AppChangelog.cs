@@ -13,6 +13,13 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.1.4",
+            "2026-12-07",
+            () => L.T(
+                "• Исправлено самопроизвольное закрытие Пульта MagicTray при переключении частоты экрана (Гц), смене профилей и применении системных/BIOS-настроек (в том числе при запросе UAC или смене видеорежима Windows); кнопки выбора частоты теперь синхронизируются между вкладками «Пульт» и «Экран».",
+                "• Fixed the MagicTray Control Deck unexpectedly closing when switching display refresh rate (Hz), applying profiles, or toggling system/BIOS settings (including across UAC prompts and Windows display mode changes); refresh-rate buttons now stay in sync across the Control Deck and Display tabs.",
+                "• 修复了在切换屏幕刷新率 (Hz)、切换配置或调整系统/BIOS 设置（包括 UAC 授权或 Windows 显示模式切换）时控制台面板意外关闭的问题；“控制台”与“屏幕”选项卡中的刷新率按钮现已同步更新。")),
+        new(
             "1.1.3",
             "2026-12-07",
             () => L.T(

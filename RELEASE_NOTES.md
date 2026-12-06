@@ -1,22 +1,26 @@
-## MagicTray v1.1.3
+## MagicTray v1.1.4
 
-Patch release: disables Windows event profile scenarios (`ProfileScenariosEnabled`) by default on **all laptops** (including iGPU-only models without a discrete GPU), preventing unexpected automatic switching between **Battery (Office)** and **Maximum (Work)** on charger plug/unplug unless explicitly enabled by the user.
+Patch release: prevents the **MagicTray Control Deck** (`TrayCommandPopup`) from unexpectedly closing when switching display refresh rate (`Hz`), applying profiles, or toggling system/BIOS settings.
 
 ### Highlights (EN)
-- **No more silent AC/battery profile switching on iGPU-only laptops:**
-  - Previously, fresh installs on laptops without a discrete NVIDIA GPU silently enabled event-driven scenarios by default, which caused **Battery (Office)** and **Maximum (Work)** profiles to activate automatically on charger unplug/plug even when **Auto mode (AC/Battery)** was off and no profile was selected.
-  - Event scenarios are now **disabled by default on all laptops**. Preconfigured profile triggers remain ready in **Control Deck → ⚙ (5 Profiles & Scenarios)** if you explicitly choose to enable automatic scenarios.
-- **Included from `v1.1.2` (if updating from `v1.1.1` or earlier):**
-  - Automatic BIOS capability cache reset whenever a new BIOS version is detected (including a one-time re-check if BIOS was already updated beforehand).
+- **Control Deck stays open across display mode switches & privileged actions:**
+  - Switching refresh rate (`60 / 120 / 165 Hz`), toggling built-in display on multi-monitor setups, applying session profiles, or changing BIOS/hardware settings (power modes, dGPU, charge limit, keyboard backlight, Charge Turbo, Fn-Lock, fan dust clean, spatial audio, GPU OC, display color/comfort modes) no longer causes the Control Deck to vanish due to transient `WM_DISPLAYCHANGE` or `UAC` focus loss.
+  - Focus is cleanly restored after the action so clicking outside the panel afterwards still closes it as expected.
+  - Refresh-rate (`Hz`) buttons now stay synchronized between the **Control Deck** and **Display** tabs.
+- **Included from `v1.1.2`–`v1.1.3` (if updating from `v1.1.1` or earlier):**
+  - Automatic BIOS capability cache reset whenever a BIOS version change is detected.
+  - Windows event profile scenarios (`ProfileScenariosEnabled`) disabled by default on all laptops (including iGPU-only models) unless explicitly enabled by the user.
 
 ---
 
 ### Основные изменения (RU)
-- **Отключено неожиданное автопереключение профилей на ноутбуках без дискретной видеокарты:**
-  - Ранее при чистом запуске на ноутбуках только со встроенной графикой (без дискретной NVIDIA) автоматически включались событийные сценарии Windows: при отключении или подключении зарядки активировались профили **«От батареи (Офис)»** и **«Максимум (Работа)»**, даже если «Авторежим (Сеть/Батарея)» был выключен и активный профиль не выбирался.
-  - Теперь событийные сценарии по умолчанию **выключены на всех ноутбуках** и работают только после ручного включения в **Пульте → ⚙ (Редактор 5 профилей и сценариев)**. Готовые привязки триггеров в шаблонах сохранены на случай, если вы сами захотите их включить.
-- **Также включено из `v1.1.2` (при обновлении с `v1.1.1` или более ранней версии):**
-  - Автоматический сброс сохранённых проверок возможностей BIOS при обновлении прошивки (включая разовую перепроверку, если BIOS был обновлён раньше).
+- **Пульт MagicTray больше не закрывается при смене частоты экрана и системных настроек:**
+  - Переключение герцовки (`60 / 120 / 165 Гц`), управление встроенным экраном при внешнем мониторе, переключение профилей и аппаратных/BIOS-настроек (режимы мощности, dGPU, лимит заряда, подсветка клавиш, быстрая зарядка, `Fn-Lock`, продувка, пространственный звук, разгон GPU, профили цвета и «Защита глаз») больше не закрывают Пульт из-за кратковременной потери фокуса при `WM_DISPLAYCHANGE` или окне `UAC`.
+  - После завершения операции фокус возвращается обратно в Пульт, поэтому последующий клик мимо окна по-прежнему закрывает его как положено.
+  - Кнопки выбора частоты (`Гц`) теперь автоматически синхронизируются между вкладками **«Пульт»** и **«Экран»**.
+- **Также включено из `v1.1.2`–`v1.1.3` (при обновлении с `v1.1.1` или более ранней версии):**
+  - Автоматический сброс сохранённых проверок возможностей BIOS при изменении версии прошивки.
+  - Отключено неожиданное автопереключение профилей на ноутбуках без дискретной видеокарты (событийные сценарии теперь выключены по умолчанию на всех моделях).
 
 ---
 

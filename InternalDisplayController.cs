@@ -30,7 +30,9 @@ internal static class InternalDisplayController
         {
             if (_externalOnlyActive)
             {
-                int res = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcTopologyExtend | SdcApply);
+                int res;
+                using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+                    res = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcTopologyExtend | SdcApply);
                 if (res == 0)
                 {
                     _externalOnlyActive = false;
@@ -44,7 +46,9 @@ internal static class InternalDisplayController
 
             if (Screen.AllScreens.Length >= 2)
             {
-                int res = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcTopologyExternal | SdcApply);
+                int res;
+                using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+                    res = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcTopologyExternal | SdcApply);
                 if (res == 0)
                 {
                     _externalOnlyActive = true;
