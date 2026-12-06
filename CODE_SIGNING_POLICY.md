@@ -1,7 +1,6 @@
 # Code Signing Policy
 
-> **Status:** Releases up to and including `v1.0.0` are currently **unsigned**. MagicTray is applying to the **SignPath Foundation** open-source code signing program. Once accepted, official releases will carry the notice:  
-> *"Free code signing provided by SignPath.io, certificate by SignPath Foundation."*
+> **Status:** Official releases are currently **unsigned** and verified via public GitHub Actions provenance and `SHA256SUMS.txt`. MagicTray plans to reapply for open-source code signing (such as **SignPath Foundation**) once community visibility criteria are met. Upon acceptance, signed releases will carry the required attribution notice (e.g., *"Free code signing provided by SignPath.io, certificate by SignPath Foundation."*).
 
 This document describes how official **MagicTray** binaries are built, verified, and intended to be signed.
 
@@ -9,10 +8,10 @@ This document describes how official **MagicTray** binaries are built, verified,
 Windows Defender SmartScreen displays an *"Unknown publisher"* warning for newly published unsigned executables until a binary accumulates sufficient download reputation or is signed by a trusted certificate authority. Code signing establishes publisher identity (for SignPath Foundation participants, **SignPath Foundation**) and guarantees that downloaded files have not been modified since leaving the public CI pipeline.
 
 ## Scope & Covered Artifacts
-- **Target artifacts (once accepted into SignPath Foundation):**
+- **Target artifacts (once accepted into an open-source signing program):**
   - `MagicTray.exe` — self-contained single-file x64 release executable.
   - `MagicTray-lite-net10.exe` — lightweight `.NET 10` framework-dependent single-file executable.
-- **Excluded / previous artifacts:** Releases prior to acceptance (including `v1.0.0`) are unsigned and verified via public GitHub Actions provenance and `SHA256SUMS.txt`.
+- **Excluded / current artifacts:** All releases published prior to signing enrollment are unsigned and verified via public GitHub Actions provenance and `SHA256SUMS.txt`.
 
 ## Build & Signing Architecture
 1. **Public CI-only Release Builds:** Official release binaries are built exclusively by automated **GitHub Actions** ([`.github/workflows/build.yml`](.github/workflows/build.yml)) from the public repository [`Beskrov/MagicTray`](https://github.com/Beskrov/MagicTray) (`main` branch and `v*` release tags). Locally compiled developer builds are never uploaded as official GitHub Release assets.
@@ -24,7 +23,7 @@ Windows Defender SmartScreen displays an *"Unknown publisher"* warning for newly
 
 ## How Users Can Verify Downloads
 1. **Digital Signature (for future signed releases):** Right-click the downloaded `.exe` → **Properties** → **Digital Signatures**, and verify the signer is **SignPath Foundation**.
-2. **SHA-256 Checksum (for all releases, including `v1.0.0`):** Download `SHA256SUMS.txt` from the [GitHub Releases](https://github.com/Beskrov/MagicTray/releases/latest) page and verify in PowerShell:
+2. **SHA-256 Checksum (for all releases):** Download `SHA256SUMS.txt` from the [GitHub Releases](https://github.com/Beskrov/MagicTray/releases/latest) page and verify in PowerShell:
    ```powershell
    Get-FileHash .\MagicTray.exe -Algorithm SHA256
    ```
