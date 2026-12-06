@@ -58,6 +58,8 @@ internal sealed partial class DriverUpdateService
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
         UseProxy = false,
+        ConnectTimeout = TimeSpan.FromSeconds(15),
+        PooledConnectionIdleTimeout = TimeSpan.FromSeconds(15),
         // Каталоги HONOR отдают объёмный JSON, а между запросами проходят
         // секунды: сжатие и переиспользование соединений заметно сокращают
         // время проверки.
@@ -182,6 +184,7 @@ internal sealed partial class DriverUpdateService
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
                 using var request = new HttpRequestMessage(HttpMethod.Head, group.Url);
+                request.Headers.ConnectionClose = true;
                 using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
                 {
@@ -239,10 +242,7 @@ internal sealed partial class DriverUpdateService
         }
     }
 
-    internal async Task DownloadAsync(
-        DriverUpdate update,
-        IProgress<int>? progress = null,
-        CancellationToken cancellationToken = default)
+    internal static (string FileName, string Extension) BuildSuggestedSaveFileInfo(DriverUpdate update)
     {
         var downloadUrl = GetDownloadUrl(update.DownloadBaseUrl);
         var originalPackageName = GetOriginalPackageName(downloadUrl)
@@ -254,31 +254,55 @@ internal sealed partial class DriverUpdateService
             || extension.Equals(".download", StringComparison.OrdinalIgnoreCase)
             ? ".exe"
             : extension;
+        return (Path.ChangeExtension(originalPackageName, saveExtension), saveExtension);
+    }
 
+    internal static string? PromptSavePath(DriverUpdate update, IWin32Window? owner = null)
+    {
+        var (fileName, saveExtension) = BuildSuggestedSaveFileInfo(update);
         using var dialog = new SaveFileDialog
         {
             Title = L.T("Сохранить драйвер", "Save driver", "保存驱动程序"),
-            FileName = Path.ChangeExtension(originalPackageName, saveExtension),
+            FileName = fileName,
             Filter = $"{L.T("Файл драйвера", "Driver file", "驱动程序文件")} (*{saveExtension})|*{saveExtension}",
             AddExtension = true,
             DefaultExt = saveExtension.TrimStart('.'),
             OverwritePrompt = true
         };
-        if (dialog.ShowDialog() != DialogResult.OK)
-            throw new OperationCanceledException(cancellationToken);
+        var result = owner is not null ? dialog.ShowDialog(owner) : dialog.ShowDialog();
+        return result == DialogResult.OK ? dialog.FileName : null;
+    }
 
+    internal async Task<string> DownloadAsync(
+        DriverUpdate update,
+        IProgress<int>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var chosenPath = PromptSavePath(update)
+            ?? throw new OperationCanceledException(cancellationToken);
+        return await DownloadToPathAsync(update, chosenPath, progress, cancellationToken);
+    }
+
+    internal async Task<string> DownloadToPathAsync(
+        DriverUpdate update,
+        string chosenFilePath,
+        IProgress<int>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
         var (fileToSave, _) = await DownloadAndVerifyFileAsync(update, progress, cancellationToken);
-        var destinationPath = Path.ChangeExtension(dialog.FileName, Path.GetExtension(fileToSave));
-        if (!destinationPath.Equals(dialog.FileName, StringComparison.OrdinalIgnoreCase)
+        var destinationPath = Path.ChangeExtension(chosenFilePath, Path.GetExtension(fileToSave));
+        if (!destinationPath.Equals(chosenFilePath, StringComparison.OrdinalIgnoreCase)
             && File.Exists(destinationPath)
             && MessageBox.Show(
                 L.T($"Файл {Path.GetFileName(destinationPath)} уже существует. Заменить его?",
                     $"The file {Path.GetFileName(destinationPath)} already exists. Replace it?",
                     $"文件 {Path.GetFileName(destinationPath)} 已存在。是否替换？"),
-                dialog.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                L.T("Сохранить драйвер", "Save driver", "保存驱动程序"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
             throw new OperationCanceledException(cancellationToken);
         File.Copy(fileToSave, destinationPath, overwrite: true);
         AppLog.Info($"Saved verified driver package to {destinationPath}");
+        return destinationPath;
     }
 
     internal async Task<string> DownloadToFolderAsync(
@@ -322,30 +346,7 @@ internal sealed partial class DriverUpdateService
             Directory.Delete(extractDirectory, recursive: true);
 
         AppLog.Info($"Downloading driver {update.Component.Name} {update.Version} from {downloadUrl.Host}");
-        using (var response = await Http.GetAsync(
-                   downloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
-        {
-            if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
-                throw new HttpRequestException(L.T(
-                    "Файл драйвера больше недоступен на сервере HONOR. Обновите список драйверов.",
-                    "The driver file is no longer available on the HONOR server. Refresh the driver list.",
-                    "该驱动程序文件已无法从 HONOR 服务器获取。请刷新驱动程序列表。"),
-                    null, response.StatusCode);
-            response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength;
-            await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var destination = new FileStream(packagePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
-            var buffer = new byte[81920];
-            long written = 0;
-            int read;
-            while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
-            {
-                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                written += read;
-                if (total > 0)
-                    progress?.Report((int)Math.Clamp(written * 100 / total.Value, 0, 100));
-            }
-        }
+        await DownloadFileWithRetryAsync(downloadUrl, packagePath, progress, cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(update.Sha256))
         {
@@ -382,6 +383,113 @@ internal sealed partial class DriverUpdateService
                 "无法验证驱动程序包的完整性。"));
 
         return (fileToSave, originalPackageName);
+    }
+
+    internal static Task DownloadFileWithRetryAsync(
+        Uri downloadUrl,
+        string packagePath,
+        IProgress<int>? progress,
+        CancellationToken cancellationToken)
+        => DownloadFileWithRetryAsync(Http, downloadUrl, packagePath, progress, cancellationToken);
+
+    internal static async Task DownloadFileWithRetryAsync(
+        HttpClient client,
+        Uri downloadUrl,
+        string packagePath,
+        IProgress<int>? progress,
+        CancellationToken cancellationToken,
+        TimeSpan? headerTimeoutOverride = null,
+        TimeSpan? readStallTimeoutOverride = null)
+    {
+        const int maxAttempts = 2;
+        var headerTimeout = headerTimeoutOverride ?? TimeSpan.FromSeconds(25);
+        var stallTimeout = readStallTimeoutOverride ?? TimeSpan.FromSeconds(30);
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, downloadUrl);
+                request.Headers.ConnectionClose = true;
+
+                using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                headerCts.CancelAfter(headerTimeout);
+
+                using var response = await client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, headerCts.Token);
+                if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                    throw new HttpRequestException(L.T(
+                        "Файл драйвера больше недоступен на сервере HONOR. Обновите список драйверов.",
+                        "The driver file is no longer available on the HONOR server. Refresh the driver list.",
+                        "该驱动程序文件已无法从 HONOR 服务器获取。请刷新驱动程序列表。"),
+                        null, response.StatusCode);
+                response.EnsureSuccessStatusCode();
+
+                var total = response.Content.Headers.ContentLength;
+                if (total is null or <= 0)
+                    progress?.Report(-1);
+
+                await using var source = await response.Content.ReadAsStreamAsync(headerCts.Token);
+                await using var destination = new FileStream(
+                    packagePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+                var buffer = new byte[81920];
+                long written = 0;
+                int lastReportedPercent = -1;
+
+                while (true)
+                {
+                    using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    readCts.CancelAfter(stallTimeout);
+                    int read = await source.ReadAsync(buffer, readCts.Token);
+                    if (read <= 0)
+                        break;
+
+                    await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                    written += read;
+                    if (total > 0)
+                    {
+                        int percent = (int)Math.Clamp(written * 100 / total.Value, 0, 100);
+                        if (percent != lastReportedPercent)
+                        {
+                            lastReportedPercent = percent;
+                            progress?.Report(percent);
+                        }
+                    }
+                }
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or HttpRequestException or IOException)
+            {
+                if (ex is HttpRequestException httpEx && httpEx.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                    throw;
+
+                try
+                {
+                    if (File.Exists(packagePath))
+                        File.Delete(packagePath);
+                }
+                catch { }
+
+                if (attempt < maxAttempts)
+                {
+                    AppLog.Info($"Driver download attempt {attempt}/{maxAttempts} timed out or failed for {downloadUrl.Host} ({ex.Message}); retrying on fresh connection");
+                    await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+                    continue;
+                }
+
+                if (ex is OperationCanceledException or TimeoutException)
+                    throw new TimeoutException(L.T(
+                        "Сервер HONOR не отвечает на загрузку файла. Попробуйте повторить чуть позже.",
+                        "HONOR server timed out while downloading the file. Please try again shortly.",
+                        "HONOR 服务器下载超时，请稍后重试。"), ex);
+                throw;
+            }
+        }
     }
 
     private static bool IsZipPackage(string path)
@@ -459,89 +567,7 @@ internal sealed partial class DriverUpdateService
                 Convert.ToString(driver["DeviceClass"]) ?? string.Empty));
         }
         var drivers = driverList.ToArray();
-
-        var components = new List<DriverComponent>();
-        Add(components, drivers, 87, "VDisplay", "Virtual Display", d => Has(d, "virtual display"));
-        Add(components, drivers, 88, "VHID", "Virtual HID", d => Has(d, "virtual hid"));
-        Add(components, drivers, 12, "WDT", "Watchdog", d => Has(d, "wdtdevice") || IdHas(d, "WDT0001"));
-        Add(components, drivers, 1, "Chipset", "Chipset", d =>
-            Has(d, "lpc") || Has(d, "espi") || Has(d, "smbus") || Has(d, "chipset"));
-        Add(components, drivers, 2, "ME", "Intel Management Engine", d => Has(d, "management engine interface"));
-        // Display adapters are matched by hardware vendor and device class instead
-        // of by name: Windows localises adapter names and they differ between Arc,
-        // Iris, UHD and Radeon parts.  The integrated GPU is preferred because that
-        // is the one HONOR ships a package for.
-        Add(components, drivers, 3, "Graphics", "Graphics",
-        [
-            d => IsDisplayAdapter(d, "VEN_8086"),
-            d => IsDisplayAdapter(d, "VEN_1002"),
-            d => IsDisplayAdapter(d, "VEN_10DE")
-        ]);
-        if (components.Any(c => c.Id == 3 && !c.DeviceName!.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
-            && drivers.Any(d => IsDisplayAdapter(d, "VEN_10DE")))
-        {
-            Add(components, drivers, 301, "NvGraphics", "NVIDIA Graphics", d => IsDisplayAdapter(d, "VEN_10DE"));
-        }
-        if (!components.Any(c => c.Id == 301) && TryReadNvidiaDisplayDriverFromRegistry() is { } nvReg)
-        {
-            components.Add(nvReg);
-        }
-        Add(components, drivers, 4, "SerialIO", "Serial IO", d => Has(d, "serial io"));
-        Add(components, drivers, 6, "DPTF", "Platform framework", d =>
-            Has(d, "innovation platform framework manager")
-            || Has(d, "dynamic platform and thermal framework"));
-        Add(components, drivers, 14, "Audio", "Audio",
-        [
-            d => IdHas(d, "FUNC_01") && Has(d, "audio")
-                && !Has(d, "display audio")
-                && !IdHas(d, "VEN_8086") && !IdHas(d, "VEN_10DE") && !IdHas(d, "VEN_1002"),
-            d => IdHas(d, "FUNC_01") && Has(d, "audio")
-        ]);
-        Add(components, drivers, 15, "WiFi", "Wi-Fi", d =>
-            ClassIs(d, "NET")
-            && (d.DeviceId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase)
-                || d.DeviceId.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
-            && (Has(d, "wi-fi") || Has(d, "wifi") || Has(d, "wireless") || Has(d, "wlan"))
-            && !Has(d, "virtual")
-            && !IsGenericProvider(d));
-        Add(components, drivers, 16, "BT", "Bluetooth", d =>
-            (ClassIs(d, "BLUETOOTH") || Has(d, "bluetooth")) && !IsGenericProvider(d));
-        Add(components, drivers, 18, "EgisFingerPrint", "Fingerprint", d =>
-            ClassIs(d, "BIOMETRIC") || Has(d, "fingerprint"), FingerprintPackageType);
-        Add(components, drivers, 41, "Monitor", "Monitor", d =>
-            (ClassIs(d, "MONITOR")
-                || d.DeviceId.StartsWith("DISPLAY\\", StringComparison.OrdinalIgnoreCase)
-                || d.DeviceId.StartsWith("MONITOR\\", StringComparison.OrdinalIgnoreCase))
-            && !IsGenericProvider(d));
-        Add(components, drivers, 52, "NFC", "NFC", d => Has(d, "nfc") || IdHas(d, "NTAG"));
-        Add(components, drivers, 55, "PPM", "Intel PPM", d => Has(d, "ppm provisioning"));
-        Add(components, drivers, 56, "TXT", "Intel TXT", d => Has(d, "txt authenticated"));
-        // Windows localises most Smart Sound endpoint names, so match the part of
-        // the product name that stays in English and let the shared package version
-        // of the matched devices win.
-        Add(components, drivers, 65, "ISST", "Intel Smart Sound", d => Has(d, "smart sound"));
-        Add(components, drivers, 73, "iPMT", "Intel PMT", d => Has(d, "platform monitoring technology"));
-        // The Gaussian & Neural Accelerator of pre-Meteor Lake platforms shares the
-        // ComputeAccelerator class with the NPU but is versioned separately, so
-        // reporting it as the NPU would invent an update on every such machine.
-        var npuDisplayName = HardwareCapabilities.Current.CpuVendor == CpuVendor.Amd ? "NPU" : "Intel NPU";
-        Add(components, drivers, 74, "NPU", npuDisplayName, d =>
-            !Has(d, "gaussian") && !Has(d, "gna")
-            && (ClassIs(d, "COMPUTEACCELERATOR") || ClassIs(d, "NEURALPROCESSOR")
-                || Has(d, "npu") || Has(d, "neural processor") || Has(d, "ai boost")));
-        Add(components, drivers, 76, "LuxvisionsCameraDrv", "Camera", d =>
-            (ClassIs(d, "CAMERA") || ClassIs(d, "IMAGE") || Has(d, "camera")) && !IsGenericProvider(d),
-            appName: "HonorCamera");
-        Add(components, drivers, 78, "MEP", "Windows Studio Effects", d =>
-            (IdHas(d, "MEP_") || IdHas(d, "MEP&") || IdHas(d, "MEP_CAM") || IdHas(d, "MEP_VEN"))
-            && (Has(d, "windows camera effects") || Has(d, "windows studio effects")),
-            preferHighestVersion: true);
-        Add(components, drivers, 79, "ISH", "Intel ISH", d =>
-            Has(d, "integrated sensor solution") || Has(d, "integrated sensor hub"));
-        Add(components, drivers, 80, "GNA", "Intel GNA", d =>
-            Has(d, "gna scoring accelerator")
-            || Has(d, "gaussian & neural accelerator")
-            || Has(d, "gaussian and neural accelerator"));
+        var components = MatchPnpDrivers(drivers, HardwareCapabilities.Current.CpuVendor);
         if (TryReadInstalledOsdComponent() is { } osdComp)
             components.Add(osdComp);
 
@@ -597,6 +623,132 @@ internal sealed partial class DriverUpdateService
     }
 
     private static readonly HashSet<int> IntelOnlyComponentIds = [2, 4, 6, 55, 56, 65, 73, 79, 80];
+    private static readonly HashSet<int> AmdOnlyComponentIds = [310, 311, 312, 313, 314, 315, 316, 317, 318];
+
+    internal static List<DriverComponent> MatchPnpDrivers(PnpDriver[] drivers, CpuVendor cpuVendor)
+    {
+        var components = new List<DriverComponent>();
+        Add(components, drivers, 87, "VDisplay", "Virtual Display", d => Has(d, "virtual display"));
+        Add(components, drivers, 88, "VHID", "Virtual HID", d => Has(d, "virtual hid"));
+        Add(components, drivers, 12, "WDT", "Watchdog", d => Has(d, "wdtdevice") || IdHas(d, "WDT0001"));
+        Add(components, drivers, 1, "Chipset", "Chipset",
+        [
+            d => Has(d, "lpc") || Has(d, "espi") || Has(d, "smbus") || Has(d, "sm bus")
+                || Has(d, "chipset") || IdHas(d, "VEN_1022&DEV_790B"),
+            d => Has(d, "amd pci") && !IsGenericProvider(d)
+        ]);
+        Add(components, drivers, 2, "ME", "Intel Management Engine", d => Has(d, "management engine interface"));
+        // Display adapters are matched by hardware vendor and device class instead
+        // of by name: Windows localises adapter names and they differ between Arc,
+        // Iris, UHD and Radeon parts.  The integrated GPU is preferred because that
+        // is the one HONOR ships a package for.
+        Add(components, drivers, 3, "Graphics", "Graphics",
+        [
+            d => IsDisplayAdapter(d, "VEN_8086"),
+            d => IsDisplayAdapter(d, "VEN_1002"),
+            d => IsDisplayAdapter(d, "VEN_10DE")
+        ]);
+        if (components.Any(c => c.Id == 3 && !c.DeviceName!.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
+            && drivers.Any(d => IsDisplayAdapter(d, "VEN_10DE")))
+        {
+            Add(components, drivers, 301, "NvGraphics", "NVIDIA Graphics", d => IsDisplayAdapter(d, "VEN_10DE"));
+        }
+        if (!components.Any(c => c.Id == 301) && TryReadNvidiaDisplayDriverFromRegistry() is { } nvReg)
+        {
+            components.Add(nvReg);
+        }
+        Add(components, drivers, 4, "SerialIO", "Serial IO", d => Has(d, "serial io"));
+        Add(components, drivers, 6, "DPTF", "Platform framework", d =>
+            Has(d, "innovation platform framework manager")
+            || Has(d, "dynamic platform and thermal framework"));
+        Add(components, drivers, 14, "Audio", "Audio",
+        [
+            d => IdHas(d, "FUNC_01") && Has(d, "audio")
+                && !Has(d, "display audio")
+                && !IdHas(d, "VEN_8086") && !IdHas(d, "VEN_10DE") && !IdHas(d, "VEN_1002"),
+            d => IdHas(d, "FUNC_01") && Has(d, "audio"),
+            d => ClassIs(d, "MEDIA")
+                && (IdHas(d, "VEN_10EC") || IdHas(d, "VEN_14F1") || Has(d, "realtek") || Has(d, "senary"))
+                && !Has(d, "display audio")
+                && !IdHas(d, "VEN_8086") && !IdHas(d, "VEN_10DE") && !IdHas(d, "VEN_1002")
+        ]);
+        Add(components, drivers, 15, "WiFi", "Wi-Fi", d =>
+            ClassIs(d, "NET")
+            && (d.DeviceId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase)
+                || d.DeviceId.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
+            && (Has(d, "wi-fi") || Has(d, "wifi") || Has(d, "wireless") || Has(d, "wlan")
+                || Has(d, "802.11") || Has(d, "fastconnect") || Has(d, "qcnfa") || Has(d, "wcn"))
+            && !Has(d, "virtual")
+            && !IsGenericProvider(d));
+        Add(components, drivers, 16, "BT", "Bluetooth", d =>
+            (ClassIs(d, "BLUETOOTH") || Has(d, "bluetooth")) && !IsGenericProvider(d));
+        Add(components, drivers, 18, "EgisFingerPrint", "Fingerprint", d =>
+            ClassIs(d, "BIOMETRIC") || Has(d, "fingerprint"), FingerprintPackageType);
+        Add(components, drivers, 41, "Monitor", "Monitor", d =>
+            (ClassIs(d, "MONITOR")
+                || d.DeviceId.StartsWith("DISPLAY\\", StringComparison.OrdinalIgnoreCase)
+                || d.DeviceId.StartsWith("MONITOR\\", StringComparison.OrdinalIgnoreCase))
+            && !IsGenericProvider(d));
+        Add(components, drivers, 52, "NFC", "NFC", d => Has(d, "nfc") || IdHas(d, "NTAG"));
+        Add(components, drivers, 55, "PPM", "Intel PPM", d => !Has(d, "amd") && Has(d, "ppm provisioning"));
+        Add(components, drivers, 56, "TXT", "Intel TXT", d => Has(d, "txt authenticated"));
+        // Windows localises most Smart Sound endpoint names, so match the part of
+        // the product name that stays in English and let the shared package version
+        // of the matched devices win.
+        Add(components, drivers, 65, "ISST", "Intel Smart Sound", d => Has(d, "smart sound"));
+        Add(components, drivers, 73, "iPMT", "Intel PMT", d => Has(d, "platform monitoring technology"));
+        // The Gaussian & Neural Accelerator of pre-Meteor Lake platforms shares the
+        // ComputeAccelerator class with the NPU but is versioned separately, so
+        // reporting it as the NPU would invent an update on every such machine.
+        var npuDisplayName = cpuVendor == CpuVendor.Amd ? "NPU" : "Intel NPU";
+        Add(components, drivers, 74, "NPU", npuDisplayName, d =>
+            !Has(d, "gaussian") && !Has(d, "gna")
+            && (ClassIs(d, "COMPUTEACCELERATOR") || ClassIs(d, "NEURALPROCESSOR")
+                || Has(d, "npu") || Has(d, "neural processor") || Has(d, "ai boost")
+                || Has(d, "amd ipu") || (Has(d, "ipu") && IdHas(d, "VEN_1022"))
+                || Has(d, "amd mep") || (IdHas(d, "VEN_1022") && (IdHas(d, "DEV_1502") || IdHas(d, "DEV_17F0")))));
+        Add(components, drivers, 76, "LuxvisionsCameraDrv", "Camera", d =>
+            (ClassIs(d, "CAMERA") || ClassIs(d, "IMAGE") || Has(d, "camera")) && !IsGenericProvider(d),
+            appName: "HonorCamera");
+        Add(components, drivers, 78, "MEP", "Windows Studio Effects", d =>
+            (IdHas(d, "MEP_") || IdHas(d, "MEP&") || IdHas(d, "MEP_CAM") || IdHas(d, "MEP_VEN"))
+            && (Has(d, "windows camera effects") || Has(d, "windows studio effects")),
+            preferHighestVersion: true);
+        Add(components, drivers, 79, "ISH", "Intel ISH", d =>
+            Has(d, "integrated sensor solution") || Has(d, "integrated sensor hub"));
+        Add(components, drivers, 80, "GNA", "Intel GNA", d =>
+            Has(d, "gna scoring accelerator")
+            || Has(d, "gaussian & neural accelerator")
+            || Has(d, "gaussian and neural accelerator"));
+
+        // AMD platform drivers (HONOR MagicBook X Plus / Pro AMD)
+        Add(components, drivers, 310, "AMDPSP", "AMD PSP", d =>
+            Has(d, "amd psp")
+            || (IdHas(d, "VEN_1022") && (Has(d, "psp") || IdHas(d, "DEV_15C7") || IdHas(d, "DEV_1649")
+                || IdHas(d, "DEV_15DF") || IdHas(d, "DEV_14CA") || IdHas(d, "DEV_17E0"))));
+        Add(components, drivers, 311, "AMDPMF", "AMD PMF", d =>
+            Has(d, "amd pmf") || Has(d, "platform management framework")
+            || IdHas(d, "AMDI0100") || IdHas(d, "AMDI0102") || IdHas(d, "AMDI0103"));
+        Add(components, drivers, 312, "AMDPPM", "AMD PPM", d =>
+            ((Has(d, "amd") && (Has(d, "ppm") || Has(d, "provisioning"))) || IdHas(d, "AMDI0050"))
+            && !IsGenericProvider(d));
+        Add(components, drivers, 313, "AMDI2C", "AMD I2C", d =>
+            (Has(d, "amd") && Has(d, "i2c")) || IdHas(d, "AMDI0010"));
+        Add(components, drivers, 314, "AMDPEP", "AMD MicroPEP", d =>
+            Has(d, "micropep") || Has(d, "micro-pep")
+            || (Has(d, "amd") && Has(d, "pep")) || IdHas(d, "AMDI0005") || IdHas(d, "AMDI0007"));
+        Add(components, drivers, 315, "AMDGPIO", "AMD GPIO", d =>
+            (Has(d, "amd") && Has(d, "gpio")) || IdHas(d, "AMDI0030") || IdHas(d, "AMDI0031"));
+        Add(components, drivers, 316, "AMDSFH", "AMD Sensor Fusion Hub", d =>
+            Has(d, "sensor fusion hub") || Has(d, "amdsfh"));
+        Add(components, drivers, 317, "AMDACP", "AMD Audio CoProcessor", d =>
+            Has(d, "audio coprocessor") || (Has(d, "amd") && Has(d, "acp")) || IdHas(d, "DEV_15E2"));
+        Add(components, drivers, 318, "AMDUSB", "AMD USB4 / Retimer", d =>
+            (Has(d, "retimer") || Has(d, "retime") || (Has(d, "amd") && Has(d, "usb4")))
+            && !IsGenericProvider(d));
+
+        return components;
+    }
 
     internal static bool ShouldWarnMissingOsd(bool isHonorDevice, bool osdInstalled, bool officialManagerInstalled)
         => isHonorDevice && !osdInstalled && !officialManagerInstalled;
@@ -741,6 +893,8 @@ internal sealed partial class DriverUpdateService
         foreach (var item in ComponentCatalog)
         {
             if (cpuVendor == CpuVendor.Amd && IntelOnlyComponentIds.Contains(item.Id))
+                continue;
+            if (cpuVendor == CpuVendor.Intel && AmdOnlyComponentIds.Contains(item.Id))
                 continue;
 
             if (!installedIds.Contains(item.Id))
@@ -1368,6 +1522,15 @@ internal sealed partial class DriverUpdateService
                         79 => ("ISH", "Intel ISH"),
                         80 => ("GNA", "Intel GNA"),
                         301 => ("NvGraphics", "NVIDIA Graphics"),
+                        310 => ("AMDPSP", "AMD PSP"),
+                        311 => ("AMDPMF", "AMD PMF"),
+                        312 => ("AMDPPM", "AMD PPM"),
+                        313 => ("AMDI2C", "AMD I2C"),
+                        314 => ("AMDPEP", "AMD MicroPEP"),
+                        315 => ("AMDGPIO", "AMD GPIO"),
+                        316 => ("AMDSFH", "AMD Sensor Fusion Hub"),
+                        317 => ("AMDACP", "AMD Audio CoProcessor"),
+                        318 => ("AMDUSB", "AMD USB4 / Retimer"),
                         _ => (package.Title, package.CategoryName)
                     };
                     component = new DriverComponent(id, catalogItem?.Name ?? fallbackName,
@@ -1444,6 +1607,17 @@ internal sealed partial class DriverUpdateService
             || text.Contains("Intel ME", StringComparison.OrdinalIgnoreCase)
             || HasWord(text, "CSME")) return 2;
         if (text.Contains("Monitor", StringComparison.OrdinalIgnoreCase)) return 41;
+        if (text.Contains("AMDPSP", StringComparison.OrdinalIgnoreCase)) return 310;
+        if (text.Contains("AMDPMF", StringComparison.OrdinalIgnoreCase)) return 311;
+        if (text.Contains("AMDPPM", StringComparison.OrdinalIgnoreCase)) return 312;
+        if (text.Contains("AMDI2C", StringComparison.OrdinalIgnoreCase)) return 313;
+        if (text.Contains("AMDPEP", StringComparison.OrdinalIgnoreCase)) return 314;
+        if (text.Contains("AMDGPIO", StringComparison.OrdinalIgnoreCase)) return 315;
+        if (text.Contains("AMDSFH", StringComparison.OrdinalIgnoreCase)) return 316;
+        if (text.Contains("AMDACP", StringComparison.OrdinalIgnoreCase) || HasWord(text, "ACP")) return 317;
+        if (text.Contains("AMDUSB", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Retimer", StringComparison.OrdinalIgnoreCase)
+            || HasWord(text, "Retime")) return 318;
         if (category != "631"
             && !text.Contains("AMDMEP", StringComparison.OrdinalIgnoreCase)
             && (text.Contains("MSFTMEP", StringComparison.OrdinalIgnoreCase)
@@ -1456,7 +1630,9 @@ internal sealed partial class DriverUpdateService
         if (!text.Contains("AMDPPM", StringComparison.OrdinalIgnoreCase) && HasWord(text, "PPM")) return 55;
         if (HasWord(text, "TXT")) return 56;
         if (text.Contains("NPU", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("iVPU", StringComparison.OrdinalIgnoreCase)) return 74;
+            || text.Contains("iVPU", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("AMDMEP", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("AMDIPU", StringComparison.OrdinalIgnoreCase)) return 74;
         if (text.Contains("NFC", StringComparison.OrdinalIgnoreCase)) return 52;
         if (text.Contains("iPMT", StringComparison.OrdinalIgnoreCase)) return 73;
         if (text.Contains("VDisplay", StringComparison.OrdinalIgnoreCase)) return 87;
@@ -1464,12 +1640,7 @@ internal sealed partial class DriverUpdateService
         if (category == "638" || HasWord(text, "OSD")) return 38;
         if (HasWord(text, "ISH") || text.Contains("Integrated Sensor", StringComparison.OrdinalIgnoreCase)) return 79;
         if (HasWord(text, "GNA")) return 80;
-        if (category == "631")
-        {
-            if (AmdChipsetSubDriverTokens.Any(token => title.Contains(token, StringComparison.OrdinalIgnoreCase)))
-                return 0;
-            return 1;
-        }
+        if (category == "631") return 1;
         if (category == "633") return 3;
         if (category == "634") return 15;
         if (category == "635") return 16;
@@ -1478,9 +1649,6 @@ internal sealed partial class DriverUpdateService
         if (category == "6310") return 23;
         return 0;
     }
-
-    private static readonly string[] AmdChipsetSubDriverTokens =
-        ["AMDPSP", "AMDPMF", "AMDPPM", "AMDMEP", "AMDI2C", "AMDPEP", "AMDGPIO", "AMDSFH", "AMDUSB"];
 
     internal static bool IsExcludedBiosPackage(
         string? title,
@@ -1828,7 +1996,7 @@ internal sealed partial class DriverUpdateService
         || driver.Provider.Contains("Standard", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsDisplayAdapter(PnpDriver driver, string vendorId)
-        => (ClassIs(driver, "DISPLAY") || Has(driver, "graphics") || Has(driver, "arc(tm)"))
+        => (ClassIs(driver, "DISPLAY") || Has(driver, "graphics") || Has(driver, "arc(tm)") || Has(driver, "radeon"))
         && IdHas(driver, vendorId)
         && !IsGenericProvider(driver);
 
@@ -1940,7 +2108,7 @@ internal sealed partial class DriverUpdateService
     private static bool TryInt(JsonElement element, string name, out int value)
         => int.TryParse(Text(element, name), out value);
 
-    private sealed record PnpDriver(
+    internal sealed record PnpDriver(
         string DeviceName,
         string DeviceId,
         string Version,
@@ -2005,7 +2173,16 @@ internal sealed partial class DriverUpdateService
         new(76, "LuxvisionsCameraDrv", "Camera", "HonorCamera"),
         new(78, "MEP", "Windows Studio Effects"),
         new(87, "VDisplay", "Virtual Display"),
-        new(88, "VHID", "Virtual HID")
+        new(88, "VHID", "Virtual HID"),
+        new(310, "AMDPSP", "AMD PSP"),
+        new(311, "AMDPMF", "AMD PMF"),
+        new(312, "AMDPPM", "AMD PPM"),
+        new(313, "AMDI2C", "AMD I2C"),
+        new(314, "AMDPEP", "AMD MicroPEP"),
+        new(315, "AMDGPIO", "AMD GPIO"),
+        new(316, "AMDSFH", "AMD Sensor Fusion Hub"),
+        new(317, "AMDACP", "AMD Audio CoProcessor"),
+        new(318, "AMDUSB", "AMD USB4 / Retimer")
     ];
 
     private sealed class VersionPartComparer : IComparer<int[]>

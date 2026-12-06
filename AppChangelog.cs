@@ -13,6 +13,25 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.1.1",
+            "2026-12-07",
+            () => L.T(
+                "• Починили ошибку с вылетом программы, которая могла возникать при закрытии окна драйверов или отказе от прошивки BIOS сразу после скачивания.\r\n" +
+                "• Исправили зависание на «Загрузка… 0%» при скачивании BIOS и драйверов: добавили ограничение времени ожидания и автоматический переподхват на новом подключении.\r\n" +
+                "• Сделали понятным скачивание отдельного драйвера или BIOS: после загрузки строка меняет цвет на зелёный («✓ Скачано») и сразу предлагает запустить установщик или открыть папку, а повторный клик по «✓ Скачано» запускает уже скачанный файл (без повторной загрузки, пока файл на месте).\r\n" +
+                "• Исправили распознавание версий драйверов AMD на Windows 11 (включая ноутбуки вроде HONOR MagicBook X 16 Plus 2024): корректно считываются установленные версии чипсета/SMBus, PSP, PMF, PPM, I2C, MicroPEP, GPIO, датчиков SFH, звука ACP/Senary, USB4/Retimer, нейропроцессора AMD IPU и Wi-Fi Qualcomm.\r\n" +
+                "• Убрали лишние фоновые проверки обновлений на GitHub при наведении курсора на значок в трее.",
+                "• Fixed a crash that could happen when closing the Drivers window or declining a BIOS flash right after downloading.\r\n" +
+                "• Fixed BIOS and driver downloads hanging at 0% on stalled HONOR server connections by adding connection/read timeouts and automatic retry on a fresh connection.\r\n" +
+                "• Improved single-driver and BIOS downloads: the row turns green (\"✓ Downloaded\") and immediately asks to run the installer or open its folder, and clicking \"✓ Downloaded\" later launches or opens the already saved file instead of downloading again.\r\n" +
+                "• Fixed AMD Windows 11 local driver version detection (e.g. HONOR MagicBook X 16 Plus 2024): properly reads installed AMD SMBus, PSP, PMF, PPM, I2C, MicroPEP, GPIO, SFH, Audio CoProcessor, USB4/Retimer, AMD IPU/NPU, Senary Audio, and Qualcomm Wi-Fi versions.\r\n" +
+                "• Fixed duplicate background GitHub update checks when hovering over the tray icon.",
+                "• 修复了下载完成后关闭驱动窗口或取消刷写 BIOS 时可能出现的崩溃问题。\r\n" +
+                "• 修复了下载 BIOS 或驱动时卡在 0% 的问题：新增连接与读取超时限制，并在连接卡住时自动建立新连接重试。\r\n" +
+                "• 优化单个驱动与 BIOS 下载体验：下载完成后显示绿色“✓ 已下载”并提示立即安装或打开文件夹；再次点击“✓ 已下载”会直接启动或定位已下载的安装包，不再重复下载。\r\n" +
+                "• 修复了 AMD 笔记本在 Windows 11 下本地驱动版本显示未知的问题（如 HONOR MagicBook X 16 Plus 2024）：准确识别 SMBus、PSP、PMF、PPM、I2C、MicroPEP、GPIO、SFH、音频协处理器、USB4/Retimer、AMD IPU/NPU、Senary 声卡与 Qualcomm Wi-Fi 版本。\r\n" +
+                "• 修复了鼠标悬停托盘图标时重复触发 GitHub 后台更新检查的问题。")),
+        new(
             "1.1.0",
             "2026-12-06",
             () => L.T(

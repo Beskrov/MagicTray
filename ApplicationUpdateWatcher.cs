@@ -43,8 +43,14 @@ internal sealed class ApplicationUpdateWatcher : IDisposable
 
     private readonly ApplicationUpdateService _service = new();
     private readonly CancellationTokenSource _cancellation = new();
+    private int _started;
 
-    internal void Start() => _ = RunAsync(_cancellation.Token);
+    internal void Start()
+    {
+        if (Interlocked.Exchange(ref _started, 1) != 0)
+            return;
+        _ = RunAsync(_cancellation.Token);
+    }
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {

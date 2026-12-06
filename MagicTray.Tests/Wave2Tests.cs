@@ -681,10 +681,16 @@ public class Wave2Tests
         Assert.False(DriverUpdateService.IsExcludedBiosPackage("BIOS 2.04(Service)_ Firmware", "2.04(Service)", "2.04", "2.03"));
         Assert.False(DriverUpdateService.IsExcludedBiosPackage("BIOS 9.01_Firmware", "9.01", "9.01", "9.00"));
 
-        Assert.Equal(0, DriverUpdateService.SupportComponentId("AMDMEP 10.106.8.80_Firmware", "631", "Chipset"));
-        Assert.Equal(0, DriverUpdateService.SupportComponentId("AMDPPM 8.0.0.26_FirmwareADRG", "631", "Chipset"));
-        Assert.Equal(0, DriverUpdateService.SupportComponentId("AMDPMF 23.5.9.0_FirmwareADRK", "631", "Chipset"));
-        Assert.Equal(0, DriverUpdateService.SupportComponentId("AMDPSP 5.25.0.0_FirmwareADRE", "631", "Chipset"));
+        Assert.Equal(74, DriverUpdateService.SupportComponentId("AMDMEP 10.106.8.80_Firmware", "631", "Chipset"));
+        Assert.Equal(312, DriverUpdateService.SupportComponentId("AMDPPM 8.0.0.26_FirmwareADRG", "631", "Chipset"));
+        Assert.Equal(311, DriverUpdateService.SupportComponentId("AMDPMF 23.5.9.0_FirmwareADRK", "631", "Chipset"));
+        Assert.Equal(310, DriverUpdateService.SupportComponentId("AMDPSP 5.25.0.0_FirmwareADRE", "631", "Chipset"));
+        Assert.Equal(313, DriverUpdateService.SupportComponentId("AMDI2C 1.2.0.124_FirmwareADRF", "631", "Chipset"));
+        Assert.Equal(314, DriverUpdateService.SupportComponentId("AMDPEP 1.0.41.0_FirmwareADRJ", "631", "Chipset"));
+        Assert.Equal(315, DriverUpdateService.SupportComponentId("AMDGPIO 2.2.0.130_Firmware", "631", "Chipset"));
+        Assert.Equal(316, DriverUpdateService.SupportComponentId("AMDSFH 1.0.0.340_Firmware", "631", "Chipset"));
+        Assert.Equal(317, DriverUpdateService.SupportComponentId("ACP 6.0.0.111 _Firmware", "6314", "Прочие"));
+        Assert.Equal(318, DriverUpdateService.SupportComponentId("Retime 1.0.8.1_FirmwareADRR", "6314", "Прочие"));
         Assert.Equal(1, DriverUpdateService.SupportComponentId("AMDSMbus 2.0.0.14_FirmwareADRD", "631", "Chipset"));
         Assert.Equal(78, DriverUpdateService.SupportComponentId("MSFTMEP 1.0.14.0_FirmwareADRW", "6314", "Прочие"));
         Assert.Equal(78, DriverUpdateService.SupportComponentId("MEP 3.0.6.0 _ Firmware", "6314", "Прочие"));
@@ -932,5 +938,193 @@ public class Wave2Tests
         var ids = CustomHotkeyManager.Actions.Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.Contains("text_layout_convert", ids);
         Assert.Contains("text_case_cycle", ids);
+    }
+
+    [Fact]
+    public void DriverUpdateService_MatchPnpDrivers_DetectsAmdHonorX16PlusWindows11Components()
+    {
+        var drivers = new[]
+        {
+            new DriverUpdateService.PnpDriver("Контроллер AMD SMBus", @"PCI\VEN_1022&DEV_790B&SUBSYS_204D1EE7", "2.0.0.14", "Advanced Micro Devices, Inc.", "SYSTEM"),
+            new DriverUpdateService.PnpDriver("AMD PSP 11.0 Device", @"PCI\VEN_1022&DEV_15C7", "5.25.0.0", "Advanced Micro Devices, Inc.", "SECURITYDEVICES"),
+            new DriverUpdateService.PnpDriver("AMD PMF-8040Series Device", @"ACPI\AMDI0102\0", "23.5.9.0", "Advanced Micro Devices, Inc.", "SYSTEM"),
+            new DriverUpdateService.PnpDriver("AMD PPM Provisioning File Driver", @"ROOT\AMDI0050\0", "8.0.0.26", "Advanced Micro Devices, Inc.", "SYSTEM"),
+            new DriverUpdateService.PnpDriver("Контроллер AMD I2C", @"ACPI\AMDI0010\0", "1.2.0.124", "Advanced Micro Devices, Inc.", "SYSTEM"),
+            new DriverUpdateService.PnpDriver("AMD MicroPEP Device", @"ACPI\AMDI0007\0", "1.0.41.0", "Advanced Micro Devices, Inc.", "SYSTEM"),
+            new DriverUpdateService.PnpDriver("Контроллер AMD GPIO", @"ACPI\AMDI0030\0", "2.2.0.130", "Advanced Micro Devices, Inc.", "SYSTEM"),
+            new DriverUpdateService.PnpDriver("AMD Sensor Fusion Hub", @"PCI\VEN_1022&DEV_15E4", "1.0.0.340", "Advanced Micro Devices, Inc.", "HIDCLASS"),
+            new DriverUpdateService.PnpDriver("AMD Audio CoProcessor", @"PCI\VEN_1022&DEV_15E2", "6.0.0.111", "Advanced Micro Devices, Inc.", "SYSTEM"),
+            new DriverUpdateService.PnpDriver("AMD IPU Device", @"PCI\VEN_1022&DEV_1502", "10.106.8.80", "Advanced Micro Devices, Inc.", "COMPUTEACCELERATOR"),
+            new DriverUpdateService.PnpDriver("USB4 Host Router Retimer", @"ACPI\AMD_RETIMER", "1.0.8.1", "Advanced Micro Devices, Inc.", "SYSTEM"),
+            new DriverUpdateService.PnpDriver("AMD Radeon(TM) 780M Graphics", @"PCI\VEN_1002&DEV_1900", "31.0.22042.4001", "Advanced Micro Devices, Inc.", "DISPLAY"),
+            new DriverUpdateService.PnpDriver("Senary Audio", @"ACP\VEN_14F1&DEV_204D", "3.48.13.1003", "Senary", "MEDIA"),
+            new DriverUpdateService.PnpDriver("Qualcomm FastConnect 6900 Wi-Fi 6E Dual Band Simultaneous", @"PCI\VEN_17CB&DEV_1103", "2.0.0.1086", "Qualcomm Communications Inc.", "NET"),
+            new DriverUpdateService.PnpDriver("Windows Studio Effects", @"SWC\MEP_CAM", "1.0.14.0", "Microsoft", "SOFTWARECOMPONENT")
+        };
+
+        var matched = DriverUpdateService.MatchPnpDrivers(drivers, CpuVendor.Amd)
+            .ToDictionary(c => c.Id);
+
+        Assert.Equal("2.0.0.14", matched[1].CurrentVersion);
+        Assert.Equal("31.0.22042.4001", matched[3].CurrentVersion);
+        Assert.Equal("3.48.13.1003", matched[14].CurrentVersion);
+        Assert.Equal("2.0.0.1086", matched[15].CurrentVersion);
+        Assert.Equal("10.106.8.80", matched[74].CurrentVersion);
+        Assert.Equal("1.0.14.0", matched[78].CurrentVersion);
+        Assert.Equal("5.25.0.0", matched[310].CurrentVersion);
+        Assert.Equal("23.5.9.0", matched[311].CurrentVersion);
+        Assert.Equal("8.0.0.26", matched[312].CurrentVersion);
+        Assert.Equal("1.2.0.124", matched[313].CurrentVersion);
+        Assert.Equal("1.0.41.0", matched[314].CurrentVersion);
+        Assert.Equal("2.2.0.130", matched[315].CurrentVersion);
+        Assert.Equal("1.0.0.340", matched[316].CurrentVersion);
+        Assert.Equal("6.0.0.111", matched[317].CurrentVersion);
+        Assert.Equal("1.0.8.1", matched[318].CurrentVersion);
+
+        Assert.False(DriverManagerForm.GetPriorityRank(310) > 40);
+        Assert.False(string.IsNullOrWhiteSpace(DriverManagerForm.GetComponentPurpose(310)));
+        Assert.False(string.IsNullOrWhiteSpace(DriverManagerForm.GetComponentPurpose(318)));
+    }
+
+    [Fact]
+    public void DriverUpdateService_AddMissingCatalogComponents_GatesIntelVsAmdComponents()
+    {
+        var intelCatalog = DriverUpdateService.AddMissingCatalogComponents([], CpuVendor.Intel)
+            .Select(c => c.Id).ToHashSet();
+        Assert.Contains(2, intelCatalog);
+        Assert.Contains(55, intelCatalog);
+        Assert.DoesNotContain(310, intelCatalog);
+        Assert.DoesNotContain(318, intelCatalog);
+
+        var amdCatalog = DriverUpdateService.AddMissingCatalogComponents([], CpuVendor.Amd)
+            .Select(c => c.Id).ToHashSet();
+        Assert.DoesNotContain(2, amdCatalog);
+        Assert.DoesNotContain(55, amdCatalog);
+        Assert.Contains(310, amdCatalog);
+        Assert.Contains(318, amdCatalog);
+    }
+
+    [Fact]
+    public void ApplicationUpdateWatcher_Start_IsIdempotent()
+    {
+        using var watcher = new ApplicationUpdateWatcher();
+        watcher.Start();
+        watcher.Start();
+    }
+
+    private sealed class StubHttpHandler(Func<int, CancellationToken, Task<System.Net.Http.HttpResponseMessage>> responder)
+        : System.Net.Http.HttpMessageHandler
+    {
+        private int _calls;
+        public int Calls => _calls;
+
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            int attempt = Interlocked.Increment(ref _calls);
+            return responder(attempt, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public void DriverUpdateService_BuildSuggestedSaveFileInfo_SanitizesExeExtension()
+    {
+        var comp = new DriverComponent(23, "BIOS", "BIOS", "1.13", "DRA-72");
+        var upd = new DriverUpdate(comp, "1.15", "", "https://iknow-dl.service.hihonor.com/dl/BIOS_1.15.zip", 0, null, "2025-11-25", true, "BIOS 1.15(Service)", true);
+        var (fileName, ext) = DriverUpdateService.BuildSuggestedSaveFileInfo(upd);
+        Assert.Equal(".exe", ext);
+        Assert.EndsWith(".exe", fileName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DriverUpdateService_DownloadFileWithRetry_RecoversAfterHeaderStall()
+    {
+        var handler = new StubHttpHandler(async (attempt, ct) =>
+        {
+            if (attempt == 1)
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+
+            var resp = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.ByteArrayContent([1, 2, 3, 4])
+            };
+            resp.Content.Headers.ContentLength = 4;
+            return resp;
+        });
+        using var client = new System.Net.Http.HttpClient(handler);
+        string tmp = Path.Combine(Path.GetTempPath(), $"magict_dl_retry_{Guid.NewGuid():N}.bin");
+        try
+        {
+            await DriverUpdateService.DownloadFileWithRetryAsync(
+                client,
+                new Uri("https://example.invalid/test.zip"),
+                tmp,
+                progress: null,
+                CancellationToken.None,
+                headerTimeoutOverride: TimeSpan.FromMilliseconds(120),
+                readStallTimeoutOverride: TimeSpan.FromSeconds(2));
+
+            Assert.Equal(2, handler.Calls);
+            Assert.Equal([1, 2, 3, 4], await File.ReadAllBytesAsync(tmp));
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task DriverUpdateService_DownloadFileWithRetry_ThrowsTimeoutWhenAllAttemptsHang()
+    {
+        var handler = new StubHttpHandler(async (_, ct) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK);
+        });
+        using var client = new System.Net.Http.HttpClient(handler);
+        string tmp = Path.Combine(Path.GetTempPath(), $"magict_dl_fail_{Guid.NewGuid():N}.bin");
+        try
+        {
+            await Assert.ThrowsAsync<TimeoutException>(() => DriverUpdateService.DownloadFileWithRetryAsync(
+                client,
+                new Uri("https://example.invalid/test.zip"),
+                tmp,
+                progress: null,
+                CancellationToken.None,
+                headerTimeoutOverride: TimeSpan.FromMilliseconds(100),
+                readStallTimeoutOverride: TimeSpan.FromSeconds(2)));
+            Assert.Equal(2, handler.Calls);
+            Assert.False(File.Exists(tmp));
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void DriverManagerForm_TryGetExistingDownloadedPath_ReturnsExistingAndPrunesDeleted()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"magict_exist_{Guid.NewGuid():N}.exe");
+        File.WriteAllText(tmp, "ok");
+        try
+        {
+            var map = new Dictionary<(int ComponentId, string Version), string>
+            {
+                [(23, "1.15")] = tmp
+            };
+
+            Assert.True(DriverManagerForm.TryGetExistingDownloadedPath(map, 23, "1.15", out var found));
+            Assert.Equal(tmp, found);
+
+            File.Delete(tmp);
+            Assert.False(DriverManagerForm.TryGetExistingDownloadedPath(map, 23, "1.15", out _));
+            Assert.False(map.ContainsKey((23, "1.15")));
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
     }
 }

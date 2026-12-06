@@ -66,8 +66,10 @@ internal sealed class DriverManagerForm : Form
     private ApplicationUpdateCheck? _lastAppCheck;
     private bool _initialListRendered;
     private readonly Dictionary<int, DriverRow> _driverRows = [];
+    private readonly Dictionary<(int ComponentId, string Version), string> _downloadedPaths = [];
     private LinkLabel? _applicationVersion;
     private ApplicationUpdate? _requestedApplicationUpdate;
+    private bool _isFormClosed;
 
     internal DriverManagerForm(Task<IReadOnlyList<DriverComponent>>? initialComponentsTask = null)
     {
@@ -113,26 +115,65 @@ internal sealed class DriverManagerForm : Form
         Controls.Add(layout);
         ThemePalette.ClampFormToWorkingArea(this);
 
-        _updateAllButton.Click += async (_, _) => await UpdateAllAsync();
-        _refreshButton.Click += async (_, _) => await ScanAsync(force: true);
-        _exportButton.Click += async (_, _) => await ExportDriversAsync();
-        _importButton.Click += async (_, _) => await ImportDriversAsync();
+        _updateAllButton.Click += async (_, _) => await RunUiActionAsync(UpdateAllAsync, "Batch driver update failed");
+        _refreshButton.Click += async (_, _) => await RunUiActionAsync(() => ScanAsync(force: true), "Manual driver scan failed");
+        _exportButton.Click += async (_, _) => await RunUiActionAsync(ExportDriversAsync, "Driver export failed");
+        _importButton.Click += async (_, _) => await RunUiActionAsync(ImportDriversAsync, "Driver import failed");
         _onlyUpdatesCheck.CheckedChanged += (_, _) => RenderRows(_components, _lastUpdates, _lastAppCheck);
 
         Shown += (_, _) =>
         {
             ThemePalette.ApplyTitleBar(Handle, _colors.IsDark);
-            BeginInvoke(async () => await InitializeAsync());
+            BeginInvoke(async () => await RunUiActionAsync(InitializeAsync, "Driver manager initialization failed"));
         };
         FormClosed += (_, _) =>
         {
-            _scanCancellation?.Cancel();
-            _scanCancellation?.Dispose();
-            _transferCancellation.Cancel();
-            _transferCancellation.Dispose();
+            _isFormClosed = true;
+            var scanCts = _scanCancellation;
+            _scanCancellation = null;
+            if (scanCts is not null)
+            {
+                try { scanCts.Cancel(); } catch (ObjectDisposedException) { }
+                try { scanCts.Dispose(); } catch (ObjectDisposedException) { }
+            }
+            try { _transferCancellation.Cancel(); } catch (ObjectDisposedException) { }
+            try { _transferCancellation.Dispose(); } catch (ObjectDisposedException) { }
             _toolTip.Dispose();
             ProcessEfficiency.TrimWorkingSet();
         };
+    }
+
+    private async Task RunUiActionAsync(Func<Task> action, string logContext)
+    {
+        try
+        {
+            await action();
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (Exception exception)
+        {
+            AppLog.Error(logContext, exception);
+        }
+    }
+
+    private bool TryGetTransferToken(out CancellationToken token)
+    {
+        if (_isFormClosed || IsDisposed)
+        {
+            token = CancellationToken.None;
+            return false;
+        }
+        try
+        {
+            token = _transferCancellation.Token;
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            token = CancellationToken.None;
+            return false;
+        }
     }
 
     private Control BuildHeaderPanel()
@@ -457,8 +498,20 @@ internal sealed class DriverManagerForm : Form
 
     private async Task ScanAsync(bool force)
     {
-        _scanCancellation?.Cancel();
-        _scanCancellation?.Dispose();
+        if (_isFormClosed || IsDisposed)
+            return;
+
+        var previousScan = _scanCancellation;
+        _scanCancellation = null;
+        if (previousScan is not null)
+        {
+            try { previousScan.Cancel(); } catch (ObjectDisposedException) { }
+            try { previousScan.Dispose(); } catch (ObjectDisposedException) { }
+        }
+
+        if (_isFormClosed || IsDisposed)
+            return;
+
         _scanCancellation = new CancellationTokenSource();
         var cancellation = _scanCancellation.Token;
         SetBusy(true);
@@ -468,6 +521,8 @@ internal sealed class DriverManagerForm : Form
             var checkTask = GetUpdateCheckTask(force, _components);
             var check = await checkTask.WaitAsync(cancellation);
             cancellation.ThrowIfCancellationRequested();
+            if (_isFormClosed || IsDisposed)
+                return;
             var result = check.Drivers;
             var applicationCheck = check.Application;
             if (!result.IsComplete)
@@ -511,16 +566,23 @@ internal sealed class DriverManagerForm : Form
             }
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception exception)
         {
             AppLog.Error("Driver update check failed", exception);
-            _statusLabel.Text = L.T("Ошибка проверки обновлений", "Update check failed", "检查更新失败");
-            _statusLabel.ForeColor = _updateColor;
+            if (!_isFormClosed && !IsDisposed)
+            {
+                _statusLabel.Text = L.T("Ошибка проверки обновлений", "Update check failed", "检查更新失败");
+                _statusLabel.ForeColor = _updateColor;
+            }
         }
         finally
         {
-            SetBusy(false);
-            SyncUpdateAllButton();
+            if (!_isFormClosed && !IsDisposed)
+            {
+                SetBusy(false);
+                SyncUpdateAllButton();
+            }
         }
     }
 
@@ -796,13 +858,20 @@ internal sealed class DriverManagerForm : Form
         string installedVersion = component.CurrentVersion == "0" ? "—" : component.CurrentVersion;
         if (update is not null)
         {
-            string pkgLine = string.IsNullOrWhiteSpace(update.PackageTitle)
-                ? string.Empty
-                : L.T($"Пакет: {update.PackageTitle}\n", $"Package: {update.PackageTitle}\n", $"更新包：{update.PackageTitle}\n");
-            _toolTip.SetToolTip(versionLink, L.T(
-                $"{pkgLine}Нажмите, чтобы скачать версию {update.Version}\nУстановлено: {installedVersion}",
-                $"{pkgLine}Click to download version {update.Version}\nInstalled: {installedVersion}",
-                $"{pkgLine}点击下载版本 {update.Version}\n已安装：{installedVersion}"));
+            if (TryGetExistingDownloadedPath(_downloadedPaths, component.Id, update.Version, out var existingPath))
+            {
+                MarkRowAsDownloaded(versionLink, update, existingPath);
+            }
+            else
+            {
+                string pkgLine = string.IsNullOrWhiteSpace(update.PackageTitle)
+                    ? string.Empty
+                    : L.T($"Пакет: {update.PackageTitle}\n", $"Package: {update.PackageTitle}\n", $"更新包：{update.PackageTitle}\n");
+                _toolTip.SetToolTip(versionLink, L.T(
+                    $"{pkgLine}Нажмите, чтобы скачать версию {update.Version}\nУстановлено: {installedVersion}",
+                    $"{pkgLine}Click to download version {update.Version}\nInstalled: {installedVersion}",
+                    $"{pkgLine}点击下载版本 {update.Version}\n已安装：{installedVersion}"));
+            }
         }
         else
         {
@@ -812,7 +881,12 @@ internal sealed class DriverManagerForm : Form
         versionLink.LinkClicked += async (_, _) =>
         {
             if (versionLink.Tag is DriverUpdate driverUpdate)
-                await DownloadDriverAsync(driverUpdate, versionLink);
+            {
+                if (TryGetExistingDownloadedPath(_downloadedPaths, driverUpdate.Component.Id, driverUpdate.Version, out var existingPath))
+                    await RunUiActionAsync(() => HandleDownloadedFileActionAsync(driverUpdate, existingPath), "Downloaded driver action failed");
+                else
+                    await RunUiActionAsync(() => DownloadDriverAsync(driverUpdate, versionLink), "Driver link download failed");
+            }
         };
 
         row.Controls.Add(badge, 0, 0);
@@ -920,7 +994,7 @@ internal sealed class DriverManagerForm : Form
         link.LinkClicked += async (_, _) =>
         {
             if (link.Tag is ApplicationUpdate appUpdate)
-                await DownloadApplicationUpdateAsync(appUpdate, link);
+                await RunUiActionAsync(() => DownloadApplicationUpdateAsync(appUpdate, link), "Application update link failed");
         };
 
         row.Controls.Add(badge, 0, 0);
@@ -942,30 +1016,39 @@ internal sealed class DriverManagerForm : Form
     /// </summary>
     internal static int GetPriorityRank(int componentId) => componentId switch
     {
-        23 => 0,   // BIOS
-        3 => 10,   // Graphics (iGPU)
-        301 => 15, // NVIDIA Discrete Graphics
-        1 => 20,   // Chipset
-        6 => 30,   // DPTF / Platform thermal framework
-        2 => 40,   // Intel Management Engine
-        15 => 50,  // Wi-Fi
-        16 => 60,  // Bluetooth
-        14 => 70,  // Audio
-        65 => 80,  // Intel Smart Sound
-        38 => 85,  // HONOR OSD (Hotkeys & on-screen indicators)
-        4 => 90,   // Serial IO (touchpad/sensors)
-        41 => 100, // Monitor EDID
-        76 => 110, // Camera
-        18 => 120, // Fingerprint
-        74 => 130, // Intel NPU
-        78 => 140, // Windows Studio Effects
-        79 => 145, // Intel ISH
-        55 => 150, // Intel PPM
-        80 => 155, // Intel GNA
-        73 => 160, // Intel PMT
-        12 => 170, // Watchdog
-        56 => 180, // Intel TXT
-        52 => 190, // NFC
+        23 => 0,    // BIOS
+        3 => 10,    // Graphics (iGPU)
+        301 => 15,  // NVIDIA Discrete Graphics
+        1 => 20,    // Chipset
+        310 => 22,  // AMD PSP
+        311 => 24,  // AMD PMF
+        312 => 26,  // AMD PPM
+        313 => 28,  // AMD I2C
+        6 => 30,    // DPTF / Platform thermal framework
+        314 => 32,  // AMD MicroPEP
+        315 => 34,  // AMD GPIO
+        2 => 40,    // Intel Management Engine
+        15 => 50,   // Wi-Fi
+        16 => 60,   // Bluetooth
+        14 => 70,   // Audio
+        317 => 75,  // AMD Audio CoProcessor
+        65 => 80,   // Intel Smart Sound
+        38 => 85,   // HONOR OSD (Hotkeys & on-screen indicators)
+        4 => 90,    // Serial IO (touchpad/sensors)
+        316 => 95,  // AMD Sensor Fusion Hub
+        41 => 100,  // Monitor EDID
+        76 => 110,  // Camera
+        18 => 120,  // Fingerprint
+        74 => 130,  // NPU / AMD IPU
+        78 => 140,  // Windows Studio Effects
+        79 => 145,  // Intel ISH
+        55 => 150,  // Intel PPM
+        80 => 155,  // Intel GNA
+        318 => 158, // AMD USB4 / Retimer
+        73 => 160,  // Intel PMT
+        12 => 170,  // Watchdog
+        56 => 180,  // Intel TXT
+        52 => 190,  // NFC
         _ => 500
     };
 
@@ -1060,6 +1143,33 @@ internal sealed class DriverManagerForm : Form
         52 => L.T("Бесконтактный модуль NFC у тачпада для быстрого сопряжения Honor Share",
                   "Near-field NFC module near touchpad for Honor Share tap-to-connect",
                   "触控板区域 NFC 模块，支持荣耀分享一碰传"),
+        310 => L.T("Сопроцессор безопасности AMD (PSP): защита TPM/BitLocker и безопасная загрузка",
+                   "AMD Platform Security Processor (PSP): TPM, BitLocker, and secure boot support",
+                   "AMD 平台安全处理器 (PSP)：提供 TPM、BitLocker 与安全启动支持"),
+        311 => L.T("Платформенный менеджер питания AMD (PMF): автопереключение энергопрофилей и охлаждения",
+                   "AMD Platform Management Framework (PMF): dynamic power and thermal tuning",
+                   "AMD 平台管理框架 (PMF)：动态调度功耗与散热策略"),
+        312 => L.T("Профиль энергопитания процессора AMD Ryzen (PPM): баланс частот и автономности",
+                   "AMD Processor Power Management (PPM): balances CPU boost clocks and battery life",
+                   "AMD 处理器电源管理 (PPM)：平衡处理器频率与电池续航"),
+        313 => L.T("Шина AMD I2C: корректная работа тачпада, датчиков и встроенной периферии",
+                   "AMD I2C controller: proper touchpad, sensor, and internal peripheral operation",
+                   "AMD I2C 总线驱动：保障触控板、传感器及内置外设正常运行"),
+        314 => L.T("Модуль глубокого сна AMD (MicroPEP): снижает расход батареи в режиме ожидания",
+                   "AMD MicroPEP driver: manages low-power idle states and modern standby battery draw",
+                   "AMD MicroPEP 驱动：管理深度低功耗与现代待机续航"),
+        315 => L.T("Контроллер ввода-вывода AMD GPIO: питание линий тачпада, кнопок и датчиков",
+                   "AMD GPIO controller: powers touchpad, buttons, and sensor hardware lines",
+                   "AMD GPIO 控制器：管理触控板、按键与传感器的信号线"),
+        316 => L.T("Концентратор датчиков AMD (SFH): датчик освещённости, положения крышки и ориентации",
+                   "AMD Sensor Fusion Hub (SFH): ambient light, lid state, and orientation sensors",
+                   "AMD 传感器融合中枢 (SFH)：环境光、合盖及姿态传感器"),
+        317 => L.T("Аудио-сопроцессор AMD (ACP): микрофонный массив, встроенная обработка звука и наушники",
+                   "AMD Audio CoProcessor (ACP): microphone array, hardware audio processing, and speakers",
+                   "AMD 音频协处理器 (ACP)：麦克风阵列与硬件音频处理"),
+        318 => L.T("Контроллер портов AMD USB4 / Retimer: высокоскоростные порты Type-C, зарядка и мониторы",
+                   "AMD USB4 / Retimer driver: high-speed Type-C ports, charging, and external displays",
+                   "AMD USB4 / Retimer 驱动：保障高速 Type-C 接口、充电与外接显示器"),
         _ => L.T("Системный компонент оборудования HONOR", "HONOR system hardware component", "HONOR 系统硬件组件")
     };
 
@@ -1135,6 +1245,8 @@ internal sealed class DriverManagerForm : Form
         Func<DriverTransferResult, string> describe,
         bool refreshAfterwards)
     {
+        if (!TryGetTransferToken(out var token))
+            return;
         var previousText = _statusLabel.Text;
         var previousColor = _statusLabel.ForeColor;
         SetBusy(true);
@@ -1145,8 +1257,8 @@ internal sealed class DriverManagerForm : Form
         var succeeded = false;
         try
         {
-            var result = await operation(_transferCancellation.Token);
-            if (IsDisposed) return;
+            var result = await operation(token);
+            if (_isFormClosed || IsDisposed) return;
             succeeded = result.Succeeded;
             MessageBox.Show(this,
                 result.Succeeded
@@ -1156,15 +1268,16 @@ internal sealed class DriverManagerForm : Form
                 result.Succeeded ? MessageBoxIcon.Information : MessageBoxIcon.Error);
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception exception)
         {
             AppLog.Error("Driver transfer failed", exception);
-            if (!IsDisposed)
+            if (!_isFormClosed && !IsDisposed)
                 MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
-            if (!IsDisposed)
+            if (!_isFormClosed && !IsDisposed)
             {
                 SetBusy(false);
                 _statusLabel.Text = previousText;
@@ -1174,9 +1287,10 @@ internal sealed class DriverManagerForm : Form
             }
         }
 
-        if (succeeded && refreshAfterwards && !IsDisposed)
+        if (succeeded && refreshAfterwards && !_isFormClosed && !IsDisposed && TryGetTransferToken(out var refreshToken))
         {
-            _components = await _service.BuildDeviceListAsync();
+            _components = await _service.BuildDeviceListAsync(refreshToken);
+            if (_isFormClosed || IsDisposed) return;
             RenderRows(_components, [], null);
             await ScanAsync(force: true);
         }
@@ -1184,6 +1298,8 @@ internal sealed class DriverManagerForm : Form
 
     private async Task DownloadApplicationUpdateAsync(ApplicationUpdate update, LinkLabel link)
     {
+        if (!TryGetTransferToken(out var token))
+            return;
         var versionText = link.Text;
         link.Enabled = false;
         link.Text = L.T("Загрузка… 0%", "Downloading… 0%", "正在下载… 0%");
@@ -1194,23 +1310,26 @@ internal sealed class DriverManagerForm : Form
         {
             await _applicationUpdateService.DownloadAndRestartAsync(update, new Progress<int>(percent =>
             {
+                if (_isFormClosed || IsDisposed || link.IsDisposed)
+                    return;
                 percent = Math.Clamp(percent, _progress.Minimum, _progress.Maximum);
                 _progress.Value = percent;
                 link.Text = percent < 100
                     ? L.T($"Загрузка… {percent}%", $"Downloading… {percent}%", $"正在下载… {percent}%")
                     : L.T("Установка…", "Installing…", "正在安装…");
-            }));
+            }), token);
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception exception)
         {
             AppLog.Error("Application update download failed", exception);
-            if (!IsDisposed)
+            if (!_isFormClosed && !IsDisposed)
                 MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
-            if (!IsDisposed)
+            if (!_isFormClosed && !IsDisposed && !link.IsDisposed)
             {
                 _progress.Visible = false;
                 _progress.Style = ProgressBarStyle.Marquee;
@@ -1220,42 +1339,187 @@ internal sealed class DriverManagerForm : Form
         }
     }
 
+    internal static bool TryGetExistingDownloadedPath(
+        IDictionary<(int ComponentId, string Version), string> map,
+        int componentId,
+        string version,
+        out string path)
+    {
+        var key = (componentId, version);
+        if (map.TryGetValue(key, out var candidate) && !string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+        {
+            path = candidate;
+            return true;
+        }
+        map.Remove(key);
+        path = string.Empty;
+        return false;
+    }
+
+    private void MarkRowAsDownloaded(LinkLabel? link, DriverUpdate update, string savedPath)
+    {
+        _downloadedPaths[(update.Component.Id, update.Version)] = savedPath;
+        if (link is null || link.IsDisposed || _isFormClosed || IsDisposed)
+            return;
+        link.Text = L.T("✓ Скачано", "✓ Downloaded", "✓ 已下载");
+        link.LinkColor = link.ActiveLinkColor = link.VisitedLinkColor = _okColor;
+        _toolTip.SetToolTip(link, L.T(
+            $"Файл скачан: {savedPath}\nНажмите, чтобы запустить установку или открыть папку.",
+            $"Downloaded file: {savedPath}\nClick to launch installer or open folder.",
+            $"已下载文件：{savedPath}\n点击启动安装程序或打开文件夹。"));
+    }
+
+    private async Task HandleDownloadedFileActionAsync(DriverUpdate update, string savedPath)
+    {
+        if (_isFormClosed || IsDisposed || !TryGetTransferToken(out var token))
+            return;
+
+        string compName = ComponentTitle(update.Component);
+        bool isBios = update.Component.Id == 23;
+        string prompt = isBios
+            ? L.T($"Обновление BIOS {update.Version} скачано и проверено:\n{savedPath}\n\nПеред прошивкой подключите зарядное устройство (AC) и сохраните открытые документы.\n\n«Да» — запустить прошивку BIOS сейчас\n«Нет» — показать файл в папке\n«Отмена» — закрыть",
+                  $"BIOS update {update.Version} downloaded and verified:\n{savedPath}\n\nConnect your AC charger and save all open work before flashing.\n\n\"Yes\" — launch BIOS installer now\n\"No\" — show file in folder\n\"Cancel\" — close",
+                  $"BIOS 更新 {update.Version} 已下载并验证：\n{savedPath}\n\n刷写前请接通电源适配器并保存所有未保存工作。\n\n“是” — 立即启动 BIOS 安装程序\n“否” — 在文件夹中显示文件\n“取消” — 关闭")
+            : L.T($"Пакет {compName} ({update.Version}) скачан и проверен:\n{savedPath}\n\n«Да» — запустить установщик сейчас\n«Нет» — показать файл в папке\n«Отмена» — закрыть",
+                  $"Package {compName} ({update.Version}) downloaded and verified:\n{savedPath}\n\n\"Yes\" — launch installer now\n\"No\" — show file in folder\n\"Cancel\" — close",
+                  $"安装包 {compName} ({update.Version}) 已下载并验证：\n{savedPath}\n\n“是” — 立即启动安装程序\n“否” — 在文件夹中显示文件\n“取消” — 关闭");
+
+        var action = MessageBox.Show(this, prompt, Text, MessageBoxButtons.YesNoCancel,
+            isBios ? MessageBoxIcon.Warning : MessageBoxIcon.Question);
+        if (_isFormClosed || IsDisposed)
+            return;
+
+        if (action == DialogResult.Yes)
+        {
+            bool shouldRefresh = false;
+            try
+            {
+                using var proc = Process.Start(new ProcessStartInfo(savedPath) { UseShellExecute = true });
+                if (proc is not null)
+                    await proc.WaitForExitAsync(token);
+                shouldRefresh = !_isFormClosed && !IsDisposed;
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex)
+            {
+                AppLog.Error($"Failed to launch installer {savedPath}", ex);
+                if (!_isFormClosed && !IsDisposed)
+                    MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+
+            if (shouldRefresh && !_isFormClosed && !IsDisposed && TryGetTransferToken(out var refreshToken))
+            {
+                _components = await _service.BuildDeviceListAsync(refreshToken);
+                if (_isFormClosed || IsDisposed)
+                    return;
+                RenderRows(_components, [], null);
+                await ScanAsync(force: true);
+            }
+        }
+        else if (action == DialogResult.No)
+        {
+            try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{savedPath}\"") { UseShellExecute = true }); }
+            catch (Exception ex) { AppLog.Error($"Failed to open explorer for {savedPath}", ex); }
+        }
+    }
+
     private async Task DownloadDriverAsync(DriverUpdate update, LinkLabel link)
     {
+        if (!TryGetTransferToken(out var token))
+            return;
+
+        string? chosenPath = DriverUpdateService.PromptSavePath(update, this);
+        if (string.IsNullOrWhiteSpace(chosenPath) || _isFormClosed || IsDisposed)
+            return;
+
         var versionText = link.Text;
+        var prevStatus = _statusLabel.Text;
+        var prevStatusColor = _statusLabel.ForeColor;
+        string compName = ComponentTitle(update.Component);
+        bool succeeded = false;
+        string? downloadedFilePath = null;
+
         link.Enabled = false;
-        link.Text = L.T("Загрузка… 0%", "Downloading… 0%", "正在下载… 0%");
-        _progress.Style = ProgressBarStyle.Continuous;
+        link.Text = L.T("Подключение…", "Connecting…", "连接中…");
+        _statusLabel.Text = L.T(
+            $"Подключение к серверу для {compName} ({update.Version})…",
+            $"Connecting for {compName} ({update.Version})…",
+            $"正在连接以获取 {compName} ({update.Version})…");
+        _statusLabel.ForeColor = _colors.Accent;
+        _progress.Style = ProgressBarStyle.Marquee;
         _progress.Value = 0;
         _progress.Visible = true;
         try
         {
-            await _service.DownloadAsync(update, new Progress<int>(percent =>
+            string savedPath = await _service.DownloadToPathAsync(update, chosenPath, new Progress<int>(percent =>
             {
+                if (_isFormClosed || IsDisposed || link.IsDisposed)
+                    return;
+                if (percent < 0)
+                {
+                    _progress.Style = ProgressBarStyle.Marquee;
+                    link.Text = L.T("Загрузка…", "Downloading…", "正在下载…");
+                    _statusLabel.Text = L.T(
+                        $"Загрузка {compName} ({update.Version})…",
+                        $"Downloading {compName} ({update.Version})…",
+                        $"正在下载 {compName} ({update.Version})…");
+                    return;
+                }
+                _progress.Style = ProgressBarStyle.Continuous;
                 percent = Math.Clamp(percent, _progress.Minimum, _progress.Maximum);
                 _progress.Value = percent;
+                _statusLabel.Text = L.T(
+                    $"Загрузка {compName} ({update.Version})… {percent}%",
+                    $"Downloading {compName} ({update.Version})… {percent}%",
+                    $"正在下载 {compName} ({update.Version})… {percent}%");
                 link.Text = percent < 100
                     ? L.T($"Загрузка… {percent}%", $"Downloading… {percent}%", $"正在下载… {percent}%")
                     : L.T("Проверка файла…", "Verifying file…", "正在验证文件…");
-            }));
+            }), token);
+
+            if (_isFormClosed || IsDisposed)
+                return;
+
+            succeeded = true;
+            downloadedFilePath = savedPath;
+            _progress.Visible = false;
+            _progress.Style = ProgressBarStyle.Marquee;
+            MarkRowAsDownloaded(link, update, savedPath);
+            _statusLabel.Text = L.T(
+                $"Скачано и проверено: {Path.GetFileName(savedPath)}",
+                $"Downloaded and verified: {Path.GetFileName(savedPath)}",
+                $"已下载并验证：{Path.GetFileName(savedPath)}");
+            _statusLabel.ForeColor = _okColor;
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception exception)
         {
             AppLog.Error("Driver download failed", exception);
-            if (!IsDisposed)
+            if (!_isFormClosed && !IsDisposed)
                 MessageBox.Show(this, exception.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
-            if (!IsDisposed)
+            if (!_isFormClosed && !IsDisposed)
             {
                 _progress.Visible = false;
                 _progress.Style = ProgressBarStyle.Marquee;
-                link.Text = versionText;
-                link.Enabled = true;
+                if (!succeeded)
+                {
+                    _statusLabel.Text = prevStatus;
+                    _statusLabel.ForeColor = prevStatusColor;
+                    if (!link.IsDisposed)
+                        link.Text = versionText;
+                }
+                if (!link.IsDisposed)
+                    link.Enabled = true;
             }
         }
+
+        if (succeeded && downloadedFilePath is not null && !_isFormClosed && !IsDisposed)
+            await HandleDownloadedFileActionAsync(update, downloadedFilePath);
     }
 
     private IReadOnlyList<DriverUpdate> GetPendingDriverUpdates()
@@ -1291,7 +1555,7 @@ internal sealed class DriverManagerForm : Form
     private async Task UpdateAllAsync()
     {
         var pending = GetPendingDriverUpdates();
-        if (pending.Count == 0)
+        if (pending.Count == 0 || !TryGetTransferToken(out var token))
             return;
 
         string defaultDir = Path.Combine(
@@ -1308,6 +1572,8 @@ internal sealed class DriverManagerForm : Form
             ShowNewFolderButton = true
         };
         if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+            return;
+        if (_isFormClosed || IsDisposed)
             return;
 
         string targetFolder = dialog.SelectedPath;
@@ -1327,6 +1593,7 @@ internal sealed class DriverManagerForm : Form
         {
             for (int i = 0; i < pending.Count; i++)
             {
+                token.ThrowIfCancellationRequested();
                 var u = pending[i];
                 string compName = ComponentTitle(u.Component);
                 _statusLabel.Text = L.T(
@@ -1341,35 +1608,36 @@ internal sealed class DriverManagerForm : Form
                 {
                     var path = await _service.DownloadToFolderAsync(u, targetFolder, new Progress<int>(percent =>
                     {
-                        if (IsDisposed) return;
+                        if (_isFormClosed || IsDisposed) return;
                         percent = Math.Clamp(percent, _progress.Minimum, _progress.Maximum);
                         _progress.Value = percent;
-                        if (row is not null)
+                        if (row is not null && !row.VersionLink.IsDisposed)
                         {
                             row.VersionLink.Text = percent < 100
                                 ? L.T($"Загрузка… {percent}%", $"Downloading… {percent}%", $"正在下载… {percent}%")
                                 : L.T("Проверка…", "Verifying…", "验证中…");
                         }
-                    }), _transferCancellation.Token);
+                    }), token);
 
                     downloaded.Add((u, path));
-                    if (row is not null)
-                        row.VersionLink.Text = L.T("✓ Скачано", "✓ Downloaded", "✓ 已下载");
+                    MarkRowAsDownloaded(row?.VersionLink, u, path);
                 }
                 catch (OperationCanceledException) { throw; }
+                catch (ObjectDisposedException) { throw; }
                 catch (Exception ex)
                 {
                     AppLog.Error($"Batch download failed for {u.Component.Name} {u.Version}", ex);
                     failed.Add($"{compName} ({ex.Message})");
-                    if (row is not null)
+                    if (row is not null && !row.VersionLink.IsDisposed)
                         row.VersionLink.Text = L.T("Ошибка", "Error", "失败");
                 }
             }
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         finally
         {
-            if (!IsDisposed)
+            if (!_isFormClosed && !IsDisposed)
             {
                 _progress.Visible = false;
                 _progress.Style = ProgressBarStyle.Marquee;
@@ -1382,7 +1650,7 @@ internal sealed class DriverManagerForm : Form
             }
         }
 
-        if (IsDisposed) return;
+        if (_isFormClosed || IsDisposed) return;
         if (downloaded.Count == 0)
         {
             if (failed.Count > 0)
@@ -1402,6 +1670,7 @@ internal sealed class DriverManagerForm : Form
             + "\n\n是否按顺序立即启动安装程序？（选择“否”将打开下载文件夹）");
 
         var choice = MessageBox.Show(this, summary, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (_isFormClosed || IsDisposed) return;
         if (choice == DialogResult.No)
         {
             try { Process.Start(new ProcessStartInfo(targetFolder) { UseShellExecute = true }); }
@@ -1409,44 +1678,58 @@ internal sealed class DriverManagerForm : Form
             return;
         }
 
+        bool ranAnyInstaller = false;
         var driverInstallers = downloaded.Where(x => x.Update.Component.Id != 23).ToList();
         var biosInstaller = downloaded.FirstOrDefault(x => x.Update.Component.Id == 23);
-        foreach (var (u, filePath) in driverInstallers)
+        foreach (var (_, filePath) in driverInstallers)
         {
+            if (_isFormClosed || IsDisposed || !TryGetTransferToken(out var waitToken))
+                break;
             try
             {
                 using var proc = Process.Start(new ProcessStartInfo(filePath) { UseShellExecute = true });
+                ranAnyInstaller = true;
                 if (proc is not null)
-                    await proc.WaitForExitAsync(_transferCancellation.Token);
+                    await proc.WaitForExitAsync(waitToken);
             }
             catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
             catch (Exception ex) { AppLog.Error($"Failed to launch installer {filePath}", ex); }
         }
 
-        if (biosInstaller.FilePath is not null && !IsDisposed)
+        if (biosInstaller.FilePath is not null && !_isFormClosed && !IsDisposed)
         {
             var runBios = MessageBox.Show(this,
                 L.T($"Готово к установке обновления BIOS {biosInstaller.Update.Version}.\n\nПеред запуском обязательно подключите зарядное устройство (AC) и сохраните открытые документы.\nЗапустить прошивку BIOS?",
                     $"Ready to run BIOS update {biosInstaller.Update.Version}.\n\nConnect your AC charger and save all open work before proceeding.\nLaunch BIOS installer?",
                     $"准备安装 BIOS 更新 {biosInstaller.Update.Version}。\n\n继续前请务必接通电源适配器并保存所有未保存工作。\n是否立即启动 BIOS 安装程序？"),
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-            if (runBios == DialogResult.Yes)
+            if (runBios == DialogResult.Yes && !_isFormClosed && !IsDisposed && TryGetTransferToken(out var biosToken))
             {
                 try
                 {
                     using var proc = Process.Start(new ProcessStartInfo(biosInstaller.FilePath) { UseShellExecute = true });
+                    ranAnyInstaller = true;
                     if (proc is not null)
-                        await proc.WaitForExitAsync(_transferCancellation.Token);
+                        await proc.WaitForExitAsync(biosToken);
                 }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
                 catch (Exception ex) { AppLog.Error($"Failed to launch BIOS installer {biosInstaller.FilePath}", ex); }
             }
         }
 
-        if (!IsDisposed)
+        if (ranAnyInstaller && !_isFormClosed && !IsDisposed && TryGetTransferToken(out var finalToken))
         {
-            _components = await _service.BuildDeviceListAsync();
-            RenderRows(_components, [], null);
-            await ScanAsync(force: true);
+            try
+            {
+                _components = await _service.BuildDeviceListAsync(finalToken);
+                if (_isFormClosed || IsDisposed) return;
+                RenderRows(_components, [], null);
+                await ScanAsync(force: true);
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
         }
     }
 
@@ -1459,9 +1742,9 @@ internal sealed class DriverManagerForm : Form
 
     private static string Category(DriverComponent component) => component.Id switch
     {
-        1 or 2 or 4 or 6 or 12 or 55 or 56 or 65 or 73 or 74 => L.T("Чипсет", "Chipset", "芯片组"),
+        1 or 2 or 4 or 6 or 12 or 55 or 56 or 65 or 73 or 74 or 310 or 311 or 312 or 313 or 314 or 315 or 316 or 318 => L.T("Чипсет", "Chipset", "芯片组"),
         3 or 87 or 301 => L.T("Графика", "Graphics", "显卡"),
-        14 => L.T("Аудио", "Audio", "音频"),
+        14 or 317 => L.T("Аудио", "Audio", "音频"),
         15 => L.T("Сеть", "Networking", "网络"),
         16 => "Bluetooth",
         18 => L.T("Отпечаток", "Fingerprint", "指纹识别"),
@@ -1484,6 +1767,15 @@ internal sealed class DriverManagerForm : Form
         2 => "Intel Management Engine",
         3 => L.T("Графика", "Graphics", "显卡"),
         301 => "NVIDIA Graphics",
+        310 => "AMD PSP",
+        311 => "AMD PMF",
+        312 => "AMD PPM",
+        313 => "AMD I2C",
+        314 => "AMD MicroPEP",
+        315 => "AMD GPIO",
+        316 => "AMD Sensor Fusion Hub",
+        317 => "AMD Audio CoProcessor",
+        318 => "AMD USB4 / Retimer",
         4 => "Serial IO",
         6 => L.T("Платформенная служба (DPTF)", "Platform framework (DPTF)", "平台框架 (DPTF)"),
         12 => L.T("Сторожевой таймер", "Watchdog", "看门狗"),
@@ -1502,7 +1794,7 @@ internal sealed class DriverManagerForm : Form
         79 => "Intel ISH",
         80 => "Intel GNA",
         74 => HardwareCapabilities.Current.CpuVendor == CpuVendor.Amd
-            ? L.T("Нейропроцессор (NPU)", "NPU", "神经处理器 (NPU)")
+            ? L.T("Нейропроцессор (AMD IPU / NPU)", "AMD IPU / NPU", "神经处理器 (AMD IPU / NPU)")
             : "Intel NPU",
         76 => L.T("Камера", "Camera", "摄像头"),
         78 => "Windows Studio Effects",

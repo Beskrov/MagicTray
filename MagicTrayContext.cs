@@ -1932,7 +1932,6 @@ internal sealed class MagicTrayContext : ApplicationContext
                 _trayHoverTimer.Start();
             UpdateTrayTooltip();
             _ = RefreshSensorsAsync();
-        _applicationUpdates.Start();
         }
         catch (Exception exception)
         {
@@ -1950,7 +1949,6 @@ internal sealed class MagicTrayContext : ApplicationContext
 
         UpdateTrayTooltip();
         _ = RefreshSensorsAsync();
-        _applicationUpdates.Start();
     }
 
     /// <summary>
