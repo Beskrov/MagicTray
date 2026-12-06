@@ -47,6 +47,7 @@ internal static class HardwareSettings
     private const string LidPowerOnSupportedValue = "LidPowerOnSupported";
     private const string ChargeTurboEnabledValue = "ChargeTurboEnabled";
     private const string ChargeTurboSupportedValue = "ChargeTurboSupported";
+    private const string ChargeTurboProtocolValue = "ChargeTurboProtocol";
     private const string DustCleanSupportedValue = "DustCleanSupported";
     private const string DustCleanActiveValue = "DustCleanActive";
     private const string CustomFanCurveSupportedValue = "CustomFanCurveSupported";
@@ -226,6 +227,16 @@ internal static class HardwareSettings
     {
         get => ReadInt(ChargeTurboSupportedValue) is { } value ? value != 0 : null;
         set => WriteInt(ChargeTurboSupportedValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    /// <summary>
+    /// Кэш поддерживаемого WMI-протокола быстрой зарядки:
+    /// 0 = не поддерживается, 1 = 0x3406/0x3306, 2 = 0x1303/0x1203, null = ещё не определялся.
+    /// </summary>
+    internal static int? ChargeTurboProtocol
+    {
+        get => ReadInt(ChargeTurboProtocolValue);
+        set => WriteInt(ChargeTurboProtocolValue, value);
     }
 
     internal static bool? DustCleanSupported
