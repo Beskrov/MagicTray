@@ -121,6 +121,14 @@ internal sealed class SystemProfileService : IDisposable
 
     internal event Action? ActiveStateChanged;
 
+    internal static bool ResolveScenariosEnabled(object? rawRegistryValue)
+    {
+        if (rawRegistryValue is not null)
+            return Convert.ToInt32(rawRegistryValue) != 0;
+        // По умолчанию выключено на всех ноутбуках (включая iGPU-only), пока пользователь не включит сценарии явно.
+        return false;
+    }
+
     internal static bool ScenariosEnabled
     {
         get
@@ -128,10 +136,7 @@ internal sealed class SystemProfileService : IDisposable
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(SettingsRegPath);
-                if (key?.GetValue(ScenariosEnabledRegValue) is { } raw)
-                    return Convert.ToInt32(raw) != 0;
-                // По умолчанию: на ноутбуках без dGPU сценарии можно включать без конфликта с AutoPowerMode.
-                return !GpuController.AutoPowerModeEnabled && HardwareCapabilities.Current.IsIgpuOnly;
+                return ResolveScenariosEnabled(key?.GetValue(ScenariosEnabledRegValue));
             }
             catch { return false; }
         }

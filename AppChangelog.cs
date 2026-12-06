@@ -13,6 +13,13 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.1.3",
+            "2026-12-07",
+            () => L.T(
+                "• Исправлено неожиданное автоматическое переключение профилей при подключении и отключении зарядки на ноутбуках без дискретной видеокарты (только со встроенной графикой): теперь событийные сценарии по умолчанию выключены на всех моделях и включаются только вручную в редакторе 5 профилей.",
+                "• Fixed unexpected automatic profile switching on AC/battery changes on iGPU-only laptops (without a discrete GPU): Windows event scenarios are now disabled by default on all models and only run when explicitly enabled in the Profile Editor.",
+                "• 修复了无独立显卡（仅核显）笔记本在插拔电源时自动切换配置的问题：Windows 事件自动场景现已在所有机型上默认关闭，仅在配置编辑器中手动启用后生效。")),
+        new(
             "1.1.2",
             "2026-12-07",
             () => L.T(

@@ -1139,4 +1139,12 @@ public class Wave2Tests
         Assert.False(HardwareSettings.ShouldResetBiosCapabilityCache("1.15", null));
         Assert.False(HardwareSettings.ShouldResetBiosCapabilityCache("1.15", "   "));
     }
+
+    [Fact]
+    public void SystemProfileService_ResolveScenariosEnabled_DefaultsFalseForFreshInstall()
+    {
+        Assert.False(SystemProfileService.ResolveScenariosEnabled(null));
+        Assert.False(SystemProfileService.ResolveScenariosEnabled(0));
+        Assert.True(SystemProfileService.ResolveScenariosEnabled(1));
+    }
 }
