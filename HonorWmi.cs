@@ -46,6 +46,15 @@ internal sealed class HonorWmiSession : IDisposable
             using var instances = searcher.Get();
             return instances.Count > 0;
         }
+        catch (ManagementException ex) when (ex.ErrorCode == ManagementStatus.AccessDenied)
+        {
+            // Интерфейс OemWMIMethod есть, но доступ без прав администратора ограничен политикой WMI.
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
         catch
         {
             return false;

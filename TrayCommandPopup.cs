@@ -39,6 +39,7 @@ internal sealed class TrayCommandPopup : Form
     private readonly Action _openHotkeys;
     private readonly Action _openAppProfiles;
     private readonly Action _openFnKeys;
+    private readonly Action<ApplicationUpdate> _installUpdate;
 
     internal const int TabCount = 6;
     internal const int HotkeysTabIndex = 4;
@@ -55,6 +56,7 @@ internal sealed class TrayCommandPopup : Form
     private readonly bool[] _tabPopulated = new bool[TabCount];
     private HardwareProfile _hw = HardwareCapabilities.Current;
     private Label? _lblTelemetry;
+    private Button? _btnUpdate;
     private ToolTip? _tip;
     private Action? _syncDeckTabUi;
     private Action? _syncGraphicsTabUi;
@@ -85,6 +87,7 @@ internal sealed class TrayCommandPopup : Form
         Action openHotkeys,
         Action openAppProfiles,
         Action openFnKeys,
+        Action<ApplicationUpdate> installUpdate,
         bool initialPinned = false)
     {
         _activeTab = Math.Clamp(initialTab, 0, TabCount - 1);
@@ -105,6 +108,7 @@ internal sealed class TrayCommandPopup : Form
         _openHotkeys = openHotkeys;
         _openAppProfiles = openAppProfiles;
         _openFnKeys = openFnKeys;
+        _installUpdate = installUpdate;
 
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
@@ -113,11 +117,15 @@ internal sealed class TrayCommandPopup : Form
         KeyPreview = true;
         var baseSize = GetBaseClientSize(_tabPosition);
         ClientSize = ThemePalette.ScaleSize(this, baseSize.Width, baseSize.Height);
-        Padding = ThemePalette.ScalePadding(this, 10);
-        ThemePalette.ClampFormToWorkingArea(this);
+        Padding = ThemePalette.ScalePadding(this, 8);
+        var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+        int maxPopupW = Math.Max(ThemePalette.Scale(this, 360), wa.Width - ThemePalette.Scale(this, 16));
+        int maxPopupH = Math.Max(ThemePalette.Scale(this, 360), wa.Height - ThemePalette.Scale(this, 16));
+        if (ClientSize.Width > maxPopupW || ClientSize.Height > maxPopupH)
+            ClientSize = new Size(Math.Min(ClientSize.Width, maxPopupW), Math.Min(ClientSize.Height, maxPopupH));
         if (_tabPosition == PopupTabPosition.Left)
         {
-            int railReserve = ThemePalette.Scale(this, 116) + ThemePalette.Scale(this, 8);
+            int railReserve = ThemePalette.Scale(this, 114) + ThemePalette.Scale(this, 8);
             _contentAreaWidth = Math.Max(ThemePalette.Scale(this, 360), ClientSize.Width - railReserve);
         }
         else
@@ -125,12 +133,28 @@ internal sealed class TrayCommandPopup : Form
             _contentAreaWidth = ClientSize.Width;
         }
 
-        var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
         Location = new Point(
-            Math.Max(wa.Left + 8, wa.Right - Width - ThemePalette.Scale(this, 12)),
-            Math.Max(wa.Top + 8, wa.Bottom - Height - ThemePalette.Scale(this, 12)));
+            Math.Max(wa.Left + 8, wa.Right - Width - ThemePalette.Scale(this, 10)),
+            Math.Max(wa.Top + 8, wa.Bottom - Height - ThemePalette.Scale(this, 10)));
 
         BuildUi();
+
+        void OnUpdateChanged()
+        {
+            if (IsDisposed || !IsHandleCreated)
+                return;
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (!IsDisposed)
+                        SyncUpdateBadge();
+                });
+            }
+            catch { }
+        }
+        ApplicationUpdateWatcher.Changed += OnUpdateChanged;
+        FormClosed += (_, _) => ApplicationUpdateWatcher.Changed -= OnUpdateChanged;
 
         KeyDown += (_, e) =>
         {
@@ -189,7 +213,8 @@ internal sealed class TrayCommandPopup : Form
         Action openHelp,
         Action openHotkeys,
         Action openAppProfiles,
-        Action openFnKeys)
+        Action openFnKeys,
+        Action<ApplicationUpdate> installUpdate)
     {
         if (_instance is { IsDisposed: false } existing)
         {
@@ -205,7 +230,8 @@ internal sealed class TrayCommandPopup : Form
 
         var popup = new TrayCommandPopup(
             initialTab, profiles, smartBacklight, schedule, batteryProtection, keepAwake, clipboard, circleSearch,
-            updateTrayIcon, notify, openDrivers, openConstructor, openHelp, openHotkeys, openAppProfiles, openFnKeys);
+            updateTrayIcon, notify, openDrivers, openConstructor, openHelp, openHotkeys, openAppProfiles, openFnKeys,
+            installUpdate);
         _instance = popup;
         popup.Show();
         SetForegroundWindow(popup.Handle);
@@ -221,8 +247,8 @@ internal sealed class TrayCommandPopup : Form
     };
 
     internal static Size GetBaseClientSize(PopupTabPosition position) => position == PopupTabPosition.Left
-        ? new Size(656, 650)
-        : new Size(540, 650);
+        ? new Size(712, 596)
+        : new Size(596, 596);
 
     internal static string FormatActiveProfileStatus(int activeSlot, IReadOnlyList<SystemProfileService.SystemProfile> profiles)
     {
@@ -261,7 +287,7 @@ internal sealed class TrayCommandPopup : Form
         var next = new TrayCommandPopup(
             tab, _profiles, _smartBacklight, _schedule, _batteryProtection, _keepAwake, _clipboard, _circleSearch,
             _updateTrayIcon, _notify, _openDrivers, _openConstructor, _openHelp, _openHotkeys, _openAppProfiles, _openFnKeys,
-            initialPinned: pinned);
+            _installUpdate, initialPinned: pinned);
         _instance = next;
         next.Show();
         SetForegroundWindow(next.Handle);
@@ -305,9 +331,40 @@ internal sealed class TrayCommandPopup : Form
         }
     }
 
+    private int GetCardWidth() => Math.Max(
+        ThemePalette.Scale(this, 300),
+        _contentAreaWidth - Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - ThemePalette.Scale(this, 6));
+
+    private int GetCardInnerWidth() => Math.Max(
+        ThemePalette.Scale(this, 260),
+        GetCardWidth() - ThemePalette.Scale(this, 20));
+
+    private void SyncUpdateBadge()
+    {
+        if (_btnUpdate is null || _btnUpdate.IsDisposed)
+            return;
+
+        var upd = ApplicationUpdateWatcher.Available;
+        if (upd is null)
+        {
+            _btnUpdate.Visible = false;
+            return;
+        }
+
+        _btnUpdate.Text = $"⬆ v{upd.Version}";
+        _btnUpdate.Visible = true;
+        _tip?.SetToolTip(
+            _btnUpdate,
+            L.T(
+                $"Доступна новая версия MagicTray v{upd.Version}. Нажмите, чтобы открыть окно обновления и установить.",
+                $"MagicTray v{upd.Version} is available. Click to open updater and install.",
+                $"MagicTray v{upd.Version} 新版本可用。点击打开更新窗口并安装。"));
+        ThemePalette.Apply(_btnUpdate);
+    }
+
     private Panel MakeCard(string title, params Control[] controls)
     {
-        int cardW = _contentAreaWidth - Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - ThemePalette.Scale(this, 6);
+        int cardW = GetCardWidth();
         var card = new Panel
         {
             Tag = "card",
@@ -315,8 +372,8 @@ internal sealed class TrayCommandPopup : Form
             Width = cardW,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = ThemePalette.ScalePadding(this, 10, 7, 10, 8),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+            Padding = ThemePalette.ScalePadding(this, 10, 6, 10, 6),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
         };
         int innerW = Math.Max(ThemePalette.Scale(this, 240), cardW - card.Padding.Horizontal);
         var flow = new FlowLayoutPanel
@@ -336,7 +393,7 @@ internal sealed class TrayCommandPopup : Form
             Tag = "accent",
             AutoSize = true,
             MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
         });
         foreach (var c in controls)
         {
@@ -422,25 +479,25 @@ internal sealed class TrayCommandPopup : Form
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // Content
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Footer
 
-        // --- 1. Шапка: бренд + живая телеметрия без пробуждения dGPU + закрепить/тема/закрыть ---
+        // --- 1. Шапка: бренд + живая телеметрия без пробуждения dGPU + кнопка обновления + закрепить/тема/закрыть ---
         var header = new TableLayoutPanel
         {
             ColumnCount = 2,
             Dock = DockStyle.Fill,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 8)
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
         };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        var leftHdr = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Left, Margin = new Padding(0) };
+        var leftHdr = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Left, Margin = new Padding(0) };
         leftHdr.Controls.Add(new Label
         {
             Text = "MagicTray",
             Font = ThemePalette.TitleFont,
             Tag = "accent",
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 2, 10, 0)
+            Margin = new Padding(0)
         });
         _lblTelemetry = new Label
         {
@@ -448,11 +505,29 @@ internal sealed class TrayCommandPopup : Form
             Font = ThemePalette.SmallFont,
             Tag = "muted",
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 5, 0, 0)
+            AutoEllipsis = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 1, 0, 0)
         };
         leftHdr.Controls.Add(_lblTelemetry);
 
         var rightHdr = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right, Margin = new Padding(0) };
+
+        _btnUpdate = new Button
+        {
+            Text = "⬆",
+            Tag = "primary",
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Visible = false,
+            Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0)
+        };
+        _btnUpdate.Click += (_, _) =>
+        {
+            if (ApplicationUpdateWatcher.Available is { } upd)
+                RunModalChild(() => _installUpdate(upd));
+        };
+        SyncUpdateBadge();
 
         var btnClip = new Button
         {
@@ -583,7 +658,7 @@ internal sealed class TrayCommandPopup : Form
             Margin = new Padding(0)
         };
         btnClose.Click += (_, _) => Close();
-        rightHdr.Controls.AddRange([btnClip, btnAdmin, btnLayout, btnPin, btnTheme, btnClose]);
+        rightHdr.Controls.AddRange([_btnUpdate, btnClip, btnAdmin, btnLayout, btnPin, btnTheme, btnClose]);
 
         header.Controls.Add(leftHdr, 0, 0);
         header.Controls.Add(rightHdr, 1, 0);
@@ -603,6 +678,9 @@ internal sealed class TrayCommandPopup : Form
                 BorderStyle = BorderStyle.None,
                 Visible = i == _activeTab
             };
+            page.HorizontalScroll.Maximum = 0;
+            page.HorizontalScroll.Enabled = false;
+            page.HorizontalScroll.Visible = false;
             var stack = new FlowLayoutPanel
             {
                 FlowDirection = FlowDirection.TopDown,
@@ -650,7 +728,7 @@ internal sealed class TrayCommandPopup : Form
                 Dock = DockStyle.Fill,
                 Margin = new Padding(0)
             };
-            middleSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ThemePalette.Scale(this, 116)));
+            middleSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ThemePalette.Scale(this, 114)));
             middleSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             middleSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             middleSplit.Controls.Add(tabNavControl, 0, 0);
@@ -728,10 +806,10 @@ internal sealed class TrayCommandPopup : Form
             AutoSize = true,
             Dock = DockStyle.Fill,
             Margin = position == PopupTabPosition.Bottom
-                ? ThemePalette.ScalePadding(this, 0, 8, 0, 0)
-                : ThemePalette.ScalePadding(this, 0, 0, 0, 8)
+                ? ThemePalette.ScalePadding(this, 0, 6, 0, 0)
+                : ThemePalette.ScalePadding(this, 0, 0, 0, 6)
         };
-        bar.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 42)));
+        bar.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 38)));
 
         for (int i = 0; i < tabSpecs.Length; i++)
         {
@@ -1168,7 +1246,7 @@ internal sealed class TrayCommandPopup : Form
     private void PopulateGraphicsTab(FlowLayoutPanel stack, HardwareProfile hw)
     {
         bool syncingGraphics = false;
-        int gfxInnerW = Math.Max(ThemePalette.Scale(this, 320), _contentAreaWidth - ThemePalette.Scale(this, 48));
+        int gfxInnerW = GetCardInnerWidth();
 
         var lblProfileOverrideNote = new Label
         {
@@ -1299,7 +1377,7 @@ internal sealed class TrayCommandPopup : Form
             const int memStep = 25;
             int maxCoreSteps = Math.Max(1, maxCore / coreStep);
             int maxMemSteps = Math.Max(1, maxMem / memStep);
-            int cardInnerW = Math.Max(ThemePalette.Scale(this, 320), _contentAreaWidth - ThemePalette.Scale(this, 48));
+            int cardInnerW = GetCardInnerWidth();
 
             // 1. Быстрые пресеты в 1 клик (Сток / Игровой / Максимум)
             var presetFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
@@ -1645,7 +1723,7 @@ internal sealed class TrayCommandPopup : Form
                     Font = ThemePalette.SmallFont,
                     Tag = "warning",
                     AutoSize = true,
-                    MaximumSize = new Size(_contentAreaWidth - ThemePalette.Scale(this, 60), 0),
+                    MaximumSize = new Size(GetCardInnerWidth(), 0),
                     Margin = ThemePalette.ScalePadding(this, 0, 6, 0, 0)
                 });
             }
@@ -1864,14 +1942,17 @@ internal sealed class TrayCommandPopup : Form
         stack.Controls.Add(MakeCard(L.T("Экран и частота обновления", "Display & Refresh Rate", "屏幕与刷新率"), [.. displayControls]));
 
         // 2. Цветовые профили экрана (ICC)
+        int dispInnerW = GetCardInnerWidth();
         var (panelActive, panelLabel) = ExtendedTools.DisplayColorManager.GetMenuState();
+        bool hasBuiltInPresets = ExtendedTools.DisplayColorManager.SupportsBuiltInPresets();
+        bool canCustomProfiles = ExtendedTools.DisplayColorManager.CanApplyCustomProfiles();
         var lblColorPipeline = new Label
         {
             Text = panelLabel,
             Tag = panelActive ? "muted" : "accent",
             Font = ThemePalette.SmallFont,
             AutoSize = true,
-            MaximumSize = new Size(_contentAreaWidth - ThemePalette.Scale(this, 56), 0),
+            MaximumSize = new Size(dispInnerW, 0),
             Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
         };
 
@@ -1888,28 +1969,57 @@ internal sealed class TrayCommandPopup : Form
             colorBtns.Add(b);
             colorFlow.Controls.Add(b);
         }
-        AddColor("Native", ExtendedTools.DisplayColorPreset.Native, L.T("Полный родной цветовой охват матрицы без урезания.", "Full native display color gamut without clamping.", "屏幕原生完整色域。"));
-        AddColor("sRGB", ExtendedTools.DisplayColorPreset.Srgb, L.T("Точные естественные цвета для браузера, офиса и стандартного контента.", "Accurate natural sRGB colors for web, office, and SDR content.", "适合网页、办公与日常 SDR 内容的精准 sRGB 色彩。"));
-        AddColor("DCI-P3", ExtendedTools.DisplayColorPreset.DciP3, L.T("Кинематографический расширенный охват для фильмов, фото и HDR-контента.", "Wide cinema P3 color gamut for movies, photos, and wide-color work.", "广色域电影与图片编辑模式。"));
-        if (ExtendedTools.DisplayColorManager.IsBuiltInPanelDetected())
+        if (hasBuiltInPresets)
         {
-            var bNb = new Button { Text = "Notebookcheck", Enabled = panelActive, Tag = string.Equals(curCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase) ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
-            Tip(bNb, L.T("Заводской/измеренный профиль калибровки Notebookcheck для встроенной OLED/IPS-матрицы.", "Measured Notebookcheck calibration ICC profile for the built-in display.", "针对内置屏幕的 Notebookcheck 实测校色 ICC 配置文件。"));
-            bNb.Click += (_, _) => { ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true); RefreshButtonGroup(colorBtns, bNb); };
-            colorBtns.Add(bNb);
-            colorFlow.Controls.Add(bNb);
+            AddColor("Native", ExtendedTools.DisplayColorPreset.Native, L.T("Полный родной цветовой охват матрицы без урезания.", "Full native display color gamut without clamping.", "屏幕原生完整色域。"));
+            AddColor("sRGB", ExtendedTools.DisplayColorPreset.Srgb, L.T("Точные естественные цвета для браузера, офиса и стандартного контента.", "Accurate natural sRGB colors for web, office, and SDR content.", "适合网页、办公与日常 SDR 内容的精准 sRGB 色彩。"));
+            AddColor("DCI-P3", ExtendedTools.DisplayColorPreset.DciP3, L.T("Кинематографический расширенный охват для фильмов, фото и HDR-контента.", "Wide cinema P3 color gamut for movies, photos, and wide-color work.", "广色域电影与图片编辑模式。"));
+            if (ExtendedTools.DisplayColorManager.IsBuiltInPanelDetected())
+            {
+                var bNb = new Button { Text = "Notebookcheck", Enabled = panelActive, Tag = string.Equals(curCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase) ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+                Tip(bNb, L.T("Заводской/измеренный профиль калибровки Notebookcheck для встроенной OLED/IPS-матрицы.", "Measured Notebookcheck calibration ICC profile for the built-in display.", "针对内置屏幕的 Notebookcheck 实测校色 ICC 配置文件。"));
+                bNb.Click += (_, _) => { ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true); RefreshButtonGroup(colorBtns, bNb); };
+                colorBtns.Add(bNb);
+                colorFlow.Controls.Add(bNb);
+            }
+        }
+        else
+        {
+            foreach (var up in ExtendedTools.DisplayColorManager.GetUserProfiles())
+            {
+                string profName = up;
+                var bUser = new Button
+                {
+                    Text = profName,
+                    Enabled = canCustomProfiles,
+                    Tag = string.Equals(curCustom, profName, StringComparison.OrdinalIgnoreCase) ? "primary" : null,
+                    Font = ThemePalette.SmallFont,
+                    AutoSize = true,
+                    Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3),
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2)
+                };
+                bUser.Click += (_, _) => { ExtendedTools.DisplayColorManager.ApplyCustomProfile(profName, isEmbedded: false); RefreshButtonGroup(colorBtns, bUser); };
+                colorBtns.Add(bUser);
+                colorFlow.Controls.Add(bUser);
+            }
         }
 
         var colorActionsFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
-        var btnGenIcc = new Button { Text = L.T("Создать базовые профили...", "Create base profiles...", "创建基础色彩配置..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2) };
+        var btnAddCustomIcc = new Button { Text = L.T("+ Свой профиль (.icc)…", "+ Custom (.icc)...", "+ 自定义配置..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+        Tip(btnAddCustomIcc, L.T("Добавить собственный файл цветового профиля (.icc / .icm) для этой матрицы.", "Add your own .icc / .icm display color profile for this panel.", "为当前面板添加自定义 .icc / .icm 色彩配置文件。"));
+        btnAddCustomIcc.Click += (_, _) => RunModalChild(ExtendedTools.DisplayColorManager.AddCustomProfileInteractive);
+        var btnGenIcc = new Button { Text = L.T("Базовые (EDID)…", "Base (EDID)...", "基础 (EDID)..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
         Tip(btnGenIcc, L.T("Генерирует и устанавливает стандартные ICC-профили (EDID Native / sRGB / P3) в систему Windows.", "Generates and installs standard Windows ICC color profiles (EDID Native / sRGB / P3).", "生成并向 Windows 安装基础 ICC 色彩配置。"));
         btnGenIcc.Click += (_, _) => RunModalChild(HonorColorProfileInstaller.RunInteractive);
-        var btnDispHub = new Button { Text = L.T("Подробнее...", "More...", "更多..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = new Padding(0, 0, 0, 2) };
+        var btnDispHub = new Button { Text = L.T("Подробнее…", "More...", "更多..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = new Padding(0, 0, 0, 2) };
         Tip(btnDispHub, L.T("Открыть окно подробного управления цветовыми профилями и встроенным экраном.", "Open detailed display & ICC color profile hub.", "打开屏幕与色彩管理详情窗口。"));
         btnDispHub.Click += (_, _) => RunModalChild(() => HubDialogs.ShowDisplayHub(_notify));
-        colorActionsFlow.Controls.AddRange([btnGenIcc, btnDispHub]);
+        colorActionsFlow.Controls.AddRange([btnAddCustomIcc, btnGenIcc, btnDispHub]);
 
-        stack.Controls.Add(MakeCard(L.T("Цветовые профили экрана (ICC)", "Display Color Profiles (ICC)", "屏幕色彩配置 (ICC)"), lblColorPipeline, colorFlow, colorActionsFlow));
+        if (colorFlow.Controls.Count > 0)
+            stack.Controls.Add(MakeCard(L.T("Цветовые профили экрана (ICC)", "Display Color Profiles (ICC)", "屏幕色彩配置 (ICC)"), lblColorPipeline, colorFlow, colorActionsFlow));
+        else
+            stack.Controls.Add(MakeCard(L.T("Цветовые профили экрана (ICC)", "Display Color Profiles (ICC)", "屏幕色彩配置 (ICC)"), lblColorPipeline, colorActionsFlow));
 
         // 3. Параметры дисплея Windows
         var winDispFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
@@ -1962,9 +2072,9 @@ internal sealed class TrayCommandPopup : Form
     // =========================================================================
     private void PopulateHotkeysTab(FlowLayoutPanel stack, HardwareProfile hw)
     {
-        int cardInnerW = _contentAreaWidth - ThemePalette.Scale(this, 60);
+        int cardInnerW = GetCardInnerWidth();
         int nameColW = ThemePalette.Scale(this, 195);
-        int editBtnW = ThemePalette.Scale(this, 92);
+        int editBtnW = ThemePalette.Scale(this, 96);
 
         // 1. Основные хоткеи MagicTray
         var coreTable = new TableLayoutPanel
@@ -2026,36 +2136,11 @@ internal sealed class TrayCommandPopup : Form
             coreTable,
             lblDeckKeysHint));
 
-        // 2. Пользовательские хоткеи (Win32)
-        var lblCustomList = new Label
-        {
-            AutoSize = true,
-            Font = ThemePalette.SmallFont,
-            MaximumSize = new Size(cardInnerW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
-        };
-        var btnCustomEdit = new Button
-        {
-            Text = L.T("Настроить пользовательские хоткеи…", "Configure custom hotkeys...", "配置自定义快捷键..."),
-            Tag = "primary",
-            AutoSize = true,
-            Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4)
-        };
-        Tip(btnCustomEdit, L.T("Добавить или изменить горячие клавиши для любых функций MagicTray, программ и ссылок.", "Add or edit global hotkeys for MagicTray actions, apps, or URLs.", "添加或修改 MagicTray 功能、应用与网页的全局快捷键。"));
-        btnCustomEdit.Click += (_, _) =>
-        {
-            RunModalChild(_openHotkeys);
-            _syncHotkeysTabUi?.Invoke();
-        };
-        stack.Controls.Add(MakeCard(
-            L.T("Пользовательские хоткеи (Win32)", "Custom Global Hotkeys (Win32)", "自定义全局快捷键 (Win32)"),
-            lblCustomList,
-            btnCustomEdit));
-
-        // 3. Клавиши HONOR (Fn)
+        // 2. Клавиши HONOR (Fn) — сразу над пользовательскими, чтобы не терялись при длинном списке
         Label? lblF10 = null, lblF11 = null, lblF12 = null, lblCompatNote = null;
         if (hw.HasHonorWmi)
         {
+            int fnTagColW = ThemePalette.Scale(this, 78);
             var fnTable = new TableLayoutPanel
             {
                 ColumnCount = 3,
@@ -2063,15 +2148,15 @@ internal sealed class TrayCommandPopup : Form
                 AutoSize = true,
                 Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
             };
-            fnTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ThemePalette.Scale(this, 86)));
-            fnTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Math.Max(80, cardInnerW - ThemePalette.Scale(this, 86) - editBtnW - ThemePalette.Scale(this, 8))));
+            fnTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, fnTagColW));
+            fnTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Math.Max(80, cardInnerW - fnTagColW - editBtnW - ThemePalette.Scale(this, 8))));
             fnTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, editBtnW));
 
             Label AddFnRow(int row, string keyTag)
             {
                 fnTable.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 30)));
                 fnTable.Controls.Add(new Label { Text = $"Fn + {keyTag}", Font = ThemePalette.BoldFont, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
-                var valLbl = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
+                var valLbl = new Label { AutoSize = true, AutoEllipsis = true, Anchor = AnchorStyles.Left };
                 fnTable.Controls.Add(valLbl, 1, row);
                 var btn = new Button
                 {
@@ -2152,6 +2237,48 @@ internal sealed class TrayCommandPopup : Form
                 L.T("Клавиши HONOR (Fn)", "HONOR Fn Keys", "HONOR Fn 快捷键"),
                 [.. fnControls]));
         }
+        else
+        {
+            stack.Controls.Add(MakeCard(
+                L.T("Клавиши Fn", "Fn Keys", "Fn 快捷键"),
+                new Label
+                {
+                    Text = L.T(
+                        "Переназначение Fn+F10–F12 работает через фирменный интерфейс HONOR BIOS (OemWMIEvent) и на этом ноутбуке недоступно.\nСама клавиша Fn обрабатывается контроллером клавиатуры до Windows, поэтому для своих комбинаций используйте Ctrl, Alt, Shift и Win ниже.",
+                        "Fn+F10–F12 remapping relies on HONOR BIOS (OemWMIEvent) and is unavailable on this laptop.\nThe Fn key itself is handled by the keyboard controller before Windows, so use Ctrl, Alt, Shift, and Win in Custom Hotkeys below.",
+                        "Fn+F10–F12 重映射依赖 HONOR BIOS (OemWMIEvent)，当前机型不支持。\nFn 键由键盘控制器在系统底层拦截，不会上报给 Windows，请在下方的自定义快捷键中使用 Ctrl、Alt、Shift 或 Win 组合。"),
+                    Font = ThemePalette.SmallFont,
+                    Tag = "muted",
+                    AutoSize = true,
+                    MaximumSize = new Size(cardInnerW, 0)
+                }));
+        }
+
+        // 3. Пользовательские хоткеи (Win32)
+        var lblCustomList = new Label
+        {
+            AutoSize = true,
+            Font = ThemePalette.SmallFont,
+            MaximumSize = new Size(cardInnerW, 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+        };
+        var btnCustomEdit = new Button
+        {
+            Text = L.T("Настроить пользовательские хоткеи…", "Configure custom hotkeys...", "配置自定义快捷键..."),
+            Tag = "primary",
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4)
+        };
+        Tip(btnCustomEdit, L.T("Добавить или изменить горячие клавиши для любых функций MagicTray, программ и ссылок (модификаторы Ctrl / Alt / Shift / Win).", "Add or edit global hotkeys for MagicTray actions, apps, or URLs (Ctrl / Alt / Shift / Win modifiers).", "添加或修改 MagicTray 功能、应用与网页的全局快捷键（支持 Ctrl / Alt / Shift / Win）。"));
+        btnCustomEdit.Click += (_, _) =>
+        {
+            RunModalChild(_openHotkeys);
+            _syncHotkeysTabUi?.Invoke();
+        };
+        stack.Controls.Add(MakeCard(
+            L.T("Пользовательские хоткеи (Win32)", "Custom Global Hotkeys (Win32)", "自定义全局快捷键 (Win32)"),
+            lblCustomList,
+            btnCustomEdit));
 
         _syncHotkeysTabUi = () =>
         {
@@ -2245,7 +2372,7 @@ internal sealed class TrayCommandPopup : Form
     private void PopulateToolsTab(FlowLayoutPanel stack, HardwareProfile hw)
     {
         var grid = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Tag = "card" };
-        int halfW = (_contentAreaWidth - ThemePalette.Scale(this, 68)) / 2;
+        int halfW = Math.Max(ThemePalette.Scale(this, 140), (GetCardInnerWidth() - ThemePalette.Scale(this, 6)) / 2);
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, halfW));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, halfW));
 
@@ -2256,9 +2383,11 @@ internal sealed class TrayCommandPopup : Form
             {
                 Text = text,
                 Tag = tag,
+                Font = ThemePalette.SmallFont,
                 Dock = DockStyle.Fill,
-                Height = ThemePalette.Scale(this, 32),
-                Margin = ThemePalette.ScalePadding(this, 0, 0, idx % 2 == 0 ? 6 : 0, 6)
+                Height = ThemePalette.Scale(this, 30),
+                Padding = ThemePalette.ScalePadding(this, 4, 1, 4, 1),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, idx % 2 == 0 ? 5 : 0, 5)
             };
             if (!string.IsNullOrWhiteSpace(tip))
                 Tip(b, tip);
@@ -2389,7 +2518,7 @@ internal sealed class TrayCommandPopup : Form
             {
                 AutoSize = true,
                 Font = ThemePalette.SmallFont,
-                MaximumSize = new Size(_contentAreaWidth - ThemePalette.Scale(this, 60), 0),
+                MaximumSize = new Size(GetCardInnerWidth(), 0),
                 Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
             };
 

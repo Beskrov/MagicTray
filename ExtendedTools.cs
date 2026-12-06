@@ -664,12 +664,15 @@ internal static class ExtendedTools
                         }
                     }
 
-                    // Если вдруг в системе их нет — докидываем вшитые профили
-                    foreach (var name in new[] { "HonorNative.icc", "HonorsRGB.icc", "HonorP3.icc" })
+                    // Если вдруг в системе их нет — докидываем вшитые профили только для совместимой матрицы
+                    if (DisplayColorManager.IsBuiltInPanelDetected())
                     {
-                        string dst = Path.Combine(colorOut, name);
-                        if (!File.Exists(dst) && DisplayColorManager.ExtractEmbeddedProfile(name, dst))
-                            colorCount++;
+                        foreach (var name in new[] { "HonorNative.icc", "HonorsRGB.icc", "HonorP3.icc" })
+                        {
+                            string dst = Path.Combine(colorOut, name);
+                            if (!File.Exists(dst) && DisplayColorManager.ExtractEmbeddedProfile(name, dst))
+                                colorCount++;
+                        }
                     }
 
                     if (File.Exists(zipPath)) File.Delete(zipPath);
@@ -847,6 +850,21 @@ internal static class ExtendedTools
             catch { return false; }
         }
 
+        internal static bool SupportsBuiltInPresets(bool isBuiltInPresetPanel, bool hasIntelControlLib)
+            => isBuiltInPresetPanel || hasIntelControlLib;
+
+        public static bool SupportsBuiltInPresets()
+        {
+            var panel = FindBuiltInPanel();
+            return panel is not null && SupportsBuiltInPresets(IsBuiltInPresetPanel(panel), IsIntelControlLibAvailable());
+        }
+
+        public static bool CanApplyCustomProfiles()
+        {
+            var panel = FindBuiltInPanel();
+            return panel is not null && QueryPanelColorPipeline(panel) != DisplayColorPipelineState.Hdr;
+        }
+
         public static (bool IsActive, string Label) GetMenuState()
         {
             var panel = FindBuiltInPanel();
@@ -855,16 +873,16 @@ internal static class ExtendedTools
             var pipeline = QueryPanelColorPipeline(panel);
             if (pipeline == DisplayColorPipelineState.Hdr)
                 return (false, L.T("Встроенный экран: активен HDR (SDR-профили отключены)", "Built-in display: HDR active (SDR profiles disabled)", "内置屏幕：已开启 HDR（SDR 校色已停用）"));
+            if (!SupportsBuiltInPresets(IsBuiltInPresetPanel(panel), IsIntelControlLibAvailable()))
+                return (false, L.T(
+                    "Другая матрица: встроенные профили LHC90E2 скрыты (добавьте свой .icc/.icm или создайте базовые профили по EDID)",
+                    "Different panel: built-in LHC90E2 presets hidden (add your own .icc/.icm or generate EDID base profiles)",
+                    "检测到非 LHC90E2 面板：已隐藏内置预设（可添加自定义 .icc/.icm 或按 EDID 生成基础配置）"));
             if (pipeline == DisplayColorPipelineState.Acm)
                 return (true, L.T("Встроенный экран: Windows ACM + ICC (меняет цвета сразу)", "Built-in display: Windows ACM + ICC (live desktop gamut)", "内置屏幕：Windows ACM + ICC（即时生效）"));
             if (IsBuiltInPresetPanel(panel))
                 return (true, L.T($"Только встроенный экран ({BuiltInPresetPanelId})", $"Built-in display only ({BuiltInPresetPanelId})", $"仅内置屏幕 ({BuiltInPresetPanelId})"));
-            if (IsIntelControlLibAvailable())
-                return (true, L.T("Только встроенный экран (Intel 3D LUT)", "Built-in display only (Intel 3D LUT)", "仅内置屏幕 (Intel 3D LUT)"));
-            return (true, L.T(
-                "Встроенный экран (Windows ICC; на AMD для всего рабочего стола включите «Автоуправление цветом» в Windows)",
-                "Built-in display (Windows ICC; on AMD enable Windows Auto Color Management for full desktop effect)",
-                "内置屏幕（Windows ICC；AMD 平台建议在 Windows 显示设置中开启“自动管理应用颜色”以对桌面全局生效）"));
+            return (true, L.T("Только встроенный экран (Intel 3D LUT)", "Built-in display only (Intel 3D LUT)", "仅内置屏幕 (Intel 3D LUT)"));
         }
 
         private static bool IsIntelControlLibAvailable()
@@ -906,7 +924,7 @@ internal static class ExtendedTools
                 return;
             }
 
-            if (IsBuiltInPresetPanel(panel) || !IsIntelControlLibAvailable())
+            if (IsBuiltInPresetPanel(panel))
             {
                 // Сбрасываем Intel 3D LUT в Native, если доступен Intel ControlLib
                 if (IsIntelControlLibAvailable())
@@ -944,7 +962,7 @@ internal static class ExtendedTools
                     if (!silent) Notify(L.T($"Не удалось применить профиль {iccName} (0x{hrUser:X}).", $"Failed to apply profile {iccName} (0x{hrUser:X}).", $"无法应用配置文件 {iccName} (0x{hrUser:X})。"));
                 }
             }
-            else
+            else if (IsIntelControlLibAvailable())
             {
                 // Другой экран на Intel GPU: используем расчёт 3D LUT по EDID через Intel ControlLib.dll
                 if (IntelLutEngine.ApplyEdidPreset(panel, preset, out string err))
@@ -956,6 +974,16 @@ internal static class ExtendedTools
                 else if (!silent)
                 {
                     Notify(L.T($"Калибровка Intel недоступна: {err}", $"Intel calibration unavailable: {err}", $"Intel 校色不可用：{err}"));
+                }
+            }
+            else
+            {
+                if (!silent)
+                {
+                    Notify(L.T(
+                        "Встроенные профили LHC90E2 не предназначены для этой матрицы. Добавьте свой .icc/.icm профиль или используйте «Создать базовые профили (EDID)».",
+                        "Built-in LHC90E2 profiles are not intended for this display panel. Add your own .icc/.icm profile or use \"Create base profiles (EDID)\".",
+                        "内置 LHC90E2 色彩配置不适用于当前屏幕面板。请添加自定义 .icc/.icm 配置文件或使用“创建基础色彩配置 (EDID)”。"));
                 }
             }
         }

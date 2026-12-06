@@ -1,32 +1,20 @@
-## MagicTray v1.0.1
+## MagicTray v1.0.2
 
-Bugfix, UI cleanup, and antivirus-cleanliness update based on early user feedback.
+Update visibility, multi-laptop color profile safety, AMD CPU power plan reliability, and 14" 1200p Control Deck layout polish.
 
 ### Highlights (EN)
-- **Fast Charging (`Charge Turbo`) fixed:** Switched primary HONOR BIOS WMI commands to `0x3406` (read) and `0x3306` (write) with fallback to legacy commands and readback verification.
-- **Hide unsupported `Auto ALS`:** Automatically hides the Ambient Light Sensor keyboard backlight controls across the tray menu, Control Deck, and Backlight Hub on laptops without an ALS sensor.
-- **Fixed modal dialog z-order:** Child dialogs such as *Official PC Manager Compatibility* now open cleanly in front of the always-on-top Control Deck instead of behind it.
-- **Removed hardcoded `Fn+F9 → Wi-Fi` hijacking:** `F9` keeps its model-native hardware behavior (e.g. display projection switch on MagicBook X16 Plus 2024); Wi-Fi toggle remains available for custom hotkeys.
-- **Cleaner tab layout:** Moved *Audio & Bluetooth* from the Display tab to Tools; removed duplicate *Fn-Lock* from Keyboard Backlight Hub (kept under Hotkeys).
-- **Session Profile ↔ Graphics tab sync:** Opening *Graphics* now reflects live temporary CPU Turbo Boost and iGPU states applied by the active session profile with a clear override banner; profile CPU frequency cap increased to `6500 MHz` with clearer `0 = auto` guidance.
-- **Battery charge limit sync:** Synchronized charge limit indicators across Deck and Power tabs, expanded EC/PC Manager threshold range matching, and added a warning when HONOR PC Manager may overwrite thresholds.
-- **Universal Camera privacy toggle (`Fn+F8`):** Falls back to native Windows Camera Privacy (`ConsentStore\webcam`) on models without Honor's `ASvidDMFT` camera MFT driver.
-- **Display Color Profiles (`ICC`):** Added `WcsSetUsePerUserProfiles` activation and clearer Windows ACM / ICC guidance on AMD and Intel displays.
-- **Self-updater & Changelog:** Replaced `powershell.exe -EncodedCommand` elevation with native C# binary replacement (`--replace-app`) and added the in-app **Changelog** viewer in *Help & Battery*.
+- **Soft Background Update Alerts (Startup + Every 24h):** Enabled `ApplicationUpdateWatcher` on startup (checks 5s after launch and then every 24h via GitHub Releases), showing an icon badge, a `⬆ Update MagicTray to v…` tray menu item, and a clickable `⬆ v…` button in the Control Deck header.
+- **Hide Built-in `LHC90E2` Profiles on Other Panels:** Built-in `LHC90E2` ICC presets are now hidden and blocked on non-matching panels (and excluded from backups); custom `.icc/.icm` profiles, EDID base profile generation, and Intel EDID 3D LUT (on Intel iGPU laptops) remain available.
+- **AMD Ryzen CPU & WMI Audit Fix:** Made hybrid-core `PROCFREQMAX1` writes best-effort so `PowerSetActiveScheme` reliably commits temporary profile CPU caps and Turbo Boost policies on homogeneous AMD Ryzen CPUs; also preserved HONOR WMI presence detection when non-admin access hits WMI `AccessDenied`.
+- **14" 1920×1200 Control Deck & `Fn+F10–F12` Visibility:** Adjusted base Deck geometry (`596×596` / `712×596`), stacked the header title/telemetry into two lines, unified card widths without horizontal scrollbars, and moved HONOR `Fn+F10–F12` remapping above custom hotkeys (with a clear explanation on non-HONOR models).
 
 ---
 
 ### Основные изменения (RU)
-- **Исправлена быстрая зарядка (`Charge Turbo`):** переведены команды BIOS WMI на `0x3406` (чтение) и `0x3306` (запись) с проверкой состояния и поддержкой старых прошивок.
-- **Скрытие неподдерживаемого «Авто ALS»:** на ноутбуках без датчика освещённости (например, Honor MagicBook X16 Plus 2024 AMD) переключатель ALS больше не показывается в меню трея, на Пульте и в окне подсветки.
-- **Исправлен порядок окон (Z-order):** дочерние окна («Совместимость с PC Manager» и др.) больше не прячутся за закреплённым поверх всех окон Пультом.
-- **Убрана ошибочная привязка `Fn+F9` к Wi-Fi:** клавиша `F9` больше не перехватывается (остаётся штатное поведение модели), переключение Wi-Fi доступно в настраиваемых хоткеях.
-- **Порядок во вкладках:** звук и Bluetooth перенесены из «Экрана» во вкладку «Сервис», из настроек подсветки убран дубль `Fn-Lock` (остался в «Хоткеях»).
-- **Синхронизация профилей со вкладкой «Графика»:** теперь «Графика» сразу показывает текущие временные режимы CPU и iGPU активного профиля с пояснением; потолок частоты CPU в редакторе профилей расширен до `6500 МГц` с подсказкой `0 = авто`.
-- **Стабильность лимита заряда:** синхронизированы кнопки на вкладках «Пульт» и «Питание», добавлено распознавание порогов EC/PC Manager и предупреждение при запущенном HONOR PC Manager.
-- **Универсальное отключение камеры (`Fn+F8`):** на моделях без фирменного MFT-драйвера камеры (`ASvidDMFT`) используется нативный переключатель приватности Windows.
-- **Цветовые профили экрана (`ICC`):** включение пользовательских профилей через `WcsSetUsePerUserProfiles` и понятный статус `ACM / ICC` для AMD и Intel.
-- **Автообновление без PowerShell и история версий:** убран вызов `powershell.exe -EncodedCommand` (чистая замена `.exe` средствами самого приложения) и добавлена кнопка **«История версий…»** в «Справке и батарее».
+- **Мягкая проверка обновлений (при запуске и раз в 24 часа):** включена фоновая служба `ApplicationUpdateWatcher` (проверка через 5 сек после старта и далее раз в сутки). При выходе релиза появляются точка на иконке, пункт `⬆ Обновить MagicTray до v…` в меню трея и кнопка `⬆ v…` в шапке Пульта.
+- **Скрытие встроенных профилей `LHC90E2` на других матрицах:** на ноутбуках с иной матрицей (и без Intel 3D LUT) встроенные пресеты от `LHC90E2` полностью скрыты в меню, Пульте, окне дисплея и не добавляются в бэкап; доступны ваши `.icc/.icm` и генератор базовых профилей по EDID.
+- **Исправление планов питания на AMD Ryzen и проверки WMI:** запись индекса `PROCFREQMAX1` (гибридные ядра Intel) переведена в необязательную (`best-effort`), благодаря чему `PowerSetActiveScheme` всегда срабатывает на однородных процессорах AMD Ryzen; также исправлено определение `OemWMIMethod` при ограничении прав доступа (`AccessDenied`).
+- **Удобный Пульт на 14" 1920×1200 и видимость `Fn+F10–F12`:** переработана геометрия (`596×596` / `712×596`), шапка сделана двухстрочной, выровнены ширины карточек и кнопок без горизонтальной прокрутки, а настройка `Fn+F10–F12` поднята над пользовательскими хоткеями.
 
 ---
 

@@ -1141,6 +1141,8 @@ internal static class HubDialogs
         // --- Цветовые профили ---
         var colorFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
         var colorButtons = new List<Button>();
+        var (panelActive, panelLabel) = ExtendedTools.DisplayColorManager.GetMenuState();
+        bool hasBuiltInPresets = ExtendedTools.DisplayColorManager.SupportsBuiltInPresets();
         var curPreset = ExtendedTools.DisplayColorManager.CurrentPreset;
         string? curCustom = ExtendedTools.DisplayColorManager.CurrentCustomProfile;
         bool noCustom = string.IsNullOrEmpty(curCustom);
@@ -1149,6 +1151,7 @@ internal static class HubDialogs
             var b = new Button
             {
                 Text = text,
+                Enabled = panelActive,
                 Tag = noCustom && curPreset == preset ? "primary" : null,
                 AutoSize = true,
                 Padding = new Padding(9, 3, 9, 3),
@@ -1162,35 +1165,53 @@ internal static class HubDialogs
             colorButtons.Add(b);
             colorFlow.Controls.Add(b);
         }
-        AddColorBtn("Native", ExtendedTools.DisplayColorPreset.Native);
-        AddColorBtn("sRGB", ExtendedTools.DisplayColorPreset.Srgb);
-        AddColorBtn("DCI-P3", ExtendedTools.DisplayColorPreset.DciP3);
-        if (ExtendedTools.DisplayColorManager.IsBuiltInPanelDetected())
+        if (hasBuiltInPresets)
         {
-            var btnNb = new Button
+            AddColorBtn("Native", ExtendedTools.DisplayColorPreset.Native);
+            AddColorBtn("sRGB", ExtendedTools.DisplayColorPreset.Srgb);
+            AddColorBtn("DCI-P3", ExtendedTools.DisplayColorPreset.DciP3);
+            if (ExtendedTools.DisplayColorManager.IsBuiltInPanelDetected())
             {
-                Text = "Notebookcheck",
-                Tag = string.Equals(curCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase) ? "primary" : null,
+                var btnNb = new Button
+                {
+                    Text = "Notebookcheck",
+                    Enabled = panelActive,
+                    Tag = string.Equals(curCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase) ? "primary" : null,
+                    AutoSize = true,
+                    Padding = new Padding(9, 3, 9, 3),
+                    Margin = new Padding(0, 0, 6, 4)
+                };
+                btnNb.Click += (_, _) =>
+                {
+                    ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true);
+                    HubBuilder.RefreshGroupHighlight(colorButtons, btnNb);
+                };
+                colorButtons.Add(btnNb);
+                colorFlow.Controls.Add(btnNb);
+            }
+        }
+        else
+        {
+            var btnAddCustom = new Button
+            {
+                Text = L.T("+ Добавить свой профиль (.icc / .icm)…", "+ Add custom profile (.icc / .icm)...", "+ 添加自定义配置文件 (.icc / .icm)..."),
                 AutoSize = true,
                 Padding = new Padding(9, 3, 9, 3),
                 Margin = new Padding(0, 0, 6, 4)
             };
-            btnNb.Click += (_, _) =>
-            {
-                ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true);
-                HubBuilder.RefreshGroupHighlight(colorButtons, btnNb);
-            };
-            colorButtons.Add(btnNb);
-            colorFlow.Controls.Add(btnNb);
+            btnAddCustom.Click += (_, _) => ExtendedTools.DisplayColorManager.AddCustomProfileInteractive();
+            colorFlow.Controls.Add(btnAddCustom);
         }
 
         hub.AddSection(
             L.T("Цветовые профили экрана", "Display Color Profiles", "屏幕色彩配置"),
             colorFlow,
-            hub.MakeHint(L.T(
-                "sRGB убирает перенасыщенность на широких экранах; DCI-P3 — для кино и HDR; Notebookcheck — калибровка под 16\" Honor (LHC90E2).",
-                "sRGB removes oversaturation on wide-gamut panels; DCI-P3 is for movies; Notebookcheck is calibrated for 16\" Honor (LHC90E2).",
-                "sRGB 适合广色域屏幕防过饱和；DCI-P3 适合影音；Notebookcheck 针对 16 英寸荣耀屏校色。")));
+            hub.MakeHint(hasBuiltInPresets
+                ? L.T(
+                    "sRGB убирает перенасыщенность на широких экранах; DCI-P3 — для кино и HDR; Notebookcheck — калибровка под 16\" Honor (LHC90E2).",
+                    "sRGB removes oversaturation on wide-gamut panels; DCI-P3 is for movies; Notebookcheck is calibrated for 16\" Honor (LHC90E2).",
+                    "sRGB 适合广色域屏幕防过饱和；DCI-P3 适合影音；Notebookcheck 针对 16 英寸荣耀屏校色。")
+                : panelLabel));
 
         // --- Комфорт и встроенный экран ---
         var extraFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };

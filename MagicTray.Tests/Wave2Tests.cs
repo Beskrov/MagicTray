@@ -487,4 +487,58 @@ public class Wave2Tests
         Assert.False(CameraMuteController.ParseWindowsPrivacyDenied(string.Empty));
         Assert.False(CameraMuteController.ParseWindowsPrivacyDenied(null));
     }
+
+    [Fact]
+    public void DisplayColorManager_SupportsBuiltInPresets_HidesLhc90e2OnOtherNonIntelPanels()
+    {
+        Assert.True(ExtendedTools.DisplayColorManager.SupportsBuiltInPresets(isBuiltInPresetPanel: true, hasIntelControlLib: true));
+        Assert.True(ExtendedTools.DisplayColorManager.SupportsBuiltInPresets(isBuiltInPresetPanel: true, hasIntelControlLib: false));
+        Assert.True(ExtendedTools.DisplayColorManager.SupportsBuiltInPresets(isBuiltInPresetPanel: false, hasIntelControlLib: true));
+        Assert.False(ExtendedTools.DisplayColorManager.SupportsBuiltInPresets(isBuiltInPresetPanel: false, hasIntelControlLib: false));
+    }
+
+    [Fact]
+    public void GpuController_ShouldCommitCpuPowerPlan_SucceedsWithoutHybridClass1()
+    {
+        Assert.True(GpuController.ShouldCommitCpuPowerPlan(boostOk: true, freqOk: true));
+        Assert.True(GpuController.ShouldCommitCpuPowerPlan(boostOk: true, freqOk: false));
+        Assert.True(GpuController.ShouldCommitCpuPowerPlan(boostOk: false, freqOk: true));
+        Assert.False(GpuController.ShouldCommitCpuPowerPlan(boostOk: false, freqOk: false));
+    }
+
+    [Fact]
+    public void ApplicationUpdateWatcher_Publish_UpdatesAvailableAndRaisesChanged()
+    {
+        var previous = ApplicationUpdateWatcher.Available;
+        int changedCount = 0;
+        void OnChanged() => changedCount++;
+
+        ApplicationUpdateWatcher.Changed += OnChanged;
+        try
+        {
+            ApplicationUpdateWatcher.Publish(null);
+            int baseline = changedCount;
+
+            var update = new ApplicationUpdate(
+                new Version(9, 9, 9),
+                new Uri("https://github.com/Beskrov/MagicTray/releases/download/v9.9.9/MagicTray.exe"),
+                new Uri("https://github.com/Beskrov/MagicTray/releases/tag/v9.9.9"),
+                123456,
+                null);
+
+            ApplicationUpdateWatcher.Publish(update);
+            Assert.NotNull(ApplicationUpdateWatcher.Available);
+            Assert.Equal(new Version(9, 9, 9), ApplicationUpdateWatcher.Available!.Version);
+            Assert.Equal(baseline + 1, changedCount);
+
+            // Publishing the exact same version again must not raise Changed redundantly.
+            ApplicationUpdateWatcher.Publish(update);
+            Assert.Equal(baseline + 1, changedCount);
+        }
+        finally
+        {
+            ApplicationUpdateWatcher.Publish(previous);
+            ApplicationUpdateWatcher.Changed -= OnChanged;
+        }
+    }
 }

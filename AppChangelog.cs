@@ -13,6 +13,22 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.0.2",
+            "2026-12-06",
+            () => L.T(
+                "• Включена мягкая фоновая проверка обновлений на GitHub: через 5 сек после старта и далее раз в 24 часа, с точкой на иконке, пунктом меню в трее и кнопкой ⬆ v… в шапке Пульта.\r\n" +
+                "• Скрыты встроенные цветовые профили чужой матрицы LHC90E2 на ноутбуках с другими экранами (в том числе на AMD без Intel 3D LUT); остались свои .icc/.icm и генератор по EDID.\r\n" +
+                "• Исправлена работа планов питания CPU на однородных процессорах AMD Ryzen (PROCFREQMAX1 больше не блокирует активацию временных профилей), а при строгом доступе к WMI HONOR больше не теряются разделы Fn.\r\n" +
+                "• Доработана геометрия Пульта для 14\" экранов 1920×1200 (125%–175% DPI): двухстрочная шапка, отсутствие горизонтальной прокрутки и подрезания кнопок; блок Fn+F10–F12 поднят выше во вкладке «Хоткеи».",
+                "• Enabled gentle background GitHub update checks (5s after launch and every 24h) with tray icon dot, tray menu item, and ⬆ v… badge in the Control Deck header.\r\n" +
+                "• Hid built-in LHC90E2 color presets on laptops with different display panels (including AMD laptops without Intel 3D LUT); custom .icc/.icm and EDID base profile generation remain available.\r\n" +
+                "• Fixed CPU power-plan commits on homogeneous AMD Ryzen CPUs (PROCFREQMAX1 no longer blocks PowerSetActiveScheme) and handled strict non-admin WMI ACL checks cleanly.\r\n" +
+                "• Tuned Control Deck dimensions and card widths for 14\" 1920×1200 displays (125%–175% DPI) with two-line header, no horizontal scrollbars, and Fn+F10–F12 moved above custom hotkeys.",
+                "• 启用温和后台更新检查（启动 5 秒后及每 24 小时一次），在托盘图标、托盘菜单及控制台顶部显示 ⬆ v… 更新提示。\r\n" +
+                "• 在非 LHC90E2 屏幕（含无 Intel 3D LUT 的 AMD 机型）自动隐藏内置色彩预设，仅保留自定义 .icc/.icm 与 EDID 基础配置生成。\r\n" +
+                "• 修复 AMD Ryzen 均质核心处理器上因 PROCFREQMAX1 缺失导致电源方案未提交的问题，并兼容无管理员权限时的 WMI 访问探测。\r\n" +
+                "• 优化 14 英寸 1920×1200 高分屏（125%–175% 缩放）的控制台布局、顶部栏与双列按钮宽度，并将 Fn+F10–F12 上移至自定义快捷键上方。")),
+        new(
             "1.0.1",
             "2026-12-06",
             () => L.T(

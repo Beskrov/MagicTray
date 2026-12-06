@@ -8,9 +8,9 @@ namespace MagicTray;
 /// </summary>
 internal sealed class ApplicationUpdateWatcher : IDisposable
 {
-    // Первая проверка отложена: при запуске сеть занята автозагрузкой,
-    // а сама точка в трее ничего не ждёт от первых секунд работы.
-    private static readonly TimeSpan FirstDelay = TimeSpan.FromSeconds(20);
+    // Первая проверка выполняется мягко вскоре после старта: даёт сети проснуться
+    // после входа в Windows, а далее повторяется раз в 24 часа.
+    private static readonly TimeSpan FirstDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan Interval = TimeSpan.FromHours(24);
 
     private static readonly Lock Gate = new();

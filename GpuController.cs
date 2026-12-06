@@ -1667,6 +1667,8 @@ internal static class GpuController
         }
     }
 
+    internal static bool ShouldCommitCpuPowerPlan(bool boostOk, bool freqOk) => boostOk || freqOk;
+
     private static bool TryApplyTurboBoostViaPowrProf(TurboBoostPlanValues values)
     {
         try
@@ -1682,13 +1684,16 @@ internal static class GpuController
                 Guid freq = ProcFreqMaxGuid;
                 Guid freq1 = ProcFreqMax1Guid;
 
-                bool ok = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, values.AcBoostMode) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, values.DcBoostMode) == 0
-                    && PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.AcMaxFreqMhz) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.DcMaxFreqMhz) == 0
-                    && PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, values.AcMaxFreqMhz) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, values.DcMaxFreqMhz) == 0;
+                bool boostOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, values.AcBoostMode) == 0
+                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, values.DcBoostMode) == 0;
+                bool freqOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.AcMaxFreqMhz) == 0
+                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.DcMaxFreqMhz) == 0;
 
+                // PROCFREQMAX1 относится к гибридным ядрам (Class 1) и может отсутствовать на однородных CPU (AMD Ryzen), поэтому best-effort.
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, values.AcMaxFreqMhz);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, values.DcMaxFreqMhz);
+
+                bool ok = ShouldCommitCpuPowerPlan(boostOk, freqOk);
                 if (ok)
                     ok = PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
 
@@ -1968,14 +1973,15 @@ internal static class GpuController
                 Guid throttle = ProcThrottleMaxGuid;
                 Guid coolPol = SysCoolPolGuid;
 
-                bool ok = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, baseVals.AcBoostMode) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, baseVals.DcBoostMode) == 0
-                    && PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, acFreq) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, dcFreq) == 0
-                    && PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, acFreq) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, dcFreq) == 0;
+                bool boostOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, baseVals.AcBoostMode) == 0
+                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, baseVals.DcBoostMode) == 0;
+                bool freqOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, acFreq) == 0
+                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, dcFreq) == 0;
 
-                // EPP, PROCTHROTTLEMAX и SYSCOOLPOL (0 = пассивное охлаждение, 1 = активное) применяем best-effort.
+                // PROCFREQMAX1, EPP, PROCTHROTTLEMAX и SYSCOOLPOL (0 = пассивное охлаждение, 1 = активное) применяем best-effort,
+                // т.к. PROCFREQMAX1 отсутствует на однородных CPU (например, AMD Ryzen).
+                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, acFreq);
+                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, dcFreq);
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp, clampedEpp);
                 _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp, clampedEpp);
                 _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref throttle, clampedThrottle);
@@ -1987,6 +1993,7 @@ internal static class GpuController
                     _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref coolPol, coolVal);
                 }
 
+                bool ok = ShouldCommitCpuPowerPlan(boostOk, freqOk);
                 if (ok)
                     ok = PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
 

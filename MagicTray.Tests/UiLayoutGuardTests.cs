@@ -321,4 +321,24 @@ public sealed partial class UiLayoutGuardTests
             }
         });
     }
+
+    [Fact]
+    public void TrayCommandPopup_GetBaseClientSize_Fits1920x1200At150And175Dpi()
+    {
+        var bottomSize = TrayCommandPopup.GetBaseClientSize(PopupTabPosition.Bottom);
+        var topSize = TrayCommandPopup.GetBaseClientSize(PopupTabPosition.Top);
+        var leftSize = TrayCommandPopup.GetBaseClientSize(PopupTabPosition.Left);
+
+        Assert.Equal(bottomSize, topSize);
+
+        // 1920x1200 @ 150% DPI -> 1280x752 logical working area (minus ~48px taskbar -> 752px height)
+        Assert.True(bottomSize.Width <= 1280 - 16);
+        Assert.True(leftSize.Width <= 1280 - 16);
+        Assert.True(bottomSize.Height <= 752 - 16);
+
+        // 1920x1200 @ 175% DPI -> 1097x637 logical working area
+        Assert.True(bottomSize.Width <= 1097 - 16);
+        Assert.True(leftSize.Width <= 1097 - 16);
+        Assert.True(bottomSize.Height <= 637 - 16);
+    }
 }

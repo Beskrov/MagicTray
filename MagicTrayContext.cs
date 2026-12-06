@@ -237,6 +237,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         _smartBacklight.ApplyStartupBrightnessIfConfigured();
 
         _ = RefreshSensorsAsync();
+        _applicationUpdates.Start();
         var competing = PcManagerCompatService.DetectLive(bypassCache: true);
         if (competing.Detected)
         {
@@ -391,6 +392,19 @@ internal sealed class MagicTrayContext : ApplicationContext
                 "Быстрый доступ ко всем настройкам ноутбука на 6 вкладках (также открывается левым кликом по иконке).",
                 "Quick 6-tab control deck for all laptop settings (also opens on Left-click).",
                 "6 个分页快速设置面板（左键点击托盘图标亦可打开）。"));
+        if (ApplicationUpdateWatcher.Available is { } availableUpdate)
+        {
+            menu.AddItem(
+                L.T(
+                    $"⬆ Обновить MagicTray до v{availableUpdate.Version}…",
+                    $"⬆ Update MagicTray to v{availableUpdate.Version}...",
+                    $"⬆ 更新 MagicTray 至 v{availableUpdate.Version}..."),
+                () => InstallApplicationUpdate(availableUpdate),
+                tooltip: L.T(
+                    "Доступна новая версия MagicTray на GitHub Releases — открыть окно обновления и установить.",
+                    "A new MagicTray release is available on GitHub Releases — open updater to install.",
+                    "GitHub Releases 有新版 MagicTray — 点击打开更新窗口并安装。"));
+        }
         menu.AddSeparator();
 
         // 1. Все разделы, назначенные в «Основное меню» — плоский вид без двойного проваливания.
@@ -530,7 +544,8 @@ internal sealed class MagicTrayContext : ApplicationContext
             ExtendedTools.ShowInfoAndHelpDialog,
             CustomHotkeyManager.ShowDialog,
             () => _appProfiles.ShowDialog(),
-            ShowFnKeysDialog);
+            ShowFnKeysDialog,
+            InstallApplicationUpdate);
     }
 
     private void ShowFnKeysDialog()
@@ -908,12 +923,25 @@ internal sealed class MagicTrayContext : ApplicationContext
                     var pCurColor = ExtendedTools.DisplayColorManager.CurrentPreset;
                     var pCurCustom = ExtendedTools.DisplayColorManager.CurrentCustomProfile;
                     bool pNoCustom = string.IsNullOrEmpty(pCurCustom);
-                    dispSub.AddItem("Native", () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.Native), enabled: pActive, @checked: pNoCustom && pCurColor == ExtendedTools.DisplayColorPreset.Native);
-                    dispSub.AddItem("sRGB", () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.Srgb), enabled: pActive, @checked: pNoCustom && pCurColor == ExtendedTools.DisplayColorPreset.Srgb);
-                    dispSub.AddItem("DCI-P3", () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.DciP3), enabled: pActive, @checked: pNoCustom && pCurColor == ExtendedTools.DisplayColorPreset.DciP3);
-                    if (ExtendedTools.DisplayColorManager.IsBuiltInPanelDetected())
-                        dispSub.AddItem("Notebookcheck", () => ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true), enabled: pActive, @checked: string.Equals(pCurCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase));
-                    dispSub.AddSeparator();
+                    if (ExtendedTools.DisplayColorManager.SupportsBuiltInPresets())
+                    {
+                        dispSub.AddItem("Native", () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.Native), enabled: pActive, @checked: pNoCustom && pCurColor == ExtendedTools.DisplayColorPreset.Native);
+                        dispSub.AddItem("sRGB", () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.Srgb), enabled: pActive, @checked: pNoCustom && pCurColor == ExtendedTools.DisplayColorPreset.Srgb);
+                        dispSub.AddItem("DCI-P3", () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.DciP3), enabled: pActive, @checked: pNoCustom && pCurColor == ExtendedTools.DisplayColorPreset.DciP3);
+                        if (ExtendedTools.DisplayColorManager.IsBuiltInPanelDetected())
+                            dispSub.AddItem("Notebookcheck", () => ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true), enabled: pActive, @checked: string.Equals(pCurCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase));
+                        dispSub.AddSeparator();
+                    }
+                    else
+                    {
+                        bool canCustomDisp = ExtendedTools.DisplayColorManager.CanApplyCustomProfiles();
+                        foreach (var up in ExtendedTools.DisplayColorManager.GetUserProfiles())
+                        {
+                            string profName = up;
+                            dispSub.AddItem(profName, () => ExtendedTools.DisplayColorManager.ApplyCustomProfile(profName, isEmbedded: false), enabled: canCustomDisp, @checked: string.Equals(pCurCustom, profName, StringComparison.OrdinalIgnoreCase));
+                        }
+                        dispSub.AddSeparator();
+                    }
                     dispSub.AddItem(L.T("Защита глаз / Эл. книга (цикл)", "Eye care / E-book (cycle)", "护眼 / 电子书（循环）"), () => GpuController.CycleDisplayComfortMode());
                     dispSub.AddItem(L.T("Вкл / Выкл встроенный экран", "Toggle built-in display", "开关内置屏幕"),
                         () => InternalDisplayController.ToggleBuiltInDisplay(ShowGpuBalloon),
@@ -936,49 +964,55 @@ internal sealed class MagicTrayContext : ApplicationContext
                     () => HubDialogs.ShowDisplayHub(ShowGpuBalloon));
                 colorSub.AddSeparator();
                 var (panelActive, panelLabel) = ExtendedTools.DisplayColorManager.GetMenuState();
+                bool hasBuiltInPresets = ExtendedTools.DisplayColorManager.SupportsBuiltInPresets();
+                bool canCustom = ExtendedTools.DisplayColorManager.CanApplyCustomProfiles();
                 var curColor = ExtendedTools.DisplayColorManager.CurrentPreset;
                 var curCustom = ExtendedTools.DisplayColorManager.CurrentCustomProfile;
                 bool noCustom = string.IsNullOrEmpty(curCustom);
 
                 colorSub.AddItem(panelLabel, null, enabled: false);
                 colorSub.AddSeparator();
-                colorSub.AddItem(L.T("Native (стандартный)", "Native (default)", "Native（默认）"),
-                    () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.Native),
-                    enabled: panelActive,
-                    @checked: noCustom && curColor == ExtendedTools.DisplayColorPreset.Native,
-                    tooltip: L.T("Полный цветовой охват матрицы без ограничений.", "Full native display color gamut.", "屏幕原生完整色域。"));
-                colorSub.AddItem("sRGB",
-                    () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.Srgb),
-                    enabled: panelActive,
-                    @checked: noCustom && curColor == ExtendedTools.DisplayColorPreset.Srgb,
-                    tooltip: L.T("Точные естественные цвета для веба, офиса и большинства игр.", "Accurate natural colors for web, office, and most games.", "适合网页、办公与多数游戏的自然色彩。"));
-                colorSub.AddItem("DCI-P3",
-                    () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.DciP3),
-                    enabled: panelActive,
-                    @checked: noCustom && curColor == ExtendedTools.DisplayColorPreset.DciP3,
-                    tooltip: L.T("Расширенный кинематографический охват для видео и обработки фото.", "Wide cinema color gamut for video and photo editing.", "适合视频与图片编辑的广色域。"));
-
-                if (ExtendedTools.DisplayColorManager.IsBuiltInPanelDetected())
+                if (hasBuiltInPresets)
                 {
-                    bool isNb = string.Equals(curCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase);
-                    colorSub.AddItem(L.T("Notebookcheck (калибровка LHC90E2)", "Notebookcheck (LHC90E2 calibration)", "Notebookcheck（LHC90E2 校色）"),
-                        () => ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true),
+                    colorSub.AddItem(L.T("Native (стандартный)", "Native (default)", "Native（默认）"),
+                        () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.Native),
                         enabled: panelActive,
-                        @checked: isNb,
-                        tooltip: L.T("Калибровочный профиль от Notebookcheck для матрицы LHC90E2.", "Notebookcheck calibration profile for LHC90E2 panel.", "Notebookcheck 为 LHC90E2 面板提供的校色文件。"));
+                        @checked: noCustom && curColor == ExtendedTools.DisplayColorPreset.Native,
+                        tooltip: L.T("Полный цветовой охват матрицы без ограничений.", "Full native display color gamut.", "屏幕原生完整色域。"));
+                    colorSub.AddItem("sRGB",
+                        () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.Srgb),
+                        enabled: panelActive,
+                        @checked: noCustom && curColor == ExtendedTools.DisplayColorPreset.Srgb,
+                        tooltip: L.T("Точные естественные цвета для веба, офиса и большинства игр.", "Accurate natural colors for web, office, and most games.", "适合网页、办公与多数游戏的自然色彩。"));
+                    colorSub.AddItem("DCI-P3",
+                        () => ExtendedTools.DisplayColorManager.Apply(ExtendedTools.DisplayColorPreset.DciP3),
+                        enabled: panelActive,
+                        @checked: noCustom && curColor == ExtendedTools.DisplayColorPreset.DciP3,
+                        tooltip: L.T("Расширенный кинематографический охват для видео и обработки фото.", "Wide cinema color gamut for video and photo editing.", "适合视频与图片编辑的广色域。"));
+
+                    if (ExtendedTools.DisplayColorManager.IsBuiltInPanelDetected())
+                    {
+                        bool isNb = string.Equals(curCustom, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase);
+                        colorSub.AddItem(L.T("Notebookcheck (калибровка LHC90E2)", "Notebookcheck (LHC90E2 calibration)", "Notebookcheck（LHC90E2 校色）"),
+                            () => ExtendedTools.DisplayColorManager.ApplyCustomProfile("notebookcheck.icm", isEmbedded: true),
+                            enabled: panelActive,
+                            @checked: isNb,
+                            tooltip: L.T("Калибровочный профиль от Notebookcheck для матрицы LHC90E2.", "Notebookcheck calibration profile for LHC90E2 panel.", "Notebookcheck 为 LHC90E2 面板提供的校色文件。"));
+                    }
                 }
 
                 var userProfiles = ExtendedTools.DisplayColorManager.GetUserProfiles();
                 if (userProfiles.Count > 0)
                 {
-                    colorSub.AddSeparator();
+                    if (hasBuiltInPresets)
+                        colorSub.AddSeparator();
                     foreach (var up in userProfiles)
                     {
                         string profName = up;
                         bool isSel = string.Equals(curCustom, profName, StringComparison.OrdinalIgnoreCase);
                         colorSub.AddItem(profName,
                             () => ExtendedTools.DisplayColorManager.ApplyCustomProfile(profName, isEmbedded: false),
-                            enabled: panelActive,
+                            enabled: canCustom,
                             @checked: isSel);
                     }
                 }
@@ -1836,6 +1870,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                 _trayHoverTimer.Start();
             UpdateTrayTooltip();
             _ = RefreshSensorsAsync();
+        _applicationUpdates.Start();
         }
         catch (Exception exception)
         {
@@ -1853,6 +1888,7 @@ internal sealed class MagicTrayContext : ApplicationContext
 
         UpdateTrayTooltip();
         _ = RefreshSensorsAsync();
+        _applicationUpdates.Start();
     }
 
     /// <summary>
