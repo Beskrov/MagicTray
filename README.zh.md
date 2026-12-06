@@ -10,6 +10,57 @@
 
 **MagicTray** 是一款轻量、便携的 Windows 系统托盘工具，适用于 **HONOR MagicBook** 系列笔记本（支持 Intel、AMD 以及 Intel Core Ultra + NVIDIA RTX HUNTER 机型）。它直接与 HONOR BIOS WMI（`OemWMIMethod.OemWMIfun` / `OemWMIEvent`）、电池 IOCTL、Goodix 触控板、Intel `ControlLib.dll`、Windows `powrprof.dll` 与 NVIDIA `NVAPI` 通信——低内存占用（约 25 MB）、无遥测、无强制后台服务，且**不会误唤醒**处于 `D3cold` 深度休眠状态的独立显卡。
 
+## 界面一览与高度可定制性
+
+MagicTray 将两种互补的操作方式融为一体——左键快速打开视觉化的 **控制台（Control Deck）**，右键展开原生的 **深色托盘菜单**——并内置 **托盘菜单自定义器 2.0**，由您完全掌控界面精简程度与后台功能开关。
+
+<table>
+  <tr>
+    <td width="58%" align="center" valign="top">
+      <strong>左键：6 分页控制台（Control Deck）</strong><br>
+      <sub>一目了然地切换场景配置、BIOS 模式、RTX 独显、充电阈值、屏幕与工具。</sub><br><br>
+      <img src="Assets/Screenshots/deck_main.png" alt="MagicTray 控制台" width="440">
+    </td>
+    <td width="42%" align="center" valign="top">
+      <strong>右键：原生深色 Windows 托盘菜单</strong><br>
+      <sub>扁平直达常用开关，次要工具收纳在<em>更多设置</em>子菜单中。</sub><br><br>
+      <img src="Assets/Screenshots/tray_menu.png" alt="MagicTray 原生托盘菜单" width="260">
+    </td>
+  </tr>
+</table>
+
+### 托盘菜单自定义器 2.0 — 极简或全能，自由组合
+
+<p align="center"><img src="Assets/Screenshots/tray_constructor.png" alt="MagicTray 托盘菜单自定义器" width="760"></p>
+
+- **全部 33 个模块三段式布局：** 可将高频项保留在**主菜单**、次要功能归入**更多设置**，或彻底**隐藏**不需要的项目。
+- **清晰标记运行需求（`[Bg]` / `[Admin]` / `[No bg]`）：** 每项功能均明确标出是否依赖后台常驻、是否仅需一次性管理员计划任务授权，或直接写入 BIOS / Windows。
+- **一键进入零后台模式：** 按后台/管理员条件筛选，或直接点击 **Disable all background activity**，一键停用所有后台定时触发器，变成纯粹的手动工具。
+- **硬件自适应识别：** 自动检测本机实际硬件（NVIDIA 独显、高刷屏、Goodix 触控板、环境光传感器、Charge Turbo 与 HONOR WMI），自动禁用或隐藏当前机型不支持的选项。
+
+<details>
+<summary>更多界面截图：GPU 超频与 CPU 睿频、快捷键与文本布局转换、HONOR 驱动与 BIOS 管理</summary>
+<br>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>GPU 超频与 CPU 睿频控制</strong><br>
+      <img src="Assets/Screenshots/deck_gpu.png" alt="GPU 与 CPU 睿频分页" width="400">
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>Fn 功能键、文本布局转换与全局快捷键</strong><br>
+      <img src="Assets/Screenshots/deck_hotkeys.png" alt="快捷键与文本布局分页" width="400">
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <strong>HONOR 官方驱动、BIOS 与应用更新管理</strong><br>
+      <img src="Assets/Screenshots/drivers_bios.png" alt="HONOR 驱动与 BIOS 更新窗口" width="760">
+    </td>
+  </tr>
+</table>
+</details>
+
 ## 核心功能
 
 ### 控制台与 5 组会话配置

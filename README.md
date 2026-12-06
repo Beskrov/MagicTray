@@ -10,6 +10,57 @@
 
 **MagicTray** is a lightweight, portable Windows system tray utility for **HONOR MagicBook** laptops (Intel, AMD, and Intel Core Ultra + NVIDIA RTX HUNTER models). It communicates directly with HONOR BIOS WMI (`OemWMIMethod.OemWMIfun` / `OemWMIEvent`), battery IOCTLs, Goodix HID touchpads, Intel `ControlLib.dll`, Windows `powrprof.dll`, and NVIDIA `NVAPI` — with minimal RAM overhead (~25 MB), zero telemetry, and zero accidental dGPU wakeups from `D3cold`.
 
+## Interface & Flexibility
+
+MagicTray combines two complementary ways to control your laptop — a fast visual **Control Deck** on Left-click and a native flat **Tray Menu** on Right-click — plus a built-in **Tray Menu Constructor** so you decide exactly what stays visible and whether anything runs in the background.
+
+<table>
+  <tr>
+    <td width="58%" align="center" valign="top">
+      <strong>Left-click: 6-Tab Control Deck</strong><br>
+      <sub>Instant dashboard for session profiles, BIOS modes, RTX dGPU, battery limits, display &amp; tools.</sub><br><br>
+      <img src="Assets/Screenshots/deck_main.png" alt="MagicTray Control Deck" width="440">
+    </td>
+    <td width="42%" align="center" valign="top">
+      <strong>Right-click: Native Dark Tray Menu</strong><br>
+      <sub>Clean flat access to your pinned essentials and <em>More settings</em> without deep submenus.</sub><br><br>
+      <img src="Assets/Screenshots/tray_menu.png" alt="MagicTray Native Tray Menu" width="260">
+    </td>
+  </tr>
+</table>
+
+### Tray Menu Constructor 2.0 — Build Minimal or Power-User Menus
+
+<p align="center"><img src="Assets/Screenshots/tray_constructor.png" alt="MagicTray Tray Menu Constructor" width="760"></p>
+
+- **3-way placement for all 33 modules:** keep daily essentials in the **Main menu**, move occasional tools into **Extra settings**, or hide anything you don't need (**Hidden**).
+- **Transparent requirement badges (`[Bg]` / `[Admin]` / `[No bg]`):** every feature clearly states whether it requires MagicTray running in the background, uses a one-time UAC scheduled task, or persists directly in BIOS/Windows.
+- **1-click Zero-Background Mode:** filter modules by background/admin requirements or click **Disable all background activity** to turn MagicTray into a purely manual utility with zero background timers.
+- **Adaptive hardware awareness:** automatically inspects your laptop (HONOR WMI, NVIDIA dGPU, high refresh rate, Goodix Force Pad, ALS light sensor, Charge Turbo) and disables/hides unsupported sections.
+
+<details>
+<summary>More screenshots: GPU Overclock &amp; Turbo Boost, Hotkeys &amp; RU↔EN Text Switcher, HONOR Drivers &amp; BIOS</summary>
+<br>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>GPU &amp; CPU Turbo Boost</strong><br>
+      <img src="Assets/Screenshots/deck_gpu.png" alt="GPU &amp; CPU Turbo Boost Tab" width="400">
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>Fn Keys, RU↔EN Text Switcher &amp; Hotkeys</strong><br>
+      <img src="Assets/Screenshots/deck_hotkeys.png" alt="Hotkeys &amp; Text Switcher Tab" width="400">
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <strong>HONOR Drivers, BIOS &amp; App Updater</strong><br>
+      <img src="Assets/Screenshots/drivers_bios.png" alt="HONOR Drivers &amp; BIOS Window" width="760">
+    </td>
+  </tr>
+</table>
+</details>
+
 ## Key Features
 
 ### Control Deck & 5 Session Profiles

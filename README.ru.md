@@ -10,6 +10,57 @@
 
 **MagicTray** — лёгкая портативная утилита в системном трее Windows для ноутбуков **HONOR MagicBook** (включая модели Intel Core Ultra + NVIDIA RTX HUNTER и бездискретные Intel / AMD). Работает напрямую с BIOS HONOR (`OemWMIMethod.OemWMIfun` / `OemWMIEvent`), батареей (`IOCTL`), тачпадом Goodix, Intel `ControlLib.dll`, Windows `powrprof.dll` и NVIDIA `NVAPI` — с минимальным расходом памяти (~25 МБ), без телеметрии и без случайных пробуждений спящей видеокарты (`D3cold`).
 
+## Интерфейс и гибкость настройки
+
+MagicTray объединяет два удобных интерфейса — быстрый **Пульт управления** по левому клику и плоское нативное **Меню трея** по правому — и дополняет их гибким **Конструктором меню трея**, чтобы вы сами решали, что остаётся под рукой и какие фоновые функции вообще работают.
+
+<table>
+  <tr>
+    <td width="58%" align="center" valign="top">
+      <strong>Левый клик: Пульт управления (6 вкладок)</strong><br>
+      <sub>Быстрая панель профилей сессии, режимов BIOS, NVIDIA dGPU, лимитов батареи, экрана и инструментов.</sub><br><br>
+      <img src="Assets/Screenshots/ru/deck_main.png" alt="Пульт управления MagicTray" width="440">
+    </td>
+    <td width="42%" align="center" valign="top">
+      <strong>Правый клик: Нативное тёмное меню трея</strong><br>
+      <sub>Плоский список главных переключателей и подменю <em>Доп. настройки</em> без лишней вложенности.</sub><br><br>
+      <img src="Assets/Screenshots/ru/tray_menu.png" alt="Нативное меню трея MagicTray" width="260">
+    </td>
+  </tr>
+</table>
+
+### Конструктор меню трея 2.0 — настройте интерфейс под свои задачи
+
+<p align="center"><img src="Assets/Screenshots/ru/tray_constructor.png" alt="Конструктор меню трея MagicTray" width="760"></p>
+
+- **3-позиционное размещение для всех 33 модулей:** держите нужное в **Основном меню**, убирайте второстепенное в **Доп. настройки** или полностью скрывайте лишнее (**Скрыто**).
+- **Прозрачные метки (`[Фон]` / `[Админ]` / `[Без фона]`):** у каждой функции сразу видно, требует ли она работы MagicTray в фоне, разового разрешения UAC или просто записывается в BIOS/Windows.
+- **Отключение всей фоновой активности в 1 клик:** фильтруйте список по требованиям и одним нажатием кнопки **Отключить всю фоновую активность** переводите утилиту в полностью ручной режим без фоновых таймеров.
+- **Умная адаптация под железо ноутбука:** автоматически проверяет поддержку NVIDIA dGPU, повышенных Гц, тачпада Goodix, датчика света ALS, Charge Turbo и HONOR WMI, скрывая недоступные пункты.
+
+<details>
+<summary>Ещё скриншоты: разгон GPU и Turbo Boost, хоткеи и раскладка RU↔EN, драйверы HONOR и BIOS</summary>
+<br>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>Разгон GPU (NVAPI) и CPU Turbo Boost</strong><br>
+      <img src="Assets/Screenshots/ru/deck_gpu.png" alt="Вкладка Графика и процессор" width="400">
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>Клавиши Fn, раскладка RU↔EN и хоткеи</strong><br>
+      <img src="Assets/Screenshots/ru/deck_hotkeys.png" alt="Вкладка Хоткеи и смена раскладки" width="400">
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <strong>Центр драйверов HONOR, BIOS и обновлений</strong><br>
+      <img src="Assets/Screenshots/ru/drivers_bios.png" alt="Окно драйверов HONOR и BIOS" width="760">
+    </td>
+  </tr>
+</table>
+</details>
+
 ## Основные возможности
 
 ### Пульт управления и 5 профилей сессии
