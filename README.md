@@ -21,27 +21,28 @@
 - **Hardware EC charge limits:** Home (`40–70%`), Office (`70–90%`), Travel (`95–100%`), or Off (`0–100%`), automatically verified and restored after sleep/hibernate.
 - **Charge to 100% once:** temporarily lifts the limit for a trip and automatically restores your previous threshold at `≥ 99%` or when unplugged.
 - **Fast live telemetry:** direct `IOCTL_BATTERY_QUERY_STATUS` wattage, health/wear %, cycle count, charge ETA to the active limit, and compact hover tooltip that **never wakes a sleeping NVIDIA dGPU**.
-- **BIOS Power & HUNTER modes:** Smart, Performance (`Fn+P`), HUNTER max-power mode, BIOS `SPLO`/`GPLO` lid power-on, Windows `LIDOPENWAKE`, Fan Dust Clean (`0x02 0x02 0x2D`), Charge Turbo, and UEFI reboot.
+- **BIOS Power & HUNTER modes:** Smart, Performance (`Fn+P`), HUNTER max-power mode, BIOS `SPLO`/`GPLO` lid power-on, Windows `LIDOPENWAKE`, Fan Dust Clean (`0x02 0x02 0x2D`), Charge Turbo (shown automatically when supported by BIOS), and UEFI reboot.
 - **4-mode CPU Turbo Boost & iGPU control:** Full, **Gaming Cap** (`Efficient Enabled` + `3.6 GHz` cap to free thermal budget without disabling boost), Efficient, and Off (`powrprof.dll`), plus **Windows 11 Power Overlay & Intel/AMD iGPU power modes**.
 - **Fan Noise Analyzer:** detects hidden CPU background load, `D0 ↔ D3` dGPU polling loops, fast-charge heat spikes, aggressive power plans, `PROCTHROTTLEMIN`, disabled `PCIe ASPM`, and iGPU idle drain — with a **selective fix checklist** and hardware dust/thermal-paste conclusion.
 - **Low resource footprint:** Windows 11 Efficiency Mode (`EcoQoS`) and automatic working-set memory trimming.
 
 ### Graphics & Display
 - **Zero-wake NVIDIA dGPU control:** passive `SetupAPI` / `CfgMgr32` power-state detection (`D0` / `D3cold`), direct HONOR BIOS WMI GPU toggle, Auto AC/Battery mode with running-process check, and **external monitor safety lock** (`HasMonitorOnNvidia()`).
-- **NVIDIA NVAPI Overclock & FPS Cap:** safe P0 Core/Memory clock sliders with instant 1-click presets (*Stock / Gaming / Max*) and global NVIDIA FPS limiter (`NVDRS`).
+- **NVIDIA NVAPI Overclock & FPS Cap:** safe P0 Core/Memory clock sliders with instant 1-click presets (*Stock / Gaming / Max*) and global NVIDIA FPS limiter (`NVDRS`, with Frame Generation / DLSS / FSR compatibility reminders).
 - **NVIDIA Display Mode (Optimus / Advanced Optimus / MUX) companion:** quick launcher to NVIDIA Control Panel (*3D Settings → Manage Display Mode*), Windows per-app Graphics settings, and a built-in Pros/Cons comparison guide.
-- **Display modes & color profiles:** per-panel refresh rate (`60–165 Hz`), Native / sRGB / DCI-P3 / custom `.icc`/`.icm` / Intel `ControlLib.dll` 3D LUT, built-in panel toggle for external/remote setups, and **Blackout Curtain** (`0%` brightness + black overlay without sleeping; press any key or click to restore).
+- **Display modes, Shadow Boost & color profiles:** per-panel refresh rate (`60–165 Hz`), Native / sRGB / DCI-P3 / custom `.icc`/`.icm` (Per-User WCS) / Intel `ControlLib.dll` 3D LUT / EDID base profile generator (mismatched built-in panel presets auto-hide cleanly), **Shooter Shadow Boost** (`Off / Soft / Strong` on any built-in Intel/AMD panel), built-in display toggle for external/remote setups, and **Blackout Curtain** (`0%` brightness + black overlay without sleeping; press any key or click to restore).
 
-### Keyboard, Touchpad, Productivity & Maintenance
-- **Smart keyboard backlight & `Fn-Lock`:** brightness levels, ALS light-sensor auto mode, mouse/touchpad wake, schedule, `Win+L` / `< 20%` auto-off, and BIOS `Fn-Lock`.
-- **Goodix Force Pad & Hotkeys:** haptics, sensitivity, edge brightness/volume swipes, `F7` mic + LED, `F8` camera privacy shutter, `F10–F12` custom actions, and **58 Win32 global hotkeys** (`RegisterHotKey`).
-- **Productivity tools:** **Sleep in...** countdown timer (blocks idle sleep until timer ends, custom hours/minutes), **Remote Work mode** (lid closed on AC), **Clipboard History** (last 25 text/image items), **Circle to Search** (offline Windows OCR + translate + search), **Honor Spatial Audio**, and **Light / Dark / System** theme (with native Win11 dark tray menus & titlebars).
-- **HONOR Drivers & BIOS Manager:** checks official HONOR servers + GitHub app updates with `SHA-256` & Authenticode verification, one-click **Update all** batch downloader/installer, `.zip` driver backup/import, and **Tray Menu Constructor 2.0**.
+### Keyboard, Text Tools, Touchpad & Maintenance
+- **Smart keyboard backlight & `Fn-Lock`:** brightness levels, ALS light-sensor auto mode (auto-hidden on models without ALS), mouse/touchpad wake, schedule, `Win+L` / `< 20%` auto-off, and BIOS `Fn-Lock`.
+- **Goodix Force Pad & Hotkeys:** haptics, sensitivity, edge brightness/volume swipes, `F7` mic + LED, `F8` camera privacy shutter (with Windows Camera Privacy fallback), ready-to-use `Fn+F10–F12` defaults when PC Manager is absent (`Fn+F10` → Control Deck, `Fn+F11` → Circle to Search, `Fn+F12` → Snipping Tool; preserves existing user settings), and **72 Win32 global hotkeys** (`RegisterHotKey`).
+- **Text Layout & Case Switcher (`RU ↔ EN` / `CapsLock`):** hotkey-only conversion for mistyped text (`ghbdtn` ↔ `привет`, `руддщ` ↔ `hello`), optional automatic foreground keyboard layout switching, smart last-word fallback when nothing is selected, and accidental `CapsLock` / case cycling — unassigned by default, zero background keylogging, preserves clipboard without polluting `Win+V`.
+- **Productivity tools & UI:** **Sleep in...** countdown timer (blocks idle sleep until timer ends, custom hours/minutes), **Remote Work mode** (lid closed on AC), **Windows Clipboard History viewer** (`Win+V` history with search, image thumbnails, and auto-paste — zero background `Ctrl+C` monitoring so password managers stay safe), **Circle to Search** (offline Windows OCR + translate + search), **Honor Spatial Audio**, **Light / Dark / System** theme (with native Win11 dark tray menus & titlebars), and plain-language in-app **Changelog**.
+- **HONOR Drivers, App Updates & Diagnostics:** hardened HONOR board-code matching (filters store-demo BIOS builds, elevated `HONOR OSD` priority, passive disabled-NVIDIA / `Intel ISH` / `Intel GNA` / AMD support), gentle background GitHub update checks with orange indicators and rate-limit fallback (`SHA-256` + Authenticode verification, zero-PowerShell self-updater), one-click **Update all** batch downloader, `.zip` driver backup/import, **Export / Import settings** (`.json`), **Tray Menu Constructor 2.0**, and privacy-safe diagnostics copy (no serial numbers or personal paths) with GitHub Issue helper.
 
 ## Requirements
 - Windows 10 or Windows 11 (x64)
-- HONOR laptop with the official `HnOsd` / `HwOsd` ACPI-WMI driver (`root\WMI` → `OemWMIMethod`) for BIOS features (universal power/display/OCR/clipboard tools work on standard Windows laptops too)
-- HONOR PC Manager does **not** need to be installed or running
+- HONOR laptop with the official `HnOsd` / `HwOsd` ACPI-WMI driver (`root\WMI` → `OemWMIMethod`) for BIOS features; **HONOR OSD** (`OSDServer`) is recommended when HONOR PC Manager is uninstalled so `Fn` keys & on-screen indicators work cleanly (MagicTray warns if missing and offers 1-click download in Drivers). Universal power/display/text/OCR/clipboard tools work on standard Windows laptops too.
+- HONOR PC Manager does **not** need to be installed or running; if it IS installed, built-in **PC Manager Compatibility Mode** (`Auto / Always Yield / Full Control`) detects its background OSD daemons even when its window is closed to prevent `Fn` double-triggers.
 
 ## Quick Start
 1. Download from [GitHub Releases](https://github.com/Beskrov/MagicTray/releases/latest) (optionally verify with `SHA256SUMS.txt`):
@@ -67,7 +68,7 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 - Zero telemetry, zero analytics, zero accounts.
 - Network access occurs only when checking GitHub Releases for app updates or when opening **Drivers**.
 - Built with Windows Defender safety in mind: uses native Win32 APIs (no `sc.exe`, no `net.exe`, no `%TEMP%` self-copying, no tampering with OEM services).
-- **Windows Defender SmartScreen ("Unknown publisher"):** Because `v1.0.0` is an independent open-source release that is not yet digitally signed (we are applying for free open-source code signing via **SignPath Foundation**), Windows may display a blue SmartScreen prompt on first launch. To proceed safely, click **More info → Run anyway**. Every official release binary is built transparently from this repository by [GitHub Actions](.github/workflows/build.yml) and paired with `SHA256SUMS.txt` (`Get-FileHash .\MagicTray.exe -Algorithm SHA256`).
+- **Windows Defender SmartScreen ("Unknown publisher"):** Because MagicTray is an independent open-source release that is not yet digitally signed (we are applying for free open-source code signing via **SignPath Foundation**), Windows may display a blue SmartScreen prompt on first launch. To proceed safely, click **More info → Run anyway**. Every official release binary is built transparently from this repository by [GitHub Actions](.github/workflows/build.yml) and paired with `SHA256SUMS.txt` (`Get-FileHash .\MagicTray.exe -Algorithm SHA256`).
 - See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [SECURITY.md](SECURITY.md) for verification details and private vulnerability reporting.
 
 ## Acknowledgments & Provenance

@@ -21,27 +21,28 @@
 - **硬件充电保护：** 居家（`40–70%`）、办公（`70–90%`）、差旅（`95–100%`）与关闭（`0–100%`），休眠/睡眠唤醒后自动校验并恢复。
 - **单次充至 100%：** 出行前临时解除上限，充至 `≥ 99%` 或拔掉电源后自动恢复原有保护阈值。
 - **零唤醒实时遥测：** 通过 `IOCTL_BATTERY_QUERY_STATUS` 直读实时功耗、电池健康度、循环次数与预计充满时间；悬浮提示**绝不唤醒休眠中的 NVIDIA RTX 独显**。
-- **BIOS 性能与合盖控制：** 智能 / 高性能（`Fn+P`）/ **HUNTER 狂暴模式**、BIOS 开盖自动开机（`GPLO/SPLO`）、Windows 开盖唤醒（`LIDOPENWAKE`）、风扇除尘（`0x02 0x02 0x2D`）、Charge Turbo 极速充电及一键重启进入 UEFI。
+- **BIOS 性能与合盖控制：** 智能 / 高性能（`Fn+P`）/ **HUNTER 狂暴模式**、BIOS 开盖自动开机（`GPLO/SPLO`）、Windows 开盖唤醒（`LIDOPENWAKE`）、风扇除尘（`0x02 0x02 0x2D`）、Charge Turbo 极速充电（仅在机型 BIOS 支持时自动显示）及一键重启进入 UEFI。
 - **4 档 CPU 睿频与核显管理：** 全开、**游戏限频（≤ 3.6 GHz）**、高效节能与关闭（`powrprof.dll`），同时提供 **Intel / AMD 核显功耗策略与 Windows 11 电源模式调节**。
 - **风扇噪音与触发源分析器：** 一键排查后台 CPU 占用、`D0 ↔ D3` 独显唤醒循环、快充发热、激进电源计划、`PROCTHROTTLEMIN`、关闭的 `PCIe ASPM` 以及核显高功耗因素——支持**勾选即修**与硬件清灰/硅脂维护建议。
 - **极致低开销：** 开启 Windows 11 效能模式（`EcoQoS`）并在关闭窗口后自动整理内存工作集。
 
 ### 显卡与屏幕控制
 - **独立显卡 D3cold 零唤醒控制：** 基于 `SetupAPI` / `CfgMgr32` 的被动式电源状态识别、BIOS WMI 独显硬开关、插电/电池自动切换，以及**外接显示器安全锁**（`HasMonitorOnNvidia()`）。
-- **NVIDIA NVAPI 超频与帧率上限：** 核心与显存频率滑块搭配一键预设（默认 / 游戏 / 最大）和驱动级全局 FPS 上限（`NVDRS`）。
+- **NVIDIA NVAPI 超频与帧率上限：** 核心与显存频率滑块搭配一键预设（默认 / 游戏 / 最大）和驱动级全局 FPS 上限（`NVDRS`，附帧生成冲突提醒）。
 - **NVIDIA 显示模式向导（Optimus / Advanced Optimus / MUX）：** 一键打开 NVIDIA 控制面板（*管理显示模式*）、Windows 图形设置，以及内置各模式优缺点对比指南。
-- **屏幕刷新率与色彩配置：** 调节刷新率（`60–165 Hz`）、Native / sRGB / DCI-P3 / 自定义 `.icc`/`.icm` / Intel 3D LUT、外接或远程时切换内置屏幕，以及**黑屏遮罩**（0% 亮度叠加全黑画面但不休眠，按任意键或点击鼠标自动恢复）。
+- **屏幕刷新率、暗部提亮与色彩配置：** 调节刷新率（`60–165 Hz`）、Native / sRGB / DCI-P3 / 自定义 `.icc`/`.icm`（Per-User WCS）/ Intel 3D LUT / 基于 EDID 的基础色彩配置生成（自动隐藏不匹配的内置面板预设）、**射击游戏暗部提亮**（关 / 柔和 / 强力，适配 Intel/AMD 内置屏幕）、外接或远程时切换内置屏幕，以及**黑屏遮罩**（0% 亮度叠加全黑画面但不休眠，按任意键或点击鼠标自动恢复）。
 
-### 键盘、触控板、效率与维护
-- **智能键盘背光与 `Fn-Lock`：** 亮度调节、环境光传感器（ALS）自动背光、鼠标/触控板唤醒、定时计划、`Win+L` 与低电量自动熄灯，以及 BIOS `Fn-Lock`。
-- **Goodix 压感触控板与全局快捷键：** 震动强度、压感灵敏度、边缘滑动调亮度/音量、`F7` 麦克风静音指示灯、`F8` 摄像头隐私开关、`F10–F12` 动作自定义，以及 **58 项自定义全局快捷键**（`RegisterHotKey`）。
-- **实用工具与外观：** **定时休眠**（倒计时期间阻止休眠、支持自定义时/分）、**远程工作模式**（插电合盖不休眠）、**剪贴板历史**（保留最近 25 条文本/图片）、**画圈搜索**（本地 Windows OCR + 翻译 + 搜索）、**荣耀空间音频**，以及完整适配 Windows 11 的**浅色 / 深色 / 跟随系统主题**。
-- **HONOR 官方驱动与 BIOS 更新：** 自动比对官方目录并校验 `SHA-256` 与数字签名，支持**全部更新**批量下载与顺序安装、驱动 `.zip` 备份与导入、JSON 配置备份及**托盘菜单自定义 2.0**。
+### 键盘、文本工具、触控板与维护
+- **智能键盘背光与 `Fn-Lock`：** 亮度调节、环境光传感器（ALS，无传感器机型自动隐藏）自动背光、鼠标/触控板唤醒、定时计划、`Win+L` 与低电量自动熄灯，以及 BIOS `Fn-Lock`。
+- **Goodix 压感触控板与全局快捷键：** 震动强度、压感灵敏度、边缘滑动调亮度/音量、`F7` 麦克风静音指示灯、`F8` 摄像头隐私开关（支持 Windows 系统隐私开关兜底）、未安装电脑管家时开箱即用的 `Fn+F10–F12` 默认动作（`Fn+F10` 打开控制台、`Fn+F11` 画圈搜索、`Fn+F12` 系统截图；保留已有配置），以及 **72 项自定义全局快捷键**（`RegisterHotKey`）。
+- **文本布局与大小写转换 (`RU ↔ EN` / `CapsLock`)：** 仅通过热键对选中文字进行键盘布局错位修复（`ghbdtn` ↔ `привет`、`руддщ` ↔ `hello`），支持转换后自动切换窗口输入法布局、未选中文本时智能修复光标前最后一个词，以及误按 `CapsLock` 修复与大小写循环切换（默认未绑定快捷键，零后台键盘监听，保护剪贴板且不污染 `Win+V` 历史）。
+- **实用工具与外观：** **定时休眠**（倒计时期间阻止休眠、支持自定义时/分）、**远程工作模式**（插电合盖不休眠）、**Windows 剪贴板历史查看器 (`Win+V`)**（支持搜索、图片缩略图与自动粘贴，不后台监听 `Ctrl+C` 保障密码管理器安全）、**画圈搜索**（本地 Windows OCR + 翻译 + 搜索）、**荣耀空间音频**、完整适配 Windows 11 的**浅色 / 深色 / 跟随系统主题**以及通俗易懂的**更新日志**窗口。
+- **HONOR 官方驱动、更新与诊断：** 按主板型号严格匹配（过滤门店演示版 BIOS，提升 `HONOR OSD` 优先级并提示缺失影响，零唤醒读取已关闭 NVIDIA 版本并支持 `Intel ISH` / `GNA` 与 AMD 机型）、温和的 GitHub 更新检测与橙色高亮（含 `403` 限流网页直连备用通道、`SHA-256` 与数字签名校验、无 PowerShell 原生替换更新）、**全部更新**批量下载、驱动 `.zip` 备份与导入、JSON 配置**导出/导入**、**托盘菜单自定义 2.0** 及不含隐私的诊断报告复制（附 GitHub 反馈跳转）。
 
 ## 运行要求
 - Windows 10 或 Windows 11 (x64)
-- 已安装官方 `HnOsd` / `HwOsd` ACPI-WMI 驱动的 HONOR 笔记本（通用电源、屏幕、OCR 与剪贴板等功能也适用于普通 Windows 笔记本）
-- **无需**安装或保持荣耀电脑管家在后台运行
+- 已安装官方 `HnOsd` / `HwOsd` ACPI-WMI 驱动的 HONOR 笔记本；若卸载了荣耀电脑管家，建议保留 **HONOR OSD** (`OSDServer`) 驱动以确保 `Fn` 快捷键和屏幕状态提示正常工作（若缺失 MagicTray 会提示并在驱动窗口提供下载）。通用电源、屏幕、文本、OCR 与剪贴板功能也适用于普通 Windows 笔记本。
+- **无需**安装或保持荣耀电脑管家在后台运行；若电脑上安装了电脑管家，内置**兼容模式**（自动 / 始终让出 / 完全控制）会在窗口关闭时仍识别其后台 OSD 进程，避免快捷键双重触发。
 
 ## 快速开始
 1. 从 [GitHub Releases](https://github.com/Beskrov/MagicTray/releases/latest) 下载发布文件（可按需核对 `SHA256SUMS.txt`）：
@@ -67,7 +68,7 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 - 零遥测、零统计分析、无需登录账号。
 - 仅在检查 GitHub Releases 更新或用户主动打开**驱动更新**界面时访问网络。
 - 针对 Windows Defender 安全性设计：全部采用原生 Win32 API（不调用 `sc.exe`、`net.exe`，不向 `%TEMP%` 复制自身，不篡改系统服务）。
-- **关于 Windows SmartScreen（“未知发布者”）提示：** 由于 `v1.0.0` 为独立开源版本且暂未附加商业数字签名（我们正在申请 **SignPath Foundation** 开源免费代码签名），首次运行从网络下载的 `.exe` 时 Windows 可能会弹出蓝色 SmartScreen 提示。可点击 **更多信息 → 仍要运行**。所有官方发布文件均由 [GitHub Actions](.github/workflows/build.yml) 从公开源码自动构建，并附带 `SHA256SUMS.txt` 校验和（`Get-FileHash .\MagicTray.exe -Algorithm SHA256`）。
+- **关于 Windows SmartScreen（“未知发布者”）提示：** MagicTray 是独立开源项目且暂未附加商业数字签名（我们正在申请 **SignPath Foundation** 开源免费代码签名），首次运行从网络下载的 `.exe` 时 Windows 可能会弹出蓝色 SmartScreen 提示。可点击 **更多信息 → 仍要运行**。所有官方发布文件均由 [GitHub Actions](.github/workflows/build.yml) 从公开源码自动构建，并附带 `SHA256SUMS.txt` 校验和（`Get-FileHash .\MagicTray.exe -Algorithm SHA256`）。
 - 文件校验与漏洞反馈详情请参阅 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [SECURITY.md](SECURITY.md)。
 
 ## 致谢与项目渊源
