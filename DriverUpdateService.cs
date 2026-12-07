@@ -47,10 +47,66 @@ internal sealed record DriverCheckResult(
 
 internal sealed partial class DriverUpdateService
 {
-    private const string CheckUrl =
-        "https://update.platform.hihonorcloud.com/hid_and_common/v2/CheckEx.action?latest=true&verType=true&defenceHijack=true";
+    private const string HotaPathSuffix =
+        "/hid_and_common/v2/CheckEx.action?latest=true&verType=true&defenceHijack=true";
+    private const string CheckUrl = "https://update.platform.hihonorcloud.com" + HotaPathSuffix;
+    private const string HuaweiRuHost = "https://update-drru.platform.dbankcloud.ru";
+    private const string HuaweiEuHost = "https://update-dre.platform.hicloud.com";
+    private const string HuaweiGlobalHost = "https://update-dra.platform.hicloud.com";
+    private const string HuaweiCnHost = "https://update-drcn.platform.hicloud.com";
     private const string LaptopProductId = "CMCG10000120";
     private const int SupportRequestConcurrency = 6;
+
+    internal static IReadOnlyList<string> ResolvePlatformCheckUrls(
+        LaptopVendor vendor,
+        string? cVersion = null,
+        string? uiCultureName = null)
+    {
+        if (vendor != LaptopVendor.Huawei)
+            return [CheckUrl];
+
+        string[] orderedHosts;
+        if (string.Equals(cVersion?.Trim(), "C001", StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(uiCultureName)
+                && uiCultureName.StartsWith("zh", StringComparison.OrdinalIgnoreCase)))
+        {
+            orderedHosts = [HuaweiCnHost, HuaweiEuHost, HuaweiGlobalHost, HuaweiRuHost];
+        }
+        else if (string.Equals(cVersion?.Trim(), "C10", StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(uiCultureName)
+                && uiCultureName.StartsWith("ru", StringComparison.OrdinalIgnoreCase)))
+        {
+            orderedHosts = [HuaweiRuHost, HuaweiEuHost, HuaweiGlobalHost, HuaweiCnHost];
+        }
+        else
+        {
+            orderedHosts = [HuaweiEuHost, HuaweiGlobalHost, HuaweiRuHost, HuaweiCnHost];
+        }
+
+        return orderedHosts.Select(h => h + HotaPathSuffix).ToArray();
+    }
+
+    private static bool MatchesHostOrSubdomain(string host, string domain)
+        => host.Equals(domain, StringComparison.OrdinalIgnoreCase)
+        || host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsOfficialDownloadHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return false;
+
+        string trimmed = host.Trim();
+        return MatchesHostOrSubdomain(trimmed, "service.hihonor.com")
+            || MatchesHostOrSubdomain(trimmed, "honor.com")
+            || MatchesHostOrSubdomain(trimmed, "hihonorcloud.com")
+            || MatchesHostOrSubdomain(trimmed, "huawei.com")
+            || MatchesHostOrSubdomain(trimmed, "hicloud.com")
+            || MatchesHostOrSubdomain(trimmed, "dbankcloud.com")
+            || MatchesHostOrSubdomain(trimmed, "dbankcloud.ru")
+            || MatchesHostOrSubdomain(trimmed, "dbankcloud.cn")
+            || MatchesHostOrSubdomain(trimmed, "dbankcdn.com")
+            || MatchesHostOrSubdomain(trimmed, "dbankcdn.ru");
+    }
 
     // Driver endpoints must not inherit a stale local WinINET proxy.  A number
     // of VPN/proxy clients leave 127.0.0.1 configured after they stop, which
@@ -122,18 +178,27 @@ internal sealed partial class DriverUpdateService
             }
         };
 
-        AppLog.Info($"Checking HONOR driver updates for {machine.DeviceName}/{machine.CVersion}; "
+        var vendor = HardwareCapabilities.Current.Vendor;
+        AppLog.Info($"Checking {HardwareCapabilities.Current.VendorBrandName} driver updates for {machine.DeviceName}/{machine.CVersion}; "
             + $"{installedComponents.Count} detected, {serverRequestComponents.Count} requested");
         AppLog.Info($"Installed component versions: {dashboard}");
 
+        var platformUrls = ResolvePlatformCheckUrls(
+            vendor,
+            machine.CVersion,
+            CultureInfo.CurrentUICulture.Name);
         var (apiUpdates, apiVersions) = await CheckPlatformAsync(
-            request, serverRequestComponents, cancellationToken);
+            request, serverRequestComponents, platformUrls, cancellationToken);
         var availableApiUpdates = await FilterAvailableDownloadsAsync(apiUpdates, cancellationToken);
         var platformHasMissingDownloads = availableApiUpdates.Count < apiUpdates.Count;
-        var (siteComponents, siteUpdates, siteVersions, siteCheckComplete, siteCatalogMatched, siteMatchedDescription) = !platformHasMissingDownloads
-            && (availableApiUpdates.Count > 0 || apiVersions.Count > 0)
+        bool skipHonorCatalog = vendor == LaptopVendor.Huawei
+            || (!platformHasMissingDownloads && (availableApiUpdates.Count > 0 || apiVersions.Count > 0));
+        var (siteComponents, siteUpdates, siteVersions, siteCheckComplete, siteCatalogMatched, siteMatchedDescription) = skipHonorCatalog
             ? (Array.Empty<DriverComponent>(), Array.Empty<DriverUpdate>(),
-                (IReadOnlyDictionary<int, string>)new Dictionary<int, string>(), true, true, (string?)null)
+                (IReadOnlyDictionary<int, string>)new Dictionary<int, string>(),
+                true,
+                availableApiUpdates.Count > 0 || apiVersions.Count > 0,
+                (string?)null)
             : await CheckSupportSiteAsync(machine, serverRequestComponents, cancellationToken);
         var availableSiteUpdates = await FilterAvailableDownloadsAsync(siteUpdates, cancellationToken);
         // When several packages map to the same component, prefer one whose version
@@ -215,31 +280,37 @@ internal sealed partial class DriverUpdateService
         IReadOnlyDictionary<int, string> AvailableVersions)> CheckPlatformAsync(
         object request,
         IReadOnlyList<DriverComponent> components,
+        IReadOnlyList<string> checkUrls,
         CancellationToken cancellationToken)
     {
-        try
+        foreach (var checkUrl in checkUrls)
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            // This endpoint is only the fast path.  Waiting half a minute here
-            // makes the window look hung before the support catalog is even
-            // tried, and the catalog contains the same packages.
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            using var response = await Http.PostAsJsonAsync(CheckUrl, request, timeout.Token);
-            response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
-            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token);
-            return ParseUpdates(document.RootElement, components);
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                // This endpoint is only the fast path.  Waiting half a minute here
+                // makes the window look hung before the support catalog is even
+                // tried, and the catalog contains the same packages.
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                using var response = await Http.PostAsJsonAsync(checkUrl, request, timeout.Token);
+                response.EnsureSuccessStatusCode();
+                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token);
+                var parsed = ParseUpdates(document.RootElement, components);
+                if (parsed.Updates.Count > 0 || parsed.AvailableVersions.Count > 0)
+                    return parsed;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                AppLog.Info($"Update platform request timed out for {checkUrl}");
+            }
+            catch (Exception exception)
+            {
+                AppLog.Info($"Update platform request failed for {checkUrl}: {exception.Message}");
+            }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            AppLog.Info("HONOR update platform request timed out; using support catalog");
-            return ([], new Dictionary<int, string>());
-        }
-        catch (Exception exception)
-        {
-            AppLog.Error("HONOR update platform request failed; using support catalog", exception);
-            return ([], new Dictionary<int, string>());
-        }
+
+        return ([], new Dictionary<int, string>());
     }
 
     internal static (string FileName, string Extension) BuildSuggestedSaveFileInfo(DriverUpdate update)
@@ -371,9 +442,7 @@ internal sealed partial class DriverUpdateService
             if (installer is not null)
                 fileToSave = installer;
         }
-        var fromOfficialSupport = downloadUrl.Host.EndsWith("service.hihonor.com", StringComparison.OrdinalIgnoreCase)
-            || downloadUrl.Host.EndsWith("honor.com", StringComparison.OrdinalIgnoreCase)
-            || downloadUrl.Host.EndsWith("hihonorcloud.com", StringComparison.OrdinalIgnoreCase);
+        var fromOfficialSupport = IsOfficialDownloadHost(downloadUrl.Host);
         if (Path.GetExtension(fileToSave).Equals(".exe", StringComparison.OrdinalIgnoreCase))
             VerifyInstallerSignature(fileToSave, requireHonorPublisher: !fromOfficialSupport);
         else if (!fromOfficialSupport && string.IsNullOrWhiteSpace(update.Sha256))
@@ -1801,9 +1870,12 @@ internal sealed partial class DriverUpdateService
 
     private static MachineIdentity ReadMachineIdentity(bool hasDiscreteGpu = false)
     {
-        using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HONOR\BIOS");
-        var deviceName = Convert.ToString(key?.GetValue("DeviceTypeEx"));
-        var cVersion = Convert.ToString(key?.GetValue("CVersion"));
+        using var honorKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\HONOR\BIOS");
+        using var huaweiKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Huawei\BIOS");
+        var deviceName = Convert.ToString(honorKey?.GetValue("DeviceTypeEx"))
+            ?? Convert.ToString(huaweiKey?.GetValue("DeviceTypeEx"));
+        var cVersion = Convert.ToString(honorKey?.GetValue("CVersion"))
+            ?? Convert.ToString(huaweiKey?.GetValue("CVersion"));
         var identifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         AddIdentity(identifiers, deviceName);
         AddIdentity(identifiers, cVersion);
@@ -1896,7 +1968,13 @@ internal sealed partial class DriverUpdateService
         var builder = new UriBuilder(baseUrl) { Scheme = Uri.UriSchemeHttps, Port = -1 };
         var extension = Path.GetExtension(builder.Path);
         if (string.IsNullOrWhiteSpace(extension)
-            && builder.Host.EndsWith("hihonorcloud.com", StringComparison.OrdinalIgnoreCase))
+            && (MatchesHostOrSubdomain(builder.Host, "hihonorcloud.com")
+                || MatchesHostOrSubdomain(builder.Host, "hicloud.com")
+                || MatchesHostOrSubdomain(builder.Host, "dbankcloud.com")
+                || MatchesHostOrSubdomain(builder.Host, "dbankcloud.ru")
+                || MatchesHostOrSubdomain(builder.Host, "dbankcloud.cn")
+                || MatchesHostOrSubdomain(builder.Host, "dbankcdn.com")
+                || MatchesHostOrSubdomain(builder.Host, "dbankcdn.ru")))
             builder.Path = builder.Path.TrimEnd('/') + "/full/update.zip";
         return builder.Uri;
     }

@@ -1,26 +1,34 @@
-## MagicTray v1.1.4
+## MagicTray v1.2.0
 
-Patch release: prevents the **MagicTray Control Deck** (`TrayCommandPopup`) from unexpectedly closing when switching display refresh rate (`Hz`), applying profiles, or toggling system/BIOS settings.
+Feature & compatibility milestone: adds **HUAWEI MateBook** support, **universal Windows laptop power & display tools** (Modern Standby S0→S4 hibernation protection, Windows Battery Saver presets, soft GPU/display audio reset), clearer **PC Manager compatibility UX**, and cleaner BIOS probe diagnostics.
 
 ### Highlights (EN)
-- **Control Deck stays open across display mode switches & privileged actions:**
-  - Switching refresh rate (`60 / 120 / 165 Hz`), toggling built-in display on multi-monitor setups, applying session profiles, or changing BIOS/hardware settings (power modes, dGPU, charge limit, keyboard backlight, Charge Turbo, Fn-Lock, fan dust clean, spatial audio, GPU OC, display color/comfort modes) no longer causes the Control Deck to vanish due to transient `WM_DISPLAYCHANGE` or `UAC` focus loss.
-  - Focus is cleanly restored after the action so clicking outside the panel afterwards still closes it as expected.
-  - Refresh-rate (`Hz`) buttons now stay synchronized between the **Control Deck** and **Display** tabs.
-- **Included from `v1.1.2`–`v1.1.3` (if updating from `v1.1.1` or earlier):**
-  - Automatic BIOS capability cache reset whenever a BIOS version change is detected.
-  - Windows event profile scenarios (`ProfileScenariosEnabled`) disabled by default on all laptops (including iGPU-only models) unless explicitly enabled by the user.
+- **HUAWEI MateBook Support:**
+  - Dedicated `HONOR` / `HUAWEI` / `Windows` vendor detection while keeping full hardware archetypes (`FlagshipIntelIgpu`, `AmdIgpu`, `FlagshipNvidiaDgpu`, `ClassicIntelIgpu`) for Huawei MateBooks via shared ACPI-WMI.
+  - **HUAWEI HOTA Driver & BIOS Updates:** routes update checks on Huawei laptops to official regional Huawei HOTA endpoints (`update-drru` / `update-dre` / `update-dra` / `update-drcn`) and validates official Huawei download hosts.
+  - **HUAWEI PC Manager 14 Compatibility:** recognizes `MateBookService`, `HwSettings`, `FreeTouchUI`, `HwMdcCenter`, `HwDistributedMainService`, `HwSmartAudio`, and `MBAMessageCenter_honor` alongside legacy processes.
+- **Universal Windows Tools (work on HONOR, HUAWEI, and ANY Windows 10/11 laptop):**
+  - **Sleep → Hibernate (`S0→S4`) Battery Guard** (*Power tab*): automatically transitions from Modern Standby to Hibernate on battery (`Off / 30 min / 1 h / 2 h`) to stop backpack overheating and overnight battery drain.
+  - **Windows Battery Saver Presets** (*Power tab*): 1-click auto-activation threshold (`Off / 20% / 30% / Always on DC`).
+  - **Soft GPU & Display Audio Reset** (*Tools → Audio & Bluetooth*): runs `Win+Ctrl+Shift+B` safely inside the Control Deck to recover frozen HDMI/USB-C monitor audio or display glitches without rebooting.
+- **PC Manager Auto Mode & Diagnostics Polish:**
+  - Clarified Auto compatibility label (*"Auto (yield when PC Manager is installed/active)"*) and added a 1-click **Switch to Full Control** button directly on the **Hotkeys** tab whenever `Fn+F10–F12` are yielded.
+  - One-time BIOS capability probes rejected with firmware code `1` now log cleanly as `[INFO]` instead of cluttering `RecentErrors`, and non-`LHC90E2` panels report `Preset=Hidden (non-LHC90E2)` in diagnostic reports.
 
 ---
 
 ### Основные изменения (RU)
-- **Пульт MagicTray больше не закрывается при смене частоты экрана и системных настроек:**
-  - Переключение герцовки (`60 / 120 / 165 Гц`), управление встроенным экраном при внешнем мониторе, переключение профилей и аппаратных/BIOS-настроек (режимы мощности, dGPU, лимит заряда, подсветка клавиш, быстрая зарядка, `Fn-Lock`, продувка, пространственный звук, разгон GPU, профили цвета и «Защита глаз») больше не закрывают Пульт из-за кратковременной потери фокуса при `WM_DISPLAYCHANGE` или окне `UAC`.
-  - После завершения операции фокус возвращается обратно в Пульт, поэтому последующий клик мимо окна по-прежнему закрывает его как положено.
-  - Кнопки выбора частоты (`Гц`) теперь автоматически синхронизируются между вкладками **«Пульт»** и **«Экран»**.
-- **Также включено из `v1.1.2`–`v1.1.3` (при обновлении с `v1.1.1` или более ранней версии):**
-  - Автоматический сброс сохранённых проверок возможностей BIOS при изменении версии прошивки.
-  - Отключено неожиданное автопереключение профилей на ноутбуках без дискретной видеокарты (событийные сценарии теперь выключены по умолчанию на всех моделях).
+- **Поддержка ноутбуков HUAWEI MateBook:**
+  - Раздельное определение бренда (`HONOR` / `HUAWEI` / `Windows`) с сохранением полноценных аппаратных профилей для MateBook (общий интерфейс BIOS ACPI-WMI).
+  - **Драйверы и BIOS HUAWEI (HOTA):** на ноутбуках Huawei проверка и загрузка обновлений автоматически маршрутизируется через официальные региональные серверы Huawei (`update-drru` / `update-dre` / `update-dra` / `update-drcn`).
+  - **Совместимость с HUAWEI PC Manager 14:** добавлено распознавание актуальных процессов и служб (`MateBookService`, `HwSettings`, `FreeTouchUI`, `HwMdcCenter`, `HwDistributedMainService`, `HwSmartAudio`).
+- **Универсальные инструменты для любых ноутбуков Windows 10/11 (работают на HONOR, HUAWEI и всех других марках):**
+  - **Защита батареи во сне — «Гибернация во сне (S0→S4)»** (вкладка *«Питание»*): перевод из современного сна Modern Standby в гибернацию от батареи (`Выкл / 30 мин / 1 ч / 2 ч`), чтобы ноутбук не разряжался и не грелся в рюкзаке.
+  - **Экономия заряда Windows** (вкладка *«Питание»*): быстрые пресеты порога включения (`Выкл / 20% / 30% / Всегда`).
+  - **«Сброс видео / звука экрана»** (вкладка *«Сервис» → «Звук и Bluetooth»*): безопасный мягкий перезапуск видеодрайвера (`Win+Ctrl+Shift+B`) без закрытия Пульта — оживляет пропавший звук на мониторах по HDMI/USB-C.
+- **Понятная совместимость с PC Manager и чистая диагностика:**
+  - Режим **«Авто»** честно подписан как **«Авто (уступать при наличии PC Manager)»**, а прямо во вкладке **«Хоткеи»** при активном уступании клавиш появилась кнопка в 1 клик **«Включить полный контроль (с риском дублей)»**.
+  - Разовые проверки неподдерживаемых команд BIOS (код 1) больше не засоряют `RecentErrors` как `[ERROR]`, а в отчёте на других матрицах корректно указывается `Color: Preset=Hidden (non-LHC90E2)`.
 
 ---
 

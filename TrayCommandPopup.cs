@@ -76,6 +76,7 @@ internal sealed class TrayCommandPopup : Form
     private Action? _syncDeckTabUi;
     private Action? _syncGraphicsTabUi;
     private Action? _syncHotkeysTabUi;
+    private Action? _syncToolsCompatUi;
     private Action? _syncDeckBatteryUi;
     private Action? _syncPowerBatteryUi;
     private Action? _syncDeckRefreshUi;
@@ -2019,6 +2020,107 @@ internal sealed class TrayCommandPopup : Form
 
         stack.Controls.Add(MakeCard(L.T("Крышка и зарядка", "Lid & Fast Charging", "开盖与快充"), [.. lidControls]));
 
+        // Универсальный блок автономности (работает на HONOR, HUAWEI и любых ноутбуках Windows)
+        var univControls = new List<Control>();
+        var hibFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4) };
+        hibFlow.Controls.Add(new Label
+        {
+            Text = L.T("Гибернация во сне (S0→S4):", "Sleep → Hibernate (S0→S4):", "睡眠转休眠 (S0→S4)："),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0)
+        });
+        var hibBtns = new List<(int Mins, Button Btn)>();
+        void SyncHibUi()
+        {
+            int cur = ExtendedTools.UniversalPowerTools.GetBatteryHibernateAfterMinutes();
+            foreach (var (mins, btn) in hibBtns)
+            {
+                bool match = mins == 0 ? cur == 0 : cur == mins;
+                btn.Tag = match ? "primary" : null;
+                ThemePalette.Apply(btn);
+            }
+        }
+        foreach (int m in new[] { 0, 30, 60, 120 })
+        {
+            int mins = m;
+            var btn = new Button
+            {
+                Text = ExtendedTools.UniversalPowerTools.FormatHibernateMinutes(mins),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2)
+            };
+            Tip(btn, L.T(
+                "Защита батареи от разряда в современном сне (Modern Standby): через указанное время от батареи ноутбук перейдёт в глубокую гибернацию и не разрядится/не нагреется в рюкзаке.",
+                "Prevents Modern Standby battery drain in a bag: automatically hibernates after the chosen minutes on battery.",
+                "防止现代待机 (Modern Standby) 放在包里持续耗电发热：使用电池待机超时后自动转入休眠。"));
+            btn.Click += (_, _) =>
+            {
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                    ExtendedTools.UniversalPowerTools.SetBatteryHibernateAfterMinutes(mins);
+                SyncHibUi();
+            };
+            hibBtns.Add((mins, btn));
+            hibFlow.Controls.Add(btn);
+        }
+        SyncHibUi();
+        univControls.Add(hibFlow);
+
+        var esFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        esFlow.Controls.Add(new Label
+        {
+            Text = L.T("Экономия заряда Windows:", "Windows Battery Saver:", "Windows 节电模式："),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0)
+        });
+        var esBtns = new List<(int Pct, Button Btn)>();
+        void SyncEsUi()
+        {
+            int cur = ExtendedTools.UniversalPowerTools.GetEnergySaverThresholdPercent();
+            foreach (var (pct, btn) in esBtns)
+            {
+                btn.Tag = cur == pct ? "primary" : null;
+                ThemePalette.Apply(btn);
+            }
+        }
+        foreach (var (pct, label) in new[]
+        {
+            (0, L.T("Выкл", "Off", "关")),
+            (20, "20%"),
+            (30, "30%"),
+            (100, L.T("Всегда (батарея)", "Always (DC)", "始终(电池)"))
+        })
+        {
+            int targetPct = pct;
+            var btn = new Button
+            {
+                Text = label,
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2)
+            };
+            Tip(btn, L.T(
+                "Порог авто-включения штатной экономии энергии Windows от батареи (снижает фоновую активность и продлевает работу от аккумулятора).",
+                "Windows Battery Saver auto-activation threshold on battery (throttles background noise and extends runtime).",
+                "设置 Windows 节电模式自动开启的电量阈值（降低后台消耗并延长续航）。"));
+            btn.Click += (_, _) =>
+            {
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                    ExtendedTools.UniversalPowerTools.SetEnergySaverThresholdPercent(targetPct);
+                SyncEsUi();
+            };
+            esBtns.Add((targetPct, btn));
+            esFlow.Controls.Add(btn);
+        }
+        SyncEsUi();
+        univControls.Add(esFlow);
+
+        stack.Controls.Add(MakeCard(
+            L.T("Автономность и защита сна (Windows)", "Battery & Sleep Protection (Windows)", "续航与睡眠保护 (Windows)"),
+            [.. univControls]));
+
         var lblSleepStatus = new Label
         {
             Font = ThemePalette.SmallFont,
@@ -2455,8 +2557,9 @@ internal sealed class TrayCommandPopup : Form
             coreTable,
             lblDeckKeysHint));
 
-        // 2. Клавиши HONOR (Fn) — сразу над пользовательскими, чтобы не терялись при длинном списке
+        // 2. Клавиши HONOR / HUAWEI (Fn) — сразу над пользовательскими, чтобы не терялись при длинном списке
         Label? lblF10 = null, lblF11 = null, lblF12 = null, lblCompatNote = null;
+        Button? btnForceFullControl = null;
         if (hw.HasHonorWmi)
         {
             int fnTagColW = ThemePalette.Scale(this, 78);
@@ -2484,7 +2587,7 @@ internal sealed class TrayCommandPopup : Form
                     Dock = DockStyle.Fill,
                     Margin = ThemePalette.ScalePadding(this, 4, 2, 0, 2)
                 };
-                Tip(btn, L.T($"Назначить действие на клавишу Fn + {keyTag} (игровая/быстрая кнопка ноутбука HONOR).", $"Bind an action to HONOR Fn + {keyTag} key.", $"设置 HONOR 笔记本 Fn + {keyTag} 快捷键动作。"));
+                Tip(btn, L.T($"Назначить действие на клавишу Fn + {keyTag} (игровая/быстрая кнопка ноутбука {hw.VendorBrandName}).", $"Bind an action to {hw.VendorBrandName} Fn + {keyTag} key.", $"设置 {hw.VendorBrandName} 笔记本 Fn + {keyTag} 快捷键动作。"));
                 btn.Click += (_, _) =>
                 {
                     RunModalChild(() => GpuController.ShowFnKeyActionDialog(keyTag));
@@ -2552,8 +2655,31 @@ internal sealed class TrayCommandPopup : Form
             };
             fnControls.Add(lblCompatNote);
 
+            btnForceFullControl = new Button
+            {
+                Text = L.T("Включить полный контроль (с риском дублей)", "Switch to Full Control (double-trigger risk)", "切换为完全控制（可能双重触发）"),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Visible = false,
+                Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 2)
+            };
+            Tip(btnForceFullControl, L.T(
+                "Отключает уступание Fn+F7…F12 для PC Manager и включает действия MagicTray, даже если фоновая служба OSD установлена. Возможны двойные срабатывания (например, скриншот или запуск PC Manager по Fn+F10).",
+                "Stops yielding Fn+F7…F12 to PC Manager so MagicTray triggers run even when background OSD is installed. Double triggers may occur.",
+                "不再将 Fn+F7…F12 让给 PC Manager，即使后台装有 OSD 也会由 MagicTray 执行动作（可能引发双重触发）。"));
+            btnForceFullControl.Click += (_, _) =>
+            {
+                HardwareSettings.PcManagerCompatMode = PcManagerCompatMode.FullControl;
+                PcManagerCompatService.InvalidateCache();
+                _notify(L.T("Включён полный контроль MagicTray для Fn+F7…F12.", "Switched to Full Control for Fn+F7…F12.", "已切换至 MagicTray 完全控制模式。"));
+                _syncHotkeysTabUi?.Invoke();
+                _syncToolsCompatUi?.Invoke();
+            };
+            fnControls.Add(btnForceFullControl);
+
             if (DriverUpdateService.ShouldWarnMissingOsd(
-                    hw.IsHonorDevice,
+                    hw.IsHonorOrHuaweiDevice,
                     DriverUpdateService.IsOsdInstalled(),
                     PcManagerCompatService.IsOfficialManagerInstalled()))
             {
@@ -2568,7 +2694,7 @@ internal sealed class TrayCommandPopup : Form
                 });
                 var btnInstallOsd = new Button
                 {
-                    Text = L.T("Установить OSD (Драйверы HONOR)…", "Install OSD (HONOR Drivers)…", "安装 OSD（HONOR 驱动）…"),
+                    Text = L.T($"Установить OSD (Драйверы {hw.VendorBrandName})…", $"Install OSD ({hw.VendorBrandName} Drivers)…", $"安装 OSD（{hw.VendorBrandName} 驱动）…"),
                     Font = ThemePalette.SmallFont,
                     AutoSize = true,
                     Padding = ThemePalette.ScalePadding(this, 10, 3, 10, 3),
@@ -2579,7 +2705,7 @@ internal sealed class TrayCommandPopup : Form
             }
 
             stack.Controls.Add(MakeCard(
-                L.T("Клавиши HONOR (Fn)", "HONOR Fn Keys", "HONOR Fn 快捷键"),
+                L.T($"Клавиши {hw.VendorBrandName} (Fn)", $"{hw.VendorBrandName} Fn Keys", $"{hw.VendorBrandName} Fn 快捷键"),
                 [.. fnControls]));
         }
         else
@@ -2853,27 +2979,31 @@ internal sealed class TrayCommandPopup : Form
             if (lblCompatNote is not null)
             {
                 bool yield = PcManagerCompatService.ShouldYieldFirmwareHotkeys();
-                bool detected = PcManagerCompatService.DetectLive().Detected;
+                var compatInfo = PcManagerCompatService.DetectLive();
+                bool detected = compatInfo.Detected;
+                string mgrName = string.IsNullOrWhiteSpace(compatInfo.PrimaryAppName) ? "PC Manager" : compatInfo.PrimaryAppName;
                 lblCompatNote.Visible = yield || detected;
                 if (yield)
                 {
                     lblCompatNote.Text = L.T(
-                        "Активен режим совместимости: MagicTray уступает клавиши Fn+F7…F12 программе HONOR PC Manager (включая её фоновую службу OSD при закрытом окне), чтобы не было двойных срабатываний. Для действий MagicTray используйте свои хоткеи ниже.",
-                        "Compatibility mode active: MagicTray yields Fn+F7…F12 to HONOR PC Manager (including its background OSD service while closed) to prevent double triggers. Use Custom Hotkeys below for MagicTray actions.",
-                        "兼容模式已开启：MagicTray 已将 Fn+F7…F12 让出给 HONOR PC Manager（含窗口关闭时的后台 OSD 服务），以避免双重触发。请使用下方的自定义快捷键。");
+                        $"Активен режим совместимости: MagicTray уступает клавиши Fn+F7…F12 программе {mgrName} (включая её фоновую службу OSD при закрытом окне), чтобы не было двойных срабатываний. Если {mgrName} не используется — включите полный контроль кнопкой ниже или используйте свои хоткеи.",
+                        $"Compatibility mode active: MagicTray yields Fn+F7…F12 to {mgrName} (including its background OSD service while closed) to prevent double triggers. Click below for Full Control or use Custom Hotkeys.",
+                        $"兼容模式已开启：MagicTray 已将 Fn+F7…F12 让出给 {mgrName}（含窗口关闭时的后台 OSD 服务），以避免双重触发。可点击下方切换为完全控制或使用自定义快捷键。");
                 }
                 else if (detected)
                 {
                     lblCompatNote.Text = L.T(
-                        "Обнаружен HONOR PC Manager (режим «Полный контроль»): нажатие Fn+F10–F12 может срабатывать сразу в обеих программах (MagicTray не блокирует команды PC Manager).",
-                        "HONOR PC Manager detected (Full Control mode): Fn+F10–F12 may trigger in both apps at once (MagicTray does not block PC Manager's own handlers).",
-                        "检测到 HONOR PC Manager（完全控制模式）：按下 Fn+F10–F12 可能同时在两个软件中触发（MagicTray 不会拦截 PC Manager 自身响应）。");
+                        $"Обнаружен {mgrName} (режим «Полный контроль»): нажатие Fn+F10–F12 может срабатывать сразу в обеих программах (MagicTray не блокирует штатные команды).",
+                        $"{mgrName} detected (Full Control mode): Fn+F10–F12 may trigger in both apps at once (MagicTray does not block built-in handlers).",
+                        $"检测到 {mgrName}（完全控制模式）：按下 Fn+F10–F12 可能同时在两个软件中触发（MagicTray 不会拦截原厂响应）。");
                 }
                 else
                 {
                     lblCompatNote.Text = "";
                 }
                 ThemePalette.Apply(lblCompatNote);
+                if (btnForceFullControl is not null)
+                    btnForceFullControl.Visible = yield;
             }
         };
 
@@ -2925,7 +3055,7 @@ internal sealed class TrayCommandPopup : Form
                 tip: hasAls
                     ? L.T("Уровень подсветки клавиатуры, авторегулировка по датчику света (ALS) и ночное расписание.", "Keyboard backlight brightness, ALS auto-backlight, and schedule.", "键盘背光亮度、光感自动背光与定时计划。")
                     : L.T("Уровень подсветки клавиатуры, умный таймер простоя и ночное расписание.", "Keyboard backlight brightness, idle timer, and schedule.", "键盘背光亮度、无操作关闭与定时计划。"));
-            AddTool(L.T("Драйверы и BIOS HONOR...", "HONOR Drivers & BIOS...", "HONOR 驱动与 BIOS..."), () => RunModalChild(_openDrivers), tip: L.T("Проверка и скачивание актуальных драйверов и BIOS с серверов HONOR.", "Check and download official HONOR drivers and BIOS updates.", "从 HONOR 服务器检查并下载驱动与 BIOS 更新。"));
+            AddTool(L.T($"Драйверы и BIOS {hw.VendorBrandName}...", $"{hw.VendorBrandName} Drivers & BIOS...", $"{hw.VendorBrandName} 驱动与 BIOS..."), () => RunModalChild(_openDrivers), tip: L.T($"Проверка и скачивание актуальных драйверов и BIOS с серверов {hw.VendorBrandName}.", $"Check and download official {hw.VendorBrandName} drivers and BIOS updates.", $"从 {hw.VendorBrandName} 服务器检查并下载驱动与 BIOS 更新。"));
         }
         AddTool(L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局..."), () => RunModalChild(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
         AddTool(L.T("Анализатор шума вентиляторов...", "Fan noise analyzer...", "风扇噪音分析器..."), () => RunModalChild(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Находит причины нагрева и шума в простое: фоновую нагрузку CPU, опросы видеокарты (D0/D3), быструю зарядку и агрессивный Turbo Boost.", "Diagnoses idle fan noise and heat: hidden CPU load, dGPU polling loops (D0/D3), fast charging heat, and Turbo Boost spikes.", "诊断空闲风扇噪音与发热原因：后台 CPU 占用、独显唤醒循环 (D0/D3)、快充发热与睿频峰值。"));
@@ -2996,6 +3126,14 @@ internal sealed class TrayCommandPopup : Form
         AddAudioBtUri(L.T("Микшер громкости", "Volume mixer", "音量合成器"), "ms-settings:apps-volume", L.T("Быстро открыть громкость по отдельным приложениям Windows 11.", "Open Windows per-app volume mixer.", "打开 Windows 音量合成器。"));
         AddAudioBtUri(L.T("Вывод звука", "Sound output", "音频输出"), "ms-settings:sound", L.T("Переключить динамики, наушники или микрофон по умолчанию.", "Switch speakers, headphones, or microphone.", "切换默认扬声器、耳机或麦克风。"));
         AddAudioBtUri("Bluetooth", "ms-settings:bluetooth", L.T("Быстро подключить наушники, мышь или другие устройства Bluetooth.", "Connect headphones or Bluetooth devices.", "快速连接蓝牙耳机或外设。"));
+        var btnResetDispAudio = new Button { Text = L.T("Сброс видео / звука экрана", "Reset GPU / display audio", "重置显卡/显示器音频"), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2) };
+        Tip(btnResetDispAudio, L.T("Мягкий перезапуск видеодрайвера Windows (Win+Ctrl+Shift+B): помогает оживить пропавший звук по HDMI/USB-C или подвисший экран без перезагрузки.", "Soft-restarts the Windows graphics driver (Win+Ctrl+Shift+B) to recover HDMI/USB-C monitor audio or display glitches without rebooting.", "软重启 Windows 显卡驱动 (Win+Ctrl+Shift+B)，无需重启即可恢复 HDMI/USB-C 显示器音频或画面异常。"));
+        btnResetDispAudio.Click += (_, _) =>
+        {
+            using (SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+                ExtendedTools.UniversalPowerTools.RestartGraphicsDriver();
+        };
+        audioBtFlow.Controls.Add(btnResetDispAudio);
         audioBtControls.Add(audioBtFlow);
         stack.Controls.Add(MakeCard(L.T("Звук и Bluetooth", "Audio & Bluetooth", "音频与蓝牙"), [.. audioBtControls]));
 
@@ -3027,7 +3165,7 @@ internal sealed class TrayCommandPopup : Form
         }
 
         var competing = PcManagerCompatService.DetectLive();
-        if (hw.IsHonorDevice || hw.HasHonorWmi || competing.Detected)
+        if (hw.IsHonorOrHuaweiDevice || hw.HasHonorWmi || competing.Detected)
         {
             var lblCompatStatus = new Label
             {
@@ -3052,6 +3190,7 @@ internal sealed class TrayCommandPopup : Form
                 ThemePalette.Apply(lblCompatStatus);
             }
 
+            _syncToolsCompatUi = () => SyncCompatStatus(bypassCache: true);
             SyncCompatStatus(bypassCache: false);
             var btnCompat = new Button
             {

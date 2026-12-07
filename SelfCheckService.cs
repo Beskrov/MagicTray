@@ -66,7 +66,8 @@ internal sealed record SelfCheckSnapshot(
     bool YieldingFirmwareHotkeys,
     long ElapsedMs,
     double WorkingSetMb,
-    IReadOnlyList<string> Errors);
+    IReadOnlyList<string> Errors,
+    LaptopVendor Vendor = LaptopVendor.Generic);
 
 /// <summary>
 /// Пассивная CLI-самодиагностика без создания окна/иконки трея, захвата SingleInstance,
@@ -310,7 +311,8 @@ internal static class SelfCheckService
             YieldingFirmwareHotkeys: yieldFn,
             ElapsedMs: sw.ElapsedMilliseconds,
             WorkingSetMb: workingSetMb,
-            Errors: errors);
+            Errors: errors,
+            Vendor: profile?.Vendor ?? LaptopVendor.Generic);
     }
 
     internal static string FormatReport(SelfCheckSnapshot s)
@@ -340,6 +342,7 @@ internal static class SelfCheckService
         sb.AppendLine($"CpuVendor={s.CpuVendor}");
         sb.AppendLine($"IgpuVendor={s.IgpuVendor}");
         sb.AppendLine($"Archetype={s.Archetype}");
+        sb.AppendLine($"Vendor={s.Vendor}");
         sb.AppendLine($"IsHonorDevice={s.IsHonorDevice}");
         sb.AppendLine($"HasHonorWmi={s.HasHonorWmi}");
         sb.AppendLine($"SupportsHonorWinModes={s.SupportsHonorWinModes}");

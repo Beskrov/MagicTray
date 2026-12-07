@@ -111,7 +111,7 @@ internal static class BiosPowerModeController
     {
         try
         {
-            var output = session.Call(ProbeSupportCommand);
+            var output = session.Call(ProbeSupportCommand, silentOnRejected: true);
             if (output.Length > 1 && output[0] == 0)
                 return output[1];
         }

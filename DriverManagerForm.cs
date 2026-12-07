@@ -627,7 +627,7 @@ internal sealed class DriverManagerForm : Form
             bool osdInstalled = components.Any(c => c.Id == 38 && c.CurrentVersion != "0")
                 || DriverUpdateService.IsOsdInstalled();
             bool showMissingOsdBanner = DriverUpdateService.ShouldWarnMissingOsd(
-                HardwareCapabilities.Current.IsHonorDevice,
+                HardwareCapabilities.Current.IsHonorOrHuaweiDevice,
                 osdInstalled,
                 PcManagerCompatService.IsOfficialManagerInstalled());
 

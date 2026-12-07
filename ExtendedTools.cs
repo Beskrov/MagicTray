@@ -583,6 +583,151 @@ internal static class ExtendedTools
     }
 
     // =========================================================================
+    // 2.6. Универсальные инструменты питания и экрана (Windows 10/11)
+    // =========================================================================
+
+    internal static class UniversalPowerTools
+    {
+        private static readonly Guid SubSleep = new("238c9fa8-0aad-41ed-83f4-97be242c8f20");
+        private static readonly Guid HibernateIdle = new("9d7815a6-7ee4-497e-8888-515a05f02364");
+        private static readonly Guid SubEnergySaver = new("de830923-a562-41af-a086-e3a2c6bad2da");
+        private static readonly Guid EnergySaverThreshold = new("e69653ca-cf7f-4f05-aa73-cb833fa90ad4");
+
+        private const byte VkLWin = 0x5B;
+        private const byte VkLControl = 0xA2;
+        private const byte VkLShift = 0xA0;
+        private const byte VkB = 0x42;
+        private const uint KeyEventfKeyUp = 0x0002;
+
+        [DllImport("powrprof.dll")] private static extern uint PowerGetActiveScheme(IntPtr userRoot, out IntPtr activeGuid);
+        [DllImport("powrprof.dll")] private static extern uint PowerReadDCValueIndex(IntPtr root, ref Guid scheme, ref Guid sub, ref Guid setting, out uint val);
+        [DllImport("powrprof.dll")] private static extern uint PowerWriteDCValueIndex(IntPtr root, ref Guid scheme, ref Guid sub, ref Guid setting, uint val);
+        [DllImport("powrprof.dll")] private static extern uint PowerSetActiveScheme(IntPtr root, ref Guid scheme);
+        [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr hMem);
+        [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        internal static int NormalizeEnergySaverPreset(int percent) => Math.Clamp(percent, 0, 100);
+
+        internal static string FormatHibernateMinutes(int minutes) => minutes switch
+        {
+            <= 0 => L.T("Выкл", "Off", "关闭"),
+            < 60 => L.T($"{minutes} мин", $"{minutes} min", $"{minutes} 分钟"),
+            _ when minutes % 60 == 0 => L.T($"{minutes / 60} ч", $"{minutes / 60} h", $"{minutes / 60} 小时"),
+            _ => L.T($"{minutes} мин", $"{minutes} min", $"{minutes} 分钟")
+        };
+
+        private static uint ReadDcValue(Guid sub, Guid setting, uint fallbackValue)
+        {
+            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) != 0 || ptr == IntPtr.Zero)
+                return fallbackValue;
+            try
+            {
+                Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
+                return PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out uint val) == 0
+                    ? val
+                    : fallbackValue;
+            }
+            catch
+            {
+                return fallbackValue;
+            }
+            finally
+            {
+                LocalFree(ptr);
+            }
+        }
+
+        private static bool WriteDcValue(Guid sub, Guid setting, uint value)
+        {
+            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) != 0 || ptr == IntPtr.Zero)
+                return false;
+            try
+            {
+                Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
+                if (PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, value) != 0)
+                    return false;
+                return PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                LocalFree(ptr);
+            }
+        }
+
+        internal static int GetBatteryHibernateAfterMinutes()
+        {
+            uint seconds = ReadDcValue(SubSleep, HibernateIdle, 0);
+            if (seconds == 0)
+                return 0;
+            return (int)Math.Clamp(Math.Round(seconds / 60.0), 1, 1440);
+        }
+
+        internal static bool SetBatteryHibernateAfterMinutes(int minutes)
+        {
+            int clamped = Math.Clamp(minutes, 0, 1440);
+            uint seconds = (uint)clamped * 60u;
+            bool ok = WriteDcValue(SubSleep, HibernateIdle, seconds);
+            if (ok)
+            {
+                Notify(clamped == 0
+                    ? L.T("Автогибернация во сне от батареи (S0→S4): Выкл.", "Sleep-to-hibernate on battery (S0→S4): Off.", "电池睡眠转休眠 (S0→S4)：关闭。")
+                    : L.T($"Автогибернация во сне от батареи (S0→S4): через {FormatHibernateMinutes(clamped)}.",
+                        $"Sleep-to-hibernate on battery (S0→S4): after {FormatHibernateMinutes(clamped)}.",
+                        $"电池睡眠转休眠 (S0→S4)：{FormatHibernateMinutes(clamped)} 后。"));
+            }
+            return ok;
+        }
+
+        internal static int GetEnergySaverThresholdPercent()
+        {
+            uint val = ReadDcValue(SubEnergySaver, EnergySaverThreshold, 20);
+            return NormalizeEnergySaverPreset((int)val);
+        }
+
+        internal static bool SetEnergySaverThresholdPercent(int percent)
+        {
+            int normalized = NormalizeEnergySaverPreset(percent);
+            bool ok = WriteDcValue(SubEnergySaver, EnergySaverThreshold, (uint)normalized);
+            if (ok)
+            {
+                Notify(normalized == 0
+                    ? L.T("Автоэкономия заряда Windows: Выкл.", "Windows Battery Saver auto-threshold: Off.", "Windows 节电模式阈值：关闭。")
+                    : normalized == 100
+                        ? L.T("Экономия заряда Windows: всегда от батареи (100%).", "Windows Battery Saver: always on battery (100%).", "Windows 节电模式：使用电池时始终开启 (100%)。")
+                        : L.T($"Экономия заряда Windows: включать при {normalized}%.", $"Windows Battery Saver: activate at {normalized}%.", $"Windows 节电模式：电量低于 {normalized}% 时开启。"));
+            }
+            return ok;
+        }
+
+        internal static void RestartGraphicsDriver()
+        {
+            try
+            {
+                keybd_event(VkLWin, 0, 0, UIntPtr.Zero);
+                keybd_event(VkLControl, 0, 0, UIntPtr.Zero);
+                keybd_event(VkLShift, 0, 0, UIntPtr.Zero);
+                keybd_event(VkB, 0, 0, UIntPtr.Zero);
+                keybd_event(VkB, 0, KeyEventfKeyUp, UIntPtr.Zero);
+                keybd_event(VkLShift, 0, KeyEventfKeyUp, UIntPtr.Zero);
+                keybd_event(VkLControl, 0, KeyEventfKeyUp, UIntPtr.Zero);
+                keybd_event(VkLWin, 0, KeyEventfKeyUp, UIntPtr.Zero);
+                Notify(L.T(
+                    "Видеодрайвер и звук HDMI/USB-C перезапущены (Win+Ctrl+Shift+B).",
+                    "Graphics driver & HDMI/USB-C display audio restarted (Win+Ctrl+Shift+B).",
+                    "已软重启显卡驱动与 HDMI/USB-C 显示器音频 (Win+Ctrl+Shift+B)。"));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("RestartGraphicsDriver failed", ex);
+            }
+        }
+    }
+
+    // =========================================================================
     // 3. Бэкап драйверов и пресетов калибровки (.zip)
     // =========================================================================
 
@@ -2054,7 +2199,7 @@ internal static class ExtendedTools
         };
         Control[] keysControls;
         if (DriverUpdateService.ShouldWarnMissingOsd(
-                HardwareCapabilities.Current.IsHonorDevice,
+                HardwareCapabilities.Current.IsHonorOrHuaweiDevice,
                 DriverUpdateService.IsOsdInstalled(),
                 PcManagerCompatService.IsOfficialManagerInstalled()))
         {

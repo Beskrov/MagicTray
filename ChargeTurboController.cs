@@ -84,7 +84,7 @@ internal static class ChargeTurboController
 
     internal static bool? TryRead(HonorWmiSession session)
     {
-        var resolved = ProbeAndRead(HardwareSettings.ChargeTurboProtocol, session.Call, out var state);
+        var resolved = ProbeAndRead(HardwareSettings.ChargeTurboProtocol, cmd => session.Call(cmd, silentOnRejected: true), out var state);
         if (resolved == ProtocolUnsupported)
         {
             HardwareSettings.ChargeTurboProtocol = ProtocolUnsupported;

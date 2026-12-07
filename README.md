@@ -1,6 +1,6 @@
 <p align="center"><img src="Assets/banner.jpg" alt="MagicTray" width="760"></p>
 
-# MagicTray — Lightweight Windows Tray Utility for HONOR Laptops
+# MagicTray — Lightweight Windows Tray Utility for HONOR, HUAWEI & Windows Laptops
 
 [Русский](README.ru.md) | [中文](README.zh.md)
 
@@ -8,7 +8,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-blue)](#requirements)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
-**MagicTray** is a lightweight, portable Windows system tray utility for **HONOR MagicBook** laptops (Intel, AMD, and Intel Core Ultra + NVIDIA RTX HUNTER models). It communicates directly with HONOR BIOS WMI (`OemWMIMethod.OemWMIfun` / `OemWMIEvent`), battery IOCTLs, Goodix HID touchpads, Intel `ControlLib.dll`, Windows `powrprof.dll`, and NVIDIA `NVAPI` — with minimal RAM overhead (~25 MB), zero telemetry, and zero accidental dGPU wakeups from `D3cold`.
+**MagicTray** is a lightweight, portable Windows system tray utility for **HONOR MagicBook**, **HUAWEI MateBook**, and general **Windows 10/11 laptops**. It communicates directly with HONOR/HUAWEI ACPI-WMI (`OemWMIMethod.OemWMIfun` / `OemWMIEvent`), battery IOCTLs, Goodix HID touchpads, Intel `ControlLib.dll`, Windows `powrprof.dll`, and NVIDIA `NVAPI` — with minimal RAM overhead (~25–35 MB), zero telemetry, and zero accidental dGPU wakeups from `D3cold`.
 
 ## Interface & Flexibility
 
@@ -74,6 +74,9 @@ MagicTray combines two complementary ways to control your laptop — a fast visu
 - **Fast live telemetry:** direct `IOCTL_BATTERY_QUERY_STATUS` wattage, health/wear %, cycle count, charge ETA to the active limit, and compact hover tooltip that **never wakes a sleeping NVIDIA dGPU**.
 - **BIOS Power & HUNTER modes:** Smart, Performance (`Fn+P`), HUNTER max-power mode, BIOS `SPLO`/`GPLO` lid power-on, Windows `LIDOPENWAKE`, Fan Dust Clean (`0x02 0x02 0x2D`), Charge Turbo (shown automatically when supported by BIOS), and UEFI reboot.
 - **4-mode CPU Turbo Boost & iGPU control:** Full, **Gaming Cap** (`Efficient Enabled` + `3.6 GHz` cap to free thermal budget without disabling boost), Efficient, and Off (`powrprof.dll`), plus **Windows 11 Power Overlay & Intel/AMD iGPU power modes**.
+- **Universal Windows Sleep & Battery Protection:** built-in **Modern Standby Sleep-to-Hibernate guard (`S0→S4`)** (`Off / 30 min / 1 h / 2 h` on battery to stop backpack drain/heat) and **Windows Battery Saver threshold** presets (`Off / 20% / 30% / Always on DC`) for HONOR, HUAWEI, and any Windows laptop.
+- **HUAWEI MateBook & HOTA Driver Support:** dual-vendor detection (`HONOR` / `HUAWEI` / `Windows`), HUAWEI PC Manager 14 compatibility + 1-click Full Control toggle on the Hotkeys tab, and HUAWEI regional HOTA driver/BIOS server support.
+- **Soft GPU & Display Audio Reset:** safe `Win+Ctrl+Shift+B` graphics/HDMI/USB-C audio recovery button in *Tools → Audio & Bluetooth*.
 - **Fan Noise Analyzer:** detects hidden CPU background load, `D0 ↔ D3` dGPU polling loops, fast-charge heat spikes, aggressive power plans, `PROCTHROTTLEMIN`, disabled `PCIe ASPM`, and iGPU idle drain — with a **selective fix checklist** and hardware dust/thermal-paste conclusion.
 - **Low resource footprint:** Windows 11 Efficiency Mode (`EcoQoS`) and automatic working-set memory trimming.
 

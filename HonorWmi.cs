@@ -93,7 +93,7 @@ internal sealed class HonorWmiSession : IDisposable
                 "未找到 HONOR BIOS WMI 接口。"));
     }
 
-    internal byte[] Call(ulong command)
+    internal byte[] Call(ulong command, bool silentOnRejected = false)
     {
         Exception? lastError = null;
 
@@ -147,7 +147,10 @@ internal sealed class HonorWmiSession : IDisposable
             "Команда BIOS не выполнена.",
             "BIOS command was not executed.",
             "BIOS 命令未执行。"));
-        AppLog.Error($"HONOR WMI command 0x{command:X} failed", finalError);
+        if (silentOnRejected && finalError is HonorWmiCommandException cmdEx)
+            AppLog.Info($"BIOS capability probe 0x{command:X} not supported (code {cmdEx.ErrorCode})");
+        else
+            AppLog.Error($"HONOR WMI command 0x{command:X} failed", finalError);
         throw finalError;
     }
 
@@ -160,9 +163,9 @@ internal sealed class HonorWmiSession : IDisposable
 
 internal static class HonorWmi
 {
-    internal static byte[] Call(ulong command)
+    internal static byte[] Call(ulong command, bool silentOnRejected = false)
     {
         using var session = new HonorWmiSession();
-        return session.Call(command);
+        return session.Call(command, silentOnRejected);
     }
 }

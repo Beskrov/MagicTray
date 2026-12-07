@@ -36,7 +36,26 @@ internal static class PcManagerCompatService
         "HnFrontNavigator",
         "HwOSD",
         "OSDMainService",
-        "OSDListener"
+        "OSDListener",
+        "MateBookService",
+        "HwSettings",
+        "FreeTouchUI",
+        "HwMdcCenter",
+        "HwDistributedMainService",
+        "HwSmartAudio",
+        "MBAMessageCenter_honor"
+    };
+
+    private static readonly HashSet<string> HuaweiSpecificProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "MateBookService",
+        "HwSettings",
+        "FreeTouchUI",
+        "HwMdcCenter",
+        "HwDistributedMainService",
+        "HwSmartAudio",
+        "HwDeviceManager",
+        "HwOSD"
     };
 
     // Standalone OSD daemons (installed on machines without PC Manager too) can still
@@ -90,7 +109,8 @@ internal static class PcManagerCompatService
                 @"HONOR\PCManager\PCManager.exe",
                 @"HONOR\PCManager\HonorPCManager.exe",
                 @"HONOR\PCManager\PCManager.Client.exe",
-                @"Huawei\PCManager\PCManager.exe"
+                @"Huawei\PCManager\PCManager.exe",
+                @"Huawei\PCManager\MateBookService.exe"
             ];
 
             foreach (var root in roots)
@@ -157,7 +177,15 @@ internal static class PcManagerCompatService
 
         var sortedProcesses = new List<string>(matched);
         sortedProcesses.Sort(StringComparer.OrdinalIgnoreCase);
-        return new CompetingSoftwareInfo(true, "HONOR PC Manager", sortedProcesses);
+        bool hasHuaweiProc = sortedProcesses.Any(HuaweiSpecificProcesses.Contains);
+        bool hasExplicitHonorProc = sortedProcesses.Any(p =>
+            p.Equals("HonorPCManager", StringComparison.OrdinalIgnoreCase)
+            || p.Equals("HonorPCManagerService", StringComparison.OrdinalIgnoreCase)
+            || p.Equals("HonorDeviceManager", StringComparison.OrdinalIgnoreCase));
+        string primaryName = hasHuaweiProc && !hasExplicitHonorProc
+            ? "HUAWEI PC Manager"
+            : "HONOR PC Manager";
+        return new CompetingSoftwareInfo(true, primaryName, sortedProcesses);
     }
 
     internal static bool ShouldYieldForMode(PcManagerCompatMode mode, bool competingRunning) => mode switch
@@ -218,6 +246,14 @@ internal static class PcManagerCompatService
         return result;
     }
 
+    internal static void InvalidateCache()
+    {
+        lock (Gate)
+        {
+            _cachedTick = -CacheTtlMilliseconds;
+        }
+    }
+
     internal static bool ShouldYieldFirmwareHotkeys()
     {
         var mode = HardwareSettings.PcManagerCompatMode;
@@ -232,9 +268,9 @@ internal static class PcManagerCompatService
     internal static string FormatModeLabel(PcManagerCompatMode mode) => mode switch
     {
         PcManagerCompatMode.Auto => L.T(
-            "Авто (уступать при запуске PC Manager)",
-            "Auto (yield while PC Manager runs)",
-            "自动（PC Manager 运行时让出）"),
+            "Авто (уступать при наличии PC Manager)",
+            "Auto (yield when PC Manager is installed/active)",
+            "自动（存在 PC Manager 时让出）"),
         PcManagerCompatMode.CompatAlways => L.T(
             "Режим совместимости (всегда уступать Fn)",
             "Compatibility mode (always yield Fn)",

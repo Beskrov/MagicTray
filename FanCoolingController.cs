@@ -61,7 +61,7 @@ internal static class FanCoolingController
 
         try
         {
-            var capOut = session.Call(CapabilityQueryCommand);
+            var capOut = session.Call(CapabilityQueryCommand, silentOnRejected: true);
             if (capOut.Length > 5 && capOut[5] != 0)
                 dust = true;
         }
@@ -69,7 +69,7 @@ internal static class FanCoolingController
 
         try
         {
-            var curveOut = session.Call(CustomCurveSupportCommand);
+            var curveOut = session.Call(CustomCurveSupportCommand, silentOnRejected: true);
             if (curveOut.Length > 1 && curveOut[1] != 0)
                 curve = true;
         }

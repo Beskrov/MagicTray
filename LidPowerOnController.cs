@@ -35,7 +35,7 @@ internal static class LidPowerOnController
     {
         try
         {
-            return ParseGetOutput(session.Call(GetCommand));
+            return ParseGetOutput(session.Call(GetCommand, silentOnRejected: true));
         }
         catch (HonorWmiCommandException)
         {

@@ -386,8 +386,12 @@ internal static partial class SettingsBackupService
         string biosVer = SafeReadRegString(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS", "BIOSVersion");
         string sku = SafeReadRegString(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS", "SystemSKU", "none");
         string cpuName = SafeReadRegString(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString");
-        string deviceTypeEx = SafeReadRegString(@"HKEY_LOCAL_MACHINE\SOFTWARE\HONOR\BIOS", "DeviceTypeEx", "none");
-        string cVersion = SafeReadRegString(@"HKEY_LOCAL_MACHINE\SOFTWARE\HONOR\BIOS", "CVersion", "none");
+        string deviceTypeEx = SafeReadRegString(@"HKEY_LOCAL_MACHINE\SOFTWARE\HONOR\BIOS", "DeviceTypeEx", "");
+        if (string.IsNullOrEmpty(deviceTypeEx))
+            deviceTypeEx = SafeReadRegString(@"HKEY_LOCAL_MACHINE\SOFTWARE\Huawei\BIOS", "DeviceTypeEx", "none");
+        string cVersion = SafeReadRegString(@"HKEY_LOCAL_MACHINE\SOFTWARE\HONOR\BIOS", "CVersion", "");
+        if (string.IsNullOrEmpty(cVersion))
+            cVersion = SafeReadRegString(@"HKEY_LOCAL_MACHINE\SOFTWARE\Huawei\BIOS", "CVersion", "none");
 
         var uiCulture = CultureInfo.CurrentUICulture;
         sb.AppendLine($"MagicTray: v{version} (Admin={ExtendedTools.IsAdmin()}, Lang={L.Detect(uiCulture)}/{uiCulture.Name}, Theme={ThemePalette.Mode}/Dark={ThemePalette.Current.IsDark}, Startup={StartupManager.IsEnabled})");
@@ -399,7 +403,7 @@ internal static partial class SettingsBackupService
         {
             var hw = HardwareCapabilities.Current;
             bool hasAls = AmbientLightSensor.IsSensorAvailable();
-            sb.AppendLine($"Hardware: Archetype={hw.Archetype}, CpuVendor={hw.CpuVendor}, Igpu={hw.IgpuVendor}, HonorWmi={hw.HasHonorWmi}, Win5Modes={hw.SupportsHonorWinModes}, Goodix={hw.HasGoodixTouchpad}, SpatialApo={hw.HasSpatialAudioApo}, MagCam={hw.HasMagneticCamera}, ALS={hasAls}");
+            sb.AppendLine($"Hardware: Vendor={hw.Vendor}, Archetype={hw.Archetype}, CpuVendor={hw.CpuVendor}, Igpu={hw.IgpuVendor}, HonorWmi={hw.HasHonorWmi}, Win5Modes={hw.SupportsHonorWinModes}, Goodix={hw.HasGoodixTouchpad}, SpatialApo={hw.HasSpatialAudioApo}, MagCam={hw.HasMagneticCamera}, ALS={hasAls}");
         }
         catch
         {
@@ -460,7 +464,10 @@ internal static partial class SettingsBackupService
             sb.AppendLine("PcManagerCompat: unavailable");
         }
 
-        sb.AppendLine($"Color: Preset={ExtendedTools.DisplayColorManager.CurrentPreset}, Custom={ExtendedTools.DisplayColorManager.CurrentCustomProfile ?? "none"}, ACM={ExtendedTools.DisplayColorManager.IsWindowsAcmEnabled()}, ShadowBoost={DisplayShadowBoostController.CurrentLevel}");
+        string colorPresetLabel = ExtendedTools.DisplayColorManager.SupportsBuiltInPresets()
+            ? ExtendedTools.DisplayColorManager.CurrentPreset.ToString()
+            : "Hidden (non-LHC90E2)";
+        sb.AppendLine($"Color: Preset={colorPresetLabel}, Custom={ExtendedTools.DisplayColorManager.CurrentCustomProfile ?? "none"}, ACM={ExtendedTools.DisplayColorManager.IsWindowsAcmEnabled()}, ShadowBoost={DisplayShadowBoostController.CurrentLevel}");
 
         var health = ExtendedTools.BatteryHealthReader.Read();
         var live = ExtendedTools.BatteryHealthReader.ReadLiveStatus();

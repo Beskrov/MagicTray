@@ -1193,4 +1193,100 @@ public class Wave2Tests
             suppressUntilTickMs: 4000,
             isForegroundOwnedByCurrentProcess: true));
     }
+
+    [Fact]
+    public void HardwareCapabilities_Classify_DetectsHuaweiMateBookAsHuaweiVendorWithSharedWmi()
+    {
+        var huawei = HardwareCapabilities.Classify(new HardwareProbeInput(
+            ModelName: "HUAWEI MateBook X Pro",
+            BoardName: "VGHH-XX",
+            Manufacturer: "HUAWEI",
+            CpuName: "Intel(R) Core(TM) Ultra 9 185H",
+            HasDiscreteNvidiaGpu: false,
+            HasHonorWmi: true,
+            HasGoodixTouchpad: false,
+            HasSpatialAudioApo: true,
+            MinRefreshHz: 60,
+            MaxRefreshHz: 120));
+        Assert.Equal(LaptopVendor.Huawei, huawei.Vendor);
+        Assert.True(huawei.IsHuaweiDevice);
+        Assert.False(huawei.IsHonorDevice);
+        Assert.True(huawei.IsHonorOrHuaweiDevice);
+        Assert.Equal("HUAWEI", huawei.VendorBrandName);
+        Assert.Equal(HonorArchetype.FlagshipIntelIgpu, huawei.Archetype);
+
+        var honor = HardwareCapabilities.Classify(HardwareCapabilities.KnownModelArchetypes[0].Probe);
+        Assert.Equal(LaptopVendor.Honor, honor.Vendor);
+        Assert.True(honor.IsHonorDevice);
+        Assert.False(honor.IsHuaweiDevice);
+        Assert.Equal("HONOR", honor.VendorBrandName);
+
+        var generic = HardwareCapabilities.Classify(new HardwareProbeInput(
+            ModelName: "ROG Zephyrus G14",
+            BoardName: "GA403",
+            Manufacturer: "ASUSTeK COMPUTER INC.",
+            CpuName: "AMD Ryzen 9 8945HS",
+            HasDiscreteNvidiaGpu: true,
+            HasHonorWmi: false,
+            HasGoodixTouchpad: false,
+            HasSpatialAudioApo: false,
+            MinRefreshHz: 60,
+            MaxRefreshHz: 120));
+        Assert.Equal(LaptopVendor.Generic, generic.Vendor);
+        Assert.Equal("Windows", generic.VendorBrandName);
+        Assert.Equal(HonorArchetype.GenericWindowsLaptop, generic.Archetype);
+    }
+
+    [Fact]
+    public void DriverUpdateService_ResolvePlatformCheckUrls_AndOfficialHosts_SupportHuaweiAndHonor()
+    {
+        var huaweiCn = DriverUpdateService.ResolvePlatformCheckUrls(LaptopVendor.Huawei, "C001", "en-US");
+        Assert.StartsWith("https://update-drcn.platform.hicloud.com/", huaweiCn[0]);
+        Assert.Equal(4, huaweiCn.Count);
+
+        var huaweiRu = DriverUpdateService.ResolvePlatformCheckUrls(LaptopVendor.Huawei, "C233", "ru-RU");
+        Assert.StartsWith("https://update-drru.platform.dbankcloud.ru/", huaweiRu[0]);
+
+        var huaweiEu = DriverUpdateService.ResolvePlatformCheckUrls(LaptopVendor.Huawei, "C233", "en-US");
+        Assert.StartsWith("https://update-dre.platform.hicloud.com/", huaweiEu[0]);
+
+        var honor = DriverUpdateService.ResolvePlatformCheckUrls(LaptopVendor.Honor, "C233", "ru-RU");
+        Assert.Single(honor);
+        Assert.StartsWith("https://update.platform.hihonorcloud.com/", honor[0]);
+
+        Assert.True(DriverUpdateService.IsOfficialDownloadHost("update-drru.platform.dbankcloud.ru"));
+        Assert.True(DriverUpdateService.IsOfficialDownloadHost("consumer.huawei.com"));
+        Assert.True(DriverUpdateService.IsOfficialDownloadHost("update-dre.platform.hicloud.com"));
+        Assert.True(DriverUpdateService.IsOfficialDownloadHost("iknow-dl.service.hihonor.com"));
+        Assert.False(DriverUpdateService.IsOfficialDownloadHost("evil-huawei.com.attacker.net"));
+
+        var huaweiZip = DriverUpdateService.GetDownloadUrl("https://update-drru.platform.dbankcloud.ru/TDS/data/files/p3/s15/G123/g1/v1");
+        Assert.EndsWith("/full/update.zip", huaweiZip.AbsolutePath);
+    }
+
+    [Fact]
+    public void PcManagerCompatService_DetectFromProcessNames_RecognizesHuaweiPcManager14()
+    {
+        var huawei = PcManagerCompatService.DetectFromProcessNames(["explorer", "MateBookService", "HwSettings", "FreeTouchUI"]);
+        Assert.True(huawei.Detected);
+        Assert.Equal("HUAWEI PC Manager", huawei.PrimaryAppName);
+        Assert.Contains("MateBookService", huawei.MatchedProcesses);
+
+        var honor = PcManagerCompatService.DetectFromProcessNames(["HonorPCManager", "OSD_Daemon"], officialManagerInstalled: true);
+        Assert.True(honor.Detected);
+        Assert.Equal("HONOR PC Manager", honor.PrimaryAppName);
+    }
+
+    [Fact]
+    public void UniversalPowerTools_FormatHibernateAndEnergySaver_HandlesBoundaries()
+    {
+        Assert.False(string.IsNullOrWhiteSpace(ExtendedTools.UniversalPowerTools.FormatHibernateMinutes(0)));
+        Assert.False(string.IsNullOrWhiteSpace(ExtendedTools.UniversalPowerTools.FormatHibernateMinutes(30)));
+        Assert.False(string.IsNullOrWhiteSpace(ExtendedTools.UniversalPowerTools.FormatHibernateMinutes(60)));
+        Assert.False(string.IsNullOrWhiteSpace(ExtendedTools.UniversalPowerTools.FormatHibernateMinutes(120)));
+
+        Assert.Equal(0, ExtendedTools.UniversalPowerTools.NormalizeEnergySaverPreset(-5));
+        Assert.Equal(20, ExtendedTools.UniversalPowerTools.NormalizeEnergySaverPreset(20));
+        Assert.Equal(100, ExtendedTools.UniversalPowerTools.NormalizeEnergySaverPreset(150));
+    }
 }

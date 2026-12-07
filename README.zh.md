@@ -1,6 +1,6 @@
 <p align="center"><img src="Assets/banner.jpg" alt="MagicTray" width="760"></p>
 
-# MagicTray — 面向 HONOR 笔记本的轻量级 Windows 托盘工具
+# MagicTray — 面向 HONOR、HUAWEI 及通用 Windows 笔记本的轻量级托盘工具
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -8,7 +8,7 @@
 [![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%7C%2011%20x64-blue)](#运行要求)
 [![许可证: GPL-3.0](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-blue)](LICENSE)
 
-**MagicTray** 是一款轻量、便携的 Windows 系统托盘工具，适用于 **HONOR MagicBook** 系列笔记本（支持 Intel、AMD 以及 Intel Core Ultra + NVIDIA RTX HUNTER 机型）。它直接与 HONOR BIOS WMI（`OemWMIMethod.OemWMIfun` / `OemWMIEvent`）、电池 IOCTL、Goodix 触控板、Intel `ControlLib.dll`、Windows `powrprof.dll` 与 NVIDIA `NVAPI` 通信——低内存占用（约 25 MB）、无遥测、无强制后台服务，且**不会误唤醒**处于 `D3cold` 深度休眠状态的独立显卡。
+**MagicTray** 是一款轻量、便携的 Windows 系统托盘工具，适用于 **HONOR MagicBook**、**HUAWEI MateBook** 以及所有 **Windows 10/11 笔记本**。它直接与 HONOR/HUAWEI ACPI-WMI（`OemWMIMethod.OemWMIfun` / `OemWMIEvent`）、电池 IOCTL、Goodix 触控板、Intel `ControlLib.dll`、Windows `powrprof.dll` 与 NVIDIA `NVAPI` 通信——低内存占用（约 25–35 MB）、无遥测、无强制后台服务，且**不会误唤醒**处于 `D3cold` 深度休眠状态的独立显卡。
 
 ## 界面一览与高度可定制性
 
@@ -74,6 +74,9 @@ MagicTray 将两种互补的操作方式融为一体——左键快速打开视�
 - **零唤醒实时遥测：** 通过 `IOCTL_BATTERY_QUERY_STATUS` 直读实时功耗、电池健康度、循环次数与预计充满时间；悬浮提示**绝不唤醒休眠中的 NVIDIA RTX 独显**。
 - **BIOS 性能与合盖控制：** 智能 / 高性能（`Fn+P`）/ **HUNTER 狂暴模式**、BIOS 开盖自动开机（`GPLO/SPLO`）、Windows 开盖唤醒（`LIDOPENWAKE`）、风扇除尘（`0x02 0x02 0x2D`）、Charge Turbo 极速充电（仅在机型 BIOS 支持时自动显示）及一键重启进入 UEFI。
 - **4 档 CPU 睿频与核显管理：** 全开、**游戏限频（≤ 3.6 GHz）**、高效节能与关闭（`powrprof.dll`），同时提供 **Intel / AMD 核显功耗策略与 Windows 11 电源模式调节**。
+- **通用 Windows 续航与睡眠保护：** 为 HONOR、HUAWEI 及所有 Windows 笔记本提供**现代待机睡眠转休眠 (`S0→S4`)**（关闭 / 30 分钟 / 1 小时 / 2 小时，防止放包里发热掉电）和 **Windows 节电模式阈值**（关闭 / 20% / 30% / 始终）。
+- **HUAWEI MateBook 与 HOTA 驱动支持：** 自动区分 `HONOR` / `HUAWEI` / `Windows` 品牌，兼容 HUAWEI PC Manager 14 并支持在“快捷键”页一键切换完全控制，接入华为区域官方 HOTA 驱动与 BIOS 更新服务器。
+- **显卡与显示器音频软重启：** 在“工具 → 音频与蓝牙”中一键触发 `Win+Ctrl+Shift+B`，无需重启系统即可恢复 HDMI/USB-C 显示器音频或画面异常。
 - **风扇噪音与触发源分析器：** 一键排查后台 CPU 占用、`D0 ↔ D3` 独显唤醒循环、快充发热、激进电源计划、`PROCTHROTTLEMIN`、关闭的 `PCIe ASPM` 以及核显高功耗因素——支持**勾选即修**与硬件清灰/硅脂维护建议。
 - **极致低开销：** 开启 Windows 11 效能模式（`EcoQoS`）并在关闭窗口后自动整理内存工作集。
 

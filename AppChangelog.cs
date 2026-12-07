@@ -13,6 +13,22 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.2.0",
+            "2026-12-07",
+            () => L.T(
+                "• Добавлена поддержка ноутбуков HUAWEI MateBook: общий интерфейс ACPI-WMI, распознавание HUAWEI PC Manager 14 в режиме совместимости, загрузка официальных драйверов и BIOS с серверов Huawei (HOTA) и корректное определение бренда HUAWEI в интерфейсе и отчётах.\r\n" +
+                "• Добавлены универсальные инструменты Windows для любых ноутбуков (HONOR, HUAWEI и др.): защита батареи в современном сне «Гибернация во сне S0→S4» (Выкл / 30 мин / 1 ч / 2 ч), настройка порога «Экономии заряда Windows» (Выкл / 20% / 30% / Всегда) и мягкий сброс видеодрайвера и звука HDMI/USB-C (Win+Ctrl+Shift+B) на вкладке «Сервис».\r\n" +
+                "• Улучшен режим совместимости с PC Manager для Fn+F10–F12: уточнено описание режима «Авто (уступать при наличии PC Manager)» и добавлена кнопка «Включить полный контроль» в 1 клик прямо во вкладке «Хоткеи».\r\n" +
+                "• Убран ложный шум [ERROR] из лога и отчёта диагностики при однократной проверке неподдерживаемых команд BIOS, а строка цвета на других матрицах теперь честно пишет Hidden (non-LHC90E2).",
+                "• Added HUAWEI MateBook laptop support: shared ACPI-WMI control, HUAWEI PC Manager 14 compatibility detection, official Huawei HOTA driver/BIOS update server routing, and proper HUAWEI branding across UI and diagnostics.\r\n" +
+                "• Added universal Windows tools for all laptops (HONOR, HUAWEI, and generic Windows PCs): Modern Standby Sleep-to-Hibernate battery guard (S0→S4: Off / 30 min / 1 h / 2 h), Windows Battery Saver auto-threshold presets (Off / 20% / 30% / Always), and soft graphics/HDMI/USB-C display audio reset (Win+Ctrl+Shift+B) on the Tools tab.\r\n" +
+                "• Improved PC Manager compatibility UX for Fn+F10–F12: clarified \"Auto (yield when PC Manager is installed/active)\" label and added a 1-click \"Switch to Full Control\" button right inside the Hotkeys tab.\r\n" +
+                "• Silenced harmless [ERROR] log entries during one-time unsupported BIOS capability probes and clarified the Color diagnostic line on non-LHC90E2 displays.",
+                "• 新增 HUAWEI MateBook 笔记本支持：兼容共享 ACPI-WMI 控制、识别 HUAWEI PC Manager 14 兼容模式、接入华为官方 HOTA 驱动与 BIOS 更新服务器，并在界面与诊断报告中正确显示 HUAWEI 品牌。\r\n" +
+                "• 新增适用于所有笔记本（HONOR、HUAWEI 及通用 Windows 笔记本）的通用功能：现代待机电池保护“睡眠转休眠 (S0→S4)”、Windows 节电模式阈值快捷预设（关闭 / 20% / 30% / 始终），以及“工具”选项卡中的显卡与显示器音频软重启按钮 (Win+Ctrl+Shift+B)。\r\n" +
+                "• 优化 Fn+F10–F12 兼容模式体验：明确“自动（存在 PC Manager 时让出）”说明，并在“快捷键”选项卡中新增一键“切换为完全控制”按钮。\r\n" +
+                "• 修复了单次探测不支持的 BIOS 指令时在错误日志中产生干扰记录的问题，并优化了非 LHC90E2 屏幕的色彩诊断显示。")),
+        new(
             "1.1.4",
             "2026-12-07",
             () => L.T(

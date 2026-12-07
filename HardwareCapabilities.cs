@@ -19,6 +19,13 @@ internal enum IntegratedGpuVendor
     Qualcomm = 3
 }
 
+internal enum LaptopVendor
+{
+    Generic = 0,
+    Honor = 1,
+    Huawei = 2
+}
+
 internal enum HonorArchetype
 {
     GenericWindowsLaptop = 0,
@@ -59,8 +66,17 @@ internal sealed record HardwareProfile(
     int MaxRefreshHz,
     HonorArchetype Archetype,
     string DiscreteGpuName = "",
-    bool? SupportsHonorWinModesOverride = null)
+    bool? SupportsHonorWinModesOverride = null,
+    LaptopVendor Vendor = LaptopVendor.Generic)
 {
+    internal bool IsHuaweiDevice => Vendor == LaptopVendor.Huawei;
+    internal bool IsHonorOrHuaweiDevice => IsHonorDevice || IsHuaweiDevice;
+    internal string VendorBrandName => Vendor switch
+    {
+        LaptopVendor.Huawei => "HUAWEI",
+        LaptopVendor.Honor => "HONOR",
+        _ => "Windows"
+    };
     internal bool HasHighRefreshDisplay => MaxRefreshHz > MinRefreshHz && MaxRefreshHz >= 90;
     internal bool IsIgpuOnly => !HasDiscreteNvidiaGpu;
     internal bool SupportsHunterMode => HasHonorWmi && HasDiscreteNvidiaGpu;
@@ -130,6 +146,11 @@ internal static class HardwareCapabilities
             new HardwareProbeInput("HONOR MagicBook X 14 2024", "FRI-XX", "HONOR", "13th Gen Intel(R) Core(TM) i5-13420H", false, true, false, false, 60, 60),
             HonorArchetype.ClassicIntelIgpu),
         new(
+            "HUAWEI MateBook X Pro 2024 (Intel Core Ultra, 120Hz)",
+            "VGHH-XX",
+            new HardwareProbeInput("HUAWEI MateBook X Pro", "VGHH-XX", "HUAWEI", "Intel(R) Core(TM) Ultra 9 185H", false, true, false, true, 60, 120),
+            HonorArchetype.FlagshipIntelIgpu),
+        new(
             "Generic Windows Laptop (Non-Honor Fallback)",
             "GENERIC",
             new HardwareProbeInput("Generic Laptop", "GENERIC-MB", "Contoso", "AMD Ryzen 7 7840U", false, false, false, false, 60, 120),
@@ -170,17 +191,28 @@ internal static class HardwareCapabilities
         string manufacturer = (probe.Manufacturer ?? "").Trim();
         string cpu = (probe.CpuName ?? "").Trim();
 
-        bool isHonor = probe.HasHonorWmi
-            || manufacturer.Contains("HONOR", StringComparison.OrdinalIgnoreCase)
+        bool isHuaweiExplicit = manufacturer.Contains("HUAWEI", StringComparison.OrdinalIgnoreCase)
+            || model.Contains("MateBook", StringComparison.OrdinalIgnoreCase)
+            || model.Contains("HUAWEI", StringComparison.OrdinalIgnoreCase)
+            || board.Contains("HUAWEI", StringComparison.OrdinalIgnoreCase);
+
+        bool isHonorExplicit = manufacturer.Contains("HONOR", StringComparison.OrdinalIgnoreCase)
             || model.Contains("MagicBook", StringComparison.OrdinalIgnoreCase)
             || model.Contains("HONOR", StringComparison.OrdinalIgnoreCase);
+
+        LaptopVendor vendor = isHuaweiExplicit && !isHonorExplicit
+            ? LaptopVendor.Huawei
+            : (isHonorExplicit || probe.HasHonorWmi ? LaptopVendor.Honor : LaptopVendor.Generic);
+
+        bool isHonor = vendor == LaptopVendor.Honor;
+        bool isHuawei = vendor == LaptopVendor.Huawei;
 
         var cpuVendor = DetectCpuVendor(cpu);
         var igpuVendor = DetectIgpuVendor(cpuVendor, cpu);
         bool hasMagneticCamera = isHonor && model.Contains("Art 14", StringComparison.OrdinalIgnoreCase);
 
         HonorArchetype archetype;
-        if (!isHonor && !probe.HasHonorWmi)
+        if (!isHonor && !isHuawei && !probe.HasHonorWmi)
         {
             archetype = HonorArchetype.GenericWindowsLaptop;
         }
@@ -226,7 +258,8 @@ internal static class HardwareCapabilities
             maxHz,
             archetype,
             (probe.DiscreteGpuName ?? "").Trim(),
-            probe.SupportsHonorWinModesOverride);
+            probe.SupportsHonorWinModesOverride,
+            vendor);
     }
 
     /// <summary>
