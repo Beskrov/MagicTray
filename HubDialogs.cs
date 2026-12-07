@@ -1530,4 +1530,176 @@ internal static class HubDialogs
 
         hub.ShowAndCleanup();
     }
+
+    internal static void ShowAutoBatterySaverDialog(Action<string> notify)
+    {
+        var hw = HardwareCapabilities.Current;
+        bool hasDgpu = hw.HasDiscreteNvidiaGpu;
+        bool hasMultiHz = GpuController.GetSupportedRefreshRates().Count > 1;
+        bool supportsDrr = hasMultiHz && GpuController.IsDynamicRefreshRateSupported();
+        bool supportsAls = GpuController.IsAdaptiveBrightnessSupported();
+        bool hasBrightness = BrightnessController.IsBrightnessControlAvailable();
+        var hub = new HubBuilder(
+            L.T("MagicTray — Автоэкономия от батареи", "MagicTray — Auto Battery Saver", "MagicTray — 电池自动省电"),
+            L.T("Автоэкономия от батареи", "Auto Battery Saver", "电池自动省电"));
+
+        var masterFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+        var cbEnabled = new CheckBox
+        {
+            Text = L.T("Включить автоэкономию от батареи", "Enable Auto battery saver", "开启电池自动省电"),
+            Checked = GpuController.AutoPowerModeEnabled,
+            Font = ThemePalette.BoldFont,
+            AutoSize = true,
+            Margin = new Padding(0, 2, 0, 2)
+        };
+        cbEnabled.CheckedChanged += (_, _) =>
+        {
+            bool next = cbEnabled.Checked;
+            GpuController.AutoPowerModeEnabled = next;
+            GpuController.ApplyTurboBoostPolicy();
+            notify(next
+                ? L.T("Автоэкономия от батареи включена.", "Auto battery saver enabled.", "电池自动省电已开启。")
+                : L.T("Автоэкономия от батареи выключена.", "Auto battery saver disabled.", "电池自动省电已关闭。"));
+        };
+        masterFlow.Controls.Add(cbEnabled);
+
+        hub.AddSection(
+            L.T("Общий переключатель", "Master Switch", "总开关"),
+            masterFlow,
+            hub.MakeHint(L.T(
+                "Срабатывает автоматически через 10 секунд после отключения блока питания (работает по событиям Windows без опросов в фоне).",
+                "Triggers automatically 10 seconds after unplugging AC power (event-driven with zero background polling).",
+                "拔掉电源 10 秒后自动触发（基于系统事件，零后台轮询）。")));
+
+        var actFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+
+        CheckBox AddOption(string text, bool initialValue, Action<bool> setter, int leftIndent = 0)
+        {
+            var cb = new CheckBox
+            {
+                Text = text,
+                Checked = initialValue,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(hub.Form, leftIndent, 2, 0, 4)
+            };
+            cb.CheckedChanged += (_, _) => setter(cb.Checked);
+            actFlow.Controls.Add(cb);
+            return cb;
+        }
+
+        if (hasDgpu)
+        {
+            AddOption(
+                L.T("Отключать дискретную видеокарту NVIDIA (dGPU, если нет игр)", "Disable discrete NVIDIA GPU (when no games run)", "空闲时关闭 NVIDIA 独立显卡 (dGPU)"),
+                GpuController.AutoPowerDisableDgpu,
+                val => GpuController.AutoPowerDisableDgpu = val);
+        }
+
+        if (hasMultiHz)
+        {
+            var cbLowerHz = AddOption(
+                L.T($"Снижать частоту экрана до минимума ({hw.MinRefreshHz} Гц)", $"Lower display refresh rate to minimum ({hw.MinRefreshHz} Hz)", $"将屏幕刷新率降至最低 ({hw.MinRefreshHz} Hz)"),
+                GpuController.AutoPowerLowerRefreshRate,
+                val => GpuController.AutoPowerLowerRefreshRate = val);
+
+            if (supportsDrr)
+            {
+                var cbPreferDrr = AddOption(
+                    L.T("Вместо 60 Гц включать автогерцовку Windows (DRR)", "Enable Windows Dynamic Refresh Rate (DRR) instead of fixed minimum", "改用 Windows 动态刷新率 (DRR) 而非固定最低帧率"),
+                    GpuController.AutoPowerPreferDrr,
+                    val => GpuController.AutoPowerPreferDrr = val,
+                    leftIndent: 20);
+                cbPreferDrr.Enabled = cbLowerHz.Checked;
+                cbLowerHz.CheckedChanged += (_, _) => cbPreferDrr.Enabled = cbLowerHz.Checked;
+            }
+        }
+
+        AddOption(
+            L.T("Ограничивать CPU Turbo Boost от батареи (Windows)", "Limit CPU Turbo Boost on battery (Windows)", "使用电池时限制 CPU 睿频 (Windows)"),
+            GpuController.AutoPowerLimitTurboBoost,
+            val =>
+            {
+                GpuController.AutoPowerLimitTurboBoost = val;
+                GpuController.ApplyTurboBoostPolicy();
+            });
+
+        AddOption(
+            L.T("Переводить встроенную графику iGPU в «Экономию» от батареи", "Switch integrated iGPU to Max Battery while unplugged", "使用电池时将核显切换为省电模式"),
+            GpuController.AutoPowerLimitIgpu,
+            val => GpuController.AutoPowerLimitIgpu = val);
+
+        if (supportsAls)
+        {
+            AddOption(
+                L.T("Включать автояркость экрана по датчику света (ALS)", "Enable Adaptive Brightness via ambient light sensor (ALS)", "开启环境光传感器自动亮度 (ALS)"),
+                GpuController.AutoPowerEnableAdaptiveBrightness,
+                val => GpuController.AutoPowerEnableAdaptiveBrightness = val);
+        }
+
+        if (hasBrightness)
+        {
+            var brightRow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                AutoSize = true,
+                Margin = new Padding(0, 2, 0, 4)
+            };
+            var cbDimBright = new CheckBox
+            {
+                Text = L.T("Снижать яркость экрана от батареи на:", "Lower display brightness on battery by:", "使用电池时将屏幕亮度降低："),
+                Checked = GpuController.AutoPowerDimBrightness,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(hub.Form, 0, 3, 6, 0)
+            };
+            var cmbDrop = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Enabled = cbDimBright.Checked,
+                Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 6, 0)
+            };
+            int[] dropPresets = [10, 20, 30, 40];
+            foreach (int pct in dropPresets)
+                cmbDrop.Items.Add($"−{pct}%");
+            cmbDrop.Width = ThemePalette.MeasureComboWidth(cmbDrop, hub.Form, 76);
+            int curDrop = GpuController.AutoPowerBrightnessDropPercent;
+            int selIdx = Array.FindIndex(dropPresets, p => p == curDrop);
+            cmbDrop.SelectedIndex = selIdx >= 0 ? selIdx : 1;
+
+            cbDimBright.CheckedChanged += (_, _) =>
+            {
+                GpuController.AutoPowerDimBrightness = cbDimBright.Checked;
+                cmbDrop.Enabled = cbDimBright.Checked;
+            };
+            cmbDrop.SelectedIndexChanged += (_, _) =>
+            {
+                if (cmbDrop.SelectedIndex >= 0 && cmbDrop.SelectedIndex < dropPresets.Length)
+                    GpuController.AutoPowerBrightnessDropPercent = dropPresets[cmbDrop.SelectedIndex];
+            };
+
+            var lblBrightFloor = new Label
+            {
+                Text = L.T("(не ниже минимума)", "(above minimum)", "（不低于下限）"),
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 0, 0)
+            };
+            brightRow.Controls.AddRange([cbDimBright, cmbDrop, lblBrightFloor]);
+            actFlow.Controls.Add(brightRow);
+        }
+
+        hub.AddSection(
+            L.T("Что делать через 10 сек после отключения зарядки", "Actions 10s after unplugging charger", "拔掉电源 10 秒后执行"),
+            actFlow,
+            hub.MakeHint(L.T(
+                "Где настраивается: Turbo Boost, режим iGPU, яркость и частота экрана переключаются средствами Windows (не в BIOS); через BIOS WMI отключается только dGPU NVIDIA.\n" +
+                "Умный возврат: программа запоминает состояние до отключения БП — если dGPU уже была выключена вручную, при подключении зарядки она не включится сама, а частота, яркость, автояркость и iGPU вернутся к прежним значениям.",
+                "How it works: Turbo Boost, iGPU policy, brightness/ALS, and refresh rate use Windows settings (not BIOS); only NVIDIA dGPU uses BIOS WMI.\n" +
+                "Smart restore: remembers your pre-unplug state — if dGPU was manually turned off, reconnecting AC keeps it off while restoring your exact prior Hz, brightness, ALS, and iGPU mode.",
+                "工作原理：CPU 睿频、核显策略、亮度/自动亮度与刷新率通过 Windows 接口调节（非 BIOS）；仅 NVIDIA 独显使用 BIOS WMI。\n" +
+                "智能恢复：会记住拔电前状态——若独显此前已手动关闭，插电后不会强行开启，并恢复原刷新率、亮度、自适应亮度与核显模式。")));
+
+        hub.ShowAndCleanup();
+    }
 }

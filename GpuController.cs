@@ -49,26 +49,155 @@ internal static class GpuController
 
     // --- Настройки ---
 
+    private static bool ReadAppBoolFlag(string valueName, bool defaultValue)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
+            return Convert.ToInt32(key?.GetValue(valueName, defaultValue ? 1 : 0)) != 0;
+        }
+        catch { return defaultValue; }
+    }
+
+    private static void WriteAppBoolFlag(string valueName, bool value)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
+            key?.SetValue(valueName, value ? 1 : 0, RegistryValueKind.DWord);
+        }
+        catch { }
+    }
+
+    private static int ReadAppIntFlag(string valueName, int defaultValue)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
+            return Convert.ToInt32(key?.GetValue(valueName, defaultValue));
+        }
+        catch { return defaultValue; }
+    }
+
+    private static void WriteAppIntFlag(string valueName, int value)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
+            key?.SetValue(valueName, value, RegistryValueKind.DWord);
+        }
+        catch { }
+    }
+
     public static bool AutoPowerModeEnabled
     {
-        get
+        get => ReadAppBoolFlag("AutoGpuPowerMode", false);
+        set => WriteAppBoolFlag("AutoGpuPowerMode", value);
+    }
+
+    public static bool AutoPowerDisableDgpu
+    {
+        get => ReadAppBoolFlag("AutoPowerDisableDgpu", true);
+        set => WriteAppBoolFlag("AutoPowerDisableDgpu", value);
+    }
+
+    public static bool AutoPowerLowerRefreshRate
+    {
+        get => ReadAppBoolFlag("AutoPowerLowerRefreshRate", true);
+        set => WriteAppBoolFlag("AutoPowerLowerRefreshRate", value);
+    }
+
+    public static bool AutoPowerLimitTurboBoost
+    {
+        get => ReadAppBoolFlag("AutoPowerLimitTurboBoost", true);
+        set => WriteAppBoolFlag("AutoPowerLimitTurboBoost", value);
+    }
+
+    public static bool AutoPowerLimitIgpu
+    {
+        get => ReadAppBoolFlag("AutoPowerLimitIgpu", true);
+        set => WriteAppBoolFlag("AutoPowerLimitIgpu", value);
+    }
+
+    public static bool AutoPowerPreferDrr
+    {
+        get => ReadAppBoolFlag("AutoPowerPreferDrr", false);
+        set => WriteAppBoolFlag("AutoPowerPreferDrr", value);
+    }
+
+    public static bool AutoPowerEnableAdaptiveBrightness
+    {
+        get => ReadAppBoolFlag("AutoPowerEnableAdaptiveBrightness", false);
+        set => WriteAppBoolFlag("AutoPowerEnableAdaptiveBrightness", value);
+    }
+
+    public static bool AutoPowerDimBrightness
+    {
+        get => ReadAppBoolFlag("AutoPowerDimBrightness", false);
+        set => WriteAppBoolFlag("AutoPowerDimBrightness", value);
+    }
+
+    public static int AutoPowerBrightnessDropPercent
+    {
+        get => Math.Clamp(ReadAppIntFlag("AutoPowerBrightnessDropPercent", 20), 10, 50);
+        set => WriteAppIntFlag("AutoPowerBrightnessDropPercent", Math.Clamp(value, 10, 50));
+    }
+
+    internal static bool EffectiveAutoTurboEnabled => AutoPowerModeEnabled && AutoPowerLimitTurboBoost;
+
+    internal static string BuildAutoPowerTooltip(
+        bool hasDgpu,
+        bool hasMultiHz,
+        bool disableDgpu,
+        bool lowerHz,
+        bool limitTurbo,
+        bool limitIgpu,
+        bool supportsDrr = false,
+        bool preferDrr = false,
+        bool hasAls = false,
+        bool enableAls = false,
+        bool dimBrightness = false,
+        int brightnessDropPercent = 20)
+    {
+        var actions = new List<string>();
+        if (hasDgpu && disableDgpu)
+            actions.Add(L.T("• Отключает dGPU (через 10 сек, если нет игр)", "• Disables NVIDIA dGPU (after 10s when idle)", "• 空闲 10 秒后关闭 NVIDIA 独显"));
+        if (hasMultiHz && lowerHz)
         {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-                return Convert.ToInt32(key?.GetValue("AutoGpuPowerMode", 0)) == 1;
-            }
-            catch { return false; }
+            if (supportsDrr && preferDrr)
+                actions.Add(L.T("• Включает динамическую герцовку Windows (DRR)", "• Enables Windows Dynamic Refresh Rate (DRR)", "• 开启 Windows 动态刷新率 (DRR)"));
+            else
+                actions.Add(L.T("• Снижает частоту экрана до минимума (60 Гц)", "• Lowers display refresh rate to minimum (60 Hz)", "• 将屏幕刷新率降至最低 (60 Hz)"));
         }
-        set
+        if (limitTurbo)
+            actions.Add(L.T("• Ограничивает CPU Turbo Boost от батареи (Windows)", "• Limits CPU Turbo Boost on battery (Windows)", "• 使用电池时限制 CPU 睿频 (Windows)"));
+        if (limitIgpu)
+            actions.Add(L.T("• Переводит встроенную графику iGPU в «Экономию»", "• Switches integrated iGPU to Max Battery", "• 将核显切换为省电模式"));
+        if (hasAls && enableAls)
+            actions.Add(L.T("• Включает автояркость экрана по датчику света (ALS)", "• Enables Adaptive Brightness via ambient light sensor (ALS)", "• 开启环境光自适应亮度 (ALS)"));
+        if (dimBrightness)
         {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
-                key?.SetValue("AutoGpuPowerMode", value ? 1 : 0, RegistryValueKind.DWord);
-            }
-            catch { }
+            int drop = Math.Clamp(brightnessDropPercent, 10, 50);
+            actions.Add(L.T(
+                $"• Снижает яркость экрана на {drop}% (не ниже минимума)",
+                $"• Lowers display brightness by {drop}% (clamped above minimum)",
+                $"• 将屏幕亮度降低 {drop}%（不低于安全下限）"));
         }
+
+        if (actions.Count == 0)
+        {
+            return L.T(
+                "Ни одно действие от батареи не выбрано. Нажмите ⚙ (или «Сервис → Автоэкономия…»), чтобы отметить нужные пункты.",
+                "No battery actions selected. Click ⚙ (or Tools → Auto battery saver…) to choose actions.",
+                "未选择任何电池省电动作。请点击 ⚙ 进行配置。");
+        }
+
+        string header = L.T("Через 10 сек на батарее:", "On battery (after 10s):", "拔掉电源 10 秒后：");
+        string footer = L.T(
+            "Запоминает состояние до отключения зарядки и возвращает его от сети (не включает dGPU, если вы выключили её вручную).",
+            "Remembers your state before unplugging and restores it on AC (leaves dGPU off if manually disabled).",
+            "记住拔电前状态并在插电时恢复（若此前手动关闭独显，插电后仍保持关闭）。");
+        return $"{header}\n{string.Join('\n', actions)}\n\n{footer}";
     }
 
     public static bool PrintScreenOpensSnippingTool
@@ -1464,6 +1593,10 @@ internal static class GpuController
     private static readonly Guid SubSwitchableGraphicsGuid = new("e276e160-7cb0-43c6-b20b-73f5dce39954");
     private static readonly Guid SwitchableGraphicsSettingGuid = new("a1662ab2-9d34-4e53-ba8b-2639b9e20857");
 
+    // Windows Adaptive Brightness (SUB_VIDEO / ADAPTBRIGHT)
+    private static readonly Guid SubVideoGuid = new("7516b95f-f776-4464-8c53-06167f40cc99");
+    private static readonly Guid AdaptBrightGuid = new("fbd9aa66-9553-4097-ba44-ed6e9d65eab8");
+
     // Windows 11 Power Mode Overlay GUIDs (активируют AMD PMF и Intel Thread Director/EPP)
     internal static readonly Guid OverlayBestPowerEfficiencyGuid = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
     internal static readonly Guid OverlayBalancedGuid = Guid.Empty;
@@ -1612,7 +1745,7 @@ internal static class GpuController
     {
         _activeSessionTurboMode = null;
         _activeSessionCpuMaxFreqMhz = null;
-        var values = ResolveTurboBoostValues(TurboBoostMode, AutoPowerModeEnabled);
+        var values = ResolveTurboBoostValues(TurboBoostMode, EffectiveAutoTurboEnabled);
         if (TryApplyTurboBoostViaPowrProf(values))
             return;
 
@@ -1666,6 +1799,52 @@ internal static class GpuController
 
     internal static bool SetActivePcieAspmMode(uint mode)
         => WriteActivePowerPlanSetting(SubPciExpressGuid, PcieAspmGuid, Math.Clamp(mode, 0u, 2u));
+
+    internal static bool IsAdaptiveBrightnessSupported()
+        => AmbientLightSensor.IsSensorAvailable()
+        && ReadActivePowerPlanSetting(SubVideoGuid, AdaptBrightGuid, onAc: true, 0, 1).HasValue;
+
+    internal static bool? GetAdaptiveBrightnessEnabled(bool? forAc = null)
+    {
+        bool onAc = forAc ?? (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online);
+        int? val = ReadActivePowerPlanSetting(SubVideoGuid, AdaptBrightGuid, onAc, 0, 1);
+        return val.HasValue ? val.Value == 1 : null;
+    }
+
+    internal static bool SetAdaptiveBrightnessEnabled(bool enabled, bool applyToAc = true, bool applyToDc = true)
+    {
+        if (!applyToAc && !applyToDc)
+            return false;
+
+        try
+        {
+            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) != 0 || ptr == IntPtr.Zero)
+                return false;
+            try
+            {
+                Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
+                Guid sub = SubVideoGuid;
+                Guid adapt = AdaptBrightGuid;
+                uint val = enabled ? 1u : 0u;
+                bool ok = true;
+                if (applyToAc)
+                    ok &= PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref adapt, val) == 0;
+                if (applyToDc)
+                    ok &= PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref adapt, val) == 0;
+                if (ok)
+                    ok = PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
+                return ok;
+            }
+            finally
+            {
+                LocalFree(ptr);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static int? ReadActivePowerPlanSetting(Guid subGroup, Guid setting, bool onAc, uint minValid, uint maxValid)
     {
@@ -2048,7 +2227,7 @@ internal static class GpuController
         uint maxThrottlePercent = 100,
         bool? passiveCooling = null)
     {
-        var baseVals = ResolveTurboBoostValues(boostMode, AutoPowerModeEnabled);
+        var baseVals = ResolveTurboBoostValues(boostMode, EffectiveAutoTurboEnabled);
         uint acFreq = maxFreqMhz > 0 ? maxFreqMhz : baseVals.AcMaxFreqMhz;
         uint dcFreq = maxFreqMhz > 0 ? maxFreqMhz : baseVals.DcMaxFreqMhz;
         uint clampedEpp = Math.Min(100u, eppPercent);
@@ -2238,6 +2417,230 @@ internal static class GpuController
             return targetHz;
         }
         catch { return 0; }
+    }
+
+    // --- Динамическая герцовка Windows 11 (DRR) через CCD API ---
+
+    private const uint QdcOnlyActivePaths = 0x00000002u;
+    private const uint QdcVirtualModeAware = 0x00000010u;
+    private const uint QdcVirtualRefreshRateAware = 0x00000040u;
+    private const uint DisplayConfigPathBoostRefreshRate = 0x00000010u;
+    private const uint DisplayConfigOutputTechnologyInternal = 0x80000000u;
+    private const uint SdcUseSuppliedDisplayConfig = 0x00000020u;
+    private const uint SdcValidate = 0x00000040u;
+    private const uint SdcApply = 0x00000080u;
+    private const uint SdcSaveToDatabase = 0x00000200u;
+    private const uint SdcVirtualModeAware = 0x00008000u;
+    private const uint SdcVirtualRefreshRateAware = 0x00020000u;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigLuid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigRational
+    {
+        public uint Numerator;
+        public uint Denominator;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigPathSourceInfo
+    {
+        public DisplayConfigLuid adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigPathTargetInfo
+    {
+        public DisplayConfigLuid adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint outputTechnology;
+        public uint rotation;
+        public uint scaling;
+        public DisplayConfigRational refreshRate;
+        public uint scanLineOrdering;
+        public int targetAvailable;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigPathInfo
+    {
+        public DisplayConfigPathSourceInfo sourceInfo;
+        public DisplayConfigPathTargetInfo targetInfo;
+        public uint flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct DisplayConfigModeInfo
+    {
+        public uint infoType;
+        public uint id;
+        public DisplayConfigLuid adapterId;
+        public fixed byte modeInfo[48];
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(
+        uint flags,
+        out uint numPathArrayElements,
+        out uint numModeInfoArrayElements);
+
+    [DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(
+        uint flags,
+        ref uint numPathArrayElements,
+        [Out] DisplayConfigPathInfo[] pathArray,
+        ref uint numModeInfoArrayElements,
+        [Out] DisplayConfigModeInfo[] modeInfoArray,
+        IntPtr currentTopologyId);
+
+    [DllImport("user32.dll")]
+    private static extern int SetDisplayConfig(
+        uint numPathArrayElements,
+        [In] DisplayConfigPathInfo[] pathArray,
+        uint numModeInfoArrayElements,
+        [In] DisplayConfigModeInfo[] modeInfoArray,
+        uint flags);
+
+    private static bool? _cachedDrrSupported;
+    private static long _cachedDrrCheckedTick = -60_000;
+    private const long DrrCacheTtlMilliseconds = 60_000;
+
+    private static bool TryQueryActiveDisplayPaths(
+        out DisplayConfigPathInfo[] paths,
+        out DisplayConfigModeInfo[] modes,
+        out int internalPathIndex)
+    {
+        paths = [];
+        modes = [];
+        internalPathIndex = -1;
+
+        try
+        {
+            const uint qdcFlags = QdcOnlyActivePaths | QdcVirtualModeAware | QdcVirtualRefreshRateAware;
+            if (GetDisplayConfigBufferSizes(qdcFlags, out uint pCount, out uint mCount) != 0 || pCount == 0)
+                return false;
+
+            var pArr = new DisplayConfigPathInfo[pCount];
+            var mArr = new DisplayConfigModeInfo[mCount];
+            if (QueryDisplayConfig(qdcFlags, ref pCount, pArr, ref mCount, mArr, IntPtr.Zero) != 0 || pCount == 0)
+                return false;
+
+            if (pCount < pArr.Length)
+                Array.Resize(ref pArr, (int)pCount);
+            if (mCount < mArr.Length)
+                Array.Resize(ref mArr, (int)mCount);
+
+            int idx = 0;
+            for (int i = 0; i < pArr.Length; i++)
+            {
+                if (pArr[i].targetInfo.outputTechnology == DisplayConfigOutputTechnologyInternal)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+
+            paths = pArr;
+            modes = mArr;
+            internalPathIndex = idx;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsDynamicRefreshRateSupported(bool bypassCache = false)
+    {
+        long now = Environment.TickCount64;
+        if (!bypassCache && _cachedDrrSupported.HasValue && (now - Volatile.Read(ref _cachedDrrCheckedTick)) < DrrCacheTtlMilliseconds)
+            return _cachedDrrSupported.Value;
+
+        bool supported = ProbeDynamicRefreshRateSupport();
+        _cachedDrrSupported = supported;
+        Volatile.Write(ref _cachedDrrCheckedTick, now);
+        return supported;
+    }
+
+    private static bool ProbeDynamicRefreshRateSupport()
+    {
+        if (Environment.OSVersion.Version.Build < 22000)
+            return false;
+
+        var rates = GetSupportedRefreshRates();
+        if (rates.Count <= 1 || rates[^1] < 120)
+            return false;
+
+        if (!TryQueryActiveDisplayPaths(out var paths, out var modes, out int idx) || idx < 0)
+            return false;
+
+        if ((paths[idx].flags & DisplayConfigPathBoostRefreshRate) != 0)
+            return true;
+
+        try
+        {
+            var testPaths = (DisplayConfigPathInfo[])paths.Clone();
+            testPaths[idx].flags |= DisplayConfigPathBoostRefreshRate;
+            uint validateFlags = SdcValidate | SdcUseSuppliedDisplayConfig | SdcVirtualModeAware | SdcVirtualRefreshRateAware;
+            return SetDisplayConfig((uint)testPaths.Length, testPaths, (uint)modes.Length, modes, validateFlags) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsDynamicRefreshRateEnabled()
+    {
+        if (!TryQueryActiveDisplayPaths(out var paths, out _, out int idx) || idx < 0)
+            return false;
+        return (paths[idx].flags & DisplayConfigPathBoostRefreshRate) != 0;
+    }
+
+    internal static bool SetDynamicRefreshRate(bool enabled)
+    {
+        try
+        {
+            if (!TryQueryActiveDisplayPaths(out var paths, out var modes, out int idx) || idx < 0)
+                return false;
+
+            if (enabled)
+                paths[idx].flags |= DisplayConfigPathBoostRefreshRate;
+            else
+                paths[idx].flags &= ~DisplayConfigPathBoostRefreshRate;
+
+            uint validateFlags = SdcValidate | SdcUseSuppliedDisplayConfig | SdcVirtualModeAware | SdcVirtualRefreshRateAware;
+            if (SetDisplayConfig((uint)paths.Length, paths, (uint)modes.Length, modes, validateFlags) != 0)
+                return false;
+
+            uint applyFlags = SdcUseSuppliedDisplayConfig | SdcApply | SdcSaveToDatabase | SdcVirtualModeAware | SdcVirtualRefreshRateAware;
+            int rc;
+            using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+                rc = SetDisplayConfig((uint)paths.Length, paths, (uint)modes.Length, modes, applyFlags);
+
+            if (rc == 0)
+            {
+                _cachedDrrSupported = enabled ? true : _cachedDrrSupported;
+                Volatile.Write(ref _cachedDrrCheckedTick, enabled ? Environment.TickCount64 : -DrrCacheTtlMilliseconds);
+                return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     internal static (string FileName, string Arguments, bool IsUwp)? ResolveNvidiaControlPanelLaunchTarget(

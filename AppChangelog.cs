@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.3.0",
+            "2026-12-07",
+            () => L.T(
+                "• Гибкая настройка «Автоэкономии от батареи»: добавлено окно настройки параметров (кнопка ⚙ рядом во вкладке «Питание» и в разделе «Сервис» вместо дубля «Ярлык (Админ)»), где можно отметить отключение dGPU, снижение частоты экрана (или автогерцовку DRR на поддерживаемых матрицах), ограничение CPU Turbo Boost, перевод встроенной графики iGPU в «Экономию», автояркость по датчику света (ALS) и относительное снижение яркости экрана (на −10%…−40% не ниже минимума) с умным возвратом прежнего состояния от сети и подробной всплывающей подсказкой.\r\n" +
+                "• Автоопределение поддержки в разделе «Экран»: появились переключатели «Автояркость экрана (датчик света ALS)» и «Автогерцовка Windows (DRR)», которые автоматически скрываются на ноутбуках без поддержки.\r\n" +
+                "• Исправлено преждевременное закрытие Пульта при отключении дискретной видеокарты (окно защиты увеличено до 3 секунд на время выгрузки драйвера NVIDIA), а карточка «Совместимость с фирменной программой менеджера» во вкладке «Сервис» теперь автоматически скрывается, если PC Manager не установлен и выбран режим «Авто».",
+                "• Configurable Auto Battery Saver: added a dedicated settings dialog (via the ⚙ button on the Power tab or inside Tools instead of the duplicate Admin Shortcut button), allowing per-action control over dGPU disable, refresh rate / Windows 11 DRR (when supported), CPU Turbo Boost limit, iGPU Max Battery mode, ALS Adaptive Brightness, and relative brightness dimming (−10%…−40%, clamped above minimum) with smart AC restoration and live tooltip preview.\r\n" +
+                "• Auto-detected Display toggles: added Windows Adaptive Brightness (ALS) and Windows Dynamic Refresh Rate (DRR) checkboxes to the Display tab, shown automatically only when supported by the laptop.\r\n" +
+                "• Fixed Control Deck closing during NVIDIA dGPU disable (3s grace window for driver teardown) and auto-hid the Official PC Manager compatibility card in Tools when no PC Manager is installed in Auto mode.",
+                "• 可自定义“电池自动省电”：在“电源”选项卡旁（⚙ 按钮）和“工具”选项卡中新增独立配置窗口，可自由勾选拔掉电源 10 秒后是否关闭独显、降低刷新率（支持机型可选 Windows DRR）、限制 CPU 睿频、核显切换省电模式、开启环境光自动亮度 (ALS) 以及相对降低屏幕亮度（−10%…−40%，不低于安全下限），并支持智能插电恢复与悬停详情预览。\r\n" +
+                "• “屏幕”选项卡自动硬件适配：支持的环境光传感器 (ALS) 自适应亮度与 Windows 11 动态刷新率 (DRR) 开关现可自动识别并在支持的机型上显示。\r\n" +
+                "• 修复关闭 NVIDIA 独显过程中控制台意外关闭的问题（将防误关闭窗口延长至 3 秒），并在未安装官方电脑管家且处于“自动”模式时自动隐藏兼容设置卡片。")),
+        new(
             "1.2.1",
             "2026-12-07",
             () => L.T(

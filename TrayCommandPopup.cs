@@ -77,6 +77,7 @@ internal sealed class TrayCommandPopup : Form
     private Action? _syncGraphicsTabUi;
     private Action? _syncHotkeysTabUi;
     private Action? _syncToolsCompatUi;
+    private Action? _syncPowerAutoSaverUi;
     private Action? _syncDeckBatteryUi;
     private Action? _syncPowerBatteryUi;
     private Action? _syncDeckRefreshUi;
@@ -929,6 +930,12 @@ internal sealed class TrayCommandPopup : Form
     internal static int ComputeHorizontalTabBarHeight(int scaledMinimumHeight, int maxButtonPreferredHeight)
         => Math.Max(scaledMinimumHeight, maxButtonPreferredHeight);
 
+    internal static bool ShouldShowPcManagerCompatCard(
+        bool competingDetected,
+        bool officialManagerInstalled,
+        PcManagerCompatMode mode)
+        => competingDetected || officialManagerInstalled || mode != PcManagerCompatMode.Auto;
+
     private Control BuildTabNavigation(PopupTabPosition position)
     {
         (string Icon, string Label)[] tabSpecs =
@@ -1290,12 +1297,15 @@ internal sealed class TrayCommandPopup : Form
                 }
                 cbDgpu.Enabled = false;
                 bool ok = false;
-                await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunDgpuTaskAsync(target), "--set-dgpu", target.ToString(), L.T("Не удалось переключить dGPU.", "Failed to switch dGPU.", "无法切换独立显卡。"), () =>
+                using (SuppressAutoCloseScope(postGraceMs: 3000, restoreFocusOnExit: true))
                 {
-                    ok = true;
-                    GpuController.InvalidateDgpuStateCache();
-                    _notify(target ? L.T("dGPU включена", "dGPU enabled", "独立显卡已开启") : L.T("dGPU отключена", "dGPU disabled", "独立显卡已关闭"));
-                });
+                    await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunDgpuTaskAsync(target), "--set-dgpu", target.ToString(), L.T("Не удалось переключить dGPU.", "Failed to switch dGPU.", "无法切换独立显卡。"), () =>
+                    {
+                        ok = true;
+                        GpuController.InvalidateDgpuStateCache();
+                        _notify(target ? L.T("dGPU включена", "dGPU enabled", "独立显卡已开启") : L.T("dGPU отключена", "dGPU disabled", "独立显卡已关闭"));
+                    });
+                }
                 if (!ok) cbDgpu.Checked = !target;
                 cbDgpu.Enabled = true;
             };
@@ -2114,35 +2124,62 @@ internal sealed class TrayCommandPopup : Form
         SyncEsUi();
         univControls.Add(esFlow);
 
-        if (hw.HasDiscreteNvidiaGpu || hw.HasHighRefreshDisplay)
+        var autoSaverRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 0, 0) };
+        var cbAutoPower = new CheckBox
         {
-            string autoSaverText = hw.HasDiscreteNvidiaGpu && hw.HasHighRefreshDisplay
-                ? L.T("Автоэкономия от батареи: выключать dGPU и 60 Гц через 10 сек (возврат от сети)", "Auto battery saver: disable dGPU & 60 Hz after 10s (restores on AC)", "电池自动省电：10 秒后关闭独显并降至 60 Hz（插电恢复）")
-                : hw.HasDiscreteNvidiaGpu
-                    ? L.T("Автоэкономия от батареи: выключать dGPU через 10 сек (возврат от сети)", "Auto battery saver: disable dGPU after 10s (restores on AC)", "电池自动省电：10 秒后关闭独显（插电恢复）")
-                    : L.T("Автоэкономия от батареи: 60 Гц через 10 сек (возврат от сети)", "Auto battery saver: 60 Hz after 10s (restores on AC)", "电池自动省电：10 秒后降至 60 Hz（插电恢复）");
-
-            var cbAutoPower = new CheckBox
-            {
-                Text = autoSaverText,
-                Checked = GpuController.AutoPowerModeEnabled,
-                AutoSize = true,
-                Margin = ThemePalette.ScalePadding(this, 0, 6, 0, 0)
-            };
-            Tip(cbAutoPower, L.T(
-                "Запоминает ваше состояние до отключения зарядки: через 10 сек на батарее (если нет игр) снижает Гц и выключает dGPU. При возврате на розетку включает dGPU только если она была включена ранее (и возвращает вашу прежнюю частоту Гц).",
-                "Remembers your pre-unplug state: after 10s on battery (when idle), drops refresh rate and turns off dGPU. When reconnecting AC, re-enables dGPU only if it was on before unplugging and restores your exact prior Hz.",
-                "记住拔电前状态：使用电池 10 秒且空闲时降刷并关闭独显；接通电源后仅恢复此前开启过的独显与原刷新率。"));
-            cbAutoPower.CheckedChanged += (_, _) =>
-            {
-                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
-                {
-                    GpuController.AutoPowerModeEnabled = cbAutoPower.Checked;
-                    GpuController.ApplyTurboBoostPolicy();
-                }
-            };
-            univControls.Add(cbAutoPower);
+            Text = L.T("Автоэкономия от батареи", "Auto battery saver", "电池自动省电"),
+            Checked = GpuController.AutoPowerModeEnabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 3, 6, 0)
+        };
+        bool autoSaverMultiHz = GpuController.GetSupportedRefreshRates().Count > 1;
+        bool autoSaverDrr = autoSaverMultiHz && GpuController.IsDynamicRefreshRateSupported();
+        bool autoSaverAls = GpuController.IsAdaptiveBrightnessSupported();
+        void SyncAutoPowerRow()
+        {
+            if (cbAutoPower.IsDisposed) return;
+            if (cbAutoPower.Checked != GpuController.AutoPowerModeEnabled)
+                cbAutoPower.Checked = GpuController.AutoPowerModeEnabled;
+            Tip(cbAutoPower, GpuController.BuildAutoPowerTooltip(
+                hw.HasDiscreteNvidiaGpu,
+                autoSaverMultiHz,
+                GpuController.AutoPowerDisableDgpu,
+                GpuController.AutoPowerLowerRefreshRate,
+                GpuController.AutoPowerLimitTurboBoost,
+                GpuController.AutoPowerLimitIgpu,
+                autoSaverDrr,
+                GpuController.AutoPowerPreferDrr,
+                autoSaverAls,
+                GpuController.AutoPowerEnableAdaptiveBrightness,
+                GpuController.AutoPowerDimBrightness,
+                GpuController.AutoPowerBrightnessDropPercent));
         }
+        _syncPowerAutoSaverUi = SyncAutoPowerRow;
+        SyncAutoPowerRow();
+        cbAutoPower.Click += (_, _) =>
+        {
+            using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+            {
+                GpuController.AutoPowerModeEnabled = cbAutoPower.Checked;
+                GpuController.ApplyTurboBoostPolicy();
+            }
+        };
+        var btnAutoSaverCfg = new Button
+        {
+            Text = "⚙",
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 6, 1, 6, 1),
+            Margin = new Padding(0)
+        };
+        Tip(btnAutoSaverCfg, L.T("Выбрать, что отключать/снижать при переходе на батарею...", "Configure which battery-saving actions run when unplugged...", "配置拔掉电源后要执行的省电操作..."));
+        btnAutoSaverCfg.Click += (_, _) =>
+        {
+            RunModalChild(() => HubDialogs.ShowAutoBatterySaverDialog(_notify));
+            SyncAutoPowerRow();
+        };
+        autoSaverRow.Controls.AddRange([cbAutoPower, btnAutoSaverCfg]);
+        univControls.Add(autoSaverRow);
 
         stack.Controls.Add(MakeCard(
             L.T("Автономность и защита сна (Windows)", "Battery & Sleep Protection (Windows)", "续航与睡眠保护 (Windows)"),
@@ -2278,6 +2315,7 @@ internal sealed class TrayCommandPopup : Form
         // 1. Частота обновления и режимы матрицы
         var displayControls = new List<Control>();
         var rates = GpuController.GetSupportedRefreshRates();
+        bool drrSupported = rates.Count > 1 && GpuController.IsDynamicRefreshRateSupported();
         if (rates.Count > 1)
         {
             int curHz = GpuController.GetCurrentRefreshRate();
@@ -2313,6 +2351,69 @@ internal sealed class TrayCommandPopup : Form
                 hzFlow.Controls.Add(b);
             }
             displayControls.Add(hzFlow);
+
+            if (drrSupported)
+            {
+                var cbDrr = new CheckBox
+                {
+                    Text = L.T("Автогерцовка Windows (DRR)", "Windows Dynamic Refresh Rate (DRR)", "Windows 动态刷新率 (DRR)"),
+                    Checked = GpuController.IsDynamicRefreshRateEnabled(),
+                    AutoSize = true,
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+                };
+                Tip(cbDrr, L.T(
+                    "Встроенная динамическая частота Windows 11: держит минимум в простое и автоматически повышает при прокрутке.",
+                    "Native Windows 11 Dynamic Refresh Rate: stays low at idle and boosts automatically while scrolling.",
+                    "Windows 11 原生动态刷新率：静止时保持低刷省电，滚动时自动升频。"));
+                cbDrr.Click += (_, _) =>
+                {
+                    bool target = cbDrr.Checked;
+                    if (!GpuController.SetDynamicRefreshRate(target))
+                    {
+                        cbDrr.Checked = !target;
+                        _notify(L.T("Не удалось переключить DRR.", "Could not switch DRR.", "无法切换动态刷新率。"));
+                        return;
+                    }
+                    SyncAllRefreshUi();
+                    if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
+                    _notify(target
+                        ? L.T("Динамическая герцовка (DRR) включена.", "Dynamic Refresh Rate (DRR) enabled.", "动态刷新率 (DRR) 已开启。")
+                        : L.T("Динамическая герцовка (DRR) отключена.", "Dynamic Refresh Rate (DRR) disabled.", "动态刷新率 (DRR) 已关闭。"));
+                };
+                displayControls.Add(cbDrr);
+            }
+        }
+
+        if (GpuController.IsAdaptiveBrightnessSupported())
+        {
+            var cbAlsBright = new CheckBox
+            {
+                Text = L.T("Автояркость экрана (датчик света ALS)", "Adaptive Brightness (ambient light sensor)", "屏幕自适应亮度（环境光传感器）"),
+                Checked = GpuController.GetAdaptiveBrightnessEnabled() == true,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+            };
+            Tip(cbAlsBright, L.T(
+                "Штатная адаптивная яркость Windows по встроенному датчику освещённости (автоматически подстраивает подсветку экрана под комнату).",
+                "Windows adaptive brightness using the built-in ambient light sensor (automatically adjusts screen luminance to room light).",
+                "利用内置环境光传感器自动调节屏幕亮度。"));
+            cbAlsBright.Click += (_, _) =>
+            {
+                bool target = cbAlsBright.Checked;
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                {
+                    if (!GpuController.SetAdaptiveBrightnessEnabled(target, applyToAc: true, applyToDc: true))
+                    {
+                        cbAlsBright.Checked = !target;
+                        _notify(L.T("Не удалось изменить автояркость.", "Failed to toggle adaptive brightness.", "无法切换自适应亮度。"));
+                        return;
+                    }
+                }
+                _notify(target
+                    ? L.T("Автояркость экрана (ALS) включена.", "Adaptive Brightness (ALS) enabled.", "屏幕自适应亮度 (ALS) 已开启。")
+                    : L.T("Автояркость экрана (ALS) отключена.", "Adaptive Brightness (ALS) disabled.", "屏幕自适应亮度 (ALS) 已关闭。"));
+            };
+            displayControls.Add(cbAlsBright);
         }
 
         var dispExtra = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
@@ -3070,7 +3171,11 @@ internal sealed class TrayCommandPopup : Form
         AddTool($"📋 {L.T("Буфер", "Clipboard", "剪贴板")} ({ClipboardHistoryService.FormatHotkeyLabel()})", () => { Close(); _clipboard.ToggleFlyout(nearCursor: false, _notify); }, tip: L.T("Открыть историю скопированных фрагментов текста и картинок (без фоновой слежки за паролями).", "Open Windows Clipboard History flyout.", "打开 Windows 剪贴板历史浮窗。"));
         AddTool($"🎯 {L.T("Обведи и найди", "Circle to Search", "画圈搜索")} ({CircleToSearchService.FormatHotkeyLabel()})", () => { Close(); _circleSearch.LaunchOverlay(_notify); }, tip: L.T("Выделить часть экрана для оффлайн-распознавания текста (Windows OCR), перевода или поиска в браузере.", "Select a screen region for offline Windows OCR text copy, translation, or browser search.", "框选屏幕区域进行本地 OCR 文字提取、翻译或搜索。"));
         AddTool($"📌 {L.T("Ярлык «Обведи и найди»...", "Circle Search taskbar icon...", "画圈搜索任务栏快捷方式...")}", () => { Close(); CircleSearchShortcutService.CreateAndRevealShortcut(_notify); }, tip: L.T("Создаёт ярлык быстрого запуска «Обведи и найди» (удобно закрепить на панели задач).", "Creates a quick launch shortcut for Circle to Search (pin to taskbar).", "创建画圈搜索快捷方式，便于固定到任务栏。"));
-        AddTool($"🛡 {L.T("Ярлык (Админ)...", "Admin shortcut...", "管理员快捷方式...")}", () => RunModalChild(() => AdminShortcutService.ShowCreateShortcutDialog(this)), tip: L.T("Создать на рабочем столе ярлык запуска MagicTray с правами администратора (без лишних запросов UAC).", "Create a Desktop shortcut to launch MagicTray as administrator (without repeated UAC prompts).", "在桌面创建以管理员权限运行 MagicTray 的快捷方式（减少重复 UAC 弹窗）。"));
+        AddTool($"🔋 {L.T("Автоэкономия от батареи...", "Auto battery saver...", "电池自动省电...")}", () =>
+        {
+            RunModalChild(() => HubDialogs.ShowAutoBatterySaverDialog(_notify));
+            _syncPowerAutoSaverUi?.Invoke();
+        }, tip: L.T("Настроить, что именно делать при отключении зарядки: отключение dGPU, снижение Гц, ограничение CPU Turbo Boost и перевод iGPU в экономию.", "Choose which actions run when unplugging: disable dGPU, drop Hz, limit CPU Turbo Boost, and switch iGPU to battery saver.", "设置拔掉电源后自动执行的项目：关闭独显、降低刷新率、限制 CPU 睿频和核显省电。"));
         AddTool(L.T("Редактор 5 профилей...", "Edit 5 profiles...", "编辑 5 组配置..."), () => RunModalChild(_profiles.ShowManagerDialog), tip: L.T("Настроить до 5 временных профилей производительности и привязку автосценариев (зарядка, монитор, блокировка).", "Configure up to 5 session profiles and event-driven automation triggers.", "配置最多 5 组会话方案及自动触发场景。"));
         AddTool(L.T("Автопрофили игр (.exe)...", "App auto-profiles...", "应用自动配置..."), () => RunModalChild(_openAppProfiles), tip: L.T("Автоматически менять режим CPU/GPU и цвет при запуске выбранных игр или программ.", "Automatically switch CPU/GPU and color profiles when chosen apps launch.", "在运行指定应用时自动切换性能与色彩方案。"));
         if (hw.HasHonorWmi)
@@ -3192,7 +3297,7 @@ internal sealed class TrayCommandPopup : Form
         }
 
         var competing = PcManagerCompatService.DetectLive();
-        if (hw.IsHonorOrHuaweiDevice || hw.HasHonorWmi || competing.Detected)
+        if (ShouldShowPcManagerCompatCard(competing.Detected, PcManagerCompatService.IsOfficialManagerInstalled(), HardwareSettings.PcManagerCompatMode))
         {
             var lblCompatStatus = new Label
             {

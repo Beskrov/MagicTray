@@ -1337,5 +1337,146 @@ public class Wave2Tests
             currentRefreshHz: 60);
         Assert.False(unchanged.ShouldEnableDgpu);
         Assert.Equal(0, unchanged.TargetRefreshHz);
+        Assert.Null(unchanged.TargetIgpuMode);
+
+        var igpuRestore = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: false,
+            hasDiscreteGpu: false,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 0,
+            currentRefreshHz: 60,
+            previousIgpuMode: GpuController.IntegratedGpuPowerMode.MaxPerformance,
+            currentIgpuMode: GpuController.IntegratedGpuPowerMode.MaxBattery);
+        Assert.Equal(GpuController.IntegratedGpuPowerMode.MaxPerformance, igpuRestore.TargetIgpuMode);
+
+        var igpuSame = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: false,
+            hasDiscreteGpu: false,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 0,
+            currentRefreshHz: 60,
+            previousIgpuMode: GpuController.IntegratedGpuPowerMode.MaxBattery,
+            currentIgpuMode: GpuController.IntegratedGpuPowerMode.MaxBattery);
+        Assert.Null(igpuSame.TargetIgpuMode);
+    }
+
+    [Fact]
+    public void GpuController_BuildAutoPowerTooltip_ReflectsHardwareAndEnabledActions()
+    {
+        string full = GpuController.BuildAutoPowerTooltip(
+            hasDgpu: true,
+            hasMultiHz: true,
+            disableDgpu: true,
+            lowerHz: true,
+            limitTurbo: true,
+            limitIgpu: true);
+        Assert.Contains("dGPU", full);
+        Assert.Contains("60", full);
+        Assert.Contains("Turbo Boost", full);
+        Assert.Contains("iGPU", full);
+
+        string igpu60 = GpuController.BuildAutoPowerTooltip(
+            hasDgpu: false,
+            hasMultiHz: false,
+            disableDgpu: true,
+            lowerHz: true,
+            limitTurbo: true,
+            limitIgpu: true);
+        Assert.DoesNotContain("• Отключает dGPU", igpu60);
+        Assert.DoesNotContain("Disables NVIDIA dGPU", igpu60);
+        Assert.DoesNotContain("60", igpu60);
+        Assert.Contains("Turbo Boost", igpu60);
+        Assert.Contains("iGPU", igpu60);
+
+        string none = GpuController.BuildAutoPowerTooltip(
+            hasDgpu: true,
+            hasMultiHz: true,
+            disableDgpu: false,
+            lowerHz: false,
+            limitTurbo: false,
+            limitIgpu: false);
+        Assert.DoesNotContain("Turbo Boost", none);
+        Assert.DoesNotContain("60", none);
+
+        string rich = GpuController.BuildAutoPowerTooltip(
+            hasDgpu: false,
+            hasMultiHz: true,
+            disableDgpu: false,
+            lowerHz: true,
+            limitTurbo: false,
+            limitIgpu: false,
+            supportsDrr: true,
+            preferDrr: true,
+            hasAls: true,
+            enableAls: true,
+            dimBrightness: true,
+            brightnessDropPercent: 30);
+        Assert.Contains("DRR", rich);
+        Assert.Contains("ALS", rich);
+        Assert.Contains("30%", rich);
+    }
+
+    [Fact]
+    public void BrightnessController_ComputeRelativeDimTarget_ClampsSafelyAndNeverRaises()
+    {
+        Assert.Equal(-1, BrightnessController.ComputeRelativeDimTarget(-1, 20, 10));
+        Assert.Equal(60, BrightnessController.ComputeRelativeDimTarget(80, 20, 10));
+        Assert.Equal(10, BrightnessController.ComputeRelativeDimTarget(25, 20, 10));
+        Assert.Equal(10, BrightnessController.ComputeRelativeDimTarget(15, 30, 10));
+        Assert.Equal(15, BrightnessController.ComputeRelativeDimTarget(30, 30, 15));
+        // Уже ниже минимального порога — никогда не повышает яркость
+        Assert.Equal(8, BrightnessController.ComputeRelativeDimTarget(8, 20, 10));
+    }
+
+    [Fact]
+    public void MagicTrayContext_BuildAutoAcRestorePlan_RestoresBrightnessAlsAndDrr()
+    {
+        var plan = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: false,
+            hasDiscreteGpu: false,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 0,
+            currentRefreshHz: 60,
+            autoEnabledDrrOnBattery: true,
+            previousAdaptiveBrightness: false,
+            previousBrightness: 75,
+            currentBrightness: 55);
+        Assert.True(plan.ShouldDisableDrr);
+        Assert.Equal(false, plan.TargetAdaptiveBrightness);
+        Assert.Equal(75, plan.TargetBrightness);
+
+        var sameBrightness = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: false,
+            hasDiscreteGpu: false,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 0,
+            currentRefreshHz: 60,
+            previousBrightness: 55,
+            currentBrightness: 55);
+        Assert.Equal(-1, sameBrightness.TargetBrightness);
+    }
+
+    [Fact]
+    public void TrayCommandPopup_ShouldShowPcManagerCompatCard_HidesWhenUninstalledAndAuto()
+    {
+        Assert.False(TrayCommandPopup.ShouldShowPcManagerCompatCard(
+            competingDetected: false,
+            officialManagerInstalled: false,
+            PcManagerCompatMode.Auto));
+
+        Assert.True(TrayCommandPopup.ShouldShowPcManagerCompatCard(
+            competingDetected: true,
+            officialManagerInstalled: false,
+            PcManagerCompatMode.Auto));
+
+        Assert.True(TrayCommandPopup.ShouldShowPcManagerCompatCard(
+            competingDetected: false,
+            officialManagerInstalled: true,
+            PcManagerCompatMode.Auto));
+
+        Assert.True(TrayCommandPopup.ShouldShowPcManagerCompatCard(
+            competingDetected: false,
+            officialManagerInstalled: false,
+            PcManagerCompatMode.FullControl));
     }
 }
