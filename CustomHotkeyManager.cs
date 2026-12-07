@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Windows.Forms;
 
@@ -27,6 +28,24 @@ internal static class CustomHotkeyManager
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint SHEmptyRecycleBinW(IntPtr hwnd, string? pszRootPath, uint dwFlags);
 
     internal sealed class HotkeyEntry
     {
@@ -82,6 +101,8 @@ internal static class CustomHotkeyManager
         new("printscreen_mode_toggle", L.T("PrintScreen: Ножницы ↔ Сразу в буфер обмена", "PrintScreen: Snipping Tool ↔ Clipboard", "PrintScreen：截图工具 ↔ 剪贴板")),
         new("toggle_builtin_display", L.T("Экран: Отключить встроенную матрицу (внешний/удалёнка)", "Display: Toggle built-in panel (external/remote)", "屏幕：切换内置面板（外接/远程）")),
         new("screen_off", L.T("Экран: Чёрная шторка (выключить подсветку)", "Display: Blackout screen", "屏幕：黑屏关闭背光")),
+        new("display_als_brightness_toggle", L.T("Экран: Автояркость по датчику света ALS (вкл/выкл)", "Display: Adaptive Brightness ALS (toggle)", "屏幕：环境光自适应亮度 ALS（开关）")),
+        new("display_drr_toggle", L.T("Экран: Автогерцовка Windows DRR (вкл/выкл)", "Display: Windows Dynamic Refresh Rate DRR (toggle)", "屏幕：Windows 动态刷新率 DRR（开关）")),
 
         // --- Инструменты и окна MagicTray ---
         new("open_dashboard", L.T("Открыть: Пульт MagicTray", "Open: MagicTray Control Deck", "打开：MagicTray 控制台")),
@@ -93,6 +114,7 @@ internal static class CustomHotkeyManager
         new("text_layout_convert", L.T("Текст: Перевести раскладку (RU ↔ EN)", "Text: Convert keyboard layout (RU ↔ EN)", "文本：转换键盘布局 (RU ↔ EN)")),
         new("text_case_cycle", L.T("Текст: Сменить регистр (CapsLock)", "Text: Toggle letter case (CapsLock fix)", "文本：切换字母大小写 (修复 CapsLock)")),
         new("fan_noise_tester", L.T("Открыть: Анализатор шума вентиляторов", "Open: Fan Noise Analyzer", "打开：风扇噪音分析器")),
+        new("auto_battery_saver_dialog", L.T("Открыть: Настройка автоэкономии от батареи", "Open: Auto Battery Saver Settings", "打开：电池自动省电设置")),
         new("profiles_dialog", L.T("Открыть: Редактор 5 профилей и сценариев", "Open: 5 Profiles & Scenarios Manager", "打开：5 组配置与场景编辑器")),
         new("app_profiles_dialog", L.T("Открыть: Автопрофили игр и программ", "Open: Game & App Auto-Profiles", "打开：游戏与应用自动配置")),
         new("keyboard_hub_dialog", L.T("Открыть: Подсветка клавиатуры, ALS и расписание", "Open: Keyboard Backlight, ALS & Schedule", "打开：键盘背光、光感与计划")),
@@ -119,6 +141,12 @@ internal static class CustomHotkeyManager
         new("win_calc", L.T("Windows: Калькулятор", "Windows: Calculator", "Windows：计算器")),
         new("win_sleep", L.T("Windows: Перевести в сон", "Windows: Sleep", "Windows：睡眠")),
         new("win_hibernate", L.T("Windows: Гибернация", "Windows: Hibernate", "Windows：休眠")),
+        new("win_always_on_top", L.T("Окно: Поверх всех окон (вкл/выкл)", "Window: Always on Top (toggle)", "窗口：置顶显示（开关）")),
+        new("win_apps_features", L.T("Windows: Установленные приложения", "Windows: Installed Apps", "Windows：已安装的应用")),
+        new("win_appwiz", L.T("Windows: Программы и компоненты (классика)", "Windows: Programs and Features (classic)", "Windows：程序和功能（经典）")),
+        new("win_devmgmt", L.T("Windows: Диспетчер устройств", "Windows: Device Manager", "Windows：设备管理器")),
+        new("win_downloads_folder", L.T("Папка: Открыть «Загрузки»", "Folder: Open Downloads", "文件夹：打开“下载”")),
+        new("win_empty_recycle_bin", L.T("Windows: Очистить корзину", "Windows: Empty Recycle Bin", "Windows：清空回收站")),
         new("open_url", L.T("Открыть веб-ссылку (URL)...", "Open web link (URL)...", "打开网页链接 (URL)...")),
         new("run_exe", L.T("Запустить свою программу (.exe)...", "Launch custom program (.exe)...", "启动自定义程序 (.exe)..."))
     ];
@@ -238,6 +266,58 @@ internal static class CustomHotkeyManager
     internal static void TriggerBuiltInScreenOff()
         => ExecuteBuiltInWindowsAction(new HotkeyEntry { ActionId = "screen_off" });
 
+    internal static bool TriggerActionById(string actionId, string? exePath = null)
+    {
+        if (string.IsNullOrWhiteSpace(actionId))
+            return false;
+
+        var entry = new HotkeyEntry { ActionId = actionId, ExePath = exePath };
+        if (ExecuteBuiltInWindowsAction(entry))
+            return true;
+
+        if (_dispatcher is not null)
+        {
+            _dispatcher.Invoke(actionId, exePath);
+            return true;
+        }
+        return false;
+    }
+
+    private static void ToggleForegroundAlwaysOnTop()
+    {
+        const int GwlExStyle = -20;
+        const long WsExTopmost = 0x00000008L;
+        const uint SwpNosize = 0x0001;
+        const uint SwpNomove = 0x0002;
+        const uint SwpNoactivate = 0x0010;
+
+        IntPtr hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero)
+            return;
+
+        var cls = new StringBuilder(64);
+        _ = GetClassName(hwnd, cls, cls.Capacity);
+        string className = cls.ToString();
+        if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
+            return;
+
+        long exStyle = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
+        bool wasTopMost = (exStyle & WsExTopmost) != 0;
+        IntPtr insertAfter = wasTopMost ? new IntPtr(-2) : new IntPtr(-1);
+        if (!SetWindowPos(hwnd, insertAfter, 0, 0, 0, 0, SwpNosize | SwpNomove | SwpNoactivate))
+            return;
+
+        var titleBuf = new StringBuilder(128);
+        _ = GetWindowText(hwnd, titleBuf, titleBuf.Capacity);
+        string title = titleBuf.ToString().Trim();
+        if (title.Length > 48)
+            title = title[..48] + "…";
+        string suffix = string.IsNullOrEmpty(title) ? "" : $" — {title}";
+        GpuController.NotifyCallback?.Invoke(!wasTopMost
+            ? L.T($"Поверх всех окон: ВКЛ{suffix}", $"Always on Top: ON{suffix}", $"窗口置顶：开{suffix}")
+            : L.T($"Поверх всех окон: ВЫКЛ{suffix}", $"Always on Top: OFF{suffix}", $"窗口置顶：关{suffix}"));
+    }
+
     private static bool ExecuteBuiltInWindowsAction(HotkeyEntry entry)
     {
         try
@@ -343,6 +423,28 @@ internal static class CustomHotkeyManager
                     return true;
                 case "win_hibernate":
                     Application.SetSuspendState(PowerState.Hibernate, false, false);
+                    return true;
+                case "win_always_on_top":
+                    ToggleForegroundAlwaysOnTop();
+                    return true;
+                case "win_apps_features":
+                    Process.Start(new ProcessStartInfo("ms-settings:appsfeatures") { UseShellExecute = true });
+                    return true;
+                case "win_appwiz":
+                    Process.Start(new ProcessStartInfo("appwiz.cpl") { UseShellExecute = true });
+                    return true;
+                case "win_devmgmt":
+                    Process.Start(new ProcessStartInfo("devmgmt.msc") { UseShellExecute = true });
+                    return true;
+                case "win_downloads_folder":
+                {
+                    string dl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                    if (Directory.Exists(dl))
+                        Process.Start(new ProcessStartInfo(dl) { UseShellExecute = true });
+                    return true;
+                }
+                case "win_empty_recycle_bin":
+                    _ = Task.Run(() => SHEmptyRecycleBinW(IntPtr.Zero, null, 0));
                     return true;
                 case "run_exe":
                     if (!string.IsNullOrWhiteSpace(entry.ExePath) && File.Exists(entry.ExePath))

@@ -1271,12 +1271,61 @@ internal static class GpuController
         catch { return ""; }
     }
 
+    private const int FnCustomActionSentinel = 100;
+
+    internal static string? MapLegacyFnActionToCustomId(int legacyAction) => legacyAction switch
+    {
+        1 => "win_snip",
+        2 => "win_screenshot_clip",
+        3 => "win_calc",
+        4 => "dgpu_toggle",
+        5 => "screen_off",
+        6 => "run_exe",
+        7 => "comfort_display_cycle",
+        8 => "hunter_toggle",
+        9 => "shadow_boost_cycle",
+        10 => "circle_search",
+        11 => "open_dashboard",
+        _ => null
+    };
+
+    internal static string? GetFnKeyCustomActionId(string keyTag)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
+            return key?.GetValue($"FnKey_{keyTag}_CustomId", null)?.ToString();
+        }
+        catch { return null; }
+    }
+
     public static void SetFnKeyConfig(string keyTag, int action, string exePath)
     {
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
             key?.SetValue($"FnKey_{keyTag}_Action", action, RegistryValueKind.DWord);
+            key?.SetValue($"FnKey_{keyTag}_Exe", exePath ?? "", RegistryValueKind.String);
+            if (action != FnCustomActionSentinel)
+                key?.DeleteValue($"FnKey_{keyTag}_CustomId", throwOnMissingValue: false);
+        }
+        catch { }
+    }
+
+    internal static void SetFnKeyCustomAction(string keyTag, string? actionId, string? exePath = null)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
+            if (string.IsNullOrWhiteSpace(actionId))
+            {
+                key?.SetValue($"FnKey_{keyTag}_Action", 0, RegistryValueKind.DWord);
+                key?.DeleteValue($"FnKey_{keyTag}_CustomId", throwOnMissingValue: false);
+                key?.SetValue($"FnKey_{keyTag}_Exe", "", RegistryValueKind.String);
+                return;
+            }
+            key?.SetValue($"FnKey_{keyTag}_Action", FnCustomActionSentinel, RegistryValueKind.DWord);
+            key?.SetValue($"FnKey_{keyTag}_CustomId", actionId, RegistryValueKind.String);
             key?.SetValue($"FnKey_{keyTag}_Exe", exePath ?? "", RegistryValueKind.String);
         }
         catch { }
@@ -1287,6 +1336,26 @@ internal static class GpuController
     public static string GetFnKeyActionLabel(string keyTag)
     {
         int action = GetFnKeyAction(keyTag);
+        if (action == FnCustomActionSentinel)
+        {
+            string? customId = GetFnKeyCustomActionId(keyTag);
+            if (string.IsNullOrWhiteSpace(customId))
+                return L.T("Выкл", "Off", "关闭");
+            if (customId == "run_exe")
+            {
+                string exe = GetFnKeyExePath(keyTag);
+                return string.IsNullOrWhiteSpace(exe)
+                    ? L.T("Программа", "Program", "程序")
+                    : Path.GetFileNameWithoutExtension(exe);
+            }
+            if (customId == "open_url")
+            {
+                string url = GetFnKeyExePath(keyTag);
+                return string.IsNullOrWhiteSpace(url) ? "URL" : url;
+            }
+            var found = CustomHotkeyManager.Actions.FirstOrDefault(a => a.Id == customId);
+            return string.IsNullOrWhiteSpace(found.Label) ? customId : found.Label;
+        }
         return action switch
         {
             1 => L.T("Ножницы", "Snipping Tool", "截图工具"),
@@ -1315,6 +1384,13 @@ internal static class GpuController
         {
             try
             {
+                if (action == FnCustomActionSentinel)
+                {
+                    string? customId = GetFnKeyCustomActionId(keyTag);
+                    if (!string.IsNullOrWhiteSpace(customId))
+                        CustomHotkeyManager.TriggerActionById(customId, GetFnKeyExePath(keyTag));
+                    return;
+                }
                 switch (action)
                 {
                     case 1:
@@ -1420,37 +1496,43 @@ internal static class GpuController
             Anchor = AnchorStyles.Left | AnchorStyles.Right,
             Margin = new Padding(0, 0, 0, 10)
         };
-        combo.Items.AddRange(new object[]
+        var choices = new List<(string? Id, string Label)>
         {
-            L.T("Выкл (не назначено)", "Off (unassigned)", "关闭（未分配）"),
-            L.T("Ножницы (Snipping Tool)", "Snipping Tool", "截图工具 (Snipping Tool)"),
-            L.T("Скриншот в буфер обмена", "Screenshot to clipboard", "截图到剪贴板"),
-            L.T("Калькулятор", "Calculator", "计算器"),
-            L.T("Переключить NVIDIA RTX", "Toggle NVIDIA RTX", "切换 NVIDIA RTX"),
-            L.T("Выключить экран", "Turn off display", "关闭屏幕"),
-            L.T("Запустить программу (.exe)...", "Launch program (.exe)...", "启动程序 (.exe)..."),
-            L.T("Защита глаз / Электронная книга (цикл)", "Eye care / E-book (cycle)", "护眼 / 电子书（循环）")
-        });
-
-        combo.Items.Add(L.T("Режим HUNTER (переключить)", "HUNTER mode (toggle)", "HUNTER 模式 (切换)"));
-        combo.Items.Add(L.T("Тени для шутеров (Выкл → Мягко → Сильно)", "Shooter shadow boost (Off → Soft → Strong)", "射击暗部提亮（关 → 柔和 → 强力）"));
-        combo.Items.Add(L.T("Обведи и найди (OCR и поиск с экрана)", "Circle to Search (screen OCR & search)", "画圈搜索（屏幕文字识别与搜索）"));
-        combo.Items.Add(L.T("Открыть Пульт MagicTray", "Open MagicTray Control Deck", "打开 MagicTray 控制台"));
+            (null, L.T("Выкл (не назначено)", "Off (unassigned)", "关闭（未分配）"))
+        };
+        foreach (var act in CustomHotkeyManager.Actions)
+            choices.Add((act.Id, act.Label));
+        foreach (var ch in choices)
+            combo.Items.Add(ch.Label);
 
         int maxTextWidth = 0;
         foreach (var item in combo.Items)
             maxTextWidth = Math.Max(maxTextWidth, TextRenderer.MeasureText(item.ToString() ?? "", combo.Font).Width);
         int extraPad = (int)Math.Ceiling(56 * (form.DeviceDpi / 96.0));
-        combo.MinimumSize = new Size(maxTextWidth + extraPad, 0);
+        int maxComboW = ThemePalette.Scale(form, 460);
+        int targetW = Math.Min(maxComboW, maxTextWidth + extraPad);
+        combo.MinimumSize = new Size(targetW, 0);
+        combo.DropDownWidth = Math.Min(ThemePalette.Scale(form, 560), maxTextWidth + extraPad);
 
         int curAction = GetFnKeyAction(keyTag);
-        combo.SelectedIndex = curAction >= 0 && curAction < combo.Items.Count ? curAction : 0;
+        string? curActionId = curAction == FnCustomActionSentinel
+            ? GetFnKeyCustomActionId(keyTag)
+            : MapLegacyFnActionToCustomId(curAction);
+        int initialIndex = string.IsNullOrWhiteSpace(curActionId)
+            ? 0
+            : choices.FindIndex(c => string.Equals(c.Id, curActionId, StringComparison.OrdinalIgnoreCase));
+        combo.SelectedIndex = initialIndex >= 0 ? initialIndex : 0;
+
+        string? SelectedActionId() => combo.SelectedIndex >= 0 && combo.SelectedIndex < choices.Count
+            ? choices[combo.SelectedIndex].Id
+            : null;
 
         var txtExe = new TextBox
         {
             Anchor = AnchorStyles.Left | AnchorStyles.Right,
             Text = GetFnKeyExePath(keyTag),
-            Enabled = combo.SelectedIndex == 6,
+            PlaceholderText = L.T("Путь к .exe или URL...", "Path to .exe or URL...", ".exe 路径或网址..."),
+            Enabled = SelectedActionId() is "run_exe" or "open_url",
             Margin = new Padding(0, 0, 0, 12)
         };
 
@@ -1461,15 +1543,20 @@ internal static class GpuController
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Padding = new Padding(10, 3, 10, 3),
             Anchor = AnchorStyles.Right,
-            Enabled = combo.SelectedIndex == 6,
+            Enabled = SelectedActionId() == "run_exe",
             Margin = new Padding(8, 0, 0, 12)
         };
 
         combo.SelectedIndexChanged += (_, _) =>
         {
-            bool isExe = combo.SelectedIndex == 6;
-            txtExe.Enabled = isExe;
+            string? id = SelectedActionId();
+            bool isExe = id == "run_exe";
+            bool isUrl = id == "open_url";
+            txtExe.Enabled = isExe || isUrl;
             btnBrowse.Enabled = isExe;
+            txtExe.PlaceholderText = isUrl
+                ? "https://example.com"
+                : L.T("Путь к .exe или файлу...", "Path to .exe or file...", ".exe 或文件路径...");
         };
 
         btnBrowse.Click += (_, _) =>
@@ -1537,7 +1624,7 @@ internal static class GpuController
 
         if (form.ShowDialog() == DialogResult.OK)
         {
-            SetFnKeyConfig(keyTag, combo.SelectedIndex, txtExe.Text.Trim());
+            SetFnKeyCustomAction(keyTag, SelectedActionId(), txtExe.Text.Trim());
             return true;
         }
         return false;

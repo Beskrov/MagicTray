@@ -127,6 +127,25 @@ internal static class BiosPowerModeController
         return null;
     }
 
+    internal static int? TryReadRawMode()
+    {
+        try
+        {
+            using var session = new HonorWmiSession();
+            var output = session.Call(GetModeCommand, silentOnRejected: true);
+            if (output.Length > 1 && output[0] == 0)
+                return output[1];
+        }
+        catch { }
+        return null;
+    }
+
+    internal static void RevertToActualOrSmartMode(bool isFiveMode)
+    {
+        int raw = TryReadRawMode() ?? 0;
+        SyncStateFromRawCode(raw, isFiveMode);
+    }
+
     internal static HonorBiosPowerMode GetCurrentMode(bool isFiveMode)
     {
         if (HardwareSettings.ActiveBiosPowerModeCode is { } code)

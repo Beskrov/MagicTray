@@ -255,7 +255,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                 ShouldIgnoreBacklightEvent,
                 null,
                 ShowGpuBalloon,
-                PcManagerCompatService.ShouldYieldFirmwareHotkeys);
+                PcManagerCompatService.ShouldYieldFirmwareHotkeys,
+                HandlePowerSwitchRejected);
             events.Start();
             _powerModeEvents = events;
             // Приложение могло закрыться, пока служба поднималась.
@@ -1520,13 +1521,13 @@ internal sealed class MagicTrayContext : ApplicationContext
 
             case "builtin_display":
                 target.AddItem(
-                    L.T("Отключить встроенный экран (монитор / удалёнка)", "Disable built-in display (monitor / remote)", "关闭内置屏幕（外接 / 远程）"),
+                    L.T("Только внешний экран (откл. матрицу)", "External display only (disable built-in)", "仅外接显示器（关闭内置屏）"),
                     () => InternalDisplayController.ToggleBuiltInDisplay(ShowGpuBalloon),
                     @checked: InternalDisplayController.IsExternalOnlyActive,
                     tooltip: L.T(
-                        "То же, что «Вкл/Выкл встроенный экран»: при внешнем/виртуальном мониторе отключает матрицу ноутбука (Windows SetDisplayConfig); на 1 экране безопасно включает чёрную шторку.",
-                        "Checked = built-in panel disabled via Windows SetDisplayConfig (external/virtual monitor only), or safe blackout fallback on 1 display.",
-                        "勾选 = 通过 Windows SetDisplayConfig 关闭内置屏幕（外接/虚拟显示器模式），单屏时启用安全黑屏。"));
+                        "Полностью отключает встроенную матрицу ноутбука на уровне Windows при подключённом внешнем или виртуальном мониторе; на 1 экране запускает «Чёрную шторку».",
+                        "Turns off the built-in laptop panel in Windows when an external or virtual monitor is connected; falls back to Blackout curtain on 1 display.",
+                        "连接外接/虚拟显示器时在 Windows 层关闭内置屏幕；单屏时启用黑屏遮罩。"));
                 return true;
 
             case "spatial_audio":
@@ -1735,6 +1736,33 @@ internal sealed class MagicTrayContext : ApplicationContext
         }
 
         UpdateTrayIcon();
+        TrayCommandPopup.NotifyBiosPowerModeSynced();
+    }
+
+    private void HandlePowerSwitchRejected()
+    {
+        if (_disposed)
+            return;
+
+        BiosPowerModeController.RevertToActualOrSmartMode(HardwareCapabilities.Current.SupportsHonorWinModes);
+        string rejectMsg = PowerModeEventService.DescribeFirmwareAlert(0x2A5) ?? L.T(
+            "BIOS отклонил переключение режима: подключите штатный блок питания.",
+            "BIOS rejected power mode switch: connect the original AC charger.",
+            "BIOS 拒绝切换性能模式：请连接原装电源适配器。");
+
+        if (_uiDispatcher.IsDisposed)
+            return;
+        try
+        {
+            _uiDispatcher.BeginInvoke(() =>
+            {
+                UpdateTrayIcon();
+                TrayCommandPopup.NotifyBiosPowerModeRejected(rejectMsg);
+            });
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
 
     private void HandlePowerModeChanged(bool enabled)
@@ -3054,6 +3082,47 @@ private void HideNativeTooltip()
                 break;
             case "toggle_builtin_display":
                 InternalDisplayController.ToggleBuiltInDisplay(ShowGpuBalloon);
+                break;
+            case "display_als_brightness_toggle":
+                if (!GpuController.IsAdaptiveBrightnessSupported())
+                {
+                    ShowGpuBalloon(L.T(
+                        "Датчик освещённости (ALS) не обнаружен на этом ноутбуке.",
+                        "Ambient light sensor (ALS) is not detected on this laptop.",
+                        "此笔记本未检测到环境光传感器 (ALS)。"));
+                }
+                else
+                {
+                    bool nextAlsBright = !(GpuController.GetAdaptiveBrightnessEnabled() == true);
+                    if (GpuController.SetAdaptiveBrightnessEnabled(nextAlsBright, applyToAc: true, applyToDc: true))
+                    {
+                        ShowGpuBalloon(nextAlsBright
+                            ? L.T("Автояркость экрана (ALS) включена.", "Adaptive Brightness (ALS) enabled.", "屏幕自适应亮度 (ALS) 已开启。")
+                            : L.T("Автояркость экрана (ALS) отключена.", "Adaptive Brightness (ALS) disabled.", "屏幕自适应亮度 (ALS) 已关闭。"));
+                    }
+                }
+                break;
+            case "display_drr_toggle":
+                if (!GpuController.IsDynamicRefreshRateSupported())
+                {
+                    ShowGpuBalloon(L.T(
+                        "Динамическая герцовка Windows (DRR) не поддерживается этим экраном.",
+                        "Windows Dynamic Refresh Rate (DRR) is not supported on this display.",
+                        "当前屏幕不支持 Windows 动态刷新率 (DRR)。"));
+                }
+                else
+                {
+                    bool nextDrr = !GpuController.IsDynamicRefreshRateEnabled();
+                    if (GpuController.SetDynamicRefreshRate(nextDrr))
+                    {
+                        ShowGpuBalloon(nextDrr
+                            ? L.T("Динамическая герцовка (DRR) включена.", "Dynamic Refresh Rate (DRR) enabled.", "动态刷新率 (DRR) 已开启。")
+                            : L.T("Динамическая герцовка (DRR) отключена.", "Dynamic Refresh Rate (DRR) disabled.", "动态刷新率 (DRR) 已关闭。"));
+                    }
+                }
+                break;
+            case "auto_battery_saver_dialog":
+                HubDialogs.ShowAutoBatterySaverDialog(ShowGpuBalloon);
                 break;
             case "clipboard_history":
                 _clipboardHistory.ToggleFlyout(nearCursor: true, ShowGpuBalloon);

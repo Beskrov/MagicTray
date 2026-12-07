@@ -13,6 +13,22 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.4.0",
+            "2026-12-07",
+            () => L.T(
+                "• Честный откат при неподходящей зарядке (BIOS 0x2A5): если вы включили «Производительный» или «HUNTER», а блок питания слабее штатного, MagicTray автоматически возвращает значок в трее и кнопки в Пульте в фактический режим BIOS и показывает понятное предупреждение прямо внутри Пульта (оно больше не прячется за окном).\r\n" +
+                "• Свои цветовые профили (.icc / .icm) в Пульте: добавленные файлы теперь всегда отображаются кнопками во вкладке «Экран» рядом с Native/sRGB/DCI-P3 и сразу подсвечиваются после выбора.\r\n" +
+                "• Понятное разделение режимов экрана: кнопка «Только внешний экран» переименована по сути и показывается при подключённых ≥ 2 дисплеях, а «Чёрная шторка» всегда гасит один экран без ухода в сон; всем кнопкам во вкладке «Сервис» добавлены единые мини-значки.\r\n" +
+                "• Расширенные хоткеи и полный выбор действий для Fn+F10–F12: на Fn+F10, Fn+F11 и Fn+F12 теперь можно повесить ЛЮБОЕ из 81 действия MagicTray, а в пользовательские хоткеи добавлены «Поверх всех окон» (Always on Top), «Установленные приложения», «Программы и компоненты», «Диспетчер устройств», папка «Загрузки», «Очистить корзину», автояркость (ALS), DRR и окно автоэкономии.",
+                "• BIOS Power Mode rejection rollback (0x2A5): when BIOS rejects Performance or HUNTER due to an underpowered charger, MagicTray automatically reverts the tray icon color and Control Deck highlights to the real firmware state and shows a clear inline warning inside the Control Deck.\r\n" +
+                "• Fixed custom ICC color profiles in Control Deck: user-added .icc/.icm profiles now appear as quick buttons right alongside Native/sRGB/DCI-P3 on all laptops and highlight immediately after selection.\r\n" +
+                "• Clearer display buttons & uniform Tools icons: \"External display only\" is cleanly separated and shown when ≥ 2 displays exist alongside \"Blackout screen\", and every Tools tile now has a consistent mini-icon.\r\n" +
+                "• Expanded Custom Hotkeys & full Fn+F10–F12 mapping: Fn+F10, Fn+F11, and Fn+F12 can now be bound to ANY of MagicTray's 81 actions, plus new hotkeys for Always on Top, Installed Apps, Programs & Features, Device Manager, Downloads folder, Empty Recycle Bin, ALS brightness, DRR, and Auto Battery Saver settings.",
+                "• 充电器功率不足拒切自动回滚 (BIOS 0x2A5)：当因充电器功率不够被 BIOS 拒绝切换“高性能 / HUNTER”时，MagicTray 会自动恢复托盘图标与控制台按钮状态，并在控制台内直接显示醒目提示（不再被置顶窗口遮挡）。\r\n" +
+                "• 修复自定义色彩配置 (.icc / .icm) 按钮显示：用户导入的色彩配置文件现在在所有机型上均会直接显示在“屏幕”选项卡并立即高亮。\r\n" +
+                "• 更清晰的屏幕切换按钮与统一图标：“仅外接显示器”将在连接多屏时单独显示，并与“黑屏遮罩”区分开；“工具”页所有按钮现均配有统一的小图标。\r\n" +
+                "• 扩展自定义快捷键与 Fn+F10–F12 完整绑定：Fn+F10–F12 现可自由绑定全部 81 项操作；新增窗口置顶、已安装的应用、程序与功能、设备管理器、下载文件夹、清空回收站、ALS 自动亮度、DRR 与自动省电设置等快捷操作。")),
+        new(
             "1.3.0",
             "2026-12-07",
             () => L.T(

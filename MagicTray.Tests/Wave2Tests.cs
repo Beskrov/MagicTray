@@ -1479,4 +1479,45 @@ public class Wave2Tests
             officialManagerInstalled: false,
             PcManagerCompatMode.FullControl));
     }
+
+    [Fact]
+    public void GpuController_MapLegacyFnActionToCustomId_MapsAllLegacyCodesToValidActions()
+    {
+        Assert.Null(GpuController.MapLegacyFnActionToCustomId(0));
+        var validIds = CustomHotkeyManager.Actions.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+        for (int code = 1; code <= 11; code++)
+        {
+            string? id = GpuController.MapLegacyFnActionToCustomId(code);
+            Assert.False(string.IsNullOrWhiteSpace(id));
+            Assert.Contains(id!, validIds);
+        }
+    }
+
+    [Fact]
+    public void CustomHotkeyManager_Actions_IncludesNewActionsAndHasUniqueIds()
+    {
+        var ids = CustomHotkeyManager.Actions.Select(a => a.Id).ToList();
+        Assert.Equal(ids.Count, ids.Distinct(StringComparer.Ordinal).Count());
+        string[] expected =
+        [
+            "win_always_on_top",
+            "win_apps_features",
+            "win_appwiz",
+            "win_devmgmt",
+            "win_downloads_folder",
+            "win_empty_recycle_bin",
+            "display_als_brightness_toggle",
+            "display_drr_toggle",
+            "auto_battery_saver_dialog"
+        ];
+        foreach (string id in expected)
+            Assert.Contains(id, ids);
+    }
+
+    [Fact]
+    public void PowerModeEventService_DescribeFirmwareAlert_IncludesPowerSwitchRejected0x2A5()
+    {
+        string? msg = PowerModeEventService.DescribeFirmwareAlert(0x2A5);
+        Assert.False(string.IsNullOrWhiteSpace(msg));
+    }
 }

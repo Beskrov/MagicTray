@@ -35,6 +35,7 @@ internal sealed class PowerModeEventService : IDisposable
     private readonly Action<string>? _onFirmwareAlert;
     private readonly Func<bool>? _shouldIgnoreBacklightEvent;
     private readonly Func<bool>? _shouldYieldFirmwareHotkeys;
+    private readonly Action? _onPowerSwitchRejected;
     private ManagementEventWatcher? _watcher;
     private long _lastEventTime;
     // Отрицательные значения, чтобы вскоре после загрузки системы, когда
@@ -57,7 +58,8 @@ internal sealed class PowerModeEventService : IDisposable
         Func<bool>? shouldIgnoreBacklightEvent = null,
         Action? onWifiKey = null,
         Action<string>? onFirmwareAlert = null,
-        Func<bool>? shouldYieldFirmwareHotkeys = null)
+        Func<bool>? shouldYieldFirmwareHotkeys = null,
+        Action? onPowerSwitchRejected = null)
     {
         _onModeChanged = onModeChanged;
         _onBacklightChanged = onBacklightChanged;
@@ -68,6 +70,7 @@ internal sealed class PowerModeEventService : IDisposable
         _onWifiKey = onWifiKey;
         _onFirmwareAlert = onFirmwareAlert;
         _shouldYieldFirmwareHotkeys = shouldYieldFirmwareHotkeys;
+        _onPowerSwitchRejected = onPowerSwitchRejected;
     }
 
     internal static string? DescribeFirmwareAlert(uint code) => code switch
@@ -163,6 +166,15 @@ internal sealed class PowerModeEventService : IDisposable
         {
             if (Accept(ref _lastWifiKeyTime))
                 _onWifiKey?.Invoke();
+            return;
+        }
+
+        if (code == PowerSwitchFailedCode)
+        {
+            _currentState = false;
+            _onPowerSwitchRejected?.Invoke();
+            if (Accept(ref _lastAlertTime) && DescribeFirmwareAlert(code) is { } rejectMessage)
+                _onFirmwareAlert?.Invoke(rejectMessage);
             return;
         }
 
