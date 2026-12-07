@@ -104,7 +104,7 @@ internal sealed class BacklightScheduleService : IDisposable
         {
             if (!HardwareSettings.BacklightScheduleEnabled)
             {
-                _timer.Change(Timeout.Infinite, Timeout.Infinite);
+                try { _timer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
                 return;
             }
 
@@ -139,7 +139,7 @@ internal sealed class BacklightScheduleService : IDisposable
         }
         finally
         {
-            _applyLock.Release();
+            try { _applyLock.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -175,7 +175,11 @@ internal sealed class BacklightScheduleService : IDisposable
             ? _manualOverrideUntil.Value
             : GetNextBoundary(now);
         var due = next - now;
-        _timer.Change(due < TimeSpan.FromMilliseconds(100) ? TimeSpan.FromMilliseconds(100) : due, Timeout.InfiniteTimeSpan);
+        try
+        {
+            _timer.Change(due < TimeSpan.FromMilliseconds(100) ? TimeSpan.FromMilliseconds(100) : due, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException) { }
     }
 
     private static bool ShouldBeOn(DateTime now)

@@ -1286,8 +1286,14 @@ internal sealed class EasterEggForm : Form
         g.DrawRoundedRectangleSafe(lcdBorder, lcdRect.X, lcdRect.Y, lcdRect.Width, lcdRect.Height, 8f);
 
         using var brandFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-        g.DrawString("MAGICTRAY  •  ИМ-26  «ВОЛК И ЯЙЦА»", brandFont, Brushes.Gainsboro, 30, TopBarHeight + 15);
-        g.DrawString("ИГРА А", brandFont, Brushes.Khaki, ClientSize.Width - 82, TopBarHeight + 15);
+        string brandTitle = L.T(
+            "MAGICTRAY  •  ИМ-26 «ЛОВЕЦ КАДРОВ»",
+            "MAGICTRAY  •  IM-26 FRAME CATCHER",
+            "MAGICTRAY  •  IM-26 捕帧掌机");
+        string gameModeLabel = L.T("ИГРА А", "GAME A", "游戏 A");
+        g.DrawString(brandTitle, brandFont, Brushes.Gainsboro, 30, TopBarHeight + 15);
+        var modeSize = g.MeasureString(gameModeLabel, brandFont);
+        g.DrawString(gameModeLabel, brandFont, Brushes.Khaki, ClientSize.Width - 28 - modeSize.Width, TopBarHeight + 15);
 
         using var lcdDark = new SolidBrush(Color.FromArgb(28, 38, 26));
         using var lcdLight = new SolidBrush(Color.FromArgb(184, 200, 162));

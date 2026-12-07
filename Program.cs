@@ -83,7 +83,7 @@ internal static class Program
             "--install-privileged-tasks" => Interactive(InstallPrivilegedTasks, value),
             "--uninstall-privileged-tasks" => Interactive(UninstallPrivilegedTasks, value),
             "--run-pending-hardware-command" => PrivilegedHardware.RunPendingCommand(),
-            "--replace-app" when args.Length >= 4 => ApplicationUpdateService.RunReplaceCli(args[1], args[2], args[3]),
+            "--replace-app" when args.Length >= 5 => ApplicationUpdateService.RunReplaceCli(args[1], args[2], args[3], args[4]),
             "--restart-after" => RunTrayAfter(value),
             "--circle-search" => RunCircleSearchCommand(),
             "--self-check" => SelfCheckService.RunCli(args.Length > 1 ? args[1..] : []),

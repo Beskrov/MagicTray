@@ -49,9 +49,9 @@ internal static class BatteryProtectionMenu
                 async () => await ToggleChargeOnceAsync(currentMode, chargeOnceReturn, notify),
                 @checked: chargeOnceReturn.HasValue,
                 tooltip: L.T(
-                    "Временно снимает лимит для поездки и сам возвращает прежний порог, когда батарея зарядится или вы отключите кабель.",
-                    "Temporarily lifts the charge limit for a trip and restores your previous limit once full or unplugged.",
-                    "出行前临时解除充电限制，充满或拔掉电源后自动恢复原限制。"));
+                    "Временно снимает лимит до 100%, держит 25 мин от сети для калибровки контроллера батареи и сам возвращает прежний порог (либо сразу при отключении кабеля).",
+                    "Temporarily lifts the charge limit to 100%, holds 25 min on AC to calibrate the battery controller, then restores your previous limit (or immediately when unplugged).",
+                    "临时解除限制充至 100%，满电后插电保持 25 分钟以校准电池控制器，随后自动恢复原限制（拔掉电源时立即恢复）。"));
         }
     }
 
@@ -83,13 +83,16 @@ internal static class BatteryProtectionMenu
                 "无法开启单次充满至 100%。"),
             () =>
             {
+                bool onAcNow = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
                 HardwareSettings.ChargeOnceReturnMode = returnMode;
+                HardwareSettings.ChargeOnceSeenAc = onAcNow;
+                HardwareSettings.ChargeOnceFullReachedUtc = null;
                 HardwareSettings.BatteryProtection = BatteryProtectionMode.Disabled;
                 HardwareSettings.PreferredBatteryProtection = BatteryProtectionMode.Disabled;
                 notify?.Invoke(L.T(
-                    $"Зарядка до 100% включена на один раз. Потом вернётся: {ModeName(returnMode)}.",
-                    $"Charging to 100% once. Will restore: {ModeName(returnMode)}.",
-                    $"已开启单次充满至 100%，完成后将恢复：{ModeName(returnMode)}。"));
+                    $"Зарядка до 100% включена на один раз (после 100% подержим 25 мин от сети для калибровки батареи). Затем вернётся: {ModeName(returnMode)}.",
+                    $"Charging to 100% once (will hold 25 min on AC at 100% to calibrate the battery). Then restores: {ModeName(returnMode)}.",
+                    $"已开启单次充满至 100%（充至 100% 后将保持插电 25 分钟以校准电池），完成后恢复：{ModeName(returnMode)}。"));
             });
     }
 

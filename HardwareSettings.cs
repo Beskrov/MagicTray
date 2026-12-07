@@ -42,6 +42,8 @@ internal static class HardwareSettings
     private const string BatteryProtectionValue = "BatteryProtectionMode";
     private const string PreferredBatteryProtectionValue = "PreferredBatteryProtectionMode";
     private const string ChargeOnceReturnModeValue = "ChargeOnceReturnMode";
+    private const string ChargeOnceSeenAcValue = "ChargeOnceSeenAc";
+    private const string ChargeOnceFullReachedUtcValue = "ChargeOnceFullReachedUtc";
     private const string FnLockEnabledValue = "FnLockEnabled";
     private const string FnLockSupportedValue = "FnLockSupported";
     private const string LidPowerOnEnabledValue = "LidPowerOnEnabled";
@@ -217,7 +219,41 @@ internal static class HardwareSettings
     internal static BatteryProtectionMode? ChargeOnceReturnMode
     {
         get => ReadEnum<BatteryProtectionMode>(ChargeOnceReturnModeValue);
-        set => WriteEnum(ChargeOnceReturnModeValue, value);
+        set
+        {
+            WriteEnum(ChargeOnceReturnModeValue, value);
+            if (value is null)
+            {
+                WriteInt(ChargeOnceSeenAcValue, null);
+                WriteString(ChargeOnceFullReachedUtcValue, null);
+            }
+        }
+    }
+
+    internal static bool ChargeOnceSeenAc
+    {
+        get => ReadInt(ChargeOnceSeenAcValue) is { } v && v != 0;
+        set => WriteInt(ChargeOnceSeenAcValue, value ? 1 : 0);
+    }
+
+    internal static DateTime? ChargeOnceFullReachedUtc
+    {
+        get
+        {
+            var raw = ReadString(ChargeOnceFullReachedUtcValue);
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+            return DateTime.TryParse(
+                raw,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind,
+                out var dt)
+                ? dt.ToUniversalTime()
+                : null;
+        }
+        set => WriteString(
+            ChargeOnceFullReachedUtcValue,
+            value?.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture));
     }
 
     internal static bool? FnLockEnabled
@@ -499,9 +535,18 @@ internal static class HardwareSettings
         {
             using var searcher = new System.Management.ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS");
             using var results = searcher.Get();
-            var wmiBios = results.Cast<System.Management.ManagementObject>()
-                .Select(item => Convert.ToString(item["SMBIOSBIOSVersion"])?.Trim())
-                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+            string? wmiBios = null;
+            foreach (System.Management.ManagementBaseObject item in results)
+            {
+                using (item)
+                {
+                    if (wmiBios is not null)
+                        continue;
+                    var candidate = Convert.ToString(item["SMBIOSBIOSVersion"])?.Trim();
+                    if (!string.IsNullOrWhiteSpace(candidate))
+                        wmiBios = candidate;
+                }
+            }
             if (!string.IsNullOrWhiteSpace(wmiBios))
             {
                 _processBiosVersion = wmiBios;

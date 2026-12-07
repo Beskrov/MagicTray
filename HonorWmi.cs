@@ -72,7 +72,13 @@ internal sealed class HonorWmiSession : IDisposable
             names[i] = list[i]["InstanceName"] as string;
 
         var index = SelectInstanceIndex(names);
-        return index >= 0 ? list[index] : null;
+        var selected = index >= 0 ? list[index] : null;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (i != index)
+                list[i].Dispose();
+        }
+        return selected;
     }
 
     private ManagementObject GetInstance()

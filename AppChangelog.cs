@@ -13,6 +13,22 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.4.3",
+            "2026-12-08",
+            () => L.T(
+                "• Автоэкономия, права администратора и профили без сбоев: отключение зарядки во время 3D-игры больше не выкидывает модальное окно поверх игры (оставляет dGPU активной с тихим уведомлением и применяет снижение Гц); при запуске с правами администратора фоновые команды работают напрямую даже без задачи Планировщика; хоткеи 5 профилей применяют разгон и BIOS-режим как ручной клик; глобальный лимит FPS и отложенный сброс разгона корректно откатываются без пробуждения сна D3cold.\r\n" +
+                "• Единый бэкап драйверов + ICC и внешний экран: экспорт из Пульта и окна «Драйверы и BIOS» объединён на одном движке с живым прогресс-баром, включением пользовательских .icc/.icm профилей и жёлтым предупреждением при отмене UAC (без ложных ошибок в логе); кнопка «Только внешний экран» определяет реальную топологию дисплеев и всегда возвращает встроенную матрицу даже после перезапуска программы или Win + P.\r\n" +
+                "• Калибровочная выдержка «Зарядить до 100% один раз»: режим больше не сбрасывается до подключения кабеля, а после достижения 100% держит ноутбук от сети ещё 25 минут для калибровки контроллера батареи перед автоматическим возвратом лимита (либо сразу при отключении зарядки).\r\n" +
+                "• Сеть, безопасность, интерфейс и стабильность: обновления и загрузка драйверов сначала пробуют системный прокси и при ошибке автоматически откатываются на прямое соединение; проверка SHA-256 при автообновлении стала обязательной (с повторной проверкой перед заменой .exe); экспорт .json не сохраняет личные пути и аппаратные кэши, а импорт предупреждает о сторонних .exe; закрыты утечки COM-объектов WMI, защищены значки меню трея и улучшена дедупликация 30-секундного монитора шума вентиляторов.",
+                "• Reliable Auto Battery Saver, Admin direct execution & Profiles: unplugging during a 3D game no longer pops a modal dialog over the game (keeps dGPU on with a non-blocking toast while still lowering refresh rate); running as Administrator executes privileged hardware commands directly even without the scheduled task; 5-profile hotkeys now behave as manual user actions; global NVIDIA FPS cap and deferred OC reset cleanly restore without waking a D3cold-sleeping dGPU.\r\n" +
+                "• Unified Driver + ICC Backup & External Display recovery: Control Deck backup and Drivers window export now share one engine with live toast progress, custom .icc/.icm profile inclusion, and clean yellow UAC-cancel handling (no false log errors); External Display Only inspects real Windows display topology so it always restores the built-in panel even after app restart or Win + P.\r\n" +
+                "• 25-minute calibration hold for \"Charge to 100% once\": arming on battery before plugging in no longer cancels early, and once 100% is reached on AC it holds for 25 minutes to calibrate the battery controller before restoring the previous charge limit (or immediately when unplugged).\r\n" +
+                "• Networking, Security, UI & Stability: app updates and driver downloads try the system HTTP proxy first with automatic direct fallback; SHA-256 verification is now mandatory for self-updates and re-checked before binary replacement; JSON settings export excludes personal paths and hardware caches while import warns on external .exe launch entries; fixed WMI COM leaks, tray menu HBITMAP lifetime, Fan Noise Monitor spike deduplication, and localization gaps.",
+                "• 更可靠的自动省电、管理员直连与配置方案：运行 3D 游戏时拔掉电源不再弹出模态窗口遮挡游戏（保持独显运行并静默提示，同时降低刷新率）；以管理员运行时无需计划任务即可直接执行硬件命令；5 组配置快捷键现按手动操作处理；全局 FPS 上限与延迟重置超频在不唤醒 D3cold 独显的前提下干净恢复。\r\n" +
+                "• 统一驱动与 ICC 备份及外接屏恢复：控制台与驱动窗口共用带实时进度浮窗、包含自定义 .icc/.icm 校色文件及温和 UAC 取消提示的导出引擎；“仅外接显示器”改用真实显示拓扑检测，重启软件或 Win + P 后也能可靠重新开启内置屏幕。\r\n" +
+                "• “单次充满至 100%”新增 25 分钟校准保持：使用电池时提前开启不再被误取消，插电充至 100% 后继续保持 25 分钟以校准电池控制器，随后自动恢复原上限（拔电立即恢复）。\r\n" +
+                "• 网络代理、安全与稳定性加固：软件更新与驱动下载优先尝试系统代理并在失败时自动直连回退；自更新强制校验 SHA-256 并在替换文件前二次核验；JSON 导出过滤个人路径与硬件缓存、导入检测外部程序启动项；修复 WMI COM 泄漏、托盘图标提前释放及风扇噪音监测重复刷屏问题。")),
+        new(
             "1.4.2",
             "2026-12-07",
             () => L.T(

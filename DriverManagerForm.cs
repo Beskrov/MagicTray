@@ -1204,12 +1204,12 @@ internal sealed class DriverManagerForm : Form
 
         var archivePath = dialog.FileName;
         await RunTransferAsync(
-            L.T("Экспорт драйверов…", "Exporting drivers…", "正在导出驱动程序…"),
-            token => DriverTransferService.ExportAsync(archivePath, token),
+            L.T("Экспорт драйверов и ICC…", "Exporting drivers & ICC…", "正在导出驱动程序与校色…"),
+            token => DriverTransferService.ExportWithProgressAsync(archivePath, showToastProgress: true, token),
             result => L.T(
-                $"Сохранено пакетов драйверов: {result.PackageCount}.\n{archivePath}",
-                $"Driver packages saved: {result.PackageCount}.\n{archivePath}",
-                $"已保存驱动程序包：{result.PackageCount}。\n{archivePath}"),
+                $"Сохранено пакетов драйверов: {result.PackageCount}, цветовых профилей (ICC): {result.ColorProfileCount}.\n{archivePath}",
+                $"Driver packages saved: {result.PackageCount}, color profiles (ICC): {result.ColorProfileCount}.\n{archivePath}",
+                $"已保存驱动程序包：{result.PackageCount}，色彩配置 (ICC)：{result.ColorProfileCount}。\n{archivePath}"),
             refreshAfterwards: false);
     }
 
@@ -1259,6 +1259,7 @@ internal sealed class DriverManagerForm : Form
         {
             var result = await operation(token);
             if (_isFormClosed || IsDisposed) return;
+            if (result.Cancelled) return;
             succeeded = result.Succeeded;
             MessageBox.Show(this,
                 result.Succeeded
@@ -1828,11 +1829,22 @@ internal sealed class DriverManagerForm : Form
         {
             using var searcher = new ManagementObjectSearcher("SELECT Model FROM Win32_ComputerSystem");
             using var results = searcher.Get();
-            var wmiModel = results.Cast<ManagementObject>()
-                .Select(item => Convert.ToString(item["Model"])?.Trim())
-                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)
-                    && !v.Equals("To be filled by O.E.M.", StringComparison.OrdinalIgnoreCase)
-                    && !v.Equals("Default string", StringComparison.OrdinalIgnoreCase));
+            string? wmiModel = null;
+            foreach (ManagementBaseObject item in results)
+            {
+                using (item)
+                {
+                    if (wmiModel is not null)
+                        continue;
+                    var v = Convert.ToString(item["Model"])?.Trim();
+                    if (!string.IsNullOrWhiteSpace(v)
+                        && !v.Equals("To be filled by O.E.M.", StringComparison.OrdinalIgnoreCase)
+                        && !v.Equals("Default string", StringComparison.OrdinalIgnoreCase))
+                    {
+                        wmiModel = v;
+                    }
+                }
+            }
             if (!string.IsNullOrWhiteSpace(wmiModel))
             {
                 _cachedModel = wmiModel;
@@ -1852,8 +1864,19 @@ internal sealed class DriverManagerForm : Form
         {
             using var searcher = new ManagementObjectSearcher("SELECT SerialNumber FROM Win32_BIOS");
             using var results = searcher.Get();
-            return results.Cast<ManagementObject>().Select(i => Convert.ToString(i["SerialNumber"]))
-                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? "—";
+            string? serial = null;
+            foreach (ManagementBaseObject item in results)
+            {
+                using (item)
+                {
+                    if (serial is not null)
+                        continue;
+                    var v = Convert.ToString(item["SerialNumber"]);
+                    if (!string.IsNullOrWhiteSpace(v))
+                        serial = v;
+                }
+            }
+            return serial ?? "—";
         }
         catch { return "—"; }
     }

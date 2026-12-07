@@ -313,7 +313,7 @@ internal sealed class SmartBacklightService : IDisposable
         }
         finally
         {
-            _applyGate.Release();
+            try { _applyGate.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -332,6 +332,7 @@ internal sealed class SmartBacklightService : IDisposable
         SystemEvents.SessionSwitch -= OnSessionSwitch;
         _timer.Stop();
         _timer.Dispose();
-        _applyGate.Dispose();
+        // Не вызываем _applyGate.Dispose(): SemaphoreSlim без AvailableWaitHandle не держит
+        // дескрипторы ядра ОС, а синхронный Dispose во время активного await вызывает ObjectDisposedException.
     }
 }

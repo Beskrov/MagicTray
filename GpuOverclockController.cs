@@ -591,10 +591,35 @@ internal static class GpuOverclockController
         }
         return false;
     }
+    internal static bool PendingOcResetOnWake { get; private set; }
+
+    internal static void MarkPendingOcResetOnWake() => PendingOcResetOnWake = true;
+
+    internal static void ClearPendingOcResetOnWake() => PendingOcResetOnWake = false;
+
+    internal static bool FlushPendingOcResetIfAwake()
+    {
+        if (!PendingOcResetOnWake)
+            return false;
+        if (!GpuController.HasDiscreteGpu() || !GpuController.IsDgpuEnabled() || GpuController.IsDgpuCurrentlySleeping())
+            return false;
+
+        bool ok = PrivilegedHardware.TryRunGpuOcTaskSync(0, 0, Elevation.Never)
+            || (IsAdministrator() && TrySetOffsetsDirect(0, 0, out _));
+        if (ok)
+        {
+            PendingOcResetOnWake = false;
+            UpdateCachedOffsets(0, 0);
+        }
+        return ok;
+    }
+
     internal static void UpdateCachedOffsets(int coreMhz, int memMhz)
     {
         LastKnownCoreMhz = Math.Max(0, coreMhz);
         LastKnownMemMhz = Math.Max(0, memMhz);
+        if (coreMhz > 0 || memMhz > 0)
+            PendingOcResetOnWake = false;
     }
 
     internal const int HardMaxCoreMhz = 200;
@@ -669,6 +694,7 @@ internal static class GpuOverclockController
 
     internal static void ShowDialog()
     {
+        FlushPendingOcResetIfAwake();
         if (!TryGetCapabilities(out var caps))
         {
             MessageBox.Show(

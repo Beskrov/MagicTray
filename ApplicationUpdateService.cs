@@ -32,8 +32,64 @@ internal sealed class ApplicationUpdateService
     private static readonly Uri LatestReleaseWebUrl =
         new("https://github.com/Beskrov/MagicTray/releases/latest");
 
-    private static readonly HttpClient Http = CreateHttpClient();
-    private static readonly HttpClient RedirectProbeHttp = CreateRedirectProbeHttpClient();
+    private static readonly HttpClient Http = CreateHttpClient(useProxy: true);
+    private static readonly HttpClient DirectHttp = CreateHttpClient(useProxy: false);
+    private static readonly HttpClient RedirectProbeHttp = CreateRedirectProbeHttpClient(useProxy: true);
+    private static readonly HttpClient DirectRedirectProbeHttp = CreateRedirectProbeHttpClient(useProxy: false);
+
+    internal static bool HasSystemProxyFor(Uri uri)
+    {
+        try
+        {
+            var proxy = HttpClient.DefaultProxy;
+            if (proxy is null || proxy.IsBypassed(uri))
+                return false;
+            var proxyUri = proxy.GetProxy(uri);
+            return proxyUri is not null && !Uri.Equals(proxyUri, uri);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsProxyFallbackTrigger(Exception ex, CancellationToken callerToken)
+        => !callerToken.IsCancellationRequested
+           && (ex is HttpRequestException or TaskCanceledException or TimeoutException);
+
+    internal static async Task<T> SendWithProxyFallbackAsync<T>(
+        Uri targetUri,
+        Func<HttpClient, CancellationToken, Task<T>> operation,
+        HttpClient proxyClient,
+        HttpClient directClient,
+        CancellationToken callerToken,
+        TimeSpan? perAttemptTimeout = null)
+    {
+        async Task<T> InvokeAsync(HttpClient client)
+        {
+            if (!perAttemptTimeout.HasValue)
+                return await operation(client, callerToken);
+
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
+            attemptCts.CancelAfter(perAttemptTimeout.Value);
+            return await operation(client, attemptCts.Token);
+        }
+
+        try
+        {
+            return await InvokeAsync(proxyClient);
+        }
+        catch (Exception ex) when (HasSystemProxyFor(targetUri) && IsProxyFallbackTrigger(ex, callerToken))
+        {
+            AppLog.Info($"HTTP request to {targetUri.Host} via system proxy failed ({ex.Message}); retrying direct without proxy.");
+            return await InvokeAsync(directClient);
+        }
+    }
+
+    internal static bool IsValidSha256Hex(string? value)
+        => !string.IsNullOrWhiteSpace(value)
+           && value.Length == 64
+           && value.All(Uri.IsHexDigit);
 
     private static string UpdateRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -104,7 +160,13 @@ internal sealed class ApplicationUpdateService
 
         try
         {
-            using var response = await Http.GetAsync(LatestReleaseApi, checkCancellation.Token);
+            using var response = await SendWithProxyFallbackAsync(
+                LatestReleaseApi,
+                (client, token) => client.GetAsync(LatestReleaseApi, token),
+                Http,
+                DirectHttp,
+                cancellationToken,
+                perAttemptTimeout: TimeSpan.FromSeconds(15));
             if (response.IsSuccessStatusCode)
             {
                 await using var stream = await response.Content.ReadAsStreamAsync(checkCancellation.Token);
@@ -119,6 +181,20 @@ internal sealed class ApplicationUpdateService
 
                 if (!root.TryGetProperty("assets", out var assets))
                     return new ApplicationUpdateCheck(latestVersion, null);
+
+                Uri? sumsUrl = null;
+                foreach (var asset in assets.EnumerateArray())
+                {
+                    if (asset.TryGetProperty("name", out var sumName)
+                        && string.Equals(sumName.GetString(), "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase)
+                        && asset.TryGetProperty("browser_download_url", out var sumDownloadText)
+                        && Uri.TryCreate(sumDownloadText.GetString(), UriKind.Absolute, out var parsedSumUrl))
+                    {
+                        sumsUrl = parsedSumUrl;
+                        break;
+                    }
+                }
+
                 foreach (var asset in assets.EnumerateArray())
                 {
                     if (!asset.TryGetProperty("name", out var name)
@@ -140,6 +216,24 @@ internal sealed class ApplicationUpdateService
                     var sha256 = digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true
                         ? digest[7..]
                         : null;
+                    if (!IsValidSha256Hex(sha256) && sumsUrl is not null)
+                    {
+                        try
+                        {
+                            string sumsText = await SendWithProxyFallbackAsync(
+                                sumsUrl,
+                                (client, token) => client.GetStringAsync(sumsUrl, token),
+                                Http,
+                                DirectHttp,
+                                cancellationToken,
+                                perAttemptTimeout: TimeSpan.FromSeconds(15));
+                            sha256 = TryParseSha256FromSums(sumsText, "MagicTray.exe");
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLog.Info($"Could not fetch SHA256SUMS.txt from release API asset: {ex.Message}");
+                        }
+                    }
                     return new ApplicationUpdateCheck(latestVersion,
                         new ApplicationUpdate(latestVersion, downloadUrl, releasePage, size, sha256));
                 }
@@ -152,8 +246,12 @@ internal sealed class ApplicationUpdateService
         {
             AppLog.Info($"GitHub API check failed ({ex.Message}); falling back to GitHub releases/latest redirect");
         }
+        catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            AppLog.Info($"GitHub API check timed out ({ex.Message}); falling back to GitHub releases/latest redirect");
+        }
 
-        return await CheckViaWebRedirectAsync(checkCancellation.Token);
+        return await CheckViaWebRedirectAsync(cancellationToken);
     }
 
     private async Task<ApplicationUpdateCheck?> CheckViaWebRedirectAsync(CancellationToken cancellationToken)
@@ -161,8 +259,17 @@ internal sealed class ApplicationUpdateService
         try
         {
             Uri? location = null;
-            using (var headReq = new HttpRequestMessage(HttpMethod.Head, LatestReleaseWebUrl))
-            using (var headResp = await RedirectProbeHttp.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
+            using (var headResp = await SendWithProxyFallbackAsync(
+                LatestReleaseWebUrl,
+                async (client, token) =>
+                {
+                    using var headReq = new HttpRequestMessage(HttpMethod.Head, LatestReleaseWebUrl);
+                    return await client.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, token);
+                },
+                RedirectProbeHttp,
+                DirectRedirectProbeHttp,
+                cancellationToken,
+                perAttemptTimeout: TimeSpan.FromSeconds(15)))
             {
                 if ((int)headResp.StatusCode is >= 300 and < 400)
                     location = headResp.Headers.Location;
@@ -170,8 +277,17 @@ internal sealed class ApplicationUpdateService
 
             if (location is null)
             {
-                using var getReq = new HttpRequestMessage(HttpMethod.Get, LatestReleaseWebUrl);
-                using var getResp = await RedirectProbeHttp.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                using var getResp = await SendWithProxyFallbackAsync(
+                    LatestReleaseWebUrl,
+                    async (client, token) =>
+                    {
+                        using var getReq = new HttpRequestMessage(HttpMethod.Get, LatestReleaseWebUrl);
+                        return await client.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, token);
+                    },
+                    RedirectProbeHttp,
+                    DirectRedirectProbeHttp,
+                    cancellationToken,
+                    perAttemptTimeout: TimeSpan.FromSeconds(15));
                 if ((int)getResp.StatusCode is >= 300 and < 400)
                     location = getResp.Headers.Location;
             }
@@ -193,11 +309,18 @@ internal sealed class ApplicationUpdateService
             string? sha256 = null;
             try
             {
-                string sumsText = await Http.GetStringAsync(sumsUrl, cancellationToken);
+                string sumsText = await SendWithProxyFallbackAsync(
+                    sumsUrl,
+                    (client, token) => client.GetStringAsync(sumsUrl, token),
+                    Http,
+                    DirectHttp,
+                    cancellationToken,
+                    perAttemptTimeout: TimeSpan.FromSeconds(15));
                 sha256 = TryParseSha256FromSums(sumsText, "MagicTray.exe");
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Info($"Could not fetch SHA256SUMS.txt via redirect fallback: {ex.Message}");
             }
 
             return new ApplicationUpdateCheck(
@@ -224,8 +347,12 @@ internal sealed class ApplicationUpdateService
         Directory.CreateDirectory(updateDirectory);
         var downloadedPath = Path.Combine(updateDirectory, "MagicTray.exe");
 
-        using (var response = await Http.GetAsync(update.DownloadUrl,
-                   HttpCompletionOption.ResponseHeadersRead, cancellationToken))
+        using (var response = await SendWithProxyFallbackAsync(
+                   update.DownloadUrl,
+                   (client, token) => client.GetAsync(update.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, token),
+                   Http,
+                   DirectHttp,
+                   cancellationToken))
         {
             response.EnsureSuccessStatusCode();
             var total = response.Content.Headers.ContentLength ?? update.Size;
@@ -244,14 +371,14 @@ internal sealed class ApplicationUpdateService
             }
         }
 
-        await ValidateDownloadedApplicationAsync(downloadedPath, update, cancellationToken);
+        string verifiedSha256 = await ValidateDownloadedApplicationAsync(downloadedPath, update, cancellationToken);
         PreloadReferencedAssemblies();
-        await ApplyUpdateAsync(downloadedPath, cancellationToken);
+        await ApplyUpdateAsync(downloadedPath, verifiedSha256, cancellationToken);
         StartUpdatedApplication();
         Application.Exit();
     }
 
-    private static async Task ValidateDownloadedApplicationAsync(
+    internal static async Task<string> ValidateDownloadedApplicationAsync(
         string path,
         ApplicationUpdate update,
         CancellationToken cancellationToken)
@@ -271,16 +398,21 @@ internal sealed class ApplicationUpdateService
                     "下载的更新文件无效。"));
         }
 
-        if (!string.IsNullOrWhiteSpace(update.Sha256))
-        {
-            await using var stream = File.OpenRead(path);
-            var actualHash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
-            if (!actualHash.Equals(update.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException(L.T(
-                    "Контрольная сумма обновления приложения не совпадает.",
-                    "The application update checksum does not match.",
-                    "应用程序更新校验和不匹配。"));
-        }
+        if (!IsValidSha256Hex(update.Sha256))
+            throw new InvalidDataException(L.T(
+                "Не удалось получить контрольную сумму SHA-256 обновления. Установка прервана из соображений безопасности — скачайте релиз вручную со страницы GitHub.",
+                "Could not obtain the SHA-256 checksum for this update. Installation was aborted for safety — please download the release manually from GitHub.",
+                "无法获取此更新的 SHA-256 校验和。出于安全考虑已中止安装，请从 GitHub 发布页手动下载。"));
+
+        string actualHash;
+        await using (var stream = File.OpenRead(path))
+            actualHash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
+
+        if (!actualHash.Equals(update.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException(L.T(
+                "Контрольная сумма обновления приложения не совпадает.",
+                "The application update checksum does not match.",
+                "应用程序更新校验和不匹配。"));
 
         var fileVersionText = FileVersionInfo.GetVersionInfo(path).FileVersion;
         if (!TryParseVersion(fileVersionText, out var fileVersion)
@@ -291,6 +423,8 @@ internal sealed class ApplicationUpdateService
                 "Версия загруженного приложения не совпадает с версией релиза.",
                 "The downloaded application version does not match the release.",
                 "下载的应用程序版本与发布版本不匹配。"));
+
+        return actualHash;
     }
 
     /// <summary>
@@ -330,13 +464,13 @@ internal sealed class ApplicationUpdateService
     /// Права администратора запрашиваются только там, где каталог приложения
     /// закрыт на запись, - например, если portable-файл лежит в Program Files.
     /// </summary>
-    private async Task ApplyUpdateAsync(string downloadedPath, CancellationToken cancellationToken)
+    private async Task ApplyUpdateAsync(string downloadedPath, string expectedSha256, CancellationToken cancellationToken)
     {
         var targetPath = ResolveTargetPath();
         var backupPath = ChooseBackupPath(targetPath);
 
         if (!TryReplaceInPlace(downloadedPath, targetPath, backupPath))
-            await ReplaceElevatedAsync(downloadedPath, targetPath, backupPath, cancellationToken);
+            await ReplaceElevatedAsync(downloadedPath, targetPath, backupPath, expectedSha256, cancellationToken);
 
         HideBackup(backupPath);
         TryDeleteDirectory(Path.GetDirectoryName(downloadedPath));
@@ -400,11 +534,12 @@ internal sealed class ApplicationUpdateService
         }
     }
 
-    internal static bool ReplaceBinaryCore(string sourcePath, string targetPath, string backupPath)
+    internal static bool ReplaceBinaryCore(string sourcePath, string targetPath, string backupPath, string? expectedSha256)
     {
         if (string.IsNullOrWhiteSpace(sourcePath)
             || string.IsNullOrWhiteSpace(targetPath)
-            || string.IsNullOrWhiteSpace(backupPath))
+            || string.IsNullOrWhiteSpace(backupPath)
+            || !IsValidSha256Hex(expectedSha256))
             return false;
 
         if (!string.Equals(Path.GetExtension(sourcePath), ".exe", StringComparison.OrdinalIgnoreCase)
@@ -423,6 +558,16 @@ internal sealed class ApplicationUpdateService
             || IsPathUnderDirectory(fullSource, tempDir);
         if (!inSafeStagingDir || !File.Exists(fullSource) || !File.Exists(fullTarget))
             return false;
+
+        // Повторно проверяем SHA-256 прямо перед заменой (защита от подмены TOCTOU между загрузкой и UAC).
+        string actualSha256;
+        using (var sourceStream = File.OpenRead(fullSource))
+            actualSha256 = Convert.ToHexString(SHA256.HashData(sourceStream));
+        if (!actualSha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            AppLog.Error("Elevated replace aborted: source binary SHA-256 mismatch.");
+            return false;
+        }
 
         if (File.Exists(fullBackup))
             File.Delete(fullBackup);
@@ -447,13 +592,13 @@ internal sealed class ApplicationUpdateService
         return candidatePath.StartsWith(normalizedDir, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static int RunReplaceCli(string? sourcePath, string? targetPath, string? backupPath)
+    internal static int RunReplaceCli(string? sourcePath, string? targetPath, string? backupPath, string? expectedSha256)
     {
         try
         {
-            if (sourcePath is null || targetPath is null || backupPath is null)
+            if (sourcePath is null || targetPath is null || backupPath is null || !IsValidSha256Hex(expectedSha256))
                 return 2;
-            return ReplaceBinaryCore(sourcePath, targetPath, backupPath) ? 0 : 2;
+            return ReplaceBinaryCore(sourcePath, targetPath, backupPath, expectedSha256) ? 0 : 2;
         }
         catch (Exception exception)
         {
@@ -466,11 +611,12 @@ internal sealed class ApplicationUpdateService
         string downloadedPath,
         string targetPath,
         string backupPath,
+        string expectedSha256,
         CancellationToken cancellationToken)
     {
         var startInfo = new ProcessStartInfo(ResolveTargetPath())
         {
-            Arguments = $"--replace-app \"{downloadedPath}\" \"{targetPath}\" \"{backupPath}\"",
+            Arguments = $"--replace-app \"{downloadedPath}\" \"{targetPath}\" \"{backupPath}\" \"{expectedSha256}\"",
             UseShellExecute = true,
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden
@@ -602,9 +748,13 @@ internal sealed class ApplicationUpdateService
         return Version.TryParse(value, out version!);
     }
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(bool useProxy)
     {
-        var client = new HttpClient(new SocketsHttpHandler { UseProxy = false })
+        var client = new HttpClient(new SocketsHttpHandler
+        {
+            UseProxy = useProxy,
+            ConnectTimeout = TimeSpan.FromSeconds(10)
+        })
         {
             Timeout = TimeSpan.FromMinutes(10)
         };
@@ -613,12 +763,13 @@ internal sealed class ApplicationUpdateService
         return client;
     }
 
-    private static HttpClient CreateRedirectProbeHttpClient()
+    private static HttpClient CreateRedirectProbeHttpClient(bool useProxy)
     {
         var client = new HttpClient(new SocketsHttpHandler
         {
-            UseProxy = false,
-            AllowAutoRedirect = false
+            UseProxy = useProxy,
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(10)
         })
         {
             Timeout = TimeSpan.FromSeconds(30)

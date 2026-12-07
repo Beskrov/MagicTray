@@ -108,12 +108,15 @@ internal sealed partial class DriverUpdateService
             || MatchesHostOrSubdomain(trimmed, "dbankcdn.ru");
     }
 
-    // Driver endpoints must not inherit a stale local WinINET proxy.  A number
-    // of VPN/proxy clients leave 127.0.0.1 configured after they stop, which
-    // otherwise turns every update check into a timeout.
-    private static readonly HttpClient Http = new(new SocketsHttpHandler
+    // Сначала пробуем системный HTTP-прокси (корпоративная сеть / активный VPN),
+    // а при сетевой ошибке автоматически откатываемся на прямое соединение (UseProxy = false),
+    // чтобы «зависший» прокси 127.0.0.1 от закрытого VPN-клиента не ломал проверку и загрузку.
+    private static readonly HttpClient Http = CreateHttpClient(useProxy: true);
+    private static readonly HttpClient DirectHttp = CreateHttpClient(useProxy: false);
+
+    private static HttpClient CreateHttpClient(bool useProxy) => new(new SocketsHttpHandler
     {
-        UseProxy = false,
+        UseProxy = useProxy,
         ConnectTimeout = TimeSpan.FromSeconds(15),
         PooledConnectionIdleTimeout = TimeSpan.FromSeconds(15),
         // Каталоги HONOR отдают объёмный JSON, а между запросами проходят
@@ -246,11 +249,18 @@ internal sealed partial class DriverUpdateService
             await requestSlots.WaitAsync(cancellationToken);
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                using var request = new HttpRequestMessage(HttpMethod.Head, group.Url);
-                request.Headers.ConnectionClose = true;
-                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                using var response = await ApplicationUpdateService.SendWithProxyFallbackAsync(
+                    group.Url,
+                    async (client, token) =>
+                    {
+                        using var request = new HttpRequestMessage(HttpMethod.Head, group.Url);
+                        request.Headers.ConnectionClose = true;
+                        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+                    },
+                    Http,
+                    DirectHttp,
+                    cancellationToken,
+                    perAttemptTimeout: TimeSpan.FromSeconds(10));
                 if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
                 {
                     AppLog.Info($"Ignoring missing driver package: {group.Updates[0].Component.Name} "
@@ -287,15 +297,16 @@ internal sealed partial class DriverUpdateService
         {
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                // This endpoint is only the fast path.  Waiting half a minute here
-                // makes the window look hung before the support catalog is even
-                // tried, and the catalog contains the same packages.
-                timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                using var response = await Http.PostAsJsonAsync(checkUrl, request, timeout.Token);
+                using var response = await ApplicationUpdateService.SendWithProxyFallbackAsync(
+                    new Uri(checkUrl),
+                    (client, token) => client.PostAsJsonAsync(checkUrl, request, token),
+                    Http,
+                    DirectHttp,
+                    cancellationToken,
+                    perAttemptTimeout: TimeSpan.FromSeconds(10));
                 response.EnsureSuccessStatusCode();
-                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
-                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token);
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
                 var parsed = ParseUpdates(document.RootElement, components);
                 if (parsed.Updates.Count > 0 || parsed.AvailableVersions.Count > 0)
                     return parsed;
@@ -454,12 +465,23 @@ internal sealed partial class DriverUpdateService
         return (fileToSave, originalPackageName);
     }
 
-    internal static Task DownloadFileWithRetryAsync(
+    internal static async Task DownloadFileWithRetryAsync(
         Uri downloadUrl,
         string packagePath,
         IProgress<int>? progress,
         CancellationToken cancellationToken)
-        => DownloadFileWithRetryAsync(Http, downloadUrl, packagePath, progress, cancellationToken);
+    {
+        try
+        {
+            await DownloadFileWithRetryAsync(Http, downloadUrl, packagePath, progress, cancellationToken);
+        }
+        catch (Exception ex) when (ApplicationUpdateService.HasSystemProxyFor(downloadUrl)
+            && ApplicationUpdateService.IsProxyFallbackTrigger(ex, cancellationToken))
+        {
+            AppLog.Info($"Driver download via system proxy failed for {downloadUrl.Host} ({ex.Message}); retrying direct without proxy.");
+            await DownloadFileWithRetryAsync(DirectHttp, downloadUrl, packagePath, progress, cancellationToken);
+        }
+    }
 
     internal static async Task DownloadFileWithRetryAsync(
         HttpClient client,
@@ -642,9 +664,18 @@ internal sealed partial class DriverUpdateService
 
         using var biosSearcher = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS");
         using var biosResults = biosSearcher.Get();
-        var biosVersion = biosResults.Cast<ManagementObject>()
-            .Select(item => Convert.ToString(item["SMBIOSBIOSVersion"]))
-            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+        string? biosVersion = null;
+        foreach (ManagementBaseObject item in biosResults)
+        {
+            using (item)
+            {
+                if (biosVersion is not null)
+                    continue;
+                var candidate = Convert.ToString(item["SMBIOSBIOSVersion"]);
+                if (!string.IsNullOrWhiteSpace(candidate))
+                    biosVersion = candidate;
+            }
+        }
         var biosPackageType = ReadWmiComputerSystemModel();
         if (string.IsNullOrWhiteSpace(biosPackageType))
         {
@@ -1641,7 +1672,14 @@ internal sealed partial class DriverUpdateService
         allParameters["jsonp"] = "callback";
         var query = string.Join('&', allParameters.Select(item =>
             $"{Uri.EscapeDataString(item.Key)}={Uri.EscapeDataString(item.Value)}"));
-        var jsonp = await Http.GetStringAsync($"{endpoint.ApiUrl}{path}?{query}", cancellationToken);
+        var requestUri = new Uri($"{endpoint.ApiUrl}{path}?{query}");
+        var jsonp = await ApplicationUpdateService.SendWithProxyFallbackAsync(
+            requestUri,
+            (client, token) => client.GetStringAsync(requestUri, token),
+            Http,
+            DirectHttp,
+            cancellationToken,
+            perAttemptTimeout: TimeSpan.FromSeconds(15));
         var start = jsonp.IndexOf('(');
         var end = jsonp.LastIndexOf(')');
         if (start < 0 || end <= start)

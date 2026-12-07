@@ -306,13 +306,17 @@ public class Wave2Tests
             File.WriteAllText(targetExe, "old-binary");
             File.WriteAllText(newExe, "new-binary");
             File.WriteAllText(nonExe, "not-exe");
+            string newExeSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(newExe)));
+            string wrongSha256 = new string('0', 64);
 
-            Assert.False(ApplicationUpdateService.ReplaceBinaryCore("", targetExe, backupExe));
-            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(nonExe, targetExe, backupExe));
-            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(@"C:\Windows\System32\notepad.exe", targetExe, backupExe));
-            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(Path.Combine(tempDir, "missing.exe"), targetExe, backupExe));
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore("", targetExe, backupExe, newExeSha256));
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(nonExe, targetExe, backupExe, newExeSha256));
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(@"C:\Windows\System32\notepad.exe", targetExe, backupExe, newExeSha256));
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(Path.Combine(tempDir, "missing.exe"), targetExe, backupExe, newExeSha256));
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(newExe, targetExe, backupExe, null));
+            Assert.False(ApplicationUpdateService.ReplaceBinaryCore(newExe, targetExe, backupExe, wrongSha256));
 
-            Assert.True(ApplicationUpdateService.ReplaceBinaryCore(newExe, targetExe, backupExe));
+            Assert.True(ApplicationUpdateService.ReplaceBinaryCore(newExe, targetExe, backupExe, newExeSha256));
             Assert.Equal("new-binary", File.ReadAllText(targetExe));
             Assert.Equal("old-binary", File.ReadAllText(backupExe));
         }
@@ -1684,5 +1688,215 @@ public class Wave2Tests
         Assert.True(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [INFO] ChangeDisplaySettingsEx(\\\\.\\DISPLAY1, 165Hz) failed"));
         Assert.False(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [ERROR] AutoPower: failed"));
         Assert.False(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [INFO] Unrelated message"));
+    }
+
+    [Fact]
+    public void InternalDisplayController_DecideAction_RestoresExtendWhenBuiltInIsInactive()
+    {
+        // После перезапуска MagicTray или Win+P -> «Только второй экран»:
+        // встроенная матрица есть, но выключена, активен 1 внешний монитор, _externalOnlyActive=false.
+        // Обязательно возвращаем Extend, а не вешаем чёрную шторку на внешний монитор!
+        Assert.Equal(
+            InternalDisplayController.DisplayToggleAction.RestoreExtend,
+            InternalDisplayController.DecideAction(hasAnyBuiltInPanel: true, builtInPanelActive: false, activeScreenCount: 1, cachedExternalOnly: false));
+
+        // 2 активных экрана (матрица + внешний) -> отключаем встроенную матрицу.
+        Assert.Equal(
+            InternalDisplayController.DisplayToggleAction.SwitchToExternalOnly,
+            InternalDisplayController.DecideAction(hasAnyBuiltInPanel: true, builtInPanelActive: true, activeScreenCount: 2, cachedExternalOnly: false));
+
+        // Только встроенный экран (1 экран) -> безопасная шторка + 0% яркости.
+        Assert.Equal(
+            InternalDisplayController.DisplayToggleAction.BlackoutSingleDisplay,
+            InternalDisplayController.DecideAction(hasAnyBuiltInPanel: true, builtInPanelActive: true, activeScreenCount: 1, cachedExternalOnly: false));
+
+        // Настольный ПК без встроенной матрицы (1 монитор) -> не пытается делать ложный RestoreExtend.
+        Assert.Equal(
+            InternalDisplayController.DisplayToggleAction.BlackoutSingleDisplay,
+            InternalDisplayController.DecideAction(hasAnyBuiltInPanel: false, builtInPanelActive: false, activeScreenCount: 1, cachedExternalOnly: false));
+    }
+
+    [Fact]
+    public void DriverTransferService_CollectColorProfileSourcePaths_IncludesHonorFactoryAndUserProfiles()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "MagicTray_IccCollect_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            string honorIcc = Path.Combine(tempDir, "HonorP3.icc");
+            string factoryIcc = Path.Combine(tempDir, "BOE_display_factory_calibration.icm");
+            string userIcm = Path.Combine(tempDir, "notebookcheck.icm");
+            string unrelated = Path.Combine(tempDir, "sRGB Color Space Profile.icm");
+
+            File.WriteAllText(honorIcc, "a");
+            File.WriteAllText(factoryIcc, "b");
+            File.WriteAllText(userIcm, "c");
+            File.WriteAllText(unrelated, "d");
+
+            var collected = DriverTransferService.CollectColorProfileSourcePaths(
+                tempDir,
+                ["notebookcheck.icm", "HonorP3.icc", "missing_profile.icc"]);
+
+            var names = collected.Select(Path.GetFileName).ToList();
+            Assert.Contains("HonorP3.icc", names);
+            Assert.Contains("BOE_display_factory_calibration.icm", names);
+            Assert.Contains("notebookcheck.icm", names);
+            Assert.DoesNotContain("sRGB Color Space Profile.icm", names);
+            Assert.Equal(3, names.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FanNoiseDiagnostics_SpikeMonitorTracker_DeduplicatesByCategoryAndKeepsPeaks()
+    {
+        static FanNoiseDiagnosticsService.FanDiagnosticSnapshot MakeSnap(bool onAc, double cpu, double watts, bool dgpuSleep)
+            => new(
+                OnAc: onAc,
+                BatteryPercent: 60,
+                BatteryWatts: watts,
+                TotalCpuPercent: cpu,
+                TopCpuProcesses: [],
+                ActivePowerSchemeGuid: null,
+                ActivePowerSchemeName: "Balanced",
+                IsHighPerfPowerScheme: false,
+                TurboBoostMode: GpuController.CpuTurboMode.Efficient,
+                HasDiscreteNvidiaGpu: true,
+                DgpuEnabled: true,
+                DgpuSleeping: dgpuSleep,
+                ActiveDgpuProcesses: [],
+                HasHonorWmi: true,
+                BiosModeLabel: "Balanced",
+                IsHighPowerBiosMode: false,
+                ChargeTurboActive: false,
+                Fan1Rpm: null,
+                Fan2Rpm: null,
+                CpuTempC: null,
+                BoardTempC: null,
+                AcpiTempC: null,
+                CapturedAt: DateTime.Now);
+
+        var baseline = MakeSnap(onAc: false, cpu: 4.0, watts: -10.0, dgpuSleep: true);
+        var tracker = new FanNoiseDiagnosticsService.SpikeMonitorTracker(baseline);
+
+        tracker.RecordSample(MakeSnap(onAc: true, cpu: 22.4, watts: 45.0, dgpuSleep: true));
+        tracker.RecordSample(MakeSnap(onAc: true, cpu: 38.7, watts: 62.5, dgpuSleep: false));
+        tracker.RecordSample(MakeSnap(onAc: true, cpu: 19.1, watts: 51.0, dgpuSleep: false));
+
+        var summary = tracker.GetSummaryEvents();
+        // Должно быть ровно 4 уникальных категории (AC, заряд, CPU, dGPU), без дублей.
+        Assert.Equal(4, summary.Count);
+        Assert.Contains(summary, s => s.Contains("38.7") || s.Contains("38,7"));
+        Assert.Contains(summary, s => s.Contains("62.5") || s.Contains("62,5"));
+    }
+
+    [Fact]
+    public void NativePopupMenu_DisposingDetachedSubMenu_PreservesRootOwnedBitmaps()
+    {
+        using var bmp = new System.Drawing.Bitmap(16, 16);
+        IntPtr hbmp = bmp.GetHbitmap();
+        using var root = new NativePopupMenu();
+        root.AddItem("Update", null, iconBitmap: hbmp);
+        Assert.Equal(1, root.OwnedBitmapCount);
+
+        using (var detached = root.CreateDetachedSubMenu())
+        {
+            Assert.Equal(0, detached.ItemCount);
+        }
+
+        // После Dispose пустого detached-подменю корневой значок обязан остаться в списке!
+        Assert.Equal(1, root.OwnedBitmapCount);
+    }
+
+    [Fact]
+    public void AppLog_And_WebView2_AreIsolatedInTestsAndByElevation()
+    {
+        Assert.Equal(TestLogIsolation.TestLogPath, AppLog.FilePath);
+        Assert.Equal("MagicTray.Tests.log", Path.GetFileName(AppLog.FilePath));
+
+        string userDir = NativeWebView2Host.GetUserDataFolder(isAdmin: false);
+        string adminDir = NativeWebView2Host.GetUserDataFolder(isAdmin: true);
+        Assert.NotEqual(userDir, adminDir);
+        Assert.EndsWith("WebView2Search", userDir, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith("WebView2Search_Admin", adminDir, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ApplicationUpdateService_ValidateDownloadedApplication_RejectsMissingSha256()
+    {
+        string tempFile = Path.Combine(Path.GetTempPath(), "MagicTray_NoHashTest_" + Guid.NewGuid().ToString("N") + ".exe");
+        try
+        {
+            var payload = new byte[1024 * 1024 + 64];
+            payload[0] = (byte)'M';
+            payload[1] = (byte)'Z';
+            await File.WriteAllBytesAsync(tempFile, payload);
+
+            var updateWithoutHash = new ApplicationUpdate(
+                new Version(9, 9, 9),
+                new Uri("https://github.com/Beskrov/MagicTray/releases/download/v9.9.9/MagicTray.exe"),
+                new Uri("https://github.com/Beskrov/MagicTray/releases/tag/v9.9.9"),
+                payload.Length,
+                Sha256: null);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                ApplicationUpdateService.ValidateDownloadedApplicationAsync(tempFile, updateWithoutHash, CancellationToken.None));
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+                File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void SettingsBackupService_ExcludesPrivateMachineKeys_AndDetectsExecutableEntries()
+    {
+        Assert.True(SettingsBackupService.IsExcludedRegistryValue("TrayIconAutoPromotedPath"));
+        Assert.True(SettingsBackupService.IsExcludedRegistryValue("LastBiosVersion"));
+        Assert.True(SettingsBackupService.IsExcludedRegistryValue("LastProfilesHardwareKey"));
+        Assert.True(SettingsBackupService.IsExcludedRegistryValue("PowerModeMask"));
+        Assert.True(SettingsBackupService.IsExcludedRegistryValue("FnLockSupported"));
+        Assert.True(SettingsBackupService.IsExcludedRegistryValue("AnyFutureFeatureSupported"));
+        Assert.False(SettingsBackupService.IsExcludedRegistryValue("CpuTurboMode"));
+
+        var dto = new SettingsBackupService.SettingsBackupDto
+        {
+            RegistryValues = new Dictionary<string, SettingsBackupService.RegistryEntryDto>
+            {
+                ["FnKey_F10_Exe"] = new() { Kind = "String", Value = @"C:\Tools\script.exe" },
+                ["CpuTurboMode"] = new() { Kind = "DWord", Value = "2" }
+            },
+            CustomHotkeysJson = """[{"Modifiers":2,"Key":65,"ActionId":"run_app","ExePath":"C:\\Windows\\notepad.exe"}]""",
+            SystemProfilesJson = """[{"Slot":1,"Name":"Work","LaunchApps":["C:\\Apps\\calc.exe"]}]"""
+        };
+
+        var execs = SettingsBackupService.FindExecutableEntriesInBackup(dto);
+        Assert.Equal(3, execs.Count);
+        Assert.Contains(execs, e => e.Contains("script.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(execs, e => e.Contains("notepad.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(execs, e => e.Contains("calc.exe", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void GpuOverclockController_PendingOcResetOnWake_TracksLifecycleCleanly()
+    {
+        GpuOverclockController.ClearPendingOcResetOnWake();
+        Assert.False(GpuOverclockController.PendingOcResetOnWake);
+
+        GpuOverclockController.MarkPendingOcResetOnWake();
+        Assert.True(GpuOverclockController.PendingOcResetOnWake);
+
+        GpuOverclockController.UpdateCachedOffsets(0, 0);
+        Assert.True(GpuOverclockController.PendingOcResetOnWake);
+
+        GpuOverclockController.UpdateCachedOffsets(90, 200);
+        Assert.False(GpuOverclockController.PendingOcResetOnWake);
+
+        GpuOverclockController.UpdateCachedOffsets(0, 0);
     }
 }

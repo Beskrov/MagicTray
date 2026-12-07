@@ -33,8 +33,12 @@ internal static class HardwareCommand
         }
         catch (Win32Exception exception) when (exception.NativeErrorCode == 1223)
         {
-            // Пользователь отменил запрос UAC - молча выходим.
+            // Пользователь отменил запрос UAC — сообщаем об отмене и не применяем состояние.
             PrivilegedHardware.NoteElevationDeclined();
+            ExtendedTools.Notify(L.T(
+                "Действие отменено: требуются права администратора.",
+                "Action cancelled: administrator privileges are required.",
+                "操作已取消：需要管理员权限。"));
         }
         catch (Exception exception)
         {

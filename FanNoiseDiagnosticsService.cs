@@ -932,14 +932,18 @@ internal static class FanNoiseDiagnosticsService
         try
         {
             using var searcher = new ManagementObjectSearcher(@"\\.\root\WMI", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
+            using var results = searcher.Get();
             double maxC = double.MinValue;
-            foreach (ManagementObject obj in searcher.Get())
+            foreach (ManagementBaseObject obj in results)
             {
-                if (obj["CurrentTemperature"] is uint rawK10)
+                using (obj)
                 {
-                    double c = rawK10 / 10.0 - 273.15;
-                    if (c is >= -20.0 and <= 125.0 && c > maxC)
-                        maxC = c;
+                    if (obj["CurrentTemperature"] is uint rawK10)
+                    {
+                        double c = rawK10 / 10.0 - 273.15;
+                        if (c is >= -20.0 and <= 125.0 && c > maxC)
+                            maxC = c;
+                    }
                 }
             }
             return maxC > double.MinValue ? (int)Math.Round(maxC) : null;
@@ -1340,6 +1344,8 @@ internal static class FanNoiseDiagnosticsService
 
             btnScanNow.Enabled = false;
             btnWatch30.Enabled = false;
+            btnReadSensorsAdmin.Enabled = false;
+            btnApplySelected.Enabled = false;
 
             try
             {
@@ -1356,7 +1362,7 @@ internal static class FanNoiseDiagnosticsService
                     "基线已记录。正在实时监测变化（现在可插拔充电器）..."));
 
                 var latest = baseline;
-                var caughtEvents = new List<string>();
+                var tracker = new SpikeMonitorTracker(baseline);
                 long deadline = Environment.TickCount64 + 30_000;
                 while (Environment.TickCount64 < deadline && !tok.IsCancellationRequested && !form.IsDisposed)
                 {
@@ -1364,37 +1370,13 @@ internal static class FanNoiseDiagnosticsService
                     if (tok.IsCancellationRequested || form.IsDisposed) return;
 
                     latest = cur;
-                    var deltas = new List<string>();
-                    if (cur.OnAc != baseline.OnAc)
-                        deltas.Add(cur.OnAc
-                            ? L.T("подключена зарядка AC", "AC charger plugged in", "已接通电源")
-                            : L.T("переход на батарею", "switched to battery", "已切换至电池"));
-
-                    if (cur.BatteryWatts.HasValue && baseline.BatteryWatts.HasValue
-                        && cur.BatteryWatts.Value - baseline.BatteryWatts.Value >= 15.0)
-                        deltas.Add(L.T($"ток заряда вырос с {baseline.BatteryWatts.Value:0.0} до +{cur.BatteryWatts.Value:0.0} Вт",
-                            $"charge power jumped from {baseline.BatteryWatts.Value:0.0} to +{cur.BatteryWatts.Value:0.0} W",
-                            $"充电功率升至 +{cur.BatteryWatts.Value:0.0} 瓦"));
-
-                    if (cur.TotalCpuPercent - baseline.TotalCpuPercent >= 12.0)
-                        deltas.Add(L.T($"нагрузка CPU выросла с {baseline.TotalCpuPercent:0.0}% до {cur.TotalCpuPercent:0.0}%",
-                            $"CPU load jumped from {baseline.TotalCpuPercent:0.0}% to {cur.TotalCpuPercent:0.0}%",
-                            $"CPU 负载升至 {cur.TotalCpuPercent:0.0}%"));
-
-                    if (baseline.DgpuSleeping && !cur.DgpuSleeping)
-                        deltas.Add(L.T("проснулась дискретная dGPU", "discrete dGPU woke up", "独立显卡已唤醒"));
-
-                    foreach (var d in deltas)
-                    {
-                        if (!caughtEvents.Contains(d))
-                            caughtEvents.Add(d);
-                    }
+                    var deltas = tracker.RecordSample(cur);
 
                     int secLeft = Math.Max(0, (int)Math.Ceiling((deadline - Environment.TickCount64) / 1000.0));
                     if (secLeft == 0)
                         break;
 
-                    var shownEvents = deltas.Count > 0 ? deltas : caughtEvents;
+                    var shownEvents = deltas.Count > 0 ? deltas : tracker.GetSummaryEvents();
                     string banner = shownEvents.Count > 0
                         ? L.T($"⚡ Пойман триггер (осталось {secLeft} с): {string.Join("; ", shownEvents)}.",
                             $"⚡ Trigger caught ({secLeft}s left): {string.Join("; ", shownEvents)}.",
@@ -1407,7 +1389,7 @@ internal static class FanNoiseDiagnosticsService
                 }
 
                 if (!tok.IsCancellationRequested && !form.IsDisposed)
-                    RenderResults(latest, EvaluateFindings(latest), BuildSpikeMonitorFinalBanner(caughtEvents));
+                    RenderResults(latest, EvaluateFindings(latest), BuildSpikeMonitorFinalBanner(tracker.GetSummaryEvents()));
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -1421,6 +1403,8 @@ internal static class FanNoiseDiagnosticsService
                 {
                     btnScanNow.Enabled = true;
                     btnWatch30.Enabled = true;
+                    btnReadSensorsAdmin.Enabled = true;
+                    SyncApplySelectedButton();
                 }
             }
         }
@@ -1578,5 +1562,79 @@ internal static class FanNoiseDiagnosticsService
 
         form.ShowDialog();
         ProcessEfficiency.TrimWorkingSet();
+    }
+
+    /// <summary>
+    /// Агрегирует всплески 30-секундного монитора по категориям, сохраняя пиковое
+    /// значение по каждой категории вместо дублирования строк с разными десятыми.
+    /// </summary>
+    internal sealed class SpikeMonitorTracker
+    {
+        private readonly FanDiagnosticSnapshot _baseline;
+        private readonly Dictionary<string, string> _summaryByCategory = new(StringComparer.Ordinal);
+        private double _peakWatts = double.MinValue;
+        private double _peakCpu = double.MinValue;
+
+        internal SpikeMonitorTracker(FanDiagnosticSnapshot baseline) => _baseline = baseline;
+
+        internal List<string> RecordSample(FanDiagnosticSnapshot cur)
+        {
+            var deltas = new List<string>();
+
+            if (cur.OnAc != _baseline.OnAc)
+            {
+                string acText = cur.OnAc
+                    ? L.T("подключена зарядка AC", "AC charger plugged in", "已接通电源")
+                    : L.T("переход на батарею", "switched to battery", "已切换至电池");
+                deltas.Add(acText);
+                _summaryByCategory["ac"] = acText;
+            }
+
+            if (cur.BatteryWatts.HasValue && _baseline.BatteryWatts.HasValue
+                && cur.BatteryWatts.Value - _baseline.BatteryWatts.Value >= 15.0)
+            {
+                double baseW = _baseline.BatteryWatts.Value;
+                double curW = cur.BatteryWatts.Value;
+                deltas.Add(FormatChargeJump(baseW, curW));
+                if (curW > _peakWatts)
+                {
+                    _peakWatts = curW;
+                    _summaryByCategory["watts"] = FormatChargeJump(baseW, _peakWatts);
+                }
+            }
+
+            if (cur.TotalCpuPercent - _baseline.TotalCpuPercent >= 12.0)
+            {
+                double baseCpu = _baseline.TotalCpuPercent;
+                double curCpu = cur.TotalCpuPercent;
+                deltas.Add(FormatCpuJump(baseCpu, curCpu));
+                if (curCpu > _peakCpu)
+                {
+                    _peakCpu = curCpu;
+                    _summaryByCategory["cpu"] = FormatCpuJump(baseCpu, _peakCpu);
+                }
+            }
+
+            if (_baseline.DgpuSleeping && !cur.DgpuSleeping)
+            {
+                string gpuText = L.T("проснулась дискретная dGPU", "discrete dGPU woke up", "独立显卡已唤醒");
+                deltas.Add(gpuText);
+                _summaryByCategory["dgpu"] = gpuText;
+            }
+
+            return deltas;
+        }
+
+        internal List<string> GetSummaryEvents() => [.. _summaryByCategory.Values];
+
+        private static string FormatChargeJump(double baselineWatts, double currentWatts) => L.T(
+            $"ток заряда вырос с {baselineWatts:0.0} до +{currentWatts:0.0} Вт",
+            $"charge power jumped from {baselineWatts:0.0} to +{currentWatts:0.0} W",
+            $"充电功率从 {baselineWatts:0.0} 升至 +{currentWatts:0.0} 瓦");
+
+        private static string FormatCpuJump(double baselineCpu, double currentCpu) => L.T(
+            $"нагрузка CPU выросла с {baselineCpu:0.0}% до {currentCpu:0.0}%",
+            $"CPU load jumped from {baselineCpu:0.0}% to {currentCpu:0.0}%",
+            $"CPU 负载从 {baselineCpu:0.0}% 升至 {currentCpu:0.0}%");
     }
 }

@@ -239,10 +239,14 @@ internal static class CustomHotkeyManager
             var scope = new System.Management.ManagementScope(@"\\.\root\wmi");
             using var searcher = new System.Management.ManagementObjectSearcher(
                 scope, new System.Management.ObjectQuery("SELECT CurrentBrightness FROM WmiMonitorBrightness"));
-            foreach (System.Management.ManagementObject mObj in searcher.Get())
+            using var results = searcher.Get();
+            foreach (System.Management.ManagementBaseObject mObj in results)
             {
-                if (mObj["CurrentBrightness"] != null)
-                    return Convert.ToByte(mObj["CurrentBrightness"]);
+                using (mObj)
+                {
+                    if (mObj["CurrentBrightness"] != null)
+                        return Convert.ToByte(mObj["CurrentBrightness"]);
+                }
             }
         }
         catch { }
@@ -256,9 +260,14 @@ internal static class CustomHotkeyManager
             var scope = new System.Management.ManagementScope(@"\\.\root\wmi");
             using var searcher = new System.Management.ManagementObjectSearcher(
                 scope, new System.Management.ObjectQuery("SELECT * FROM WmiMonitorBrightnessMethods"));
-            foreach (System.Management.ManagementObject mObj in searcher.Get())
+            using var results = searcher.Get();
+            foreach (System.Management.ManagementBaseObject item in results)
             {
-                mObj.InvokeMethod("WmiSetBrightness", new object[] { (uint)0, level });
+                using (item)
+                {
+                    if (item is System.Management.ManagementObject mObj)
+                        mObj.InvokeMethod("WmiSetBrightness", new object[] { (uint)0, level });
+                }
             }
         }
         catch { }

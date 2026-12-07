@@ -29,8 +29,99 @@ internal static partial class SettingsBackupService
         "HardwareCommandResult",
         "SensorSnapshot",
         "ChargeOnceReturnMode",
-        "AutoBatteryRestoreState"
+        "ChargeOnceSeenAc",
+        "ChargeOnceFullReachedUtc",
+        "AutoBatteryRestoreState",
+        "TrayIconAutoPromotedPath",
+        "LastBiosVersion",
+        "LastProfilesHardwareKey",
+        "PowerModeMask",
+        "ActiveBiosPowerModeCode",
+        "ChargeTurboProtocol"
     };
+
+    internal static bool IsExcludedRegistryValue(string name)
+        => string.IsNullOrWhiteSpace(name)
+           || ExcludedRegistryValues.Contains(name)
+           || name.EndsWith("Supported", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Возвращает список путей/действий запуска внешних программ из импортируемого JSON,
+    /// чтобы предупредить пользователя перед применением чужого файла настроек.
+    /// </summary>
+    internal static IReadOnlyList<string> FindExecutableEntriesInBackup(SettingsBackupDto dto)
+    {
+        var found = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddIfNew(string entry)
+        {
+            string trimmed = entry.Trim();
+            if (!string.IsNullOrWhiteSpace(trimmed) && seen.Add(trimmed))
+                found.Add(trimmed);
+        }
+
+        if (dto.RegistryValues is not null)
+        {
+            foreach (var (name, entry) in dto.RegistryValues)
+            {
+                if (name.StartsWith("FnKey_", StringComparison.OrdinalIgnoreCase)
+                    && name.EndsWith("_Exe", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(entry?.Value))
+                {
+                    AddIfNew($"{name}: {entry.Value}");
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(dto.CustomHotkeysJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(dto.CustomHotkeysJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in doc.RootElement.EnumerateArray())
+                    {
+                        string? actionId = item.TryGetProperty("ActionId", out var a) ? a.GetString() : null;
+                        string? exePath = item.TryGetProperty("ExePath", out var e) ? e.GetString() : null;
+                        if (string.Equals(actionId, "run_app", StringComparison.OrdinalIgnoreCase)
+                            || !string.IsNullOrWhiteSpace(exePath))
+                        {
+                            AddIfNew($"Hotkey ({actionId ?? "run_app"}): {exePath ?? ""}");
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(dto.SystemProfilesJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(dto.SystemProfilesJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in doc.RootElement.EnumerateArray())
+                    {
+                        if (item.TryGetProperty("LaunchApps", out var apps) && apps.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var app in apps.EnumerateArray())
+                            {
+                                var val = app.GetString();
+                                if (!string.IsNullOrWhiteSpace(val))
+                                    AddIfNew($"Profile LaunchApp: {val}");
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return found;
+    }
 
     private static string AppDataDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -75,7 +166,7 @@ internal static partial class SettingsBackupService
             {
                 foreach (var name in key.GetValueNames())
                 {
-                    if (ExcludedRegistryValues.Contains(name))
+                    if (IsExcludedRegistryValue(name))
                         continue;
 
                     var kind = key.GetValueKind(name);
@@ -135,7 +226,7 @@ internal static partial class SettingsBackupService
             {
                 foreach (var (name, entry) in dto.RegistryValues)
                 {
-                    if (ExcludedRegistryValues.Contains(name))
+                    if (IsExcludedRegistryValue(name))
                         continue;
 
                     switch (entry.Kind)
@@ -226,6 +317,25 @@ internal static partial class SettingsBackupService
             var dto = DeserializeBackup(json);
             if (dto is null || dto.FormatVersion <= 0)
                 throw new InvalidDataException("Invalid MagicTray settings file.");
+
+            var execEntries = FindExecutableEntriesInBackup(dto);
+            if (execEntries.Count > 0)
+            {
+                string preview = string.Join(Environment.NewLine, execEntries.Take(5).Select(x => $"• {x}"));
+                if (execEntries.Count > 5)
+                    preview += Environment.NewLine + L.T($"… и ещё {execEntries.Count - 5}", $"… and {execEntries.Count - 5} more", $"… 以及另外 {execEntries.Count - 5} 项");
+                var confirm = MessageBox.Show(
+                    owner,
+                    L.T(
+                        $"Внимание: файл настроек содержит запуск сторонних программ ({execEntries.Count}):\n\n{preview}\n\nИмпортируйте чужие файлы настроек только из доверенных источников. Продолжить импорт?",
+                        $"Warning: this settings file contains external program launch entries ({execEntries.Count}):\n\n{preview}\n\nOnly import settings files from trusted sources. Continue importing?",
+                        $"警告：此设置文件包含外部程序启动项（共 {execEntries.Count} 项）：\n\n{preview}\n\n请仅导入来自可信来源的设置文件。确定继续导入吗？"),
+                    "MagicTray",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+                if (confirm != DialogResult.Yes)
+                    return;
+            }
 
             ApplyBackup(dto);
             ExtendedTools.Notify(L.T(

@@ -162,11 +162,31 @@ internal static class BrightnessController
         Reset();
         using var brightnessSearcher = new ManagementObjectSearcher(
             @"root\WMI", "SELECT * FROM WmiMonitorBrightness WHERE Active=True");
-        _brightness = brightnessSearcher.Get().Cast<ManagementObject>().FirstOrDefault();
+        using (var brightnessResults = brightnessSearcher.Get())
+        {
+            foreach (ManagementBaseObject item in brightnessResults)
+            {
+                if (_brightness is null && item is ManagementObject mo)
+                    _brightness = mo;
+                else
+                    item.Dispose();
+            }
+        }
 
         using var methodsSearcher = new ManagementObjectSearcher(
             @"root\WMI", "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=True");
-        _methods = methodsSearcher.Get().Cast<ManagementObject>().ToArray();
+        using (var methodResults = methodsSearcher.Get())
+        {
+            var list = new List<ManagementObject>();
+            foreach (ManagementBaseObject item in methodResults)
+            {
+                if (item is ManagementObject mo)
+                    list.Add(mo);
+                else
+                    item.Dispose();
+            }
+            _methods = [.. list];
+        }
     }
 
     private static void Reset()

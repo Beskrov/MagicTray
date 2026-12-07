@@ -1437,8 +1437,7 @@ internal static class GpuController
                         CycleDisplayComfortMode();
                         break;
                     case 8:
-                        HunterModeController.Toggle();
-                        ToggleHunterCallback?.Invoke();
+                        CustomHotkeyManager.TriggerActionById("hunter_toggle", null);
                         break;
                     case 9:
                         DisplayShadowBoostController.Cycle(NotifyCallback);

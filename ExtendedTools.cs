@@ -759,26 +759,10 @@ internal static class ExtendedTools
 
     internal static class DriverBackupTool
     {
-        private static bool _busy;
-
-        private static int CountInfFilesSafe(string workDir)
-        {
-            try
-            {
-                return Directory.Exists(workDir)
-                    ? Directory.GetFiles(workDir, "*.inf", SearchOption.AllDirectories).Length
-                    : 0;
-            }
-            catch
-            {
-                return 0;
-            }
-        }
-
         public static void RunBackupInteractive()
         {
             string toastTitle = L.T("MagicTray — Бэкап драйверов", "MagicTray — Driver Backup", "MagicTray — 驱动备份");
-            if (_busy)
+            if (DriverTransferService.IsExportBusy)
             {
                 ToastPopup.ShowProgress(
                     toastTitle,
@@ -795,150 +779,7 @@ internal static class ExtendedTools
             if (sfd.ShowDialog() != DialogResult.OK)
                 return;
 
-            string zipPath = sfd.FileName;
-            _busy = true;
-            ToastPopup.ShowProgress(
-                toastTitle,
-                L.T("Запуск экспорта драйверов (подтвердите UAC при запросе)…", "Starting driver export (approve UAC if prompted)…", "正在启动驱动导出（如弹出 UAC 请确认）…"),
-                progressPercent: null);
-
-            _ = Task.Run(() =>
-            {
-                string workDir = Path.Combine(Path.GetTempPath(), "HonorDriverBackup_" + Guid.NewGuid().ToString("N"));
-                try
-                {
-                    Directory.CreateDirectory(workDir);
-                    var psi = new ProcessStartInfo("pnputil.exe", $"/export-driver * \"{workDir}\"");
-                    if (IsAdmin())
-                    {
-                        psi.UseShellExecute = false;
-                        psi.CreateNoWindow = true;
-                    }
-                    else
-                    {
-                        psi.UseShellExecute = true;
-                        psi.Verb = "runas";
-                        psi.WindowStyle = ProcessWindowStyle.Hidden;
-                    }
-
-                    using var proc = Process.Start(psi);
-                    var sw = Stopwatch.StartNew();
-                    while (proc is not null && !proc.WaitForExit(350))
-                    {
-                        int curInf = CountInfFilesSafe(workDir);
-                        int sec = Math.Max(1, (int)sw.Elapsed.TotalSeconds);
-                        string stepText = curInf > 0
-                            ? L.T(
-                                $"Экспорт драйверов… пакетов: {curInf} ({sec} с)",
-                                $"Exporting drivers… packages: {curInf} ({sec}s)",
-                                $"正在导出驱动… 已导出：{curInf}（{sec} 秒）")
-                            : L.T(
-                                $"Экспорт драйверов Windows… ({sec} с)",
-                                $"Exporting Windows drivers… ({sec}s)",
-                                $"正在导出 Windows 驱动…（{sec} 秒）");
-                        ToastPopup.ShowProgress(toastTitle, stepText, progressPercent: null);
-                    }
-
-                    int infCount = CountInfFilesSafe(workDir);
-                    if (infCount == 0)
-                    {
-                        ToastPopup.CompleteProgress(
-                            toastTitle,
-                            L.T("Экспорт драйверов не выполнен (возможно, отменён запрос UAC).", "Driver export failed (UAC may have been cancelled).", "无法导出驱动程序（可能取消了 UAC 提示）。"),
-                            durationMs: 4500,
-                            isWarning: true);
-                        return;
-                    }
-
-                    ToastPopup.ShowProgress(
-                        toastTitle,
-                        L.T(
-                            $"Экспортировано пакетов: {infCount}. Копирование профилей экрана (ICC)…",
-                            $"Exported {infCount} packages. Copying display calibration (ICC)…",
-                            $"已导出 {infCount} 个驱动包，正在复制屏幕校色文件…"),
-                        progressPercent: 55);
-
-                    // Добавляем профили калибровки экрана
-                    string colorOut = Path.Combine(workDir, "Color");
-                    Directory.CreateDirectory(colorOut);
-                    int colorCount = 0;
-
-                    string sysColor = Path.Combine(Environment.SystemDirectory, "spool", "drivers", "color");
-                    if (Directory.Exists(sysColor))
-                    {
-                        foreach (var file in Directory.GetFiles(sysColor))
-                        {
-                            string name = Path.GetFileName(file);
-                            if (name.StartsWith("Honor", StringComparison.OrdinalIgnoreCase) ||
-                                name.Contains("display_factory_calibration", StringComparison.OrdinalIgnoreCase))
-                            {
-                                File.Copy(file, Path.Combine(colorOut, name), overwrite: true);
-                                colorCount++;
-                            }
-                        }
-                    }
-
-                    // Если вдруг в системе их нет — докидываем вшитые профили только для совместимой матрицы
-                    if (DisplayColorManager.IsBuiltInPanelDetected())
-                    {
-                        foreach (var name in new[] { "HonorNative.icc", "HonorsRGB.icc", "HonorP3.icc" })
-                        {
-                            string dst = Path.Combine(colorOut, name);
-                            if (!File.Exists(dst) && DisplayColorManager.ExtractEmbeddedProfile(name, dst))
-                                colorCount++;
-                        }
-                    }
-
-                    if (File.Exists(zipPath)) File.Delete(zipPath);
-                    string[] allFiles = Directory.GetFiles(workDir, "*", SearchOption.AllDirectories);
-                    using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
-                    {
-                        long lastToastMs = 0;
-                        for (int i = 0; i < allFiles.Length; i++)
-                        {
-                            string entryName = Path.GetRelativePath(workDir, allFiles[i]).Replace('\\', '/');
-                            archive.CreateEntryFromFile(allFiles[i], entryName, CompressionLevel.Optimal);
-
-                            long nowMs = sw.ElapsedMilliseconds;
-                            if (nowMs - lastToastMs >= 180 || i == allFiles.Length - 1)
-                            {
-                                lastToastMs = nowMs;
-                                int zipPct = ToastPopup.ComputeProgressPercent(i + 1, allFiles.Length);
-                                int barPct = 60 + (zipPct * 39) / 100;
-                                ToastPopup.ShowProgress(
-                                    toastTitle,
-                                    L.T(
-                                        $"Упаковка в ZIP… {zipPct}% ({i + 1} / {allFiles.Length})",
-                                        $"Packing ZIP… {zipPct}% ({i + 1} / {allFiles.Length})",
-                                        $"正在打包 ZIP… {zipPct}%（{i + 1} / {allFiles.Length}）"),
-                                    progressPercent: barPct);
-                            }
-                        }
-                    }
-
-                    ToastPopup.CompleteProgress(
-                        toastTitle,
-                        L.T(
-                            $"Выполнено! Пакетов: {infCount}, ICC: {colorCount}\nСохранено: {zipPath}",
-                            $"Done! Packages: {infCount}, ICC: {colorCount}\nSaved to: {zipPath}",
-                            $"已完成！驱动包：{infCount}，校色：{colorCount}\n已保存：{zipPath}"),
-                        durationMs: 3500);
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Error("DriverBackupTool failed", ex);
-                    ToastPopup.CompleteProgress(
-                        toastTitle,
-                        L.T($"Ошибка создания бэкапа: {ex.Message}", $"Backup error: {ex.Message}", $"创建备份出错：{ex.Message}"),
-                        durationMs: 5000,
-                        isError: true);
-                }
-                finally
-                {
-                    _busy = false;
-                    try { if (Directory.Exists(workDir)) Directory.Delete(workDir, recursive: true); } catch { }
-                }
-            });
+            _ = DriverTransferService.ExportWithProgressAsync(sfd.FileName, showToastProgress: true);
         }
     }
 
@@ -1315,6 +1156,66 @@ internal static class ExtendedTools
             if (panel is null)
                 return new SelfCheckColorInfo(false, null, label);
             return new SelfCheckColorInfo(true, QueryPanelColorPipeline(panel), label);
+        }
+
+        /// <summary>
+        /// Возвращает (есть ли встроенная матрица в системе, активна ли она сейчас).
+        /// Позволяет отличить режим «Только внешний экран» (матрица есть, но отключена)
+        /// от настольного ПК без встроенного дисплея.
+        /// </summary>
+        internal static (bool HasAnyBuiltInPanel, bool BuiltInPanelActive) GetBuiltInPanelPresence()
+        {
+            if (FindBuiltInPanel() is not null)
+                return (true, true);
+
+            const uint AllPaths = 0x1;
+            const uint TechInternal = 0x80000000;
+            const uint TechEdp = 11;
+            const int GetTargetName = 2;
+
+            try
+            {
+                if (GetDisplayConfigBufferSizes(AllPaths, out uint pathCount, out uint modeCount) != 0 || pathCount == 0)
+                    return (false, false);
+
+                var paths = new PathInfo[pathCount];
+                var modes = new byte[modeCount * 64];
+                fixed (PathInfo* pPaths = paths)
+                fixed (byte* pModes = modes)
+                {
+                    if (QueryDisplayConfig(AllPaths, ref pathCount, pPaths, ref modeCount, pModes, IntPtr.Zero) != 0)
+                        return (false, false);
+                }
+
+                for (int i = 0; i < pathCount; i++)
+                {
+                    var p = paths[i];
+                    if (p.TargetAvailable == 0)
+                        continue;
+
+                    if (p.OutputTechnology is (TechInternal or TechEdp))
+                        return (true, false);
+
+                    var target = new TargetName
+                    {
+                        Header = new DeviceInfoHeader
+                        {
+                            Type = GetTargetName,
+                            Size = (uint)sizeof(TargetName),
+                            Adapter = p.TargetAdapter,
+                            Id = p.TargetId
+                        }
+                    };
+                    if (DisplayConfigGetDeviceInfo(&target.Header) == 0
+                        && target.OutputTechnology is (TechInternal or TechEdp))
+                    {
+                        return (true, false);
+                    }
+                }
+            }
+            catch { }
+
+            return (false, false);
         }
 
         public static bool IsWindowsAcmEnabled()
@@ -1795,25 +1696,29 @@ internal static class ExtendedTools
                     if (parts.Length >= 3) prefix = $"{parts[0]}\\{parts[1]}\\{parts[2]}";
 
                     using var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT InstanceName, Red, Green, Blue, DefaultWhite FROM WmiMonitorColorCharacteristics");
+                    using var results = searcher.Get();
                     double[]? fallback = null;
-                    foreach (ManagementObject obj in searcher.Get())
+                    foreach (ManagementBaseObject obj in results)
                     {
-                        var raw = new double[8];
-                        string[] names = { "Red", "Green", "Blue", "DefaultWhite" };
-                        for (int i = 0; i < 4; i++)
+                        using (obj)
                         {
-                            var pt = (ManagementBaseObject)obj[names[i]];
-                            raw[i * 2] = Convert.ToDouble(pt["X"]);
-                            raw[i * 2 + 1] = Convert.ToDouble(pt["Y"]);
-                        }
-                        double unit = raw.Max() > 255 ? 1024.0 : 256.0;
-                        for (int i = 0; i < 8; i++) raw[i] /= unit;
-                        if (raw.Any(v => v <= 0.01 || v >= 0.99)) continue;
+                            var raw = new double[8];
+                            string[] names = { "Red", "Green", "Blue", "DefaultWhite" };
+                            for (int i = 0; i < 4; i++)
+                            {
+                                using var pt = (ManagementBaseObject)obj[names[i]];
+                                raw[i * 2] = Convert.ToDouble(pt["X"]);
+                                raw[i * 2 + 1] = Convert.ToDouble(pt["Y"]);
+                            }
+                            double unit = raw.Max() > 255 ? 1024.0 : 256.0;
+                            for (int i = 0; i < 8; i++) raw[i] /= unit;
+                            if (raw.Any(v => v <= 0.01 || v >= 0.99)) continue;
 
-                        fallback ??= raw;
-                        string inst = obj["InstanceName"]?.ToString() ?? "";
-                        if (prefix is not null && inst.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                            return raw;
+                            fallback ??= raw;
+                            string inst = obj["InstanceName"]?.ToString() ?? "";
+                            if (prefix is not null && inst.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                                return raw;
+                        }
                     }
                     return fallback;
                 }

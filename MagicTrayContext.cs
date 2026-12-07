@@ -2483,7 +2483,11 @@ private void HideNativeTooltip()
             return;
         }
 
-        if (!GpuController.AutoPowerModeEnabled) return;
+        if (_disposed
+            || token.IsCancellationRequested
+            || SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
+            || !GpuController.AutoPowerModeEnabled)
+            return;
 
         _autoEnabledDrrOnBattery = false;
         _autoPreviousAdaptiveBrightness = null;
@@ -2571,17 +2575,40 @@ private void HideNativeTooltip()
         }
 
         var activeApps = await Task.Run(GpuController.GetActiveGpuProcessInfos);
-        if (activeApps.Count > 0 && !GpuController.ConfirmAndTerminateActive3DApps(activeApps))
+        if (_disposed
+            || token.IsCancellationRequested
+            || SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
+            || !GpuController.AutoPowerModeEnabled)
+            return;
+
+        if (activeApps.Count > 0)
         {
-            _autoPreviousRefreshHz = 0;
+            // Фоновый переход на батарею не должен выбрасывать модальное окно поверх полноэкранной 3D-игры:
+            // оставляем dGPU активной, но применяем снижение Гц и остальные отмеченные опции.
+            _autoDisabledDgpuOnBattery = false;
+            if (shouldDropHz)
+            {
+                int hz = GpuController.SetDisplayRefreshRate(false);
+                if (hz > 0)
+                    batterySummary.Insert(0, L.T($"Экран: {hz} Гц", $"Display: {hz} Hz", $"屏幕：{hz} Hz"));
+                else
+                    _autoPreviousRefreshHz = 0;
+            }
             PersistAutoBatteryRestoreState();
-            AppLog.Info($"AutoPower: battery saver applied without dGPU toggle (prevHz={_autoPreviousRefreshHz}, drr={_autoEnabledDrrOnBattery}, igpu={_autoPreviousIgpuMode}, bright={_autoPreviousBrightness})");
+            string appList = string.Join(", ", activeApps.Take(3).Select(a => a.Name));
+            batterySummary.Add(L.T(
+                $"dGPU оставлена (активны 3D-приложения: {appList})",
+                $"dGPU kept on (3D apps active: {appList})",
+                $"已保持独显开启（3D 应用运行中：{appList}）"));
+            AppLog.Info($"AutoPower: dGPU disable skipped due to 3D apps ({appList}); prevHz={_autoPreviousRefreshHz}, drr={_autoEnabledDrrOnBattery}");
+            ShowGpuBalloon(L.T("Питание от батареи • ", "On battery • ", "电池供电 • ") + string.Join(" • ", batterySummary));
             return;
         }
 
         PersistAutoBatteryRestoreState();
         await ToggleDgpuAsync(false, changeRefreshRate: shouldDropHz, interactive: false);
-        PersistAutoBatteryRestoreState();
+        if (!_disposed && SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online)
+            PersistAutoBatteryRestoreState();
         AppLog.Info($"AutoPower: battery saver applied with dGPU toggle (dgpuOff={_autoDisabledDgpuOnBattery}, prevHz={_autoPreviousRefreshHz}, drr={_autoEnabledDrrOnBattery})");
     }
 
@@ -2601,7 +2628,13 @@ private void HideNativeTooltip()
             interactive: false,
             exactRefreshHz: targetRefreshHz > 0 ? targetRefreshHz : null);
 
-        if (targetRefreshHz > 0 && !_disposed)
+        if (_disposed)
+            return;
+
+        if (GpuController.IsDgpuEnabled(bypassCache: true))
+            _autoDisabledDgpuOnBattery = false;
+
+        if (targetRefreshHz > 0)
         {
             int curHz = GpuController.GetCurrentRefreshRate();
             if (Math.Abs(curHz - targetRefreshHz) <= 1)
@@ -2616,6 +2649,10 @@ private void HideNativeTooltip()
                 AppLog.Info($"AutoPower: refresh rate after dGPU resume is {curHz} Hz (expected {targetRefreshHz} Hz), scheduling retry");
                 _ = SchedulePendingRefreshRetryAsync(targetRefreshHz, 2500);
             }
+        }
+        else
+        {
+            PersistAutoBatteryRestoreState();
         }
     }
 
@@ -2688,6 +2725,20 @@ private void HideNativeTooltip()
             return;
         }
 
+        if (_disposed || debounceToken.IsCancellationRequested || _uiDispatcher.IsDisposed)
+            return;
+
+        try
+        {
+            _uiDispatcher.BeginInvoke(() => EvaluatePowerLineOnUi(debounceToken));
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private void EvaluatePowerLineOnUi(CancellationToken debounceToken)
+    {
         if (_disposed || debounceToken.IsCancellationRequested)
             return;
 
@@ -2725,7 +2776,8 @@ private void HideNativeTooltip()
                 _autoPreviousAdaptiveBrightness,
                 _autoPreviousBrightness,
                 curBrightness);
-            _autoDisabledDgpuOnBattery = false;
+            // Не сбрасываем флаг dGPU и целевые Гц до фактического завершения восстановления.
+            _autoDisabledDgpuOnBattery = plan.ShouldEnableDgpu;
             _autoPreviousRefreshHz = plan.TargetRefreshHz;
             _autoPreviousIgpuMode = null;
             _autoEnabledDrrOnBattery = false;
@@ -2733,80 +2785,70 @@ private void HideNativeTooltip()
             _autoPreviousBrightness = -1;
             PersistAutoBatteryRestoreState();
 
-            if (_uiDispatcher.IsDisposed)
-                return;
-
-            _uiDispatcher.BeginInvoke(() =>
+            var restoredParts = new List<string>();
+            if (plan.TargetIgpuMode is { } restoreIgpu)
             {
-                if (_disposed)
-                    return;
+                GpuController.ApplyIntegratedGpuPowerMode(restoreIgpu, persist: true);
+                restoredParts.Add($"iGPU: {GpuController.GetIgpuModeLabel(restoreIgpu)}");
+            }
+            if (plan.TargetAdaptiveBrightness is { } restoreAls)
+            {
+                GpuController.SetAdaptiveBrightnessEnabled(restoreAls, applyToAc: false, applyToDc: true);
+                restoredParts.Add(L.T("Автояркость: восстановлена", "Auto brightness: restored", "自动亮度已恢复"));
+            }
+            if (plan.TargetBrightness >= 0)
+            {
+                BrightnessController.SetBrightness(plan.TargetBrightness);
+                restoredParts.Add(L.T($"Яркость: {plan.TargetBrightness}%", $"Brightness: {plan.TargetBrightness}%", $"亮度：{plan.TargetBrightness}%"));
+            }
+            if (plan.ShouldDisableDrr)
+            {
+                GpuController.SetDynamicRefreshRate(false);
+                restoredParts.Add(L.T("Экран: фиксированная частота", "Display: fixed Hz", "屏幕：固定刷新率"));
+            }
 
-                var restoredParts = new List<string>();
-                if (plan.TargetIgpuMode is { } restoreIgpu)
-                {
-                    GpuController.ApplyIntegratedGpuPowerMode(restoreIgpu, persist: true);
-                    restoredParts.Add($"iGPU: {GpuController.GetIgpuModeLabel(restoreIgpu)}");
-                }
-                if (plan.TargetAdaptiveBrightness is { } restoreAls)
-                {
-                    GpuController.SetAdaptiveBrightnessEnabled(restoreAls, applyToAc: false, applyToDc: true);
-                    restoredParts.Add(L.T("Автояркость: восстановлена", "Auto brightness: restored", "自动亮度已恢复"));
-                }
-                if (plan.TargetBrightness >= 0)
-                {
-                    BrightnessController.SetBrightness(plan.TargetBrightness);
-                    restoredParts.Add(L.T($"Яркость: {plan.TargetBrightness}%", $"Brightness: {plan.TargetBrightness}%", $"亮度：{plan.TargetBrightness}%"));
-                }
-                if (plan.ShouldDisableDrr)
-                {
-                    GpuController.SetDynamicRefreshRate(false);
-                    restoredParts.Add(L.T("Экран: фиксированная частота", "Display: fixed Hz", "屏幕：固定刷新率"));
-                }
+            if (plan.ShouldEnableDgpu)
+            {
+                AppLog.Info($"AutoPower: AC reconnect restoring dGPU (targetHz={plan.TargetRefreshHz}, extra={restoredParts.Count})");
+                _ = RestoreAcDgpuAndRefreshAsync(plan.TargetRefreshHz);
+                return;
+            }
 
-                if (plan.ShouldEnableDgpu)
+            if (plan.TargetRefreshHz > 0)
+            {
+                int targetHz = plan.TargetRefreshHz;
+                int applied = GpuController.SetDisplayRefreshRateExact(targetHz);
+                if (applied > 0)
                 {
-                    AppLog.Info($"AutoPower: AC reconnect restoring dGPU (targetHz={plan.TargetRefreshHz}, extra={restoredParts.Count})");
-                    _ = RestoreAcDgpuAndRefreshAsync(plan.TargetRefreshHz);
-                    return;
-                }
-
-                if (plan.TargetRefreshHz > 0)
-                {
-                    int targetHz = plan.TargetRefreshHz;
-                    int applied = GpuController.SetDisplayRefreshRateExact(targetHz);
-                    if (applied > 0)
-                    {
-                        _autoPreviousRefreshHz = 0;
-                        PersistAutoBatteryRestoreState();
-                        restoredParts.Insert(0, L.T($"Экран: {applied} Гц", $"Display: {applied} Hz", $"屏幕：{applied} Hz"));
-                        AppLog.Info($"AutoPower: AC reconnect restored (hz={applied}, extra={restoredParts.Count - 1})");
-                        ShowGpuBalloon(L.T("Питание от сети • ", "AC Power • ", "已接入电源 • ") + string.Join(" • ", restoredParts));
-                    }
-                    else
-                    {
-                        _autoPreviousRefreshHz = targetHz;
-                        PersistAutoBatteryRestoreState();
-                        AppLog.Info($"AutoPower: refresh rate restore to {targetHz} Hz failed, scheduling retry");
-                        if (restoredParts.Count > 0)
-                            ShowGpuBalloon(L.T("Питание от сети • ", "AC Power • ", "已接入电源 • ") + string.Join(" • ", restoredParts));
-                        _ = SchedulePendingRefreshRetryAsync(targetHz, 2500);
-                    }
-                    return;
-                }
-
-                if (restoredParts.Count > 0)
-                {
-                    AppLog.Info($"AutoPower: AC reconnect restored (extra={restoredParts.Count})");
+                    _autoPreviousRefreshHz = 0;
+                    PersistAutoBatteryRestoreState();
+                    restoredParts.Insert(0, L.T($"Экран: {applied} Гц", $"Display: {applied} Hz", $"屏幕：{applied} Hz"));
+                    AppLog.Info($"AutoPower: AC reconnect restored (hz={applied}, extra={restoredParts.Count - 1})");
                     ShowGpuBalloon(L.T("Питание от сети • ", "AC Power • ", "已接入电源 • ") + string.Join(" • ", restoredParts));
                 }
-            });
+                else
+                {
+                    _autoPreviousRefreshHz = targetHz;
+                    PersistAutoBatteryRestoreState();
+                    AppLog.Info($"AutoPower: refresh rate restore to {targetHz} Hz failed, scheduling retry");
+                    if (restoredParts.Count > 0)
+                        ShowGpuBalloon(L.T("Питание от сети • ", "AC Power • ", "已接入电源 • ") + string.Join(" • ", restoredParts));
+                    _ = SchedulePendingRefreshRetryAsync(targetHz, 2500);
+                }
+                return;
+            }
+
+            if (restoredParts.Count > 0)
+            {
+                AppLog.Info($"AutoPower: AC reconnect restored (extra={restoredParts.Count})");
+                ShowGpuBalloon(L.T("Питание от сети • ", "AC Power • ", "已接入电源 • ") + string.Join(" • ", restoredParts));
+            }
         }
         else
         {
             var cts = new CancellationTokenSource();
             _batteryDelayCts = cts;
-            if (!_uiDispatcher.IsDisposed)
-                _uiDispatcher.BeginInvoke(() => _ = HandleBatteryDisconnectAsync(cts.Token));
+            _ = HandleBatteryDisconnectAsync(cts.Token);
         }
     }
     private void UpdateTheme()
@@ -3133,6 +3175,7 @@ private void HideNativeTooltip()
                 ExtendedTools.LidAndBiosTools.SetLidOpenWakeEnabled(!ExtendedTools.LidAndBiosTools.IsLidOpenWakeEnabled());
                 break;
             case "reboot_bios":
+                TrayCommandPopup.CloseIfUnpinned();
                 ExtendedTools.LidAndBiosTools.RebootToBiosInteractive();
                 break;
             case "kb_backlight_cycle":
@@ -3195,7 +3238,13 @@ private void HideNativeTooltip()
                     _ => ExtendedTools.DisplayColorPreset.Native
                 };
                 ExtendedTools.DisplayColorManager.Apply(nextColor);
-                ShowGpuBalloon(L.T($"Цветовой профиль: {nextColor}", $"Color profile: {nextColor}", $"色彩配置文件：{nextColor}"));
+                string nextColorName = nextColor switch
+                {
+                    ExtendedTools.DisplayColorPreset.Srgb => "sRGB",
+                    ExtendedTools.DisplayColorPreset.DciP3 => "DCI-P3",
+                    _ => L.T("Стандартный (Native)", "Native", "原生 (Native)")
+                };
+                ShowGpuBalloon(L.T($"Цветовой профиль: {nextColorName}", $"Color profile: {nextColorName}", $"色彩配置文件：{nextColorName}"));
                 break;
             case "comfort_display_cycle":
                 GpuController.CycleDisplayComfortMode();
@@ -3211,9 +3260,11 @@ private void HideNativeTooltip()
                 ExtendedTools.RemoteWorkMode.Toggle();
                 break;
             case "app_profiles_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
                 _appProfiles.ShowDialog();
                 break;
             case "gpu_oc_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
                 GpuOverclockController.ShowDialog();
                 break;
             case "open_nvidia_panel":
@@ -3224,18 +3275,23 @@ private void HideNativeTooltip()
                 TrayMenuVisibility.ShowDialog(DisableAllBackgroundServices);
                 break;
             case "drivers_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
                 ShowDriverManager();
                 break;
             case "help_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
                 ExtendedTools.ShowInfoAndHelpDialog();
                 break;
             case "create_color_profiles":
+                TrayCommandPopup.CloseIfUnpinned();
                 HonorColorProfileInstaller.RunInteractive();
                 break;
             case "driver_backup":
+                TrayCommandPopup.CloseIfUnpinned();
                 ExtendedTools.DriverBackupTool.RunBackupInteractive();
                 break;
             case "office_license_fix":
+                TrayCommandPopup.CloseIfUnpinned();
                 ExtendedTools.OfficeLicenseFixer.RunInteractive();
                 break;
             case "toggle_builtin_display":
@@ -3280,6 +3336,7 @@ private void HideNativeTooltip()
                 }
                 break;
             case "auto_battery_saver_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
                 HubDialogs.ShowAutoBatterySaverDialog(ShowGpuBalloon);
                 break;
             case "clipboard_history":
@@ -3295,6 +3352,7 @@ private void HideNativeTooltip()
                 _textLayout.TriggerCaseCycle();
                 break;
             case "fan_noise_tester":
+                TrayCommandPopup.CloseIfUnpinned();
                 FanNoiseDiagnosticsService.ShowDialog(ShowGpuBalloon, () => _systemProfiles.ApplyProfileSlot(1));
                 break;
             case "open_dashboard":
@@ -3330,7 +3388,13 @@ private void HideNativeTooltip()
                     };
                     TouchpadHapticsController.SetLevel(nextTp);
                     HardwareSettings.TouchpadHaptics = nextTp;
-                    ShowGpuBalloon(L.T($"Виброотклик тачпада: {nextTp}.", $"Touchpad haptics: {nextTp}.", $"触控板震动强度：{nextTp}。"));
+                    string nextTpName = nextTp switch
+                    {
+                        TouchpadHapticsLevel.Low => L.T("Слабо", "Low", "弱"),
+                        TouchpadHapticsLevel.Medium => L.T("Средне", "Medium", "中"),
+                        _ => L.T("Сильно", "High", "强")
+                    };
+                    ShowGpuBalloon(L.T($"Виброотклик тачпада: {nextTpName}.", $"Touchpad haptics: {nextTpName}.", $"触控板震动强度：{nextTpName}。"));
                 }
                 break;
             case "refresh_rate_cycle":
@@ -3356,21 +3420,29 @@ private void HideNativeTooltip()
             }
             case "theme_toggle":
                 ThemePalette.Mode = ThemePalette.IsDarkActive ? AppThemeMode.Light : AppThemeMode.Dark;
+                UpdateTheme();
+                TrayCommandPopup.RefreshThemeIfOpen();
                 ShowGpuBalloon(ThemePalette.IsDarkActive
                     ? L.T("Тема MagicTray: Тёмная.", "MagicTray theme: Dark.", "MagicTray 主题：深色。")
                     : L.T("Тема MagicTray: Светлая.", "MagicTray theme: Light.", "MagicTray 主题：浅色。"));
                 break;
             case "profiles_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
                 _systemProfiles.ShowManagerDialog();
                 break;
             case "keyboard_hub_dialog":
                 if (HardwareCapabilities.Current.HasHonorWmi)
+                {
+                    TrayCommandPopup.CloseIfUnpinned();
                     HubDialogs.ShowKeyboardHub(_smartBacklight, _backlightSchedule, ShowGpuBalloon);
+                }
                 break;
             case "display_hub_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
                 HubDialogs.ShowDisplayHub(ShowGpuBalloon);
                 break;
             case "pc_manager_compat_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
                 PcManagerCompatService.ShowConflictDialog(null, ShowGpuBalloon, triggeredByStartup: false);
                 break;
         }

@@ -222,8 +222,8 @@ internal sealed class AppProfileService : IDisposable
 
         if (profile.TurboMode.HasValue)
         {
-            GpuController.TurboBoostMode = profile.TurboMode.Value;
-            GpuController.ApplyTurboBoostPolicy();
+            // Применяем временно, чтобы не затирать постоянную настройку CpuTurboMode в реестре.
+            GpuController.ApplyTemporaryCpuProfile(profile.TurboMode.Value);
             appliedParts.Add($"Turbo: {GpuController.GetTurboBoostModeShortLabel(profile.TurboMode.Value)}");
         }
 
@@ -236,13 +236,11 @@ internal sealed class AppProfileService : IDisposable
         if (profile.EnableHunterOnAc
             && GpuController.HasDiscreteGpu()
             && SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
-            && !HardwareSettings.HunterModeActive)
+            && !HardwareSettings.HunterModeActive
+            && PerformanceModePolicy.CanEnable(out _))
         {
-            if (HunterModeController.TrySetHunterEnabled(true))
-            {
-                _updateTrayIcon();
-                appliedParts.Add("HUNTER");
-            }
+            appliedParts.Add("HUNTER");
+            _ = ApplyHunterPrivilegedAsync(enable: true);
         }
 
         string details = appliedParts.Count > 0 ? $" ({string.Join(", ", appliedParts)})" : "";
@@ -252,6 +250,24 @@ internal sealed class AppProfileService : IDisposable
             $"应用配置已激活：{profile.ExeName}{details}"));
     }
 
+    private async Task ApplyHunterPrivilegedAsync(bool enable)
+    {
+        try
+        {
+            bool ok = await PrivilegedHardware.TryRunHunterTaskAsync(enable, Elevation.Never);
+            if (ok)
+            {
+                HardwareSettings.HunterModeActive = enable;
+                if (enable) HardwareSettings.PerformanceModeActive = false;
+                _updateTrayIcon();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"AppProfileService HUNTER({enable}) failed", ex);
+        }
+    }
+
     private void RestoreSavedBaseline()
     {
         string prevExe = _activeProfileExe ?? "";
@@ -259,7 +275,6 @@ internal sealed class AppProfileService : IDisposable
 
         if (_savedTurboMode.HasValue)
         {
-            GpuController.TurboBoostMode = _savedTurboMode.Value;
             GpuController.ApplyTurboBoostPolicy();
             _savedTurboMode = null;
         }
@@ -270,11 +285,12 @@ internal sealed class AppProfileService : IDisposable
             _savedColorPreset = null;
         }
 
-        if (_savedHunterActive.HasValue && HardwareSettings.HunterModeActive != _savedHunterActive.Value)
+        if (_savedHunterActive.HasValue)
         {
-            if (HunterModeController.TrySetHunterEnabled(_savedHunterActive.Value))
-                _updateTrayIcon();
+            bool targetHunter = _savedHunterActive.Value;
             _savedHunterActive = null;
+            if (HardwareSettings.HunterModeActive != targetHunter)
+                _ = ApplyHunterPrivilegedAsync(targetHunter);
         }
 
         _notify(L.T(

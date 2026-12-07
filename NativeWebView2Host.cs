@@ -312,7 +312,22 @@ internal sealed unsafe class NativeWebView2Host : IDisposable
         }
     }
 
-    internal Task<bool> InitializeAsync(IntPtr parentHwnd, Rectangle initialBounds, string initialUrl)
+    internal static string GetUserDataFolder(bool isAdmin, string? userDataFolderOverride = null)
+    {
+        if (!string.IsNullOrWhiteSpace(userDataFolderOverride))
+            return userDataFolderOverride;
+
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MagicTray",
+            isAdmin ? "WebView2Search_Admin" : "WebView2Search");
+    }
+
+    internal Task<bool> InitializeAsync(
+        IntPtr parentHwnd,
+        Rectangle initialBounds,
+        string initialUrl,
+        string? userDataFolderOverride = null)
     {
         if (_disposed)
             return Task.FromResult(false);
@@ -340,10 +355,7 @@ internal sealed unsafe class NativeWebView2Host : IDisposable
             return tcs.Task;
         }
 
-        string userDataFolder = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MagicTray",
-            "WebView2Search");
+        string userDataFolder = GetUserDataFolder(ExtendedTools.IsAdmin(), userDataFolderOverride);
         try
         {
             Directory.CreateDirectory(userDataFolder);

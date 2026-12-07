@@ -94,7 +94,8 @@ internal static class HonorAcpiDirect
     private static ManagementObject? FindInstance()
     {
         using var searcher = new ManagementObjectSearcher(Namespace, $"SELECT * FROM {ClassName}");
-        return HonorWmiSession.SelectInstance(searcher.Get().Cast<ManagementObject>());
+        using var results = searcher.Get();
+        return HonorWmiSession.SelectInstance(results.Cast<ManagementObject>());
     }
 
     private static void Reset()

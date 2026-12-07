@@ -20,15 +20,52 @@ internal static class InternalDisplayController
         IntPtr modeInfoArray,
         uint flags);
 
+    internal enum DisplayToggleAction
+    {
+        RestoreExtend,
+        SwitchToExternalOnly,
+        BlackoutSingleDisplay
+    }
+
     private static bool _externalOnlyActive;
 
-    internal static bool IsExternalOnlyActive => _externalOnlyActive;
+    internal static bool IsExternalOnlyActive
+    {
+        get
+        {
+            if (_externalOnlyActive)
+                return true;
+            var (hasBuiltIn, builtInActive) = ExtendedTools.DisplayColorManager.GetBuiltInPanelPresence();
+            return hasBuiltIn && !builtInActive;
+        }
+    }
+
+    internal static DisplayToggleAction DecideAction(
+        bool hasAnyBuiltInPanel,
+        bool builtInPanelActive,
+        int activeScreenCount,
+        bool cachedExternalOnly)
+    {
+        // Если встроенная матрица ноутбука существует, но сейчас отключена
+        // (после перезапуска MagicTray, переключения через Win+P или из кэша),
+        // всегда возвращаем расширенный рабочий стол вместо чёрной шторки на внешнем мониторе.
+        if ((hasAnyBuiltInPanel && !builtInPanelActive) || cachedExternalOnly)
+            return DisplayToggleAction.RestoreExtend;
+
+        if (activeScreenCount >= 2)
+            return DisplayToggleAction.SwitchToExternalOnly;
+
+        return DisplayToggleAction.BlackoutSingleDisplay;
+    }
 
     internal static void ToggleBuiltInDisplay(Action<string>? notify)
     {
         try
         {
-            if (_externalOnlyActive)
+            var (hasBuiltIn, builtInActive) = ExtendedTools.DisplayColorManager.GetBuiltInPanelPresence();
+            var action = DecideAction(hasBuiltIn, builtInActive, Screen.AllScreens.Length, _externalOnlyActive);
+
+            if (action == DisplayToggleAction.RestoreExtend)
             {
                 int res;
                 using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
@@ -42,9 +79,17 @@ internal static class InternalDisplayController
                         "笔记本内置屏幕已重新开启。"));
                     return;
                 }
+
+                // Не накладываем чёрную шторку на единственный активный внешний монитор,
+                // если попытка включить встроенный экран не сработала.
+                notify?.Invoke(L.T(
+                    $"Не удалось включить встроенный экран (код {res}). Попробуйте Win + P → Расширить.",
+                    $"Could not re-enable built-in display (code {res}). Try Win + P → Extend.",
+                    $"无法重新开启内置屏幕（代码 {res}）。请尝试 Win + P → 扩展。"));
+                return;
             }
 
-            if (Screen.AllScreens.Length >= 2)
+            if (action == DisplayToggleAction.SwitchToExternalOnly)
             {
                 int res;
                 using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))

@@ -2002,7 +2002,7 @@ internal sealed class TrayCommandPopup : Form
                 "Сравнение: Только iGPU, Optimus, Автовыбор (Advanced Optimus) и «Только ГП NVIDIA» — где больше FPS, где ниже задержка и как влияет на батарею.",
                 "Comparison of iGPU-only, Optimus, Automatic Select (Advanced Optimus), and NVIDIA GPU only — FPS, latency, G-SYNC, and battery impact.",
                 "对比仅核显、Optimus、自动选择与纯独显模式的帧率、延迟、G-SYNC 与续航差异。"));
-            btnNvGuide.Click += (_, _) => RunModalChild(() => GpuController.ShowNvidiaDisplayModesGuide(this, _notify));
+            btnNvGuide.Click += (_, _) => RunModalChild(() => GpuController.ShowNvidiaDisplayModesGuide(null, _notify), hideWhileOpen: true);
 
             var btnWinGfx = new Button
             {
@@ -2078,7 +2078,7 @@ internal sealed class TrayCommandPopup : Form
             AddBat(L.T("Дорога (95–100%)", "Travel (95–100%)", "差旅 (95–100%)"), BatteryProtectionMode.Travel, L.T("Заряжает батарею до максимума с защитой от микроподзарядок.", "Charges near 100% for travel while minimizing trickle cycles.", "接近 100% 充满以获得最大续航。"));
             AddBat(L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"), BatteryProtectionMode.Disabled, L.T("Отключает аппаратный порог зарядки (обычная зарядка до 100%).", "Disables BIOS charge limit (standard 100% charging).", "关闭硬件充电上限，恢复常规充满至 100%。"));
 
-            Tip(btnOnce, L.T("Временно разрешает зарядиться до 100% перед выходом, а затем автоматически возвращает прежний лимит (70% или 90%).", "Temporarily charges to 100% once, then restores your previous limit (70% or 90%) automatically.", "单次充至 100%，拔电或充满后自动恢复原上限。"));
+            Tip(btnOnce, L.T("Временно разрешает зарядиться до 100%, держит 25 мин от сети для калибровки контроллера батареи и сам возвращает прежний лимит (70% или 90%).", "Temporarily charges to 100% once, holds 25 min on AC to calibrate the battery controller, then restores your previous limit (70% or 90%).", "单次充至 100%，满电后插电保持 25 分钟以校准电池控制器，随后自动恢复原上限。"));
             btnOnce.Click += async (_, _) =>
             {
                 await BatteryProtectionMenu.ToggleChargeOnceAsync(HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home, HardwareSettings.ChargeOnceReturnMode, _notify);
@@ -2717,7 +2717,7 @@ internal sealed class TrayCommandPopup : Form
         Tip(btnAddCustomIcc, L.T("Добавить собственный файл цветового профиля (.icc / .icm) для этой матрицы.", "Add your own .icc / .icm display color profile for this panel.", "为当前面板添加自定义 .icc / .icm 色彩配置文件。"));
         btnAddCustomIcc.Click += (_, _) =>
         {
-            RunModalChild(ExtendedTools.DisplayColorManager.AddCustomProfileInteractive);
+            RunModalChild(ExtendedTools.DisplayColorManager.AddCustomProfileInteractive, hideWhileOpen: true);
             RebuildColorButtons();
         };
         var btnGenIcc = new Button { Text = L.T("Базовые (EDID)…", "Base (EDID)...", "基础 (EDID)..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
@@ -2882,7 +2882,7 @@ internal sealed class TrayCommandPopup : Form
                 Tip(btn, L.T($"Назначить действие на клавишу Fn + {keyTag} (игровая/быстрая кнопка ноутбука {hw.VendorBrandName}).", $"Bind an action to {hw.VendorBrandName} Fn + {keyTag} key.", $"设置 {hw.VendorBrandName} 笔记本 Fn + {keyTag} 快捷键动作。"));
                 btn.Click += (_, _) =>
                 {
-                    RunModalChild(() => GpuController.ShowFnKeyActionDialog(keyTag));
+                    RunModalChild(() => GpuController.ShowFnKeyActionDialog(keyTag), hideWhileOpen: true);
                     _syncHotkeysTabUi?.Invoke();
                 };
                 fnTable.Controls.Add(btn, 2, row);

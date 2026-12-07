@@ -18,16 +18,53 @@ public class Wave1Tests
         Assert.Null(ExtendedTools.BatteryHealthReader.CalculateChargeEtaMinutes(30_000, 75_000, 200, 100));
     }
 
-    [Theory]
-    [InlineData(true, 65, false)]
-    [InlineData(true, 98, false)]
-    [InlineData(true, 99, true)]
-    [InlineData(true, 100, true)]
-    [InlineData(false, 50, true)]
-    [InlineData(false, 100, true)]
-    public void ShouldRestoreChargeOnce_TriggersOnFullOrUnplug(bool onAc, int percent, bool expected)
+    [Fact]
+    public void EvaluateChargeOnce_CalibrationHoldAndUnplugSemantics()
     {
-        Assert.Equal(expected, BatteryProtectionService.ShouldRestoreChargeOnce(onAc, percent));
+        var t0 = new DateTime(2026, 12, 8, 10, 0, 0, DateTimeKind.Utc);
+
+        // Включили на 15% от батареи до подключения кабеля -> НЕ отменяем.
+        Assert.Equal(
+            BatteryProtectionService.ChargeOnceDecision.Wait,
+            BatteryProtectionService.EvaluateChargeOnce(onAc: false, batteryPercent: 15, isCharging: false, seenAc: false, fullReachedUtc: null, nowUtc: t0));
+
+        // Подключили зарядку на 15% -> фиксируем факт подключения AC.
+        Assert.Equal(
+            BatteryProtectionService.ChargeOnceDecision.MarkSeenAc,
+            BatteryProtectionService.EvaluateChargeOnce(onAc: true, batteryPercent: 15, isCharging: true, seenAc: false, fullReachedUtc: null, nowUtc: t0));
+
+        // Идёт зарядка на 99% (ток ещё идёт) -> ждём 100% или окончания тока.
+        Assert.Equal(
+            BatteryProtectionService.ChargeOnceDecision.Wait,
+            BatteryProtectionService.EvaluateChargeOnce(onAc: true, batteryPercent: 99, isCharging: true, seenAc: true, fullReachedUtc: null, nowUtc: t0));
+
+        // Достигли 100% от сети -> запускаем 25-минутную выдержку калибровки.
+        Assert.Equal(
+            BatteryProtectionService.ChargeOnceDecision.StartCalibrationHold,
+            BatteryProtectionService.EvaluateChargeOnce(onAc: true, batteryPercent: 100, isCharging: true, seenAc: true, fullReachedUtc: null, nowUtc: t0));
+
+        // Либо 99% с уже прекратившимся зарядным током -> тоже запускаем выдержку.
+        Assert.Equal(
+            BatteryProtectionService.ChargeOnceDecision.StartCalibrationHold,
+            BatteryProtectionService.EvaluateChargeOnce(onAc: true, batteryPercent: 99, isCharging: false, seenAc: true, fullReachedUtc: null, nowUtc: t0));
+
+        // Через 24 минуты на 100% от сети -> продолжаем выдержку.
+        Assert.Equal(
+            BatteryProtectionService.ChargeOnceDecision.Wait,
+            BatteryProtectionService.EvaluateChargeOnce(onAc: true, batteryPercent: 100, isCharging: false, seenAc: true, fullReachedUtc: t0, nowUtc: t0.AddMinutes(24)));
+
+        // Через 25 минут на 100% от сети -> возвращаем прежний лимит.
+        Assert.Equal(
+            BatteryProtectionService.ChargeOnceDecision.RestoreLimit,
+            BatteryProtectionService.EvaluateChargeOnce(onAc: true, batteryPercent: 100, isCharging: false, seenAc: true, fullReachedUtc: t0, nowUtc: t0.AddMinutes(25)));
+
+        // Отключили кабель после подключения AC (на 85% или после 100%) -> сразу возвращаем лимит.
+        Assert.Equal(
+            BatteryProtectionService.ChargeOnceDecision.RestoreLimit,
+            BatteryProtectionService.EvaluateChargeOnce(onAc: false, batteryPercent: 85, isCharging: false, seenAc: true, fullReachedUtc: null, nowUtc: t0.AddMinutes(5)));
+        Assert.Equal(
+            BatteryProtectionService.ChargeOnceDecision.RestoreLimit,
+            BatteryProtectionService.EvaluateChargeOnce(onAc: false, batteryPercent: 100, isCharging: false, seenAc: true, fullReachedUtc: t0, nowUtc: t0.AddMinutes(5)));
     }
 
     [Fact]

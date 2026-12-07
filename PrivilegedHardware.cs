@@ -371,6 +371,8 @@ internal static class PrivilegedHardware
                 return true;
             case "--apply-idle-services":
                 return IdleTriggerService.RunCli(value) == 0;
+            case "--apply-gpu-oc":
+                return GpuOverclockController.RunCli(value) == 0;
             case "--grant-brightness-access":
                 HonorAcpiDirect.GrantAccess();
                 return true;
@@ -405,6 +407,19 @@ internal static class PrivilegedHardware
     {
         lock (RunLock)
         {
+            if (ExtendedTools.IsAdmin() && IsAllowedPrivilegedCommand(argument))
+            {
+                try
+                {
+                    return Execute(argument, value);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error($"Direct privileged hardware command failed: {argument} {value}", ex);
+                    throw new PrivilegedCommandException(ex.Message);
+                }
+            }
+
             if (!AreTasksAvailable())
                 return CanElevate(elevation) && RunElevatedAndInstall(argument, value);
 

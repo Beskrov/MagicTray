@@ -25,22 +25,25 @@ internal sealed class NativePopupMenu : IDisposable
 
     internal IntPtr Handle { get; }
     private readonly MenuState _state;
+    private readonly bool _isRoot;
     private bool _ownsHandle;
 
-    internal NativePopupMenu() : this(new MenuState(), ownsHandle: true)
+    internal NativePopupMenu() : this(new MenuState(), ownsHandle: true, isRoot: true)
     {
     }
 
-    private NativePopupMenu(MenuState state, bool ownsHandle)
+    private NativePopupMenu(MenuState state, bool ownsHandle, bool isRoot)
     {
         Handle = NativeMethods.CreatePopupMenu();
         _state = state;
         _ownsHandle = ownsHandle;
+        _isRoot = isRoot;
     }
 
     internal int ItemCount => NativeMethods.GetMenuItemCount(Handle);
+    internal int OwnedBitmapCount => _state.OwnedBitmaps.Count;
 
-    internal NativePopupMenu CreateDetachedSubMenu() => new(_state, ownsHandle: true);
+    internal NativePopupMenu CreateDetachedSubMenu() => new(_state, ownsHandle: true, isRoot: false);
 
     internal void AttachSubMenu(string text, NativePopupMenu subMenu, string? tooltip = null)
     {
@@ -55,7 +58,7 @@ internal sealed class NativePopupMenu : IDisposable
     internal NativePopupMenu AddSubMenu(string text, string? tooltip = null)
     {
         var index = NativeMethods.GetMenuItemCount(Handle);
-        var sub = new NativePopupMenu(_state, ownsHandle: false);
+        var sub = new NativePopupMenu(_state, ownsHandle: false, isRoot: false);
         NativeMethods.AppendMenuW(Handle, NativeMethods.MfPopup | NativeMethods.MfString | NativeMethods.MfEnabled,
             sub.Handle, text);
         if (tooltip is not null)
@@ -137,7 +140,9 @@ internal sealed class NativePopupMenu : IDisposable
         // DestroyMenu рекурсивно уничтожает вложенные подменю.
         if (_ownsHandle && Handle != IntPtr.Zero)
             NativeMethods.DestroyMenu(Handle);
-        if (_ownsHandle)
+        // Общий список HBITMAP очищается только при освобождении корневого меню,
+        // чтобы Dispose пустого detached-подменю не удалял значки основного меню.
+        if (_isRoot)
         {
             foreach (var hbmp in _state.OwnedBitmaps)
             {
