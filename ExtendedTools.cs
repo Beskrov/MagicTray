@@ -731,15 +731,58 @@ internal static class ExtendedTools
     // 3. Бэкап драйверов и пресетов калибровки (.zip)
     // =========================================================================
 
+    internal const string WindowsSystemBackupCommand = "control.exe";
+    internal const string WindowsSystemBackupArguments = "/name Microsoft.BackupAndRestore";
+
+    internal static void OpenWindowsSystemBackup(Action<string>? notify = null)
+    {
+        try
+        {
+            using var _ = Process.Start(new ProcessStartInfo(WindowsSystemBackupCommand, WindowsSystemBackupArguments)
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("OpenWindowsSystemBackup failed", ex);
+            string msg = L.T(
+                $"Не удалось открыть «Резервное копирование и восстановление (Windows 7)»: {ex.Message}",
+                $"Failed to open Windows Backup & Restore: {ex.Message}",
+                $"无法打开 Windows 备份与还原：{ex.Message}");
+            if (notify is not null)
+                notify(msg);
+            else
+                Notify(msg);
+        }
+    }
+
     internal static class DriverBackupTool
     {
         private static bool _busy;
 
+        private static int CountInfFilesSafe(string workDir)
+        {
+            try
+            {
+                return Directory.Exists(workDir)
+                    ? Directory.GetFiles(workDir, "*.inf", SearchOption.AllDirectories).Length
+                    : 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
         public static void RunBackupInteractive()
         {
+            string toastTitle = L.T("MagicTray — Бэкап драйверов", "MagicTray — Driver Backup", "MagicTray — 驱动备份");
             if (_busy)
             {
-                Notify(L.T("Бэкап драйверов уже выполняется...", "Driver backup is already in progress...", "正在执行驱动备份..."));
+                ToastPopup.ShowProgress(
+                    toastTitle,
+                    L.T("Бэкап драйверов уже выполняется…", "Driver backup is already in progress…", "正在执行驱动备份…"));
                 return;
             }
 
@@ -754,7 +797,10 @@ internal static class ExtendedTools
 
             string zipPath = sfd.FileName;
             _busy = true;
-            Notify(L.T("Экспорт драйверов запущен (займёт 20–60 сек)...", "Driver export started (takes 20–60s)...", "驱动导出已开始（约需 20–60 秒）..."));
+            ToastPopup.ShowProgress(
+                toastTitle,
+                L.T("Запуск экспорта драйверов (подтвердите UAC при запросе)…", "Starting driver export (approve UAC if prompted)…", "正在启动驱动导出（如弹出 UAC 请确认）…"),
+                progressPercent: null);
 
             _ = Task.Run(() =>
             {
@@ -776,18 +822,41 @@ internal static class ExtendedTools
                     }
 
                     using var proc = Process.Start(psi);
-                    proc?.WaitForExit();
+                    var sw = Stopwatch.StartNew();
+                    while (proc is not null && !proc.WaitForExit(350))
+                    {
+                        int curInf = CountInfFilesSafe(workDir);
+                        int sec = Math.Max(1, (int)sw.Elapsed.TotalSeconds);
+                        string stepText = curInf > 0
+                            ? L.T(
+                                $"Экспорт драйверов… пакетов: {curInf} ({sec} с)",
+                                $"Exporting drivers… packages: {curInf} ({sec}s)",
+                                $"正在导出驱动… 已导出：{curInf}（{sec} 秒）")
+                            : L.T(
+                                $"Экспорт драйверов Windows… ({sec} с)",
+                                $"Exporting Windows drivers… ({sec}s)",
+                                $"正在导出 Windows 驱动…（{sec} 秒）");
+                        ToastPopup.ShowProgress(toastTitle, stepText, progressPercent: null);
+                    }
 
-                    int infCount = Directory.GetFiles(workDir, "*.inf", SearchOption.AllDirectories).Length;
+                    int infCount = CountInfFilesSafe(workDir);
                     if (infCount == 0)
                     {
-                        MessageBox.Show(
-                            L.T("Не удалось экспортировать драйверы (возможно, отменён запрос UAC).", "Failed to export drivers (UAC may have been cancelled).", "无法导出驱动程序（可能取消了 UAC 提示）。"),
-                            L.T("MagicTray — Бэкап драйверов", "MagicTray — Driver Backup", "MagicTray — 驱动备份"),
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Warning);
+                        ToastPopup.CompleteProgress(
+                            toastTitle,
+                            L.T("Экспорт драйверов не выполнен (возможно, отменён запрос UAC).", "Driver export failed (UAC may have been cancelled).", "无法导出驱动程序（可能取消了 UAC 提示）。"),
+                            durationMs: 4500,
+                            isWarning: true);
                         return;
                     }
+
+                    ToastPopup.ShowProgress(
+                        toastTitle,
+                        L.T(
+                            $"Экспортировано пакетов: {infCount}. Копирование профилей экрана (ICC)…",
+                            $"Exported {infCount} packages. Copying display calibration (ICC)…",
+                            $"已导出 {infCount} 个驱动包，正在复制屏幕校色文件…"),
+                        progressPercent: 55);
 
                     // Добавляем профили калибровки экрана
                     string colorOut = Path.Combine(workDir, "Color");
@@ -821,22 +890,48 @@ internal static class ExtendedTools
                     }
 
                     if (File.Exists(zipPath)) File.Delete(zipPath);
-                    ZipFile.CreateFromDirectory(workDir, zipPath, CompressionLevel.Optimal, includeBaseDirectory: false);
+                    string[] allFiles = Directory.GetFiles(workDir, "*", SearchOption.AllDirectories);
+                    using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                    {
+                        long lastToastMs = 0;
+                        for (int i = 0; i < allFiles.Length; i++)
+                        {
+                            string entryName = Path.GetRelativePath(workDir, allFiles[i]).Replace('\\', '/');
+                            archive.CreateEntryFromFile(allFiles[i], entryName, CompressionLevel.Optimal);
 
-                    MessageBox.Show(
+                            long nowMs = sw.ElapsedMilliseconds;
+                            if (nowMs - lastToastMs >= 180 || i == allFiles.Length - 1)
+                            {
+                                lastToastMs = nowMs;
+                                int zipPct = ToastPopup.ComputeProgressPercent(i + 1, allFiles.Length);
+                                int barPct = 60 + (zipPct * 39) / 100;
+                                ToastPopup.ShowProgress(
+                                    toastTitle,
+                                    L.T(
+                                        $"Упаковка в ZIP… {zipPct}% ({i + 1} / {allFiles.Length})",
+                                        $"Packing ZIP… {zipPct}% ({i + 1} / {allFiles.Length})",
+                                        $"正在打包 ZIP… {zipPct}%（{i + 1} / {allFiles.Length}）"),
+                                    progressPercent: barPct);
+                            }
+                        }
+                    }
+
+                    ToastPopup.CompleteProgress(
+                        toastTitle,
                         L.T(
-                            $"Бэкап успешно создан!\n\nПакетов драйверов: {infCount}\nФайлов калибровки экрана: {colorCount}\nАрхив: {zipPath}\n\nПосле переустановки Windows распакуйте архив и установите драйверы командой:\npnputil /add-driver *.inf /subdirs /install",
-                            $"Backup created successfully!\n\nDriver packages: {infCount}\nDisplay calibration files: {colorCount}\nArchive: {zipPath}\n\nAfter reinstalling Windows, unpack and run:\npnputil /add-driver *.inf /subdirs /install",
-                            $"备份创建成功！\n\n驱动包数量：{infCount}\n屏幕校色文件：{colorCount}\n压缩包：{zipPath}\n\n重装 Windows 后解压并运行：\npnputil /add-driver *.inf /subdirs /install"),
-                        L.T("MagicTray — Бэкап драйверов", "MagicTray — Driver Backup", "MagicTray — 驱动备份"),
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
+                            $"Выполнено! Пакетов: {infCount}, ICC: {colorCount}\nСохранено: {zipPath}",
+                            $"Done! Packages: {infCount}, ICC: {colorCount}\nSaved to: {zipPath}",
+                            $"已完成！驱动包：{infCount}，校色：{colorCount}\n已保存：{zipPath}"),
+                        durationMs: 3500);
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show(
-                        L.T($"Ошибка создания бэкапа:\n{ex.Message}", $"Backup error:\n{ex.Message}", $"创建备份出错：\n{ex.Message}"),
-                        "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    AppLog.Error("DriverBackupTool failed", ex);
+                    ToastPopup.CompleteProgress(
+                        toastTitle,
+                        L.T($"Ошибка создания бэкапа: {ex.Message}", $"Backup error: {ex.Message}", $"创建备份出错：{ex.Message}"),
+                        durationMs: 5000,
+                        isError: true);
                 }
                 finally
                 {
@@ -1966,8 +2061,22 @@ internal static class ExtendedTools
     // 6. Окно «Справка и батарея» (BatteryHealth + шпаргалка + ссылки)
     // =========================================================================
 
+    internal sealed class InfoAndHelpForm : Form { }
+
+    private static InfoAndHelpForm? _infoAndHelpForm;
+
     internal static void ShowInfoAndHelpDialog()
     {
+        TrayCommandPopup.CloseIfUnpinned();
+        if (_infoAndHelpForm is { IsDisposed: false } existing)
+        {
+            if (existing.WindowState == FormWindowState.Minimized)
+                existing.WindowState = FormWindowState.Normal;
+            existing.Activate();
+            existing.BringToFront();
+            return;
+        }
+
         var health = BatteryHealthReader.Read();
         var live = BatteryHealthReader.ReadLiveStatus();
         var curLimitMode = HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Disabled;
@@ -2019,17 +2128,21 @@ internal static class ExtendedTools
         }
         string batText = batSb.ToString();
 
-        using var form = new Form
+        var disposables = new List<IDisposable>();
+        var form = new InfoAndHelpForm
         {
-            Text = L.T("MagicTray — Справка и батарея", "MagicTray — Help & Battery", "MagicTray — 帮助与电池"),
+            Text = L.T("MagicTray — Справка и контакты", "MagicTray — Help & Contacts", "MagicTray — 帮助与联系"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterScreen,
             MaximizeBox = false,
             MinimizeBox = false,
-            TopMost = true,
+            ShowInTaskbar = true,
+            TopMost = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
+        try
+        {
         form.Padding = ThemePalette.ScalePadding(form, 12);
 
         var root = new TableLayoutPanel
@@ -2089,8 +2202,22 @@ internal static class ExtendedTools
         {
             Text = batText,
             AutoSize = true,
-            Margin = new Padding(0, 2, 0, 8)
+            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, health.HasValue ? 4 : 8)
         };
+        var lblBatCalibTip = health.HasValue
+            ? new Label
+            {
+                Text = L.T(
+                    "Ограничение заряда (70% / 90%) само по себе не портит расчёт износа, но без заряда до 100% контроллер батареи со временем может слегка занижать доступную ёмкость. Для точной калибровки раз в 2–3 месяца разрядите ноутбук до ~15%, включите «Зарядить до 100% один раз» и подержите от сети ещё 20–30 мин.",
+                    "Battery charge limits (70% / 90%) don't directly inflate wear, though staying below 100% for months can make the gauge underestimate capacity. Once every 2–3 months, discharge to ~15%, run \"Charge to 100% once\", and leave plugged in 20–30 min to recalibrate.",
+                    "长期使用 70% / 90% 充电限制本身不会直接算错损耗，但长时间未充满 100% 可能导致电池计量芯片偏保守。建议每 2–3 个月放电至约 15%，使用“单次充至 100%”并在充满后保持插电 20–30 分钟完成校准。"),
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                MaximumSize = new Size(ThemePalette.Scale(form, 520), 0),
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
+            }
+            : null;
         var btnReport = new Button
         {
             Text = L.T("Отчёт Windows (batteryreport)", "Windows batteryreport", "Windows 电池报告"),
@@ -2109,7 +2236,30 @@ internal static class ExtendedTools
             Padding = new Padding(8, 3, 8, 3),
             Margin = new Padding(0, 0, 6, 0)
         };
-        btnDiag.Click += (_, _) => SettingsBackupService.CopyDiagnosticsToClipboard(form);
+        var cbDiagAdmin = new CheckBox
+        {
+            Text = L.T(
+                "Собирать диагностику с правами администратора (живые датчики BIOS/WMI и статус задачи)",
+                "Collect diagnostics as Administrator (live BIOS/WMI sensors & task status)",
+                "以管理员权限收集诊断（实时 BIOS/WMI 传感器与计划任务状态）"),
+            Checked = IsAdmin(),
+            AutoSize = true,
+            Font = ThemePalette.SmallFont,
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+        };
+        btnDiag.Click += async (_, _) =>
+        {
+            btnDiag.Enabled = false;
+            try
+            {
+                await SettingsBackupService.CopyDiagnosticsToClipboardAsync(form, includeAdminData: cbDiagAdmin.Checked);
+            }
+            finally
+            {
+                if (!btnDiag.IsDisposed)
+                    btnDiag.Enabled = true;
+            }
+        };
 
         var btnExportImport = new Button
         {
@@ -2173,57 +2323,28 @@ internal static class ExtendedTools
             {
                 ThemePalette.Mode = (AppThemeMode)cmbTheme.SelectedIndex;
                 ThemePalette.Apply(form);
+                TrayCommandPopup.RefreshThemeIfOpen();
             }
         };
         themeRow.Controls.AddRange(new Control[] { lblTheme, cmbTheme });
 
-        Control[] batGroupControls = lblBatHealth is not null
-            ? [lblBatHealth, lblBat, batButtons, themeRow]
-            : [lblBat, batButtons, themeRow];
-        var grpBat = MakeGroup(L.T("Состояние аккумулятора, тема и настройки", "Battery, Theme & Settings", "电池、主题与设置"), batGroupControls);
+        var batControlList = new List<Control>();
+        if (lblBatHealth is not null)
+            batControlList.Add(lblBatHealth);
+        batControlList.Add(lblBat);
+        if (lblBatCalibTip is not null)
+            batControlList.Add(lblBatCalibTip);
+        batControlList.Add(batButtons);
+        batControlList.Add(cbDiagAdmin);
+        batControlList.Add(themeRow);
+        var grpBat = MakeGroup(L.T("Состояние аккумулятора, тема и настройки", "Battery, Theme & Settings", "电池、主题与设置"), [.. batControlList]);
 
-        var lblKeys = new Label
-        {
-            Text = L.T(
-                "•  Режим производительности — Fn + P\r\n" +
-                "•  Включить подсветку клавиатуры — Fn + Пробел\r\n" +
-                "•  Быстрое переключение частоты обновления экрана — Fn + R",
-                "•  Performance mode — Fn + P\r\n" +
-                "•  Keyboard backlight — Fn + Space\r\n" +
-                "•  Quick screen refresh rate toggle — Fn + R",
-                "•  性能模式 — Fn + P\r\n" +
-                "•  键盘背光 — Fn + 空格\r\n" +
-                "•  快速切换屏幕刷新率 — Fn + R"),
-            AutoSize = true,
-            Margin = new Padding(0, 2, 0, 0)
-        };
-        Control[] keysControls;
-        if (DriverUpdateService.ShouldWarnMissingOsd(
-                HardwareCapabilities.Current.IsHonorOrHuaweiDevice,
-                DriverUpdateService.IsOsdInstalled(),
-                PcManagerCompatService.IsOfficialManagerInstalled()))
-        {
-            var lblMissingOsd = new Label
-            {
-                Text = DriverUpdateService.GetMissingOsdShortWarning() + "\r\n" + L.T(
-                    "Установить: Пульт MagicTray → Сервис → Драйверы и BIOS HONOR.",
-                    "Install via: MagicTray Control Deck → Tools → HONOR Drivers & BIOS.",
-                    "安装路径：MagicTray 控制台 → 工具 → HONOR 驱动与 BIOS。"),
-                Tag = "danger",
-                Font = ThemePalette.SmallFont,
-                MaximumSize = new Size(ThemePalette.Scale(form, 520), 0),
-                AutoSize = true,
-                Margin = ThemePalette.ScalePadding(form, 0, 8, 0, 0)
-            };
-            keysControls = [lblKeys, lblMissingOsd];
-        }
-        else
-        {
-            keysControls = [lblKeys];
-        }
-        var grpKeys = MakeGroup(L.T("Быстрые команды ноутбука", "Laptop Quick Shortcuts", "笔记本快捷键"), keysControls);
-
-        using var linkTip = new ToolTip();
+        var linkTip = new ToolTip();
+        disposables.Add(linkTip);
+        linkTip.SetToolTip(cbDiagAdmin, L.T(
+            "Если отмечено: дополнительно опросит живые датчики HONOR BIOS/WMI, статус фоновой задачи планировщика и службы NVIDIA (потребуется UAC, если программа запущена без прав администратора). Без галочки собирает только безопасные данные, доступные обычному пользователю.",
+            "Checked: also queries live HONOR BIOS/WMI sensors, scheduled task health, and NVIDIA service status (prompts UAC if running non-elevated). Unchecked: reads standard non-admin diagnostics only.",
+            "勾选后将额外查询实时 HONOR BIOS/WMI 传感器、后台计划任务与 NVIDIA 服务状态（若当前未提权将弹出 UAC）；取消勾选仅收集普通用户权限可见的诊断数据。"));
         LinkLabel MakeLink(string text, string url, Padding margin, Color? customColor = null)
         {
             var lnk = new LinkLabel
@@ -2245,6 +2366,7 @@ internal static class ExtendedTools
                     OpenUrl(url);
             };
             var ctx = new ContextMenuStrip();
+            disposables.Add(ctx);
             ctx.Items.Add(L.T("Копировать ссылку", "Copy link", "复制链接"), null, (_, _) =>
             {
                 try
@@ -2270,10 +2392,12 @@ internal static class ExtendedTools
             new Padding(0));
 
         var appVer = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.1";
+        var brandFont = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+        disposables.Add(brandFont);
         var lblBrand = new Label
         {
             Text = L.T($"MagicTray v{appVer} — утилита от beskrov", $"MagicTray v{appVer} — utility by beskrov", $"MagicTray v{appVer} — beskrov 开发的工具"),
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Font = brandFont,
             Tag = "accent",
             AutoSize = true,
             Margin = new Padding(0, 2, 0, 6)
@@ -2427,6 +2551,7 @@ internal static class ExtendedTools
 
         // Контекстное меню на кнопке ●: позволяет снова закрыть пульт (например, чтобы загадать другу).
         var latchMenu = new ContextMenuStrip();
+        disposables.Add(latchMenu);
         var lockItem = new ToolStripMenuItem(
             L.T("Снова заблокировать пульт (пройти загадку заново)", "Re-lock console (replay puzzle)", "重新锁定控制台（重玩谜题）"));
         lockItem.Click += (_, _) =>
@@ -2525,22 +2650,44 @@ internal static class ExtendedTools
             Margin = new Padding(0),
             DialogResult = DialogResult.OK
         };
+        btnClose.Click += (_, _) => form.Close();
 
         footerPanel.Controls.Add(leverPanel, 0, 0);
         footerPanel.Controls.Add(btnClose, 1, 0);
 
         root.Controls.Add(grpBat, 0, 0);
-        root.Controls.Add(grpKeys, 0, 1);
-        root.Controls.Add(grpLinks, 0, 2);
-        root.Controls.Add(footerPanel, 0, 3);
+        root.Controls.Add(grpLinks, 0, 1);
+        root.Controls.Add(footerPanel, 0, 2);
 
         form.Controls.Add(root);
         form.AcceptButton = btnClose;
         form.CancelButton = btnClose;
+        form.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_infoAndHelpForm, form))
+                _infoAndHelpForm = null;
+            foreach (var d in disposables)
+            {
+                try { d.Dispose(); } catch { }
+            }
+            ProcessEfficiency.TrimWorkingSet();
+        };
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
-        form.ShowDialog();
-        ProcessEfficiency.TrimWorkingSet();
+        _infoAndHelpForm = form;
+        form.Show();
+        form.Activate();
+        form.BringToFront();
+        }
+        catch
+        {
+            foreach (var d in disposables)
+            {
+                try { d.Dispose(); } catch { }
+            }
+            try { form.Dispose(); } catch { }
+            throw;
+        }
     }
 
     private static void OpenUrl(string url)

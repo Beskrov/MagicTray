@@ -34,7 +34,7 @@ public class HardwareSimulationTests
         Assert.Equal(TrayMenuPlacement.Extra, layout["clipboard_history"]);
         Assert.Equal(TrayMenuPlacement.Extra, layout["circle_search"]);
         Assert.Equal(TrayMenuPlacement.Extra, layout["gpu_oc"]);
-        Assert.Equal(TrayMenuPlacement.Extra, layout["hunter_mode"]);
+        Assert.Equal(TrayMenuPlacement.Hidden, layout["hunter_mode"]);
         Assert.Equal(TrayMenuPlacement.Hidden, layout["power_mode"]);
     }
 

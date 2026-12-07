@@ -91,6 +91,26 @@ internal static class HardwareSettings
     private const string PopupTabPositionValue = "PopupTabPosition";
     private const string TrayIconAutoPromotedPathValue = "TrayIconAutoPromotedPath";
     private const string QuietTriggersMigratedValue = "QuietTriggersMigrated";
+    private const string AutoBatteryRestoreValue = "AutoBatteryRestoreState";
+
+    internal readonly record struct AutoBatteryRestoreSnapshot(
+        bool DisabledDgpu,
+        int PreviousRefreshHz,
+        GpuController.IntegratedGpuPowerMode? PreviousIgpuMode,
+        bool EnabledDrr,
+        bool? PreviousAdaptiveBrightness,
+        int PreviousBrightness)
+    {
+        internal bool HasAnyPending =>
+            DisabledDgpu
+            || PreviousRefreshHz > 0
+            || PreviousIgpuMode.HasValue
+            || EnabledDrr
+            || PreviousAdaptiveBrightness.HasValue
+            || PreviousBrightness >= 0;
+
+        internal static readonly AutoBatteryRestoreSnapshot Empty = new(false, 0, null, false, null, -1);
+    }
 
     // Обращения идут из UI-потока, фоновых задач и обработчика событий WMI,
     // поэтому доступ к общему ключу сериализуется.
@@ -637,6 +657,73 @@ internal static class HardwareSettings
     {
         get => ReadInt(TextLayoutLastWordFallbackValue) is not 0;
         set => WriteInt(TextLayoutLastWordFallbackValue, value ? 1 : 0);
+    }
+
+    internal static string SerializeAutoBatteryRestore(AutoBatteryRestoreSnapshot s)
+    {
+        if (!s.HasAnyPending)
+            return "";
+        int igpu = s.PreviousIgpuMode.HasValue ? (int)s.PreviousIgpuMode.Value : -1;
+        int als = s.PreviousAdaptiveBrightness switch { true => 1, false => 0, null => -1 };
+        int bright = s.PreviousBrightness >= 0 ? Math.Clamp(s.PreviousBrightness, 0, 100) : -1;
+        int hz = s.PreviousRefreshHz > 0 ? s.PreviousRefreshHz : 0;
+        return $"dgpu={(s.DisabledDgpu ? 1 : 0)};hz={hz};igpu={igpu};drr={(s.EnabledDrr ? 1 : 0)};als={als};bright={bright}";
+    }
+
+    internal static AutoBatteryRestoreSnapshot ParseAutoBatteryRestore(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return AutoBatteryRestoreSnapshot.Empty;
+
+        bool dgpu = false;
+        int hz = 0;
+        GpuController.IntegratedGpuPowerMode? igpu = null;
+        bool drr = false;
+        bool? als = null;
+        int bright = -1;
+
+        foreach (var part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq <= 0 || eq >= part.Length - 1)
+                continue;
+            string k = part[..eq].Trim();
+            string v = part[(eq + 1)..].Trim();
+            if (!int.TryParse(v, out int n))
+                continue;
+
+            switch (k)
+            {
+                case "dgpu":
+                    dgpu = n != 0;
+                    break;
+                case "hz":
+                    hz = n > 0 ? n : 0;
+                    break;
+                case "igpu":
+                    igpu = Enum.IsDefined(typeof(GpuController.IntegratedGpuPowerMode), n)
+                        ? (GpuController.IntegratedGpuPowerMode)n
+                        : null;
+                    break;
+                case "drr":
+                    drr = n != 0;
+                    break;
+                case "als":
+                    als = n switch { 1 => true, 0 => false, _ => null };
+                    break;
+                case "bright":
+                    bright = n >= 0 ? Math.Clamp(n, 0, 100) : -1;
+                    break;
+            }
+        }
+
+        return new AutoBatteryRestoreSnapshot(dgpu, hz, igpu, drr, als, bright);
+    }
+
+    internal static AutoBatteryRestoreSnapshot AutoBatteryRestore
+    {
+        get => ParseAutoBatteryRestore(ReadString(AutoBatteryRestoreValue));
+        set => WriteString(AutoBatteryRestoreValue, value.HasAnyPending ? SerializeAutoBatteryRestore(value) : null);
     }
 
     private static string? ReadString(string name)

@@ -42,6 +42,7 @@ internal sealed class MagicTrayContext : ApplicationContext
     private long _lastResumeRestore = -ResumeDebounceMilliseconds;
     private IntPtr _displayNotification;
     private IntPtr _lidNotification;
+    private IntPtr _acDcNotification;
     private IntPtr _hidNotification;
     private volatile bool _isLidClosed;
     private readonly System.Windows.Forms.Timer _deviceChangeTimer;
@@ -95,6 +96,50 @@ internal sealed class MagicTrayContext : ApplicationContext
             previousAdaptiveBrightness,
             targetBrightness);
     }
+
+    internal static bool ShouldProcessPowerLineEvaluation(bool stateChanged, bool onAc, bool hasPendingRestore)
+        => stateChanged || (onAc && hasPendingRestore);
+
+    private bool HasPendingAutoAcRestore() =>
+        _autoDisabledDgpuOnBattery
+        || _autoPreviousRefreshHz > 0
+        || _autoPreviousIgpuMode.HasValue
+        || _autoEnabledDrrOnBattery
+        || _autoPreviousAdaptiveBrightness.HasValue
+        || _autoPreviousBrightness >= 0;
+
+    private void LoadAutoBatteryRestoreState()
+    {
+        var saved = HardwareSettings.AutoBatteryRestore;
+        _autoDisabledDgpuOnBattery = saved.DisabledDgpu;
+        _autoPreviousRefreshHz = saved.PreviousRefreshHz;
+        _autoPreviousIgpuMode = saved.PreviousIgpuMode;
+        _autoEnabledDrrOnBattery = saved.EnabledDrr;
+        _autoPreviousAdaptiveBrightness = saved.PreviousAdaptiveBrightness;
+        _autoPreviousBrightness = saved.PreviousBrightness;
+    }
+
+    private void PersistAutoBatteryRestoreState()
+    {
+        HardwareSettings.AutoBatteryRestore = new HardwareSettings.AutoBatteryRestoreSnapshot(
+            _autoDisabledDgpuOnBattery,
+            _autoPreviousRefreshHz,
+            _autoPreviousIgpuMode,
+            _autoEnabledDrrOnBattery,
+            _autoPreviousAdaptiveBrightness,
+            _autoPreviousBrightness);
+    }
+
+    private void ClearAutoBatteryRestoreState()
+    {
+        _autoDisabledDgpuOnBattery = false;
+        _autoPreviousRefreshHz = 0;
+        _autoPreviousIgpuMode = null;
+        _autoEnabledDrrOnBattery = false;
+        _autoPreviousAdaptiveBrightness = null;
+        _autoPreviousBrightness = -1;
+        HardwareSettings.AutoBatteryRestore = HardwareSettings.AutoBatteryRestoreSnapshot.Empty;
+    }
     private const int ResumeDebounceMilliseconds = 10000;
     // Перечень драйверов (Win32_PnPSignedDriver) - самый тяжёлый запрос WMI
     // приложения. Собирается строго лениво — только при открытии окна драйверов,
@@ -107,6 +152,7 @@ internal sealed class MagicTrayContext : ApplicationContext
             OnMenuTooltip,
             OnDisplayResume,
             OnLidStateChanged,
+            OnPowerStatusBroadcast,
             OnHidDeviceChange,
             OnClipboardUpdated,
             RestoreTrayIcon,
@@ -185,9 +231,18 @@ internal sealed class MagicTrayContext : ApplicationContext
             _window.Handle, NativeMethods.GuidConsoleDisplayState, NativeMethods.DeviceNotifyWindowHandle);
         _lidNotification = NativeMethods.RegisterPowerSettingNotification(
             _window.Handle, NativeMethods.GuidLidswitchStateChange, NativeMethods.DeviceNotifyWindowHandle);
+        _acDcNotification = NativeMethods.RegisterPowerSettingNotification(
+            _window.Handle, NativeMethods.GuidAcDcPowerSource, NativeMethods.DeviceNotifyWindowHandle);
 
+        LoadAutoBatteryRestoreState();
         _backlightSchedule.Start();
         _ = Task.Run(StartHardwareServices);
+        if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
+            && GpuController.AutoPowerModeEnabled
+            && HasPendingAutoAcRestore())
+        {
+            SchedulePowerLineEvaluation();
+        }
         if (launchCircleSearchOnStart)
             TriggerCircleSearchDelayed(180);
     }
@@ -416,6 +471,11 @@ internal sealed class MagicTrayContext : ApplicationContext
                 NativeMethods.UnregisterPowerSettingNotification(_lidNotification);
                 _lidNotification = IntPtr.Zero;
             }
+            if (_acDcNotification != IntPtr.Zero)
+            {
+                NativeMethods.UnregisterPowerSettingNotification(_acDcNotification);
+                _acDcNotification = IntPtr.Zero;
+            }
             if (_hidNotification != IntPtr.Zero)
             {
                 NativeMethods.UnregisterDeviceNotification(_hidNotification);
@@ -491,13 +551,17 @@ internal sealed class MagicTrayContext : ApplicationContext
         menu.AddSeparator();
         menu.AddItem(
             L.T("Конструктор меню трея...", "Customize tray menu...", "自定义托盘菜单..."),
-            () => TrayMenuVisibility.ShowDialog(DisableAllBackgroundServices),
+            () =>
+            {
+                TrayCommandPopup.CloseIfUnpinned();
+                TrayMenuVisibility.ShowDialog(DisableAllBackgroundServices);
+            },
             tooltip: L.T(
                 "Настройка расположения всех функций, метки фоновой работы и прав администратора.",
                 "Customize menu layout, inspect background/admin badges, or disable background features.",
                 "自定义菜单布局、查看后台与管理员标记，或一键关闭所有后台功能。"));
         menu.AddItem(
-            L.T("Справка и батарея...", "Help & Battery...", "帮助与电池..."),
+            L.T("Справка и контакты...", "Help & Contacts...", "帮助与联系..."),
             ExtendedTools.ShowInfoAndHelpDialog,
             tooltip: L.T("Состояние износа батареи, светлая/тёмная тема, бэкап настроек, диагностика и справка.", "Battery health, light/dark theme, settings backup, diagnostics, and quick help.", "显示电池健康度、主题、配置备份、诊断及工具简要说明。"),
             iconBitmap: TrayIconFactory.CreateInfoMenuBadgeBitmap());
@@ -564,6 +628,7 @@ internal sealed class MagicTrayContext : ApplicationContext
     private void DisableAllBackgroundServices()
     {
         GpuController.AutoPowerModeEnabled = false;
+        ClearAutoBatteryRestoreState();
         HardwareSettings.SmartBacklightMouseWake = false;
         HardwareSettings.SmartBacklightOffOnLock = false;
         HardwareSettings.SmartBacklightOffLowBattery = false;
@@ -715,21 +780,12 @@ internal sealed class MagicTrayContext : ApplicationContext
 
             case "igpu_mode":
             {
-                if (flatOnly)
-                {
-                    target.AddItem(
-                        L.T($"Встроенная графика: {GpuController.GetIgpuModeLabel(GpuController.IgpuPowerMode)}",
-                            $"Integrated GPU: {GpuController.GetIgpuModeLabel(GpuController.IgpuPowerMode)}",
-                            $"核显模式：{GpuController.GetIgpuModeLabel(GpuController.IgpuPowerMode)}"),
-                        () => ShowCommandPopup(1));
-                    return true;
-                }
+                var curIgpu = GpuController.IgpuPowerMode;
                 var igpuSub = target.AddSubMenu(
-                    L.T("Встроенная графика (iGPU)", "Integrated GPU (iGPU)", "核显功耗模式 (iGPU)"),
+                    $"{L.T("Встроенная графика (iGPU)", "Integrated GPU (iGPU)", "核显功耗模式 (iGPU)")}: {GpuController.GetIgpuModeLabel(curIgpu)}",
                     L.T("Режим питания встроенной графики Intel Arc / Iris Xe / AMD Radeon (без сторонних драйверов).",
                         "Power mode for integrated Intel Arc / Iris Xe / AMD Radeon graphics.",
                         "Intel / AMD 核显电源性能模式（无需第三方驱动）。"));
-                var curIgpu = GpuController.IgpuPowerMode;
                 foreach (var mode in new[]
                 {
                     GpuController.IntegratedGpuPowerMode.MaxPerformance,
@@ -1218,14 +1274,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                         bool next = !autoMode;
                         GpuController.AutoPowerModeEnabled = next;
                         if (!next)
-                        {
-                            _autoDisabledDgpuOnBattery = false;
-                            _autoPreviousRefreshHz = 0;
-                            _autoPreviousIgpuMode = null;
-                            _autoEnabledDrrOnBattery = false;
-                            _autoPreviousAdaptiveBrightness = null;
-                            _autoPreviousBrightness = -1;
-                        }
+                            ClearAutoBatteryRestoreState();
                         GpuController.ApplyTurboBoostPolicy();
                         ShowGpuBalloon(next
                             ? L.T("Автоэкономия от батареи включена: запомнит состояние до отключения БП и вернёт его от сети.",
@@ -1857,6 +1906,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         }
         // Индикатор микрофона прошивка после сна не восстанавливает.
         _ = Task.Run(_micMute.Sync);
+        SchedulePowerLineEvaluation();
     }
 
     private void HandleKeyboardBacklightChanged(KeyboardBacklightLevel level)
@@ -2374,6 +2424,7 @@ private void HideNativeTooltip()
                 _autoDisabledDgpuOnBattery = true;
             else if (enable)
                 _autoDisabledDgpuOnBattery = false;
+            PersistAutoBatteryRestoreState();
 
             GpuController.InvalidateDgpuStateCache();
             UpdateTrayTooltip(force: true);
@@ -2509,7 +2560,11 @@ private void HideNativeTooltip()
                 int hz = GpuController.SetDisplayRefreshRate(false);
                 if (hz > 0)
                     batterySummary.Insert(0, L.T($"Экран: {hz} Гц", $"Display: {hz} Hz", $"屏幕：{hz} Hz"));
+                else
+                    _autoPreviousRefreshHz = 0;
             }
+            PersistAutoBatteryRestoreState();
+            AppLog.Info($"AutoPower: battery saver applied (prevHz={_autoPreviousRefreshHz}, drr={_autoEnabledDrrOnBattery}, igpu={_autoPreviousIgpuMode}, bright={_autoPreviousBrightness})");
             if (batterySummary.Count > 0)
                 ShowGpuBalloon(L.T("Питание от батареи • ", "On battery • ", "电池供电 • ") + string.Join(" • ", batterySummary));
             return;
@@ -2519,10 +2574,93 @@ private void HideNativeTooltip()
         if (activeApps.Count > 0 && !GpuController.ConfirmAndTerminateActive3DApps(activeApps))
         {
             _autoPreviousRefreshHz = 0;
+            PersistAutoBatteryRestoreState();
+            AppLog.Info($"AutoPower: battery saver applied without dGPU toggle (prevHz={_autoPreviousRefreshHz}, drr={_autoEnabledDrrOnBattery}, igpu={_autoPreviousIgpuMode}, bright={_autoPreviousBrightness})");
             return;
         }
 
+        PersistAutoBatteryRestoreState();
         await ToggleDgpuAsync(false, changeRefreshRate: shouldDropHz, interactive: false);
+        PersistAutoBatteryRestoreState();
+        AppLog.Info($"AutoPower: battery saver applied with dGPU toggle (dgpuOff={_autoDisabledDgpuOnBattery}, prevHz={_autoPreviousRefreshHz}, drr={_autoEnabledDrrOnBattery})");
+    }
+
+    private void OnPowerStatusBroadcast()
+    {
+        if (_disposed)
+            return;
+        _ = _batteryProtection.CheckChargeOnceAsync();
+        SchedulePowerLineEvaluation();
+    }
+
+    private async Task RestoreAcDgpuAndRefreshAsync(int targetRefreshHz)
+    {
+        await ToggleDgpuAsync(
+            true,
+            changeRefreshRate: targetRefreshHz > 0,
+            interactive: false,
+            exactRefreshHz: targetRefreshHz > 0 ? targetRefreshHz : null);
+
+        if (targetRefreshHz > 0 && !_disposed)
+        {
+            int curHz = GpuController.GetCurrentRefreshRate();
+            if (Math.Abs(curHz - targetRefreshHz) <= 1)
+            {
+                _autoPreviousRefreshHz = 0;
+                PersistAutoBatteryRestoreState();
+            }
+            else
+            {
+                _autoPreviousRefreshHz = targetRefreshHz;
+                PersistAutoBatteryRestoreState();
+                AppLog.Info($"AutoPower: refresh rate after dGPU resume is {curHz} Hz (expected {targetRefreshHz} Hz), scheduling retry");
+                _ = SchedulePendingRefreshRetryAsync(targetRefreshHz, 2500);
+            }
+        }
+    }
+
+    private async Task SchedulePendingRefreshRetryAsync(int targetHz, int delayMs)
+    {
+        try
+        {
+            await Task.Delay(delayMs).ConfigureAwait(false);
+        }
+        catch
+        {
+            return;
+        }
+
+        if (_disposed || _uiDispatcher.IsDisposed)
+            return;
+        if (SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online
+            || !GpuController.AutoPowerModeEnabled
+            || _autoPreviousRefreshHz != targetHz)
+            return;
+
+        _uiDispatcher.BeginInvoke(() =>
+        {
+            if (_disposed
+                || SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online
+                || !GpuController.AutoPowerModeEnabled
+                || _autoPreviousRefreshHz != targetHz)
+                return;
+
+            int applied = GpuController.SetDisplayRefreshRateExact(targetHz);
+            if (applied > 0)
+            {
+                _autoPreviousRefreshHz = 0;
+                PersistAutoBatteryRestoreState();
+                AppLog.Info($"AutoPower: delayed refresh rate restore succeeded ({applied} Hz)");
+                ShowGpuBalloon(L.T(
+                    $"Питание от сети • Экран: {applied} Гц",
+                    $"AC Power • Display: {applied} Hz",
+                    $"已接入电源 • 屏幕：{applied} Hz"));
+            }
+            else
+            {
+                AppLog.Info($"AutoPower: delayed refresh rate restore to {targetHz} Hz failed again");
+            }
+        });
     }
 
     private void SchedulePowerLineEvaluation()
@@ -2555,7 +2693,8 @@ private void HideNativeTooltip()
 
         bool onAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
         int onAcInt = onAc ? 1 : 0;
-        if (Interlocked.Exchange(ref _lastAutoOnAc, onAcInt) == onAcInt)
+        bool stateChanged = Interlocked.Exchange(ref _lastAutoOnAc, onAcInt) != onAcInt;
+        if (!ShouldProcessPowerLineEvaluation(stateChanged, onAc, HasPendingAutoAcRestore()))
             return;
 
         // Если на этот переход настроен событийный сценарий профиля — не запускаем параллельно классический Авторежим.
@@ -2587,59 +2726,80 @@ private void HideNativeTooltip()
                 _autoPreviousBrightness,
                 curBrightness);
             _autoDisabledDgpuOnBattery = false;
-            _autoPreviousRefreshHz = 0;
+            _autoPreviousRefreshHz = plan.TargetRefreshHz;
             _autoPreviousIgpuMode = null;
             _autoEnabledDrrOnBattery = false;
             _autoPreviousAdaptiveBrightness = null;
             _autoPreviousBrightness = -1;
+            PersistAutoBatteryRestoreState();
 
-            var restoredParts = new List<string>();
-            if (plan.TargetIgpuMode is { } restoreIgpu && !_uiDispatcher.IsDisposed)
-            {
-                _uiDispatcher.BeginInvoke(() => GpuController.ApplyIntegratedGpuPowerMode(restoreIgpu, persist: true));
-                restoredParts.Add($"iGPU: {GpuController.GetIgpuModeLabel(restoreIgpu)}");
-            }
-            if (plan.TargetAdaptiveBrightness is { } restoreAls && !_uiDispatcher.IsDisposed)
-            {
-                _uiDispatcher.BeginInvoke(() => GpuController.SetAdaptiveBrightnessEnabled(restoreAls, applyToAc: false, applyToDc: true));
-                restoredParts.Add(L.T("Автояркость: восстановлена", "Auto brightness: restored", "自动亮度已恢复"));
-            }
-            if (plan.TargetBrightness >= 0 && !_uiDispatcher.IsDisposed)
-            {
-                int restoreBright = plan.TargetBrightness;
-                _uiDispatcher.BeginInvoke(() => BrightnessController.SetBrightness(restoreBright));
-                restoredParts.Add(L.T($"Яркость: {restoreBright}%", $"Brightness: {restoreBright}%", $"亮度：{restoreBright}%"));
-            }
-            if (plan.ShouldDisableDrr && !_uiDispatcher.IsDisposed)
-            {
-                _uiDispatcher.BeginInvoke(() => GpuController.SetDynamicRefreshRate(false));
-                restoredParts.Add(L.T("Экран: фиксированная частота", "Display: fixed Hz", "屏幕：固定刷新率"));
-            }
+            if (_uiDispatcher.IsDisposed)
+                return;
 
-            if (plan.ShouldEnableDgpu && !_uiDispatcher.IsDisposed)
+            _uiDispatcher.BeginInvoke(() =>
             {
-                _uiDispatcher.BeginInvoke(() => _ = ToggleDgpuAsync(
-                    true,
-                    changeRefreshRate: plan.TargetRefreshHz > 0,
-                    interactive: false,
-                    exactRefreshHz: plan.TargetRefreshHz > 0 ? plan.TargetRefreshHz : null));
-            }
-            else if (plan.TargetRefreshHz > 0 && !_uiDispatcher.IsDisposed)
-            {
-                int targetHz = plan.TargetRefreshHz;
-                _uiDispatcher.BeginInvoke(() =>
+                if (_disposed)
+                    return;
+
+                var restoredParts = new List<string>();
+                if (plan.TargetIgpuMode is { } restoreIgpu)
                 {
+                    GpuController.ApplyIntegratedGpuPowerMode(restoreIgpu, persist: true);
+                    restoredParts.Add($"iGPU: {GpuController.GetIgpuModeLabel(restoreIgpu)}");
+                }
+                if (plan.TargetAdaptiveBrightness is { } restoreAls)
+                {
+                    GpuController.SetAdaptiveBrightnessEnabled(restoreAls, applyToAc: false, applyToDc: true);
+                    restoredParts.Add(L.T("Автояркость: восстановлена", "Auto brightness: restored", "自动亮度已恢复"));
+                }
+                if (plan.TargetBrightness >= 0)
+                {
+                    BrightnessController.SetBrightness(plan.TargetBrightness);
+                    restoredParts.Add(L.T($"Яркость: {plan.TargetBrightness}%", $"Brightness: {plan.TargetBrightness}%", $"亮度：{plan.TargetBrightness}%"));
+                }
+                if (plan.ShouldDisableDrr)
+                {
+                    GpuController.SetDynamicRefreshRate(false);
+                    restoredParts.Add(L.T("Экран: фиксированная частота", "Display: fixed Hz", "屏幕：固定刷新率"));
+                }
+
+                if (plan.ShouldEnableDgpu)
+                {
+                    AppLog.Info($"AutoPower: AC reconnect restoring dGPU (targetHz={plan.TargetRefreshHz}, extra={restoredParts.Count})");
+                    _ = RestoreAcDgpuAndRefreshAsync(plan.TargetRefreshHz);
+                    return;
+                }
+
+                if (plan.TargetRefreshHz > 0)
+                {
+                    int targetHz = plan.TargetRefreshHz;
                     int applied = GpuController.SetDisplayRefreshRateExact(targetHz);
                     if (applied > 0)
-                        ShowGpuBalloon(L.T($"Питание от сети • Экран: {applied} Гц", $"AC Power • Display: {applied} Hz", $"已接入电源 • 屏幕：{applied} Hz"));
-                });
-            }
-            else if (restoredParts.Count > 0 && !_uiDispatcher.IsDisposed)
-            {
-                string summary = string.Join(" • ", restoredParts);
-                _uiDispatcher.BeginInvoke(() =>
-                    ShowGpuBalloon(L.T("Питание от сети • ", "AC Power • ", "已接入电源 • ") + summary));
-            }
+                    {
+                        _autoPreviousRefreshHz = 0;
+                        PersistAutoBatteryRestoreState();
+                        restoredParts.Insert(0, L.T($"Экран: {applied} Гц", $"Display: {applied} Hz", $"屏幕：{applied} Hz"));
+                        AppLog.Info($"AutoPower: AC reconnect restored (hz={applied}, extra={restoredParts.Count - 1})");
+                        ShowGpuBalloon(L.T("Питание от сети • ", "AC Power • ", "已接入电源 • ") + string.Join(" • ", restoredParts));
+                    }
+                    else
+                    {
+                        _autoPreviousRefreshHz = targetHz;
+                        PersistAutoBatteryRestoreState();
+                        AppLog.Info($"AutoPower: refresh rate restore to {targetHz} Hz failed, scheduling retry");
+                        if (restoredParts.Count > 0)
+                            ShowGpuBalloon(L.T("Питание от сети • ", "AC Power • ", "已接入电源 • ") + string.Join(" • ", restoredParts));
+                        _ = SchedulePendingRefreshRetryAsync(targetHz, 2500);
+                    }
+                    return;
+                }
+
+                if (restoredParts.Count > 0)
+                {
+                    AppLog.Info($"AutoPower: AC reconnect restored (extra={restoredParts.Count})");
+                    ShowGpuBalloon(L.T("Питание от сети • ", "AC Power • ", "已接入电源 • ") + string.Join(" • ", restoredParts));
+                }
+            });
         }
         else
         {
@@ -2705,7 +2865,6 @@ private void HideNativeTooltip()
             HardwareSettings.PerformanceModeActive = false;
             HardwareSettings.HunterModeActive = false;
             HardwareSettings.ActiveBiosPowerModeCode = 0;
-            Interlocked.Exchange(ref _lastAutoOnAc, SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online ? 1 : 0);
             HandlePowerModeChanged(false);
             GpuController.InvalidateDgpuStateCache();
             Interlocked.Exchange(ref _suppressBacklightEventsUntil, Environment.TickCount64 + ResumeSettleMilliseconds);
@@ -2714,6 +2873,7 @@ private void HideNativeTooltip()
             _keepAwake.CancelOnResume();
             ExtendedTools.RemoteWorkMode.ResumeIfActive();
             _ = Task.Run(_micMute.Sync);
+            SchedulePowerLineEvaluation();
         }
     }
 
@@ -2923,11 +3083,7 @@ private void HideNativeTooltip()
                 bool nextAuto = !GpuController.AutoPowerModeEnabled;
                 GpuController.AutoPowerModeEnabled = nextAuto;
                 if (!nextAuto)
-                {
-                    _autoDisabledDgpuOnBattery = false;
-                    _autoPreviousRefreshHz = 0;
-                    _autoPreviousIgpuMode = null;
-                }
+                    ClearAutoBatteryRestoreState();
                 GpuController.ApplyTurboBoostPolicy();
                 ShowGpuBalloon(nextAuto
                     ? L.T("Автоэкономия от батареи включена.", "Auto battery saver enabled.", "电池自动省电已开启。")
@@ -3064,6 +3220,7 @@ private void HideNativeTooltip()
                 GpuController.OpenNvidiaControlPanel(ShowGpuBalloon);
                 break;
             case "tray_menu_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
                 TrayMenuVisibility.ShowDialog(DisableAllBackgroundServices);
                 break;
             case "drivers_dialog":
@@ -3232,6 +3389,7 @@ private void HideNativeTooltip()
         private readonly Action<string?> _onTooltip;
         private readonly Action _onDisplayResume;
         private readonly Action<bool> _onLidStateChanged;
+        private readonly Action _onPowerStatusChanged;
         private readonly Action<string> _onDeviceChange;
         private readonly Action _onClipboardUpdate;
         private readonly Action _onTaskbarCreated;
@@ -3240,13 +3398,14 @@ private void HideNativeTooltip()
         private readonly Func<int, bool> _onExtraHotkey;
 
         internal MessageWindow(Action<string?> onTooltip,
-            Action onDisplayResume, Action<bool> onLidStateChanged, Action<string> onDeviceChange, Action onClipboardUpdate,
+            Action onDisplayResume, Action<bool> onLidStateChanged, Action onPowerStatusChanged, Action<string> onDeviceChange, Action onClipboardUpdate,
             Action onTaskbarCreated, Action onActivateInstance, Action onLaunchCircleSearch,
             Func<int, bool> onExtraHotkey)
         {
             _onTooltip = onTooltip;
             _onDisplayResume = onDisplayResume;
             _onLidStateChanged = onLidStateChanged;
+            _onPowerStatusChanged = onPowerStatusChanged;
             _onDeviceChange = onDeviceChange;
             _onClipboardUpdate = onClipboardUpdate;
             _onTaskbarCreated = onTaskbarCreated;
@@ -3278,16 +3437,24 @@ private void HideNativeTooltip()
                 _onLaunchCircleSearch();
                 return;
             }
-            if (message.Msg == NativeMethods.WmPowerBroadcast
-                && message.WParam.ToInt32() == NativeMethods.PbtPowerSettingChange
-                && message.LParam != IntPtr.Zero)
+            if (message.Msg == NativeMethods.WmPowerBroadcast)
             {
-                var setting = System.Runtime.InteropServices.Marshal
-                    .PtrToStructure<NativeMethods.PowerBroadcastSetting>(message.LParam);
-                if (setting.PowerSetting == NativeMethods.GuidConsoleDisplayState && setting.Data == 1)
-                    _onDisplayResume();
-                else if (setting.PowerSetting == NativeMethods.GuidLidswitchStateChange)
-                    _onLidStateChanged(setting.Data == 0);
+                int powerEvent = message.WParam.ToInt32();
+                if (powerEvent == NativeMethods.PbtApmPowerStatusChange)
+                {
+                    _onPowerStatusChanged();
+                }
+                else if (powerEvent == NativeMethods.PbtPowerSettingChange && message.LParam != IntPtr.Zero)
+                {
+                    var setting = System.Runtime.InteropServices.Marshal
+                        .PtrToStructure<NativeMethods.PowerBroadcastSetting>(message.LParam);
+                    if (setting.PowerSetting == NativeMethods.GuidConsoleDisplayState && setting.Data == 1)
+                        _onDisplayResume();
+                    else if (setting.PowerSetting == NativeMethods.GuidLidswitchStateChange)
+                        _onLidStateChanged(setting.Data == 0);
+                    else if (setting.PowerSetting == NativeMethods.GuidAcDcPowerSource)
+                        _onPowerStatusChanged();
+                }
                 base.WndProc(ref message);
                 return;
             }

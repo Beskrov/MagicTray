@@ -546,4 +546,57 @@ internal static class PrivilegedHardware
         if (value is not null && Marshal.IsComObject(value))
             Marshal.FinalReleaseComObject(value);
     }
+
+    internal static string GetTaskDiagnosticStatus()
+    {
+        dynamic? service = null;
+        dynamic? folder = null;
+        dynamic? task = null;
+        dynamic? definition = null;
+        dynamic? action = null;
+        try
+        {
+            service = CreateService();
+            folder = service.GetFolder("\\");
+            task = folder.GetTask(TaskName);
+            bool enabled = Convert.ToBoolean(task.Enabled);
+            int stateCode = Convert.ToInt32(task.State);
+            string state = stateCode switch
+            {
+                1 => "Disabled",
+                2 => "Queued",
+                3 => "Ready",
+                4 => "Running",
+                _ => $"Unknown({stateCode})"
+            };
+            definition = task.Definition;
+            action = definition.Actions.Item(1);
+            var executablePath = Convert.ToString(action.Path);
+            bool matchesExe = !string.IsNullOrWhiteSpace(executablePath)
+                && File.Exists(executablePath)
+                && string.Equals(Path.GetFullPath(executablePath), Path.GetFullPath(GetExecutablePath()), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Convert.ToString(action.Arguments)?.Trim(), "--run-pending-hardware-command", StringComparison.Ordinal);
+            return $"Installed=True, Enabled={enabled}, State={state}, MatchesExe={matchesExe}";
+        }
+        catch (FileNotFoundException)
+        {
+            return "Installed=False";
+        }
+        catch (COMException exception) when ((uint)exception.HResult == 0x80070002)
+        {
+            return "Installed=False";
+        }
+        catch
+        {
+            return "Unavailable";
+        }
+        finally
+        {
+            Release(action);
+            Release(definition);
+            Release(task);
+            Release(folder);
+            Release(service);
+        }
+    }
 }

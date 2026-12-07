@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
@@ -27,7 +28,8 @@ internal static partial class SettingsBackupService
         "PendingHardwareCommand",
         "HardwareCommandResult",
         "SensorSnapshot",
-        "ChargeOnceReturnMode"
+        "ChargeOnceReturnMode",
+        "AutoBatteryRestoreState"
     };
 
     private static string AppDataDir => Path.Combine(
@@ -373,12 +375,102 @@ internal static partial class SettingsBackupService
         }
     }
 
+    internal static string ClassifyWindowsPowerScheme(Guid? schemeGuid)
+    {
+        if (!schemeGuid.HasValue)
+            return "Unknown";
+
+        return schemeGuid.Value.ToString("D").ToLowerInvariant() switch
+        {
+            "381b4222-f694-41f0-9685-ff5bb260df2e" => "Balanced",
+            "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" => "HighPerformance",
+            "a1841308-3541-4fab-bc81-f71556f20b4a" => "PowerSaver",
+            "e9a42b02-d5df-448d-aa00-03f14749eb61" => "UltimatePerformance",
+            _ => "Custom"
+        };
+    }
+
+    internal static bool IsRelevantDiagnosticEventLine(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line) || !line.Contains("[INFO]", StringComparison.Ordinal))
+            return false;
+
+        return line.Contains("AutoPower:", StringComparison.Ordinal)
+            || line.Contains("Display turned on", StringComparison.Ordinal)
+            || line.Contains("SetDgpuStateDirect", StringComparison.Ordinal)
+            || line.Contains("PowerMode", StringComparison.Ordinal)
+            || line.Contains("ChangeDisplaySettingsEx", StringComparison.Ordinal)
+            || line.Contains("NvidiaService", StringComparison.Ordinal);
+    }
+
+    private static string DescribeProfilesSummary()
+    {
+        string activeTriggers = "none";
+        try
+        {
+            if (File.Exists(SystemProfileService.ConfigPath))
+            {
+                var list = JsonSerializer.Deserialize<List<SystemProfileService.SystemProfile>>(
+                    File.ReadAllText(SystemProfileService.ConfigPath));
+                if (list is { Count: > 0 })
+                {
+                    var flags = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var p in list)
+                    {
+                        if (!p.Enabled || p.Triggers == ProfileTrigger.None)
+                            continue;
+                        foreach (ProfileTrigger flag in Enum.GetValues<ProfileTrigger>())
+                        {
+                            if (flag != ProfileTrigger.None && p.Triggers.HasFlag(flag))
+                                flags.Add(flag.ToString());
+                        }
+                    }
+                    if (flags.Count > 0)
+                        activeTriggers = string.Join(", ", flags.OrderBy(x => x, StringComparer.Ordinal));
+                }
+            }
+        }
+        catch
+        {
+            activeTriggers = "unavailable";
+        }
+
+        string appProf = "0/0";
+        try
+        {
+            string appPath = Path.Combine(AppDataDir, "app_profiles.json");
+            if (File.Exists(appPath))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(appPath));
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    int total = 0, enabled = 0;
+                    foreach (var item in doc.RootElement.EnumerateArray())
+                    {
+                        total++;
+                        if (item.TryGetProperty("Enabled", out var en) && en.ValueKind == JsonValueKind.True)
+                            enabled++;
+                    }
+                    appProf = $"{enabled}/{total}";
+                }
+            }
+        }
+        catch
+        {
+            appProf = "unavailable";
+        }
+
+        return $"Scenarios={SystemProfileService.ScenariosEnabled}, ActiveTriggers={activeTriggers}, AppProfiles={appProf}";
+    }
+
     /// <summary>
     /// Формирует компактный отчёт о системе и состоянии MagicTray без серийных номеров,
-    /// без личных путей/имени пользователя и без пробуждения спящей dGPU.
+    /// без личных путей/имени пользователя, без названий игр и без пробуждения спящей dGPU.
+    /// При <paramref name="includeAdminData"/> = true (и правах администратора) дополняется живым опросом BIOS/WMI и служб.
     /// </summary>
-    internal static string BuildDiagnosticsReport()
+    internal static string BuildDiagnosticsReport(bool includeAdminData = false)
     {
+        bool adminModeActive = includeAdminData && ExtendedTools.IsAdmin();
         var sb = new StringBuilder();
         var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "?";
         string product = SafeReadRegString(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName");
@@ -394,7 +486,7 @@ internal static partial class SettingsBackupService
             cVersion = SafeReadRegString(@"HKEY_LOCAL_MACHINE\SOFTWARE\Huawei\BIOS", "CVersion", "none");
 
         var uiCulture = CultureInfo.CurrentUICulture;
-        sb.AppendLine($"MagicTray: v{version} (Admin={ExtendedTools.IsAdmin()}, Lang={L.Detect(uiCulture)}/{uiCulture.Name}, Theme={ThemePalette.Mode}/Dark={ThemePalette.Current.IsDark}, Startup={StartupManager.IsEnabled})");
+        sb.AppendLine($"MagicTray: v{version} (Admin={ExtendedTools.IsAdmin()}, DiagMode={(adminModeActive ? "Admin" : "Standard")}, Lang={L.Detect(uiCulture)}/{uiCulture.Name}, Theme={ThemePalette.Mode}/Dark={ThemePalette.Current.IsDark}, Startup={StartupManager.IsEnabled}, StartupMatchesExe={StartupManager.IsRegisteredForCurrentPath()})");
         sb.AppendLine($"Runtime: {RuntimeInformation.FrameworkDescription} | OS: {Environment.OSVersion.VersionString}");
         sb.AppendLine($"Model: {product} | Board: {board} | BIOS: {biosVer} | SKU: {sku}");
         sb.AppendLine($"HonorBiosIds: DeviceTypeEx={deviceTypeEx}, CVersion={cVersion}");
@@ -427,7 +519,13 @@ internal static partial class SettingsBackupService
             int curHz = GpuController.GetCurrentRefreshRate();
             var hw = HardwareCapabilities.Current;
             var colorInfo = ExtendedTools.DisplayColorManager.GetSelfCheckInfo();
-            sb.AppendLine($"Display: Count={displayCount}, Primary={primary.Width}x{primary.Height}@{dpiPct}%, Refresh={curHz}Hz ({hw.MinRefreshHz}..{hw.MaxRefreshHz}Hz), BuiltInActive={colorInfo.PanelActive}, Pipeline={colorInfo.Pipeline?.ToString() ?? "N/A"}, Label={colorInfo.MenuLabel}");
+            bool drrSupp = GpuController.IsDynamicRefreshRateSupported();
+            bool drrOn = drrSupp && GpuController.IsDynamicRefreshRateEnabled();
+            bool alsBrightSupp = GpuController.IsAdaptiveBrightnessSupported();
+            bool? alsBrightOn = alsBrightSupp ? GpuController.GetAdaptiveBrightnessEnabled() : null;
+            int bright = BrightnessController.GetCurrentBrightness();
+            string brightText = bright >= 0 ? $"{bright}%" : "N/A";
+            sb.AppendLine($"Display: Count={displayCount}, Primary={primary.Width}x{primary.Height}@{dpiPct}%, Refresh={curHz}Hz ({hw.MinRefreshHz}..{hw.MaxRefreshHz}Hz), DRR={drrSupp}/{drrOn}, WinALS={alsBrightSupp}/{(alsBrightOn.HasValue ? alsBrightOn.Value.ToString() : "N/A")}, Brightness={brightText}, BuiltInActive={colorInfo.PanelActive}, Pipeline={colorInfo.Pipeline?.ToString() ?? "N/A"}, Label={colorInfo.MenuLabel}");
         }
         catch
         {
@@ -445,10 +543,24 @@ internal static partial class SettingsBackupService
             sb.AppendLine("dGPU: unavailable");
         }
 
+        try
+        {
+            string pendingRaw = HardwareSettings.SerializeAutoBatteryRestore(HardwareSettings.AutoBatteryRestore);
+            string pendingText = string.IsNullOrEmpty(pendingRaw) ? "none" : pendingRaw;
+            sb.AppendLine($"AutoPower: Enabled={GpuController.AutoPowerModeEnabled}, DisableDgpu={GpuController.AutoPowerDisableDgpu}, LowerHz={GpuController.AutoPowerLowerRefreshRate}, PreferDrr={GpuController.AutoPowerPreferDrr}, LimitTurbo={GpuController.AutoPowerLimitTurboBoost}, LimitIgpu={GpuController.AutoPowerLimitIgpu}, AlsBright={GpuController.AutoPowerEnableAdaptiveBrightness}, DimBright={GpuController.AutoPowerDimBrightness} (-{GpuController.AutoPowerBrightnessDropPercent}%), IgpuMode={GpuController.CurrentEffectiveIgpuPowerMode}, PendingRestore={pendingText}");
+        }
+        catch
+        {
+            sb.AppendLine("AutoPower: unavailable");
+        }
+
         string powerMaskText = HardwareSettings.PowerModeMask is int mask ? $"0x{mask:X}" : "?";
-        sb.AppendLine($"Power: TurboBoost={GpuController.TurboBoostMode}, Performance={HardwareSettings.PerformanceModeActive}, HUNTER={HardwareSettings.HunterModeActive}, PowerModeMask={powerMaskText}, ActiveBiosMode={HardwareSettings.ActiveBiosPowerModeCode?.ToString() ?? "?"}");
+        string winScheme = ClassifyWindowsPowerScheme(GpuController.GetActivePowerSchemeGuid());
+        sb.AppendLine($"Power: WinScheme={winScheme}, TurboBoost={GpuController.TurboBoostMode}, Performance={HardwareSettings.PerformanceModeActive}, HUNTER={HardwareSettings.HunterModeActive}, PowerModeMask={powerMaskText}, ActiveBiosMode={HardwareSettings.ActiveBiosPowerModeCode?.ToString() ?? "?"}");
         sb.AppendLine($"BatteryLimit: {HardwareSettings.BatteryProtection?.ToString() ?? "?"} (Preferred={HardwareSettings.PreferredBatteryProtection?.ToString() ?? "?"}, ChargeOnceReturn={HardwareSettings.ChargeOnceReturnMode?.ToString() ?? "none"}) | ChargeTurbo: Supported={HardwareSettings.ChargeTurboSupported?.ToString() ?? "?"}, Proto={HardwareSettings.ChargeTurboProtocol?.ToString() ?? "?"}, Enabled={HardwareSettings.ChargeTurboEnabled?.ToString() ?? "?"}");
-        sb.AppendLine($"Input: FnLock(Supported={HardwareSettings.FnLockSupported?.ToString() ?? "?"}, Enabled={HardwareSettings.FnLockEnabled?.ToString() ?? "?"}), FnKeys(F10={GpuController.GetFnKeyAction("F10")}, F11={GpuController.GetFnKeyAction("F11")}, F12={GpuController.GetFnKeyAction("F12")}), OsdInstalled={DriverUpdateService.IsOsdInstalled()}, CustomHotkeys={CustomHotkeyManager.GetConfiguredSummary().Count}");
+        sb.AppendLine($"Keyboard: Level={HardwareSettings.KeyboardBacklight?.ToString() ?? "?"}, Timeout={HardwareSettings.KeyboardBacklightTimeout}s, MouseWake={HardwareSettings.SmartBacklightMouseWake}, OffOnLock={HardwareSettings.SmartBacklightOffOnLock}, OffLowBat={HardwareSettings.SmartBacklightOffLowBattery}, Als={HardwareSettings.SmartBacklightAlsEnabled}, StartupLevel={HardwareSettings.SmartBacklightStartupLevel?.ToString() ?? "unchanged"}, Schedule={HardwareSettings.BacklightScheduleEnabled} ({HardwareSettings.BacklightOnHour}:00..{HardwareSettings.BacklightOffHour}:00/{HardwareSettings.BacklightScheduleLevel})");
+        sb.AppendLine($"Input: FnLock(Supported={HardwareSettings.FnLockSupported?.ToString() ?? "?"}, Enabled={HardwareSettings.FnLockEnabled?.ToString() ?? "?"}), FnKeys(F10={GpuController.GetFnKeyAction("F10")}, F11={GpuController.GetFnKeyAction("F11")}, F12={GpuController.GetFnKeyAction("F12")}), OsdInstalled={DriverUpdateService.IsOsdInstalled()}, CustomHotkeys={CustomHotkeyManager.GetConfiguredSummary().Count}, PrintScreen={(GpuController.PrintScreenOpensSnippingTool ? "Snipping" : "Clipboard")}, Clipboard(Enabled={HardwareSettings.ClipboardHistoryEnabled}), TextLayout(Layout={HardwareSettings.TextLayoutHotkeyKey != 0}, Case={HardwareSettings.TextCaseHotkeyKey != 0}, AutoSwitch={HardwareSettings.TextLayoutAutoSwitchKeyboard}, LastWord={HardwareSettings.TextLayoutLastWordFallback})");
+        sb.AppendLine($"Profiles: {DescribeProfilesSummary()}");
 
         try
         {
@@ -476,6 +588,52 @@ internal static partial class SettingsBackupService
         if (live.HasValue)
             sb.AppendLine($"BatteryLive: OnAC={live.Value.OnAc}, Charging={live.Value.IsCharging}, Power={(live.Value.Watts.HasValue ? $"{live.Value.Watts.Value:F1} W" : "N/A")}");
 
+        if (HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var cachedSnap))
+        {
+            sb.AppendLine($"CachedSensors: Fresh={cachedSnap.IsFresh}, Cpu={cachedSnap.CpuTemperature?.ToString() ?? "N/A"}C, Bat={cachedSnap.BatteryTemperature?.ToString() ?? "N/A"}C, Fan1={cachedSnap.Fan1Rpm?.ToString() ?? "N/A"}, Fan2={cachedSnap.Fan2Rpm?.ToString() ?? "N/A"}, Charge={(cachedSnap.ChargeStart.HasValue && cachedSnap.ChargeEnd.HasValue ? $"{cachedSnap.ChargeStart}-{cachedSnap.ChargeEnd}%" : "N/A")}");
+        }
+        else
+        {
+            sb.AppendLine("CachedSensors: none");
+        }
+
+        if (adminModeActive)
+        {
+            sb.AppendLine("[AdminDiagnostics]");
+            if (HardwareCapabilities.Current.HasHonorWmi)
+            {
+                try
+                {
+                    HardwareSensorController.ReadAndStore("diag-" + Guid.NewGuid().ToString("N"));
+                    if (HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var liveSnap))
+                    {
+                        sb.AppendLine(
+                            $"LiveBiosSensors: Cpu={liveSnap.CpuTemperature?.ToString() ?? "N/A"}C, " +
+                            $"Bat={liveSnap.BatteryTemperature?.ToString() ?? "N/A"}C, " +
+                            $"Fan1={liveSnap.Fan1Rpm?.ToString() ?? "N/A"} (target {liveSnap.Fan1TargetRpm?.ToString() ?? "N/A"}), " +
+                            $"Fan2={liveSnap.Fan2Rpm?.ToString() ?? "N/A"} (target {liveSnap.Fan2TargetRpm?.ToString() ?? "N/A"}), " +
+                            $"Charge={(liveSnap.ChargeStart.HasValue && liveSnap.ChargeEnd.HasValue ? $"{liveSnap.ChargeStart}-{liveSnap.ChargeEnd}%" : "N/A")}, " +
+                            $"PowerMode={liveSnap.PerformanceMode?.ToString() ?? "N/A"}, KbMode={liveSnap.KeyboardBacklightMode?.ToString() ?? "N/A"}");
+                    }
+                    else
+                    {
+                        sb.AppendLine("LiveBiosSensors: unavailable");
+                    }
+                }
+                catch
+                {
+                    sb.AppendLine("LiveBiosSensors: unavailable");
+                }
+            }
+            else
+            {
+                sb.AppendLine("LiveBiosSensors: N/A (non-HONOR)");
+            }
+
+            sb.AppendLine($"PrivilegedTask: {PrivilegedHardware.GetTaskDiagnosticStatus()}");
+            sb.AppendLine($"NvidiaService: {GpuController.GetNvidiaServiceDiagnosticStatus()}");
+        }
+
         try
         {
             if (File.Exists(AppLog.FilePath))
@@ -496,56 +654,191 @@ internal static partial class SettingsBackupService
                 {
                     sb.AppendLine("RecentErrors: none");
                 }
+
+                var recentEvents = File.ReadLines(AppLog.FilePath)
+                    .Where(IsRelevantDiagnosticEventLine)
+                    .TakeLast(6)
+                    .Select(SanitizeDiagnosticsLine)
+                    .Where(l => !string.IsNullOrEmpty(l))
+                    .ToList();
+                if (recentEvents.Count > 0)
+                {
+                    sb.AppendLine("RecentEvents:");
+                    foreach (var ev in recentEvents)
+                        sb.AppendLine($"  {ev}");
+                }
+                else
+                {
+                    sb.AppendLine("RecentEvents: none");
+                }
             }
             else
             {
                 sb.AppendLine("RecentErrors: none");
+                sb.AppendLine("RecentEvents: none");
             }
         }
         catch
         {
             sb.AppendLine("RecentErrors: unavailable");
+            sb.AppendLine("RecentEvents: unavailable");
         }
 
         return sb.ToString().TrimEnd();
+    }
+
+    internal static int RunAdminDiagnosticsCli(string? outputPath)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath))
+            return 2;
+
+        try
+        {
+            string report = BuildDiagnosticsReport(includeAdminData: ExtendedTools.IsAdmin());
+            File.WriteAllText(outputPath, report, Encoding.UTF8);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("RunAdminDiagnosticsCli failed", ex);
+            return 1;
+        }
     }
 
     internal static void CopyDiagnosticsToClipboard(IWin32Window? owner = null, bool offerOpenIssues = true)
     {
         try
         {
-            string report = BuildDiagnosticsReport();
-            Clipboard.SetText(report);
-            if (!offerOpenIssues)
-            {
-                ExtendedTools.Notify(L.T(
-                    "Диагностика скопирована в буфер обмена (без серийных номеров).",
-                    "Diagnostics copied to clipboard (no serial numbers).",
-                    "诊断信息已复制到剪贴板（不含序列号）。"));
-                return;
-            }
-
-            var answer = MessageBox.Show(
-                owner,
-                L.T(
-                    "Диагностика скопирована в буфер обмена (без серийных номеров и личных данных).\n\n" +
-                    "Открыть страницу GitHub, чтобы создать тему о проблеме и сразу вставить туда этот отчёт?",
-                    "Diagnostics copied to clipboard (no serial numbers or personal data).\n\n" +
-                    "Open the GitHub Issues page so you can create an issue and paste this report?",
-                    "诊断报告已复制到剪贴板（不含序列号与个人隐私信息）。\n\n" +
-                    "是否立即打开 GitHub 问题反馈页面以便创建议题并粘贴该报告？"),
-                "MagicTray",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Information);
-
-            if (answer == DialogResult.Yes)
-            {
-                using var _ = Process.Start(new ProcessStartInfo(GitHubNewIssueUrl) { UseShellExecute = true });
-            }
+            string report = BuildDiagnosticsReport(includeAdminData: false);
+            FinishCopyDiagnostics(report, includedAdminData: false, owner, offerOpenIssues);
         }
         catch (Exception ex)
         {
             AppLog.Error("Failed to copy diagnostics", ex);
+        }
+    }
+
+    internal static async Task CopyDiagnosticsToClipboardAsync(
+        IWin32Window? owner = null,
+        bool includeAdminData = false,
+        bool offerOpenIssues = true)
+    {
+        try
+        {
+            string? report = null;
+            bool usedAdmin = false;
+
+            if (!includeAdminData)
+            {
+                report = await Task.Run(() => BuildDiagnosticsReport(includeAdminData: false));
+            }
+            else if (ExtendedTools.IsAdmin())
+            {
+                report = await Task.Run(() => BuildDiagnosticsReport(includeAdminData: true));
+                usedAdmin = true;
+            }
+            else
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), $"magictray-diag-{Guid.NewGuid():N}.txt");
+                try
+                {
+                    string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
+                    var psi = new ProcessStartInfo(exePath, $"--collect-admin-diagnostics \"{outPath}\"")
+                    {
+                        UseShellExecute = true,
+                        Verb = "runas",
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+                    using var proc = Process.Start(psi);
+                    if (proc is not null)
+                    {
+                        using var cts = new CancellationTokenSource(15_000);
+                        await proc.WaitForExitAsync(cts.Token);
+                        if (proc.ExitCode == 0 && File.Exists(outPath))
+                        {
+                            report = await File.ReadAllTextAsync(outPath, Encoding.UTF8);
+                            usedAdmin = true;
+                        }
+                    }
+                }
+                catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+                {
+                    ExtendedTools.Notify(L.T(
+                        "Запрос прав администратора отменён. Снимите галочку для диагностики без прав администратора.",
+                        "Administrator prompt cancelled. Uncheck the box for standard diagnostics.",
+                        "已取消管理员授权。取消勾选即可收集普通诊断信息。"));
+                    return;
+                }
+                finally
+                {
+                    try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+                }
+
+                if (string.IsNullOrWhiteSpace(report))
+                {
+                    ExtendedTools.Notify(L.T(
+                        "Не удалось собрать расширенную диагностику с правами администратора — собираем стандартный отчёт.",
+                        "Could not collect elevated diagnostics — falling back to standard report.",
+                        "无法获取管理员诊断信息，已回退为标准报告。"));
+                    report = await Task.Run(() => BuildDiagnosticsReport(includeAdminData: false));
+                    usedAdmin = false;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(report))
+                return;
+
+            FinishCopyDiagnostics(report, usedAdmin, owner, offerOpenIssues);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Failed to copy diagnostics async", ex);
+        }
+    }
+
+    private static void FinishCopyDiagnostics(string report, bool includedAdminData, IWin32Window? owner, bool offerOpenIssues)
+    {
+        Clipboard.SetText(report);
+        if (!offerOpenIssues)
+        {
+            ExtendedTools.Notify(includedAdminData
+                ? L.T(
+                    "Диагностика (с живыми данными BIOS/WMI и служб) скопирована в буфер обмена.",
+                    "Diagnostics (with live BIOS/WMI & service telemetry) copied to clipboard.",
+                    "诊断信息（含实时 BIOS/WMI 与服务状态）已复制到剪贴板。")
+                : L.T(
+                    "Диагностика скопирована в буфер обмена (без серийных номеров).",
+                    "Diagnostics copied to clipboard (no serial numbers).",
+                    "诊断信息已复制到剪贴板（不含序列号）。"));
+            return;
+        }
+
+        string msg = includedAdminData
+            ? L.T(
+                "Расширенная диагностика (включая живые датчики BIOS/WMI и статус задачи, без серийных номеров и личных данных) скопирована в буфер обмена.\n\n" +
+                "Открыть страницу GitHub, чтобы создать тему о проблеме и сразу вставить туда этот отчёт?",
+                "Extended diagnostics (including live BIOS/WMI sensors & task status, no serial numbers or personal data) copied to clipboard.\n\n" +
+                "Open the GitHub Issues page so you can create an issue and paste this report?",
+                "扩展诊断信息（含实时 BIOS/WMI 传感器与任务状态，不含序列号与个人隐私信息）已复制到剪贴板。\n\n" +
+                "是否立即打开 GitHub 问题反馈页面以便创建议题并粘贴该报告？")
+            : L.T(
+                "Диагностика скопирована в буфер обмена (без серийных номеров и личных данных).\n\n" +
+                "Открыть страницу GitHub, чтобы создать тему о проблеме и сразу вставить туда этот отчёт?",
+                "Diagnostics copied to clipboard (no serial numbers or personal data).\n\n" +
+                "Open the GitHub Issues page so you can create an issue and paste this report?",
+                "诊断报告已复制到剪贴板（不含序列号与个人隐私信息）。\n\n" +
+                "是否立即打开 GitHub 问题反馈页面以便创建议题并粘贴该报告？");
+
+        var answer = MessageBox.Show(
+            owner,
+            msg,
+            "MagicTray",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Information);
+
+        if (answer == DialogResult.Yes)
+        {
+            using var _ = Process.Start(new ProcessStartInfo(GitHubNewIssueUrl) { UseShellExecute = true });
         }
     }
 }

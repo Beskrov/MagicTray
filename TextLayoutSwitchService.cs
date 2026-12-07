@@ -341,8 +341,7 @@ internal sealed class TextLayoutSwitchService : IDisposable
         if ((mods & ModAlt) != 0) parts.Add("Alt");
         if ((mods & ModShift) != 0) parts.Add("Shift");
 
-        Keys k = (Keys)key;
-        parts.Add(k == Keys.Pause ? "Pause / Break" : k.ToString());
+        parts.Add(CustomHotkeyManager.FormatKeyName((Keys)key));
         return string.Join(" + ", parts);
     }
 

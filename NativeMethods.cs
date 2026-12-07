@@ -50,10 +50,12 @@ internal static partial class NativeMethods
     internal const int HidpStatusSuccess = 0x00110000;
 
     internal const int WmPowerBroadcast = 0x0218;
+    internal const int PbtApmPowerStatusChange = 0x000A;
     internal const int PbtPowerSettingChange = 0x8013;
     internal const uint DeviceNotifyWindowHandle = 0x00000000;
     internal static readonly Guid GuidConsoleDisplayState = new("6fe69556-704a-47a0-8f24-c28d936fda47");
     internal static readonly Guid GuidLidswitchStateChange = new("ba3e0f4d-b817-4094-a2d1-d56379e6a0f3");
+    internal static readonly Guid GuidAcDcPowerSource = new("5d3e9a59-e9d5-4b00-a6bd-ff34ff516548");
 
     internal const int WmDeviceChange = 0x0219;
     internal const int DbtDeviceArrival = 0x8000;

@@ -72,6 +72,7 @@ internal sealed class TrayCommandPopup : Form
     private HardwareProfile _hw = HardwareCapabilities.Current;
     private Label? _lblTelemetry;
     private Button? _btnUpdate;
+    private Button? _btnTheme;
     private ToolTip? _tip;
     private Action? _syncDeckTabUi;
     private Action? _syncGraphicsTabUi;
@@ -376,6 +377,9 @@ internal sealed class TrayCommandPopup : Form
             && !isForegroundOwnedByCurrentProcess;
     }
 
+    internal static bool IsStandaloneProcessWindow(Control? control) =>
+        control is DriverManagerForm or ExtendedTools.InfoAndHelpForm;
+
     private static bool IsForegroundOwnedByCurrentProcess()
     {
         IntPtr fg = GetForegroundWindow();
@@ -384,7 +388,7 @@ internal sealed class TrayCommandPopup : Form
         _ = GetWindowThreadProcessId(fg, out uint pid);
         if (pid != (uint)Environment.ProcessId)
             return false;
-        if (Control.FromHandle(fg) is DriverManagerForm)
+        if (IsStandaloneProcessWindow(Control.FromHandle(fg)))
             return false;
         return true;
     }
@@ -398,6 +402,28 @@ internal sealed class TrayCommandPopup : Form
         {
             if (inst.InvokeRequired) inst.BeginInvoke(inst.Close);
             else inst.Close();
+        }
+        catch { }
+    }
+
+    internal static void RefreshThemeIfOpen()
+    {
+        var inst = _instance;
+        if (inst is null || inst.IsDisposed)
+            return;
+        void Apply()
+        {
+            if (inst.IsDisposed)
+                return;
+            if (inst._btnTheme is { IsDisposed: false } btnTheme)
+                btnTheme.Text = ThemePalette.IsDarkActive ? "☾" : "☀";
+            ThemePalette.Apply(inst);
+            inst.Invalidate(true);
+        }
+        try
+        {
+            if (inst.InvokeRequired) inst.BeginInvoke(Apply);
+            else Apply();
         }
         catch { }
     }
@@ -559,21 +585,38 @@ internal sealed class TrayCommandPopup : Form
         e.Graphics.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
     }
 
-    private void RunModalChild(Action action)
+    private void RunModalChild(Action action, bool hideWhileOpen = false)
     {
         using var _ = SuppressAutoCloseScope(postGraceMs: 350, restoreFocusOnExit: false);
         bool prevTopMost = TopMost;
+        bool wasVisible = Visible;
         TopMost = false;
+        if (hideWhileOpen && wasVisible)
+            Hide();
         try { action(); }
         finally
         {
             if (!IsDisposed)
             {
                 TopMost = prevTopMost;
+                if (hideWhileOpen && wasVisible)
+                    Show();
                 _deactivatedWhileSuppressed = false;
                 Activate();
             }
         }
+    }
+
+    private void RunStandaloneModal(Action action)
+    {
+        if (!_pinned)
+        {
+            Close();
+            action();
+            return;
+        }
+
+        RunModalChild(action, hideWhileOpen: true);
     }
 
     private int GetCardWidth() => Math.Max(
@@ -891,6 +934,7 @@ internal sealed class TrayCommandPopup : Form
             Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
             Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0)
         };
+        _btnTheme = btnTheme;
         _tip.SetToolTip(btnTheme, L.T("Переключить светлую / тёмную тему", "Toggle Light / Dark theme", "切换浅色/深色主题"));
         btnTheme.Click += (_, _) =>
         {
@@ -1043,18 +1087,20 @@ internal sealed class TrayCommandPopup : Form
                 rail.Controls.Add(btn, 0, i);
             }
             rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            rail.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 34)));
+            rail.RowStyles.Add(new RowStyle(SizeType.Absolute, ThemePalette.Scale(this, 42)));
 
             var btnHelpRail = new Button
             {
-                Text = L.T("ℹ  Справка", "ℹ  Help", "ℹ  帮助"),
+                Text = L.T("ℹ Справка\nи контакты", "ℹ Help &\nContacts", "ℹ 帮助与联系"),
+                Tag = "info",
                 Font = ThemePalette.SmallFont,
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Padding = ThemePalette.ScalePadding(this, 8, 0, 6, 0),
+                Padding = ThemePalette.ScalePadding(this, 8, 2, 6, 2),
                 Margin = new Padding(0)
             };
-            btnHelpRail.Click += (_, _) => RunModalChild(_openHelp);
+            Tip(btnHelpRail, L.T("Справка и контакты: батарея, тема, бэкап настроек и обратная связь", "Help & Contacts: battery health, theme, settings backup, and contacts", "帮助与联系：电池健康、主题、配置备份与联系方式"));
+            btnHelpRail.Click += (_, _) => { if (!_pinned) Close(); _openHelp(); };
             rail.Controls.Add(btnHelpRail, 0, tabSpecs.Length + 1);
             return rail;
         }
@@ -1200,7 +1246,7 @@ internal sealed class TrayCommandPopup : Form
             _tip?.SetToolTip(btnGear, L.T("Настроить 5 профилей и сценарии...", "Configure 5 profiles & scenarios...", "编辑 5 组配置与场景..."));
             btnGear.Click += (_, _) =>
             {
-                RunModalChild(_profiles.ShowManagerDialog);
+                RunModalChild(_profiles.ShowManagerDialog, hideWhileOpen: true);
                 RebuildProfileButtons();
                 syncBiosFromDeck?.Invoke();
             };
@@ -1539,7 +1585,7 @@ internal sealed class TrayCommandPopup : Form
                 "Умная подсветка, таймер простоя и ночное расписание...",
                 "Smart backlight, idle timer & schedule...",
                 "智能背光、无操作关闭与定时计划..."));
-            btnKbHub.Click += (_, _) => RunModalChild(() => HubDialogs.ShowKeyboardHub(_smartBacklight, _schedule, _notify));
+            btnKbHub.Click += (_, _) => RunModalChild(() => HubDialogs.ShowKeyboardHub(_smartBacklight, _schedule, _notify), hideWhileOpen: true);
             kbFlow.Controls.Add(btnKbHub);
 
             quickControls.Add(kbFlow);
@@ -1891,7 +1937,7 @@ internal sealed class TrayCommandPopup : Form
                         _notify(L.T("Разгон сброшен (0 / 0).", "GPU OC reset (0 / 0).", "超频已重置 (0 / 0)。"));
                 }
             };
-            btnFull.Click += (_, _) => RunModalChild(GpuOverclockController.ShowDialog);
+            btnFull.Click += (_, _) => RunStandaloneModal(GpuOverclockController.ShowDialog);
 
             ocBtns.Controls.AddRange([new Label { Text = "FPS:", AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 4, 0) }, cmbFps, btnApply, btnReset, btnFull]);
             Tip(cmbFps, L.T("Глобальный лимит FPS в драйвере NVIDIA: ограничивает лишнюю нагрузку и нагрев в меню/играх. Не используйте при включённой генерации кадров (DLSS / FSR FG).", "Global NVIDIA driver FPS cap: prevents unnecessary load and heat in menus/games. Do not use with Frame Generation (DLSS / FSR FG).", "全局 NVIDIA FPS 上限：限制不必要的高帧率以降低发热。开启帧生成 (DLSS / FSR FG) 时请勿启用。"));
@@ -1981,7 +2027,7 @@ internal sealed class TrayCommandPopup : Form
         var extraFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
         var btnAppProf = new Button { Text = L.T("Автопрофили игр (.exe)...", "App auto-profiles (.exe)...", "应用自动配置 (.exe)..."), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2) };
         Tip(btnAppProf, L.T("Привязать Turbo Boost, цветовой профиль и HUNTER к запуску конкретных игр или программ и автоматически возвращать после выхода.", "Automatically switch Turbo Boost, color profile, and HUNTER when selected apps run and restore on exit.", "为指定游戏/程序绑定电源与色彩设置，退出后自动恢复。"));
-        btnAppProf.Click += (_, _) => RunModalChild(_openAppProfiles);
+        btnAppProf.Click += (_, _) => RunStandaloneModal(_openAppProfiles);
         extraFlow.Controls.Add(btnAppProf);
         stack.Controls.Add(MakeCard(L.T("Автоматизация", "Automation", "自动化"), extraFlow));
     }
@@ -2261,7 +2307,7 @@ internal sealed class TrayCommandPopup : Form
         Tip(btnAutoSaverCfg, L.T("Выбрать, что отключать/снижать при переходе на батарею...", "Configure which battery-saving actions run when unplugged...", "配置拔掉电源后要执行的省电操作..."));
         btnAutoSaverCfg.Click += (_, _) =>
         {
-            RunModalChild(() => HubDialogs.ShowAutoBatterySaverDialog(_notify));
+            RunModalChild(() => HubDialogs.ShowAutoBatterySaverDialog(_notify), hideWhileOpen: true);
             SyncAutoPowerRow();
         };
         autoSaverRow.Controls.AddRange([cbAutoPower, btnAutoSaverCfg]);
@@ -2375,7 +2421,7 @@ internal sealed class TrayCommandPopup : Form
             sysPowerFlow.Controls.Add(b);
         }
         AddSysBtn(L.T("Анализатор шума...", "Fan noise analyzer...", "风扇噪音分析..."),
-            () => RunModalChild(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))),
+            () => RunStandaloneModal(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))),
             L.T("Быстро найти скрытые причины нагрева и шума кулеров в простое.", "Quickly diagnose idle heat and fan noise triggers.", "快速排查空闲发热与风扇噪音原因。"));
         AddSysBtn(L.T("Сон", "Sleep", "睡眠"),
             () => { Close(); Application.SetSuspendState(PowerState.Suspend, false, false); },
@@ -2386,7 +2432,7 @@ internal sealed class TrayCommandPopup : Form
         if (hw.HasHonorWmi)
         {
             AddSysBtn(L.T("В BIOS (UEFI)...", "To BIOS...", "进入 BIOS..."),
-                () => RunModalChild(ExtendedTools.LidAndBiosTools.RebootToBiosInteractive),
+                () => RunStandaloneModal(ExtendedTools.LidAndBiosTools.RebootToBiosInteractive),
                 L.T("Перезагрузить ноутбук сразу в настройки BIOS/UEFI без нажатия F2.", "Reboot directly into BIOS/UEFI setup without pressing F2.", "直接重启进入 BIOS/UEFI 设置界面。"),
                 tag: "danger");
         }
@@ -2676,12 +2722,12 @@ internal sealed class TrayCommandPopup : Form
         };
         var btnGenIcc = new Button { Text = L.T("Базовые (EDID)…", "Base (EDID)...", "基础 (EDID)..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
         Tip(btnGenIcc, L.T("Генерирует и устанавливает стандартные ICC-профили (EDID Native / sRGB / P3) в систему Windows.", "Generates and installs standard Windows ICC color profiles (EDID Native / sRGB / P3).", "生成并向 Windows 安装基础 ICC 色彩配置。"));
-        btnGenIcc.Click += (_, _) => RunModalChild(HonorColorProfileInstaller.RunInteractive);
+        btnGenIcc.Click += (_, _) => RunModalChild(HonorColorProfileInstaller.RunInteractive, hideWhileOpen: true);
         var btnDispHub = new Button { Text = L.T("Подробнее…", "More...", "更多..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = new Padding(0, 0, 0, 2) };
         Tip(btnDispHub, L.T("Открыть окно подробного управления цветовыми профилями и встроенным экраном.", "Open detailed display & ICC color profile hub.", "打开屏幕与色彩管理详情窗口。"));
         btnDispHub.Click += (_, _) =>
         {
-            RunModalChild(() => HubDialogs.ShowDisplayHub(_notify));
+            RunModalChild(() => HubDialogs.ShowDisplayHub(_notify), hideWhileOpen: true);
             RebuildColorButtons();
         };
         colorActionsFlow.Controls.AddRange([btnAddCustomIcc, btnGenIcc, btnDispHub]);
@@ -2880,9 +2926,9 @@ internal sealed class TrayCommandPopup : Form
             var lblFirmwareKeys = new Label
             {
                 Text = L.T(
-                    "Штатные Fn-клавиши (Fn+P, микрофон, камера, подсветка и др.) зависят от модели ноутбука. Выше можно переназначить F10–F12.",
-                    "Built-in Fn keys (Fn+P, mic, camera, backlight, etc.) depend on the laptop model. Customize F10–F12 above.",
-                    "内置 Fn 快捷键（Fn+P、麦克风、摄像头、背光等）因机型而异，可在上方自定义 F10–F12。"),
+                    "Выше можно переназначить Fn+F10–F12. Набор остальных штатных Fn-клавиш зависит от модели ноутбука.",
+                    "Customize Fn+F10–F12 above. Other built-in Fn shortcuts depend on the laptop model.",
+                    "可在上方自定义 Fn+F10–F12，其余内置 Fn 快捷键因机型而异。"),
                 Font = ThemePalette.SmallFont,
                 Tag = "muted",
                 AutoSize = true,
@@ -2957,6 +3003,25 @@ internal sealed class TrayCommandPopup : Form
             stack.Controls.Add(MakeCard(
                 L.T($"Клавиши {hw.VendorBrandName} (Fn)", $"{hw.VendorBrandName} Fn Keys", $"{hw.VendorBrandName} Fn 快捷键"),
                 [.. fnControls]));
+
+            stack.Controls.Add(MakeCard(
+                L.T("Быстрые команды ноутбука", "Laptop Quick Shortcuts", "笔记本快捷键"),
+                new Label
+                {
+                    Text = L.T(
+                        "•  Режим производительности — Fn + P\r\n" +
+                        "•  Включить подсветку клавиатуры — Fn + Пробел\r\n" +
+                        "•  Быстрое переключение частоты обновления экрана — Fn + R",
+                        "•  Performance mode — Fn + P\r\n" +
+                        "•  Keyboard backlight — Fn + Space\r\n" +
+                        "•  Quick screen refresh rate toggle — Fn + R",
+                        "•  性能模式 — Fn + P\r\n" +
+                        "•  键盘背光 — Fn + 空格\r\n" +
+                        "•  快速切换屏幕刷新率 — Fn + R"),
+                    AutoSize = true,
+                    MaximumSize = new Size(cardInnerW, 0),
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2)
+                }));
         }
         else
         {
@@ -3111,7 +3176,7 @@ internal sealed class TrayCommandPopup : Form
         Tip(btnCustomEdit, L.T("Добавить или изменить горячие клавиши для любых функций MagicTray, программ и ссылок (модификаторы Ctrl / Alt / Shift / Win).", "Add or edit global hotkeys for MagicTray actions, apps, or URLs (Ctrl / Alt / Shift / Win modifiers).", "添加或修改 MagicTray 功能、应用与网页的全局快捷键（支持 Ctrl / Alt / Shift / Win）。"));
         btnCustomEdit.Click += (_, _) =>
         {
-            RunModalChild(_openHotkeys);
+            RunModalChild(_openHotkeys, hideWhileOpen: true);
             _syncHotkeysTabUi?.Invoke();
         };
         stack.Controls.Add(MakeCard(
@@ -3290,22 +3355,22 @@ internal sealed class TrayCommandPopup : Form
             idx++;
         }
 
-        AddTool($"📋 {L.T("Буфер", "Clipboard", "剪贴板")} ({ClipboardHistoryService.FormatHotkeyLabel()})", () => { Close(); _clipboard.ToggleFlyout(nearCursor: false, _notify); }, tip: L.T("Открыть историю скопированных фрагментов текста и картинок (без фоновой слежки за паролями).", "Open Windows Clipboard History flyout.", "打开 Windows 剪贴板历史浮窗。"));
+        AddTool($"💾 {L.T("Бэкап системы (Windows)...", "System backup (Windows)...", "系统备份 (Windows)...")}", () => { if (!_pinned) Close(); ExtendedTools.OpenWindowsSystemBackup(_notify); }, tip: L.T("Открыть системный раздел «Резервное копирование и восстановление (Windows 7)» для создания полного образа или точки восстановления системы.", "Open Windows Control Panel \"Backup and Restore (Windows 7)\" to create a full system image.", "打开 Windows“备份和还原 (Windows 7)”以创建完整系统映像。"));
         AddTool($"🎯 {L.T("Обведи и найди", "Circle to Search", "画圈搜索")} ({CircleToSearchService.FormatHotkeyLabel()})", () => { Close(); _circleSearch.LaunchOverlay(_notify); }, tip: L.T("Выделить часть экрана для оффлайн-распознавания текста (Windows OCR), перевода или поиска в браузере.", "Select a screen region for offline Windows OCR text copy, translation, or browser search.", "框选屏幕区域进行本地 OCR 文字提取、翻译或搜索。"));
         AddTool($"📌 {L.T("Ярлык «Обведи и найди»...", "Circle Search taskbar icon...", "画圈搜索任务栏快捷方式...")}", () => { Close(); CircleSearchShortcutService.CreateAndRevealShortcut(_notify); }, tip: L.T("Создаёт ярлык быстрого запуска «Обведи и найди» (удобно закрепить на панели задач).", "Creates a quick launch shortcut for Circle to Search (pin to taskbar).", "创建画圈搜索快捷方式，便于固定到任务栏。"));
         AddTool($"🔋 {L.T("Автоэкономия от батареи...", "Auto battery saver...", "电池自动省电...")}", () =>
         {
-            RunModalChild(() => HubDialogs.ShowAutoBatterySaverDialog(_notify));
-            _syncPowerAutoSaverUi?.Invoke();
+            RunStandaloneModal(() => HubDialogs.ShowAutoBatterySaverDialog(_notify));
+            if (!IsDisposed) _syncPowerAutoSaverUi?.Invoke();
         }, tip: L.T("Настроить, что именно делать при отключении зарядки: отключение dGPU, снижение Гц/DRR, ограничение Turbo Boost, iGPU и снижение/автояркость экрана.", "Choose which actions run when unplugging: disable dGPU, drop Hz/DRR, limit CPU Turbo Boost, switch iGPU, and adjust brightness/ALS.", "设置拔掉电源后自动执行的项目：关闭独显、降刷新率/DRR、限制睿频、核显省电及亮度/自动亮度。"));
-        AddTool($"🎚 {L.T("Редактор 5 профилей...", "Edit 5 profiles...", "编辑 5 组配置...")}", () => RunModalChild(_profiles.ShowManagerDialog), tip: L.T("Настроить до 5 временных профилей производительности и привязку автосценариев (зарядка, монитор, блокировка).", "Configure up to 5 session profiles and event-driven automation triggers.", "配置最多 5 组会话方案及自动触发场景。"));
-        AddTool($"🎮 {L.T("Автопрофили игр (.exe)...", "App auto-profiles...", "应用自动配置...")}", () => RunModalChild(_openAppProfiles), tip: L.T("Автоматически менять режим CPU/GPU и цвет при запуске выбранных игр или программ.", "Automatically switch CPU/GPU and color profiles when chosen apps launch.", "在运行指定应用时自动切换性能与色彩方案。"));
+        AddTool($"🎚 {L.T("Редактор 5 профилей...", "Edit 5 profiles...", "编辑 5 组配置...")}", () => RunStandaloneModal(_profiles.ShowManagerDialog), tip: L.T("Настроить до 5 временных профилей производительности и привязку автосценариев (зарядка, монитор, блокировка).", "Configure up to 5 session profiles and event-driven automation triggers.", "配置最多 5 组会话方案及自动触发场景。"));
+        AddTool($"🎮 {L.T("Автопрофили игр (.exe)...", "App auto-profiles...", "应用自动配置...")}", () => RunStandaloneModal(_openAppProfiles), tip: L.T("Автоматически менять режим CPU/GPU и цвет при запуске выбранных игр или программ.", "Automatically switch CPU/GPU and color profiles when chosen apps launch.", "在运行指定应用时自动切换性能与色彩方案。"));
         if (hw.HasHonorWmi)
         {
             bool hasAls = AmbientLightSensor.IsSensorAvailable();
             AddTool(
                 hasAls ? ("⌨ " + L.T("Подсветка и ALS...", "Backlight & ALS...", "键盘背光与光感...")) : ("⌨ " + L.T("Подсветка клавиатуры...", "Keyboard backlight...", "键盘背光...")),
-                () => RunModalChild(() => HubDialogs.ShowKeyboardHub(_smartBacklight, _schedule, _notify)),
+                () => RunStandaloneModal(() => HubDialogs.ShowKeyboardHub(_smartBacklight, _schedule, _notify)),
                 tip: hasAls
                     ? L.T("Уровень подсветки клавиатуры, авторегулировка по датчику света (ALS) и ночное расписание.", "Keyboard backlight brightness, ALS auto-backlight, and schedule.", "键盘背光亮度、光感自动背光与定时计划。")
                     : L.T("Уровень подсветки клавиатуры, умный таймер простоя и ночное расписание.", "Keyboard backlight brightness, idle timer, and schedule.", "键盘背光亮度、无操作关闭与定时计划。"));
@@ -3315,9 +3380,9 @@ internal sealed class TrayCommandPopup : Form
                 _openDrivers();
             }, tip: L.T($"Проверка и скачивание актуальных драйверов и BIOS с серверов {hw.VendorBrandName}.", $"Check and download official {hw.VendorBrandName} drivers and BIOS updates.", $"从 {hw.VendorBrandName} 服务器检查并下载驱动与 BIOS 更新。"));
         }
-        AddTool($"☰ {L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局...")}", () => RunModalChild(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
-        AddTool($"🌀 {L.T("Анализатор шума вентиляторов...", "Fan noise analyzer...", "风扇噪音分析器...")}", () => RunModalChild(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Находит причины нагрева и шума в простое: фоновую нагрузку CPU, опросы видеокарты (D0/D3), быструю зарядку и агрессивный Turbo Boost.", "Diagnoses idle fan noise and heat: hidden CPU load, dGPU polling loops (D0/D3), fast charging heat, and Turbo Boost spikes.", "诊断空闲风扇噪音与发热原因：后台 CPU 占用、独显唤醒循环 (D0/D3)、快充发热与睿频峰值。"));
-        AddTool($"ℹ {L.T("Справка, тема и бэкап...", "Help, theme & backup...", "帮助、主题与备份...")}", () => RunModalChild(_openHelp), tip: L.T("Износ батареи, количество циклов, переключение темы, экспорт/импорт настроек и отчёт диагностики.", "Battery health/cycles, theme toggle, settings backup/restore, and diagnostics report.", "电池健康与循环次数、主题切换及配置备份。"));
+        AddTool($"☰ {L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局...")}", () => RunStandaloneModal(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
+        AddTool($"🌀 {L.T("Анализатор шума вентиляторов...", "Fan noise analyzer...", "风扇噪音分析器...")}", () => RunStandaloneModal(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Находит причины нагрева и шума в простое: фоновую нагрузку CPU, опросы видеокарты (D0/D3), быструю зарядку и агрессивный Turbo Boost.", "Diagnoses idle fan noise and heat: hidden CPU load, dGPU polling loops (D0/D3), fast charging heat, and Turbo Boost spikes.", "诊断空闲风扇噪音与发热原因：后台 CPU 占用、独显唤醒循环 (D0/D3)、快充发热与睿频峰值。"));
+        AddTool($"ℹ {L.T("Справка и контакты...", "Help & Contacts...", "帮助与联系...")}", () => { if (!_pinned) Close(); _openHelp(); }, tag: "info", tip: L.T("Износ батареи, количество циклов, переключение темы, экспорт/импорт настроек, диагностика и контакты автора.", "Battery health/cycles, theme toggle, settings backup/restore, diagnostics, and contacts.", "电池健康与循环次数、主题切换、配置备份与联系方式。"));
 
         if (hw.HasHonorWmi && HardwareSettings.DustCleanSupported != false)
         {
@@ -3335,15 +3400,15 @@ internal sealed class TrayCommandPopup : Form
         {
             AddTool($"⚙ {L.T("Перезагрузка в BIOS...", "Reboot to BIOS...", "重启进入 BIOS...")}", () =>
             {
-                RunModalChild(ExtendedTools.LidAndBiosTools.RebootToBiosInteractive);
+                RunStandaloneModal(ExtendedTools.LidAndBiosTools.RebootToBiosInteractive);
             }, tag: "danger", tip: L.T("Перезагрузить ноутбук сразу в экран настройки BIOS/UEFI без нажатия F2 при старте.", "Reboot directly into UEFI/BIOS setup without pressing F2.", "直接重启进入 BIOS/UEFI 设置界面，无需按 F2。"));
         }
 
         AddTool($"📦 {L.T("Бэкап драйверов (.zip)...", "Driver backup (.zip)...", "驱动备份 (.zip)...")}",
-            () => RunModalChild(ExtendedTools.DriverBackupTool.RunBackupInteractive),
+            () => RunStandaloneModal(ExtendedTools.DriverBackupTool.RunBackupInteractive),
             tip: L.T("Сохранить установленные сторонние драйверы и цветовые профили калибровки в архив .zip для переустановки Windows.", "Back up third-party drivers and calibration ICC profiles into a .zip archive.", "将第三方驱动与屏幕校色文件打包备份为 .zip。"));
         AddTool($"🔑 {L.T("Лицензия Office (OEM)...", "Repair Office OEM...", "修复 Office OEM...")}",
-            () => RunModalChild(ExtendedTools.OfficeLicenseFixer.RunInteractive),
+            () => RunStandaloneModal(ExtendedTools.OfficeLicenseFixer.RunInteractive),
             tip: L.T("Перерегистрирует предустановленную заводскую OEM-лицензию Microsoft Office при сбое активации.", "Helps restore preinstalled OEM Microsoft Office activation.", "辅助修复原厂预装 Office OEM 激活状态。"));
 
         stack.Controls.Add(MakeCard(L.T("Быстрый запуск разделов и обслуживания", "Tools & Maintenance", "工具与维护"), grid));
@@ -3459,7 +3524,7 @@ internal sealed class TrayCommandPopup : Form
             Tip(btnCompat, L.T("Выберите, как MagicTray взаимодействует с запущенным HONOR PC Manager (уступать Fn+F7…F12, подсветку и зарядку или полностью управлять самому).", "Choose how MagicTray coexists with HONOR PC Manager (yield Fn keys/charging or take full control).", "设置 MagicTray 与官方 HONOR PC Manager 共存时的功能让渡策略。"));
             btnCompat.Click += (_, _) =>
             {
-                RunModalChild(() => PcManagerCompatService.ShowConflictDialog(null, _notify, triggeredByStartup: false));
+                RunModalChild(() => PcManagerCompatService.ShowConflictDialog(null, _notify, triggeredByStartup: false), hideWhileOpen: true);
                 SyncCompatStatus(bypassCache: true);
                 _syncHotkeysTabUi?.Invoke();
             };

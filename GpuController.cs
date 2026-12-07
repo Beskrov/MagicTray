@@ -284,7 +284,7 @@ internal static class GpuController
         if ((mod & 0x0002) != 0) parts.Add("Ctrl");
         if ((mod & 0x0001) != 0) parts.Add("Alt");
         if ((mod & 0x0004) != 0) parts.Add("Shift");
-        parts.Add(((Keys)vk).ToString());
+        parts.Add(CustomHotkeyManager.FormatKeyName((Keys)vk));
         return string.Join(" + ", parts);
     }
 
@@ -371,7 +371,7 @@ internal static class GpuController
             if (e.Control) parts.Add("Ctrl");
             if (e.Alt) parts.Add("Alt");
             if (e.Shift) parts.Add("Shift");
-            parts.Add(e.KeyCode.ToString());
+            parts.Add(CustomHotkeyManager.FormatKeyName(e.KeyCode));
             box.Text = string.Join(" + ", parts);
         };
 
@@ -2431,6 +2431,38 @@ internal static class GpuController
         catch { return 0; }
     }
 
+    private static bool TryApplyDisplayFrequency(string dev, DEVMODE current, int targetHz)
+    {
+        current.dmDisplayFrequency = targetHz;
+        current.dmFields = 0x00400000;
+        int rc;
+        using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+            rc = ChangeDisplaySettingsEx(dev, ref current, IntPtr.Zero, 0x00000001, IntPtr.Zero);
+        if (rc == 0)
+            return true;
+
+        int fallbackRc = rc;
+        var probe = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
+        for (int i = 0; EnumDisplaySettings(dev, i, ref probe); i++)
+        {
+            if (probe.dmPelsWidth == current.dmPelsWidth
+                && probe.dmPelsHeight == current.dmPelsHeight
+                && probe.dmBitsPerPel == current.dmBitsPerPel
+                && probe.dmDisplayFrequency == targetHz)
+            {
+                probe.dmFields = 0x005C0000;
+                using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
+                    fallbackRc = ChangeDisplaySettingsEx(dev, ref probe, IntPtr.Zero, 0x00000001, IntPtr.Zero);
+                if (fallbackRc == 0)
+                    return true;
+                break;
+            }
+        }
+
+        AppLog.Info($"ChangeDisplaySettingsEx({dev}, {targetHz}Hz) failed: rc={rc}, fallbackRc={fallbackRc}");
+        return false;
+    }
+
     internal static int SetDisplayRefreshRateExact(int desiredHz)
     {
         if (desiredHz <= 0)
@@ -2451,13 +2483,9 @@ internal static class GpuController
                 return current.dmDisplayFrequency;
 
             int targetHz = supported.OrderBy(h => Math.Abs(h - desiredHz)).First();
-            if (targetHz != current.dmDisplayFrequency)
-            {
-                current.dmDisplayFrequency = targetHz;
-                current.dmFields = 0x00400000;
-                using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
-                    ChangeDisplaySettingsEx(dev, ref current, IntPtr.Zero, 0x00000001, IntPtr.Zero);
-            }
+            if (targetHz != current.dmDisplayFrequency && !TryApplyDisplayFrequency(dev, current, targetHz))
+                return 0;
+
             return targetHz;
         }
         catch { return 0; }
@@ -2494,13 +2522,9 @@ internal static class GpuController
             if (highRefresh && maxHz > 0) targetHz = maxHz;
             else if (!highRefresh && minHz < int.MaxValue) targetHz = minHz;
 
-            if (targetHz != current.dmDisplayFrequency)
-            {
-                current.dmDisplayFrequency = targetHz;
-                current.dmFields = 0x00400000;
-                using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
-                    ChangeDisplaySettingsEx(dev, ref current, IntPtr.Zero, 0x00000001, IntPtr.Zero);
-            }
+            if (targetHz != current.dmDisplayFrequency && !TryApplyDisplayFrequency(dev, current, targetHz))
+                return 0;
+
             return targetHz;
         }
         catch { return 0; }
@@ -3014,5 +3038,64 @@ internal static class GpuController
             form.ShowDialog(owner);
         else
             form.ShowDialog();
+    }
+
+    internal static string GetNvidiaServiceDiagnosticStatus()
+    {
+        try
+        {
+            const uint ScManagerConnect = 0x0001;
+            const uint ServiceQueryStatus = 0x0004;
+
+            IntPtr scm = OpenSCManagerW(null, null, ScManagerConnect);
+            if (scm == IntPtr.Zero)
+                return Marshal.GetLastWin32Error() == 5 ? "AccessDenied" : "Unavailable";
+
+            try
+            {
+                IntPtr svc = OpenServiceW(scm, "NVDisplay.ContainerLocalSystem", ServiceQueryStatus);
+                if (svc == IntPtr.Zero)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    return err switch
+                    {
+                        1060 => "NotInstalled",
+                        5 => "AccessDenied",
+                        _ => "Unavailable"
+                    };
+                }
+
+                try
+                {
+                    var st = new ServiceStatusWin32();
+                    if (!QueryServiceStatus(svc, ref st))
+                        return "Unavailable";
+
+                    return st.dwCurrentState switch
+                    {
+                        1 => "Stopped",
+                        2 => "StartPending",
+                        3 => "StopPending",
+                        4 => "Running",
+                        5 => "ContinuePending",
+                        6 => "PausePending",
+                        7 => "Paused",
+                        _ => $"State({st.dwCurrentState})"
+                    };
+                }
+                finally
+                {
+                    CloseServiceHandle(svc);
+                }
+            }
+            finally
+            {
+                CloseServiceHandle(scm);
+            }
+        }
+        catch
+        {
+            return "Unavailable";
+        }
     }
 }

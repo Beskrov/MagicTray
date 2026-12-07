@@ -634,6 +634,24 @@ internal static class ThemePalette
                             btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(249, 236, 210);
                         }
                     }
+                    else if (string.Equals(btn.Tag as string, "info", StringComparison.Ordinal))
+                    {
+                        btn.FlatAppearance.BorderSize = 1;
+                        if (palette.IsDark)
+                        {
+                            btn.BackColor = Color.FromArgb(40, 56, 78);
+                            btn.ForeColor = Color.FromArgb(148, 198, 250);
+                            btn.FlatAppearance.BorderColor = Color.FromArgb(64, 96, 142);
+                            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(50, 70, 98);
+                        }
+                        else
+                        {
+                            btn.BackColor = Color.FromArgb(234, 243, 254);
+                            btn.ForeColor = Color.FromArgb(14, 94, 178);
+                            btn.FlatAppearance.BorderColor = Color.FromArgb(178, 208, 242);
+                            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(220, 235, 252);
+                        }
+                    }
                     else
                     {
                         btn.FlatAppearance.BorderSize = palette.IsDark ? 0 : 1;

@@ -49,7 +49,7 @@ internal static class TrayMenuVisibility
         new("charge_limit", "power", "Ограничение заряда (+ 100% один раз)", "Charge limit (+ 100% once)", "充电限制（含单次 100%）", TrayMenuPlacement.Main, RequiresBackground: false, RequiresAdmin: true),
         new("power_mode", "power", "Производительный режим (отдельно в меню)", "Performance mode (standalone item)", "性能模式（独立菜单项）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
         new("dgpu", "power", "Дискретная видеокарта NVIDIA (dGPU)", "NVIDIA discrete GPU (dGPU)", "NVIDIA 独立显卡 (dGPU)", TrayMenuPlacement.Main, RequiresBackground: false, RequiresAdmin: true),
-        new("hunter_mode", "power", "Режим HUNTER (макс. мощность)", "HUNTER mode (max power)", "HUNTER 模式（最高性能）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: true),
+        new("hunter_mode", "power", "Режим HUNTER (макс. мощность)", "HUNTER mode (max power)", "HUNTER 模式（最高性能）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
         new("gpu_oc", "power", "Разгон NVIDIA GPU (NVAPI) и лимит FPS", "NVIDIA GPU Overclock (NVAPI) & FPS cap", "NVIDIA 显卡超频 (NVAPI) 与帧率上限", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: true),
         new("turbo_boost", "power", "Turbo Boost CPU (4 режима)", "CPU Turbo Boost (4 modes)", "CPU 睿频（4 档模式）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("igpu_mode", "power", "Встроенная графика iGPU (Intel / AMD)", "Integrated GPU power mode (Intel / AMD)", "核显功耗模式 (Intel / AMD)", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),

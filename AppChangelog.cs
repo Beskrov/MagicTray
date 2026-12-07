@@ -4,7 +4,7 @@ using System.Text;
 namespace MagicTray;
 
 /// <summary>
-/// Локализованная история версий и изменений MagicTray для окна «Справка и батарея».
+/// Локализованная история версий и изменений MagicTray для окна «Справка и контакты».
 /// </summary>
 internal static class AppChangelog
 {
@@ -12,6 +12,22 @@ internal static class AppChangelog
 
     internal static readonly IReadOnlyList<Entry> Entries =
     [
+        new(
+            "1.4.2",
+            "2026-12-07",
+            () => L.T(
+                "• Автовозврат герцовки и автоэкономии от сети: исправлена потеря перехода «Батарея → Сеть» после современного сна (Modern Standby S0) и перезагрузок — состояние отката теперь сохраняется в реестре, проверяется возврат Win32 API (ChangeDisplaySettingsEx) и выполняется автоповтор, если матрица ещё просыпалась.\r\n" +
+                "• Живой прогресс бэкапа драйверов и кнопка бэкапа системы: экспорт драйверов в .zip теперь показывает прогресс-бар в уведомлении с числом пакетов и % упаковки и автозакрывается через 3,5 с с точным путём; в разделе «Сервис» вместо дубля «Буфера» добавлен быстрый переход к полному резервному копированию Windows.\r\n" +
+                "• Удобство Пульта, меню трея и понятные подписи клавиш: клавиши в настройках теперь пишутся по-человечески (` (Ё) и CapsLock вместо Oemtilde/Capital); «Справка и контакты» больше не замораживает открытый Пульт (открывается независимым окном) и мягко выделена в «Сервисе»; «Быстрые команды ноутбука» перенесены в «Хоткеи»; пункт трея «Встроенная графика (iGPU)» теперь сразу переключается из подменю; HUNTER скрыт из «Доп. настроек» по умолчанию; убрана лишняя строка подсветки из всплывашки трея.\r\n" +
+                "• Калибровка батареи и расширенная диагностика: в «Справку и контакты» добавлена подсказка по калибровке износа при лимитах 70%/90%, а отчёт «Скопировать диагностику» расширен безопасными данными (AutoPower, DRR/WinALS/яркость, расписание клавиатуры, сценарии, RecentEvents без серийников и личных путей) и получил галочку сбора живых датчиков BIOS/WMI и задач с правами администратора.",
+                "• Reliable AC Refresh Rate & Auto Battery Saver restore: fixed Modern Standby (S0) wake swallowing the battery-to-AC transition, persisted restore state across restarts, added ChangeDisplaySettingsEx verification with full-mode fallback + automatic retry.\r\n" +
+                "• Live Driver Backup progress toast & Windows System Backup: .zip driver backup now updates a live progress toast with package count and ZIP % (auto-closing in 3.5s with saved path), and Tools replaces the duplicate Clipboard tile with Windows Backup & Restore.\r\n" +
+                "• Control Deck, Tray Menu & Key Labels: readable hotkey names (` and CapsLock instead of Oemtilde/Capital); Help & Contacts is now modeless so it never freezes the Control Deck and is softly highlighted; Laptop Quick Shortcuts moved to Hotkeys; tray iGPU item switches directly via submenu; HUNTER hidden by default in tray Extra; tray hover tooltip omits keyboard backlight.\r\n" +
+                "• Battery calibration tip & Admin Diagnostics toggle: added charge-limit calibration guidance inside Help & Contacts, expanded privacy-safe diagnostics (AutoPower, DRR/WinALS, keyboard schedule, triggers, recent hardware events), and added an optional \"Collect as Administrator\" checkbox for live BIOS/WMI sensors & task/service health.",
+                "• 可靠的插电刷新率与自动省电恢复：修复现代待机 (Modern Standby S0) 唤醒后丢失从电池切换至电源事件的问题，将恢复状态持久化至注册表，并为 ChangeDisplaySettingsEx 增加校验、完整模式回退与自动重试。\r\n" +
+                "• 驱动备份实时进度通知与 Windows 系统备份：驱动 .zip 备份现通过带进度条的实时浮窗显示驱动包数与打包百分比，并在 3.5 秒后自动关闭；控制台“工具”页移除重复的剪贴板按钮，替换为 Windows 系统备份与还原入口。\r\n" +
+                "• 控制台、托盘菜单与快捷键显示优化：改用通俗按键名（` 与 CapsLock 替代 Oemtilde/Capital）；“帮助与联系”改为非模态窗口（不再锁死控制台）并柔和突出显示；笔记本快捷键说明移至“快捷键”页；托盘“核显功耗”改为子菜单一键切换；默认隐藏“HUNTER”托盘项；托盘悬停提示移除键盘背光行。\r\n" +
+                "• 电池校准说明与可选管理员诊断：在“帮助与联系”补充 70%/90% 限充校准提示，扩展无隐私诊断信息（AutoPower、DRR/WinALS、键盘计划、触发器与最近电源事件），并新增“以管理员权限收集诊断”勾选框用于实时查询 BIOS/WMI 与后台任务状态。")),
         new(
             "1.4.1",
             "2026-12-07",

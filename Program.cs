@@ -87,6 +87,7 @@ internal static class Program
             "--restart-after" => RunTrayAfter(value),
             "--circle-search" => RunCircleSearchCommand(),
             "--self-check" => SelfCheckService.RunCli(args.Length > 1 ? args[1..] : []),
+            "--collect-admin-diagnostics" => SettingsBackupService.RunAdminDiagnosticsCli(value),
 
             _ => RunTray()
         };

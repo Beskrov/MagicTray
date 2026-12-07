@@ -1430,7 +1430,7 @@ internal sealed class CircleToSearchService : IDisposable
             if (e.Control) parts.Add("Ctrl");
             if (e.Alt) parts.Add("Alt");
             if (e.Shift) parts.Add("Shift");
-            parts.Add(e.KeyCode.ToString());
+            parts.Add(CustomHotkeyManager.FormatKeyName(e.KeyCode));
             box.Text = string.Join(" + ", parts);
         };
 

@@ -124,7 +124,7 @@ internal static class CustomHotkeyManager
         new("pc_manager_compat_dialog", L.T("Открыть: Совместимость с HONOR PC Manager", "Open: HONOR PC Manager Compatibility", "打开：HONOR 电脑管家兼容设置")),
         new("tray_menu_dialog", L.T("Открыть: Конструктор меню трея", "Open: Tray Menu Constructor", "打开：托盘菜单自定义")),
         new("drivers_dialog", L.T("Открыть: Драйвера и BIOS", "Open: Drivers & BIOS", "打开：驱动程序与 BIOS")),
-        new("help_dialog", L.T("Открыть: Справка и батарея", "Open: Help & Battery", "打开：帮助与电池")),
+        new("help_dialog", L.T("Открыть: Справка и контакты", "Open: Help & Contacts", "打开：帮助与联系")),
         new("create_color_profiles", L.T("Инструмент: Создать базовые профили экрана (EDID/sRGB/P3)", "Tool: Create base display profiles (EDID/sRGB/P3)", "工具：创建基础屏幕色彩配置")),
         new("driver_backup", L.T("Инструмент: Бэкап драйверов и калибровки (.zip)", "Tool: Backup drivers & calibration (.zip)", "工具：备份驱动与校色文件 (.zip)")),
         new("office_license_fix", L.T("Инструмент: Исправить лицензию Office (OEM)", "Tool: Repair Office license (OEM)", "工具：修复 Office (OEM) 许可证")),
@@ -457,6 +457,33 @@ internal static class CustomHotkeyManager
         catch { return true; }
     }
 
+    internal static string FormatKeyName(Keys key) => key switch
+    {
+        Keys.Oemtilde => L.T("` (Ё)", "` (~)", "` (~)"),
+        Keys.Capital => "CapsLock",
+        Keys.Pause => "Pause / Break",
+        Keys.Scroll => "ScrollLock",
+        Keys.Return => "Enter",
+        Keys.Back => "Backspace",
+        Keys.Escape => "Esc",
+        Keys.Prior => "PageUp",
+        Keys.Next => "PageDown",
+        Keys.Snapshot => "PrintScreen",
+        Keys.OemMinus => "-",
+        Keys.Oemplus => "=",
+        Keys.OemOpenBrackets => "[",
+        Keys.OemCloseBrackets => "]",
+        Keys.OemPipe => "\\",
+        Keys.OemSemicolon => ";",
+        Keys.OemQuotes => "'",
+        Keys.Oemcomma => ",",
+        Keys.OemPeriod => ".",
+        Keys.OemQuestion => "/",
+        >= Keys.D0 and <= Keys.D9 => ((char)('0' + (key - Keys.D0))).ToString(),
+        >= Keys.NumPad0 and <= Keys.NumPad9 => $"Num {(int)(key - Keys.NumPad0)}",
+        _ => key.ToString()
+    };
+
     internal static string FormatHotkey(uint mods, uint key)
     {
         var parts = new List<string>();
@@ -464,7 +491,7 @@ internal static class CustomHotkeyManager
         if ((mods & ModAlt) != 0) parts.Add("Alt");
         if ((mods & ModShift) != 0) parts.Add("Shift");
         if ((mods & ModWin) != 0) parts.Add("Win");
-        parts.Add(((Keys)key).ToString());
+        parts.Add(FormatKeyName((Keys)key));
         return string.Join(" + ", parts);
     }
 

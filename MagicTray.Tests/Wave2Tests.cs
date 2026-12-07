@@ -42,7 +42,7 @@ public class Wave2Tests
         // По умолчанию редкие инструменты скрыты, а базовые — в основном меню.
         var defaults = TrayMenuVisibility.ParseLayout(null);
         Assert.Equal(TrayMenuPlacement.Main, defaults["charge_limit"]);
-        Assert.Equal(TrayMenuPlacement.Extra, defaults["hunter_mode"]);
+        Assert.Equal(TrayMenuPlacement.Hidden, defaults["hunter_mode"]);
         Assert.Equal(TrayMenuPlacement.Hidden, defaults["office_license"]);
         Assert.Equal(TrayMenuPlacement.Hidden, defaults["reboot_bios"]);
         Assert.Equal(string.Empty, TrayMenuVisibility.SerializeLayout(defaults));
@@ -777,7 +777,7 @@ public class Wave2Tests
         Assert.NotEqual(IntPtr.Zero, hbmp);
 
         using var menu = new NativePopupMenu();
-        int id = menu.AddItem("Справка и батарея...", null, iconBitmap: hbmp);
+        int id = menu.AddItem("Справка и контакты...", null, iconBitmap: hbmp);
         Assert.True(id >= 1000);
         Assert.Equal(1, menu.ItemCount);
     }
@@ -1544,5 +1544,145 @@ public class Wave2Tests
         // При закрытой крышке или включённом расписании стартовый уровень не перебивает их.
         Assert.Null(SmartBacklightService.ResolveStartupBrightnessLevel(KeyboardBacklightLevel.High, isLidClosed: true, scheduleEnabled: false));
         Assert.Null(SmartBacklightService.ResolveStartupBrightnessLevel(KeyboardBacklightLevel.High, isLidClosed: false, scheduleEnabled: true));
+    }
+
+    [Fact]
+    public void CustomHotkeyManager_FormatKeyName_FormatsOemAndSpecialKeysReadably()
+    {
+        Assert.Equal("CapsLock", CustomHotkeyManager.FormatKeyName(Keys.Capital));
+        Assert.Equal("CapsLock", CustomHotkeyManager.FormatKeyName(Keys.CapsLock));
+
+        string tilde = CustomHotkeyManager.FormatKeyName(Keys.Oemtilde);
+        Assert.Contains("`", tilde);
+        Assert.DoesNotContain("Oemtilde", tilde, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal("5", CustomHotkeyManager.FormatKeyName(Keys.D5));
+        Assert.Equal("Enter", CustomHotkeyManager.FormatKeyName(Keys.Return));
+        Assert.Equal("-", CustomHotkeyManager.FormatKeyName(Keys.OemMinus));
+
+        Assert.Equal("Ctrl + CapsLock", TextLayoutSwitchService.FormatHotkeyLabel(0x0002, (uint)Keys.Capital));
+        Assert.StartsWith("Ctrl + `", TextLayoutSwitchService.FormatHotkeyLabel(0x0002, (uint)Keys.Oemtilde));
+    }
+
+    [Fact]
+    public void TrayCommandPopup_IsStandaloneProcessWindow_RecognizesDriversAndHelpForms()
+    {
+        using var helpForm = new ExtendedTools.InfoAndHelpForm();
+        using var driverForm = new DriverManagerForm();
+        using var genericForm = new Form();
+
+        Assert.True(TrayCommandPopup.IsStandaloneProcessWindow(helpForm));
+        Assert.True(TrayCommandPopup.IsStandaloneProcessWindow(driverForm));
+        Assert.False(TrayCommandPopup.IsStandaloneProcessWindow(genericForm));
+        Assert.False(TrayCommandPopup.IsStandaloneProcessWindow(null));
+    }
+
+    [Fact]
+    public void ToastPopup_ComputeProgressPercent_ClampsAndRoundsAccurately()
+    {
+        Assert.Equal(0, ToastPopup.ComputeProgressPercent(0, 100));
+        Assert.Equal(0, ToastPopup.ComputeProgressPercent(-5, 100));
+        Assert.Equal(0, ToastPopup.ComputeProgressPercent(5, 0));
+        Assert.Equal(50, ToastPopup.ComputeProgressPercent(1, 2));
+        Assert.Equal(33, ToastPopup.ComputeProgressPercent(1, 3));
+        Assert.Equal(100, ToastPopup.ComputeProgressPercent(100, 100));
+        Assert.Equal(100, ToastPopup.ComputeProgressPercent(150, 100));
+    }
+
+    [Fact]
+    public void ExtendedTools_WindowsSystemBackup_UsesCanonicalControlPanelTarget()
+    {
+        Assert.Equal("control.exe", ExtendedTools.WindowsSystemBackupCommand);
+        Assert.Equal("/name Microsoft.BackupAndRestore", ExtendedTools.WindowsSystemBackupArguments);
+    }
+
+    [Fact]
+    public void ThemePalette_Apply_InfoButtonTagAppliesSoftAccentStyle()
+    {
+        using var infoBtn = new Button { Text = "Help & Contacts", Tag = "info" };
+        using var plainBtn = new Button { Text = "Plain" };
+
+        ThemePalette.Apply(infoBtn);
+        ThemePalette.Apply(plainBtn);
+
+        Assert.Equal(1, infoBtn.FlatAppearance.BorderSize);
+        Assert.NotEqual(plainBtn.BackColor, infoBtn.BackColor);
+        Assert.NotEqual(plainBtn.ForeColor, infoBtn.ForeColor);
+    }
+
+    [Fact]
+    public void DiagnosticsService_BuildCompactToolTip_OmitsKeyboardBacklightAndFitsLimit()
+    {
+        string tooltip = DiagnosticsService.BuildCompactToolTip();
+
+        Assert.False(string.IsNullOrWhiteSpace(tooltip));
+        Assert.True(tooltip.Length <= 127);
+        Assert.DoesNotContain("Подсветка:", tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Backlight:", tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("背光：", tooltip, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void HardwareSettings_AutoBatteryRestoreSnapshot_RoundTripsAndHandlesEmptyOrMalformed()
+    {
+        Assert.Equal(string.Empty, HardwareSettings.SerializeAutoBatteryRestore(HardwareSettings.AutoBatteryRestoreSnapshot.Empty));
+        Assert.Equal(HardwareSettings.AutoBatteryRestoreSnapshot.Empty, HardwareSettings.ParseAutoBatteryRestore(null));
+        Assert.Equal(HardwareSettings.AutoBatteryRestoreSnapshot.Empty, HardwareSettings.ParseAutoBatteryRestore("garbage;hz=abc;unknown=1"));
+
+        var full = new HardwareSettings.AutoBatteryRestoreSnapshot(
+            DisabledDgpu: true,
+            PreviousRefreshHz: 165,
+            PreviousIgpuMode: GpuController.IntegratedGpuPowerMode.Balanced,
+            EnabledDrr: true,
+            PreviousAdaptiveBrightness: false,
+            PreviousBrightness: 78);
+
+        string raw = HardwareSettings.SerializeAutoBatteryRestore(full);
+        var parsed = HardwareSettings.ParseAutoBatteryRestore(raw);
+
+        Assert.Equal(full, parsed);
+        Assert.True(parsed.HasAnyPending);
+
+        var onlyHz = new HardwareSettings.AutoBatteryRestoreSnapshot(false, 120, null, false, null, -1);
+        Assert.Equal(onlyHz, HardwareSettings.ParseAutoBatteryRestore(HardwareSettings.SerializeAutoBatteryRestore(onlyHz)));
+    }
+
+    [Fact]
+    public void MagicTrayContext_ShouldProcessPowerLineEvaluation_AllowsPendingAcRestoreWithoutStateFlip()
+    {
+        Assert.True(MagicTrayContext.ShouldProcessPowerLineEvaluation(stateChanged: true, onAc: false, hasPendingRestore: false));
+        Assert.True(MagicTrayContext.ShouldProcessPowerLineEvaluation(stateChanged: true, onAc: true, hasPendingRestore: false));
+        Assert.False(MagicTrayContext.ShouldProcessPowerLineEvaluation(stateChanged: false, onAc: true, hasPendingRestore: false));
+        Assert.False(MagicTrayContext.ShouldProcessPowerLineEvaluation(stateChanged: false, onAc: false, hasPendingRestore: true));
+        Assert.True(MagicTrayContext.ShouldProcessPowerLineEvaluation(stateChanged: false, onAc: true, hasPendingRestore: true));
+    }
+
+    [Fact]
+    public void SettingsBackupService_Diagnostics_StandardModeExcludesAdminBlockAndClassifiesHelpers()
+    {
+        string report = SettingsBackupService.BuildDiagnosticsReport(includeAdminData: false);
+
+        Assert.Contains("DiagMode=Standard", report);
+        Assert.Contains("StartupMatchesExe=", report);
+        Assert.Contains("AutoPower:", report);
+        Assert.Contains("WinScheme=", report);
+        Assert.Contains("Keyboard:", report);
+        Assert.Contains("Profiles:", report);
+        Assert.Contains("CachedSensors:", report);
+        Assert.Contains("RecentEvents:", report);
+        Assert.DoesNotContain("[AdminDiagnostics]", report);
+        Assert.DoesNotContain("SerialNumber", report, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal("Balanced", SettingsBackupService.ClassifyWindowsPowerScheme(Guid.Parse("381b4222-f694-41f0-9685-ff5bb260df2e")));
+        Assert.Equal("HighPerformance", SettingsBackupService.ClassifyWindowsPowerScheme(Guid.Parse("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")));
+        Assert.Equal("PowerSaver", SettingsBackupService.ClassifyWindowsPowerScheme(Guid.Parse("a1841308-3541-4fab-bc81-f71556f20b4a")));
+        Assert.Equal("UltimatePerformance", SettingsBackupService.ClassifyWindowsPowerScheme(Guid.Parse("e9a42b02-d5df-448d-aa00-03f14749eb61")));
+        Assert.Equal("Custom", SettingsBackupService.ClassifyWindowsPowerScheme(Guid.Parse("11111111-2222-3333-4444-555555555555")));
+        Assert.Equal("Unknown", SettingsBackupService.ClassifyWindowsPowerScheme(null));
+
+        Assert.True(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [INFO] AutoPower: battery saver applied"));
+        Assert.True(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [INFO] ChangeDisplaySettingsEx(\\\\.\\DISPLAY1, 165Hz) failed"));
+        Assert.False(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [ERROR] AutoPower: failed"));
+        Assert.False(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [INFO] Unrelated message"));
     }
 }

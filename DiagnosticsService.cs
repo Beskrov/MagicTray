@@ -32,22 +32,6 @@ internal static class DiagnosticsService
                 : state.PerformanceModeActive
                     ? L.T("производительный", "performance", "高性能")
                     : L.T("умный", "smart", "智能");
-        var backlightLevel = hasHardwareState
-            ? hardwareState.KeyboardBacklightMode switch
-            {
-                0x02 => KeyboardBacklightLevel.Off,
-                0x03 => KeyboardBacklightLevel.Low,
-                0x04 => KeyboardBacklightLevel.High,
-                _ => state.KeyboardBacklight
-            }
-            : state.KeyboardBacklight;
-        var backlight = backlightLevel switch
-        {
-            KeyboardBacklightLevel.Off => L.T("выкл.", "off", "关"),
-            KeyboardBacklightLevel.Low => L.T("слабая", "weak", "弱"),
-            KeyboardBacklightLevel.High => L.T("сильная", "strong", "强"),
-            _ => "?"
-        };
         var protection = hasHardwareState && hardwareState.ChargeStart.HasValue && hardwareState.ChargeEnd.HasValue
             ? $"{hardwareState.ChargeStart}–{hardwareState.ChargeEnd}%"
             : state.BatteryProtection switch
@@ -63,7 +47,6 @@ internal static class DiagnosticsService
         // Строки разделяются одним \n: подсказка ограничена 127 символами,
         // и пары \r\n отняли бы у неё ещё пять.
         text.Append(L.T("Режим: ", "Mode: ", "模式：")).Append(mode);
-        text.Append('\n').Append(L.T("Подсветка: ", "Backlight: ", "背光：")).Append(backlight);
         text.Append('\n').Append(L.T("Заряд: ", "Charge limit: ", "充电限制：")).Append(protection);
 
         var power = ReadBatteryPowerWatts();

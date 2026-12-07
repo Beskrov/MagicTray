@@ -203,7 +203,7 @@ internal sealed class ClipboardHistoryService : IDisposable
         if ((mod & ModControl) != 0) parts.Add("Ctrl");
         if ((mod & ModAlt) != 0) parts.Add("Alt");
         if ((mod & ModShift) != 0) parts.Add("Shift");
-        parts.Add(((Keys)key).ToString());
+        parts.Add(CustomHotkeyManager.FormatKeyName((Keys)key));
         return string.Join(" + ", parts);
     }
 
@@ -995,7 +995,7 @@ internal sealed class ClipboardHistoryService : IDisposable
             if (e.Control) parts.Add("Ctrl");
             if (e.Alt) parts.Add("Alt");
             if (e.Shift) parts.Add("Shift");
-            parts.Add(e.KeyCode.ToString());
+            parts.Add(CustomHotkeyManager.FormatKeyName(e.KeyCode));
             box.Text = string.Join(" + ", parts);
         };
 
