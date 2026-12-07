@@ -48,7 +48,25 @@ internal sealed class MagicTrayContext : ApplicationContext
     private Point _lastTrayMousePosition;
     private string _tooltipCache = string.Empty;
     private long _lastTooltipUpdate;
+    private bool _autoDisabledDgpuOnBattery;
+    private int _autoPreviousRefreshHz;
     private const int ResumeSettleMilliseconds = 8000;
+
+    internal readonly record struct AutoAcRestorePlan(bool ShouldEnableDgpu, int TargetRefreshHz);
+
+    internal static AutoAcRestorePlan BuildAutoAcRestorePlan(
+        bool autoDisabledDgpuOnBattery,
+        bool hasDiscreteGpu,
+        bool isDgpuCurrentlyEnabled,
+        int previousRefreshHz,
+        int currentRefreshHz)
+    {
+        bool enableDgpu = hasDiscreteGpu && autoDisabledDgpuOnBattery && !isDgpuCurrentlyEnabled;
+        int targetHz = previousRefreshHz > 0 && previousRefreshHz != currentRefreshHz
+            ? previousRefreshHz
+            : 0;
+        return new AutoAcRestorePlan(enableDgpu, targetHz);
+    }
     private const int ResumeDebounceMilliseconds = 10000;
     // Перечень драйверов (Win32_PnPSignedDriver) - самый тяжёлый запрос WMI
     // приложения. Собирается строго лениво — только при открытии окна драйверов,
@@ -1147,28 +1165,39 @@ internal sealed class MagicTrayContext : ApplicationContext
 
             case "auto_power":
             {
-                if (!hasDgpu) return false;
+                bool hasHighHz = HardwareCapabilities.Current.HasHighRefreshDisplay;
+                if (!hasDgpu && !hasHighHz) return false;
                 bool autoMode = GpuController.AutoPowerModeEnabled;
+                string itemText = hasDgpu && hasHighHz
+                    ? L.T("Автоэкономия от батареи (dGPU + 60 Гц)", "Auto battery saver (dGPU + 60 Hz)", "电池自动省电（独显 + 60 Hz）")
+                    : hasDgpu
+                        ? L.T("Автоэкономия от батареи (dGPU 10 сек)", "Auto battery saver (dGPU 10s)", "电池自动省电（10 秒关闭独显）")
+                        : L.T("Автоэкономия от батареи (60 Гц от АКБ)", "Auto battery saver (60 Hz on battery)", "电池自动省电（使用电池降至 60 Hz）");
                 target.AddItem(
-                    L.T("Авторежим (Сеть/Батарея 10 сек + Гц)", "Auto mode (AC/Battery 10s + Hz)", "自动模式（电源/电池 10 秒 + 刷新率）"),
+                    itemText,
                     () =>
                     {
                         bool next = !autoMode;
                         GpuController.AutoPowerModeEnabled = next;
+                        if (!next)
+                        {
+                            _autoDisabledDgpuOnBattery = false;
+                            _autoPreviousRefreshHz = 0;
+                        }
                         GpuController.ApplyTurboBoostPolicy();
                         ShowGpuBalloon(next
-                            ? L.T("Авторежим включён: при переходе на батарею ждём 10 сек и проверяем игры.",
-                                  "Auto mode enabled: waits 10s on battery and checks for running games.",
-                                  "已开启自动模式：切至电池 10 秒后检测运行中的游戏。")
-                            : L.T("Авторежим отключён: управление dGPU только вручную.",
-                                  "Auto mode disabled: manual dGPU control only.",
-                                  "已关闭自动模式：仅手动控制独立显卡。"));
+                            ? L.T("Автоэкономия от батареи включена: запомнит состояние до отключения БП и вернёт его от сети.",
+                                  "Auto battery saver enabled: remembers state before unplugging and restores it on AC.",
+                                  "已开启电池自动省电：将记住拔电前状态并在插电时自动恢复。")
+                            : L.T("Автоэкономия от батареи выключена.",
+                                  "Auto battery saver disabled.",
+                                  "已关闭电池自动省电。"));
                     },
                     @checked: autoMode,
                     tooltip: L.T(
-                        "Автоматически отключает dGPU и снижает Гц через 10 сек после перехода на батарею (если нет игр).",
-                        "Automatically disables dGPU and lowers refresh rate 10s after unplugging (when no games run).",
-                        "拔掉电源 10 秒后（无游戏运行时）自动关闭独显并降低刷新率。"));
+                        "Через 10 сек на батарее (если нет игр) снижает Гц и выключает dGPU; при подключении сети возвращает только то, что сам отключил.",
+                        "After 10s on battery (when idle), lowers refresh rate and disables dGPU; on AC restore, re-enables dGPU only if it was disabled automatically.",
+                        "拔掉电源 10 秒且空闲时降低刷新率并关闭独显；接通电源时仅恢复由本功能自动关闭的独显与原刷新率。"));
                 return true;
             }
 
@@ -2218,13 +2247,20 @@ private void HideNativeTooltip()
             });
     }
 
-    private async Task ToggleDgpuAsync(bool enable, bool changeRefreshRate, bool interactive = true)
+    private async Task ToggleDgpuAsync(bool enable, bool changeRefreshRate, bool interactive = true, int? exactRefreshHz = null)
     {
+        if (interactive)
+            _autoDisabledDgpuOnBattery = false;
+
+        int ApplyTargetRefreshRate() => exactRefreshHz is > 0
+            ? GpuController.SetDisplayRefreshRateExact(exactRefreshHz.Value)
+            : GpuController.SetDisplayRefreshRate(enable);
+
         if (GpuController.ShouldSkipRedundantDgpuToggle(enable, GpuController.IsDgpuEnabled(bypassCache: true)))
         {
             if (changeRefreshRate)
             {
-                int skipHz = GpuController.SetDisplayRefreshRate(enable);
+                int skipHz = ApplyTargetRefreshRate();
                 if (skipHz > 0)
                     ShowGpuBalloon($"{L.T("Экран", "Display", "屏幕")}: {skipHz} {L.T("Гц", "Hz", "Hz")}");
             }
@@ -2263,10 +2299,15 @@ private void HideNativeTooltip()
 
         int hz = 0;
         if (changeRefreshRate)
-            hz = GpuController.SetDisplayRefreshRate(enable);
+            hz = ApplyTargetRefreshRate();
 
         void OnDgpuApplied()
         {
+            if (!interactive && !enable)
+                _autoDisabledDgpuOnBattery = true;
+            else if (enable)
+                _autoDisabledDgpuOnBattery = false;
+
             GpuController.InvalidateDgpuStateCache();
             UpdateTrayTooltip(force: true);
             string gpuMsg = enable
@@ -2326,18 +2367,32 @@ private void HideNativeTooltip()
 
         if (!GpuController.AutoPowerModeEnabled) return;
 
-        if (!GpuController.IsDgpuEnabled(bypassCache: true))
+        bool canDropHz = HardwareCapabilities.Current.HasHighRefreshDisplay;
+        int curHz = GpuController.GetCurrentRefreshRate();
+        int minHz = HardwareCapabilities.Current.MinRefreshHz;
+        bool shouldDropHz = canDropHz && curHz > minHz;
+        _autoPreviousRefreshHz = shouldDropHz ? curHz : 0;
+
+        if (!GpuController.HasDiscreteGpu() || !GpuController.IsDgpuEnabled(bypassCache: true))
         {
-            int hz = GpuController.SetDisplayRefreshRate(false);
-            if (hz > 0) ShowGpuBalloon(L.T($"Питание от батареи • Экран: {hz} Гц", $"On battery • Display: {hz} Hz", $"电池供电 • 屏幕：{hz} Hz"));
+            // dGPU уже была выключена вручную — авторежим запоминает это и НЕ включает её при возврате на сеть.
+            _autoDisabledDgpuOnBattery = false;
+            if (shouldDropHz)
+            {
+                int hz = GpuController.SetDisplayRefreshRate(false);
+                if (hz > 0) ShowGpuBalloon(L.T($"Питание от батареи • Экран: {hz} Гц", $"On battery • Display: {hz} Hz", $"电池供电 • 屏幕：{hz} Hz"));
+            }
             return;
         }
 
         var activeApps = await Task.Run(GpuController.GetActiveGpuProcessInfos);
         if (activeApps.Count > 0 && !GpuController.ConfirmAndTerminateActive3DApps(activeApps))
+        {
+            _autoPreviousRefreshHz = 0;
             return;
+        }
 
-        await ToggleDgpuAsync(false, changeRefreshRate: true, interactive: false);
+        await ToggleDgpuAsync(false, changeRefreshRate: shouldDropHz, interactive: false);
     }
 
     private void SchedulePowerLineEvaluation()
@@ -2378,7 +2433,8 @@ private void HideNativeTooltip()
             && _systemProfiles.HasActiveTrigger(onAc ? ProfileTrigger.OnAcConnected : ProfileTrigger.OnBattery))
             return;
 
-        if (!GpuController.AutoPowerModeEnabled || !GpuController.HasDiscreteGpu())
+        bool hasDgpu = GpuController.HasDiscreteGpu();
+        if (!GpuController.AutoPowerModeEnabled || (!hasDgpu && !HardwareCapabilities.Current.HasHighRefreshDisplay))
             return;
 
         _batteryDelayCts?.Cancel();
@@ -2387,12 +2443,37 @@ private void HideNativeTooltip()
 
         if (onAc)
         {
-            if (!GpuController.IsDgpuEnabled(bypassCache: true) && !_uiDispatcher.IsDisposed)
-                _uiDispatcher.BeginInvoke(() => _ = ToggleDgpuAsync(true, changeRefreshRate: true, interactive: false));
+            var plan = BuildAutoAcRestorePlan(
+                _autoDisabledDgpuOnBattery,
+                hasDgpu,
+                hasDgpu && GpuController.IsDgpuEnabled(bypassCache: true),
+                _autoPreviousRefreshHz,
+                GpuController.GetCurrentRefreshRate());
+            _autoDisabledDgpuOnBattery = false;
+            _autoPreviousRefreshHz = 0;
+
+            if (plan.ShouldEnableDgpu && !_uiDispatcher.IsDisposed)
+            {
+                _uiDispatcher.BeginInvoke(() => _ = ToggleDgpuAsync(
+                    true,
+                    changeRefreshRate: plan.TargetRefreshHz > 0,
+                    interactive: false,
+                    exactRefreshHz: plan.TargetRefreshHz > 0 ? plan.TargetRefreshHz : null));
+            }
+            else if (plan.TargetRefreshHz > 0 && !_uiDispatcher.IsDisposed)
+            {
+                int targetHz = plan.TargetRefreshHz;
+                _uiDispatcher.BeginInvoke(() =>
+                {
+                    int applied = GpuController.SetDisplayRefreshRateExact(targetHz);
+                    if (applied > 0)
+                        ShowGpuBalloon(L.T($"Питание от сети • Экран: {applied} Гц", $"AC Power • Display: {applied} Hz", $"已接入电源 • 屏幕：{applied} Hz"));
+                });
+            }
         }
         else
         {
-            if (GpuController.HasMonitorOnNvidia())
+            if (hasDgpu && GpuController.HasMonitorOnNvidia())
                 return;
 
             var cts = new CancellationTokenSource();
@@ -2671,14 +2752,19 @@ private void HideNativeTooltip()
                 }
                 break;
             case "auto_power_toggle":
-                if (GpuController.HasDiscreteGpu())
+                if (GpuController.HasDiscreteGpu() || HardwareCapabilities.Current.HasHighRefreshDisplay)
                 {
                     bool nextAuto = !GpuController.AutoPowerModeEnabled;
                     GpuController.AutoPowerModeEnabled = nextAuto;
+                    if (!nextAuto)
+                    {
+                        _autoDisabledDgpuOnBattery = false;
+                        _autoPreviousRefreshHz = 0;
+                    }
                     GpuController.ApplyTurboBoostPolicy();
                     ShowGpuBalloon(nextAuto
-                        ? L.T("Авторежим включён.", "Auto mode enabled.", "自动模式已开启。")
-                        : L.T("Авторежим выключен.", "Auto mode disabled.", "自动模式已关闭。"));
+                        ? L.T("Автоэкономия от батареи включена.", "Auto battery saver enabled.", "电池自动省电已开启。")
+                        : L.T("Автоэкономия от батареи выключена.", "Auto battery saver disabled.", "电池自动省电已关闭。"));
                 }
                 break;
             case "fan_dust_clean":

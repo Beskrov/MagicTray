@@ -13,6 +13,16 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.2.1",
+            "2026-12-07",
+            () => L.T(
+                "• Улучшена автоэкономия от батареи (бывший «Авторежим»): теперь она запоминает состояние до отключения зарядки — если дискретная видеокарта уже была выключена вручную, то при возврате на розетку она НЕ включится сама; также восстанавливается именно ваша прежняя частота экрана (например, 120 или 165 Гц), а на ноутбуках с экраном ≥ 90 Гц без NVIDIA dGPU функция теперь тоже работает для снижения герцовки от батареи.\r\n" +
+                "• Переключатель автоэкономии перенесён с вкладки «Графика» во вкладку «Питание» (в блок «Автономность и защита сна») и получил понятное название.",
+                "• Improved Auto Battery Saver (formerly Auto mode): now remembers your exact state before unplugging — if dGPU was already disabled manually, reconnecting AC will no longer force it back on, and your exact previous display refresh rate (e.g. 120 or 165 Hz) is restored. Also works for refresh-rate saving on high-Hz iGPU-only laptops.\r\n" +
+                "• Moved the Auto Battery Saver checkbox from the Graphics tab to the Power tab (under Battery & Sleep Protection) with clearer wording.",
+                "• 改进了“电池自动省电”（原“自动模式”）：现在会记住拔电前的状态——如果独显之前已手动关闭，重新插电时不会再强制开启，同时精准恢复拔电前的屏幕刷新率（如 120 或 165 Hz）；无独显的高刷屏机型现也支持插拔电源自动切换刷新率。\r\n" +
+                "• 将该开关从“显卡”选项卡移动至“电源”选项卡的“续航与睡眠保护”区域，并优化了功能名称。")),
+        new(
             "1.2.0",
             "2026-12-07",
             () => L.T(

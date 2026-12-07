@@ -1886,10 +1886,7 @@ internal sealed class TrayCommandPopup : Form
         var btnAppProf = new Button { Text = L.T("Автопрофили игр (.exe)...", "App auto-profiles (.exe)...", "应用自动配置 (.exe)..."), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2) };
         Tip(btnAppProf, L.T("Привязать Turbo Boost, цветовой профиль и HUNTER к запуску конкретных игр или программ и автоматически возвращать после выхода.", "Automatically switch Turbo Boost, color profile, and HUNTER when selected apps run and restore on exit.", "为指定游戏/程序绑定电源与色彩设置，退出后自动恢复。"));
         btnAppProf.Click += (_, _) => RunModalChild(_openAppProfiles);
-        var cbAutoPower = new CheckBox { Text = L.T("Авторежим 10 сек (Сеть/Батарея + Гц)", "10s Auto mode (AC/Battery + Hz)", "10 秒自动模式"), Checked = GpuController.AutoPowerModeEnabled, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 4, 4, 0, 0) };
-        Tip(cbAutoPower, L.T("Через 10 секунд после отключения зарядки автоматически снижает частоту экрана и отключает dGPU (если не запущены игры); при подключении БП возвращает обратно.", "10 seconds after unplugging (when idle), lowers refresh rate and disables dGPU to save battery; restores on AC plug-in.", "拔掉电源 10 秒后（无游戏运行）自动降刷新率并关闭独显，插电自动恢复。"));
-        cbAutoPower.CheckedChanged += (_, _) => GpuController.AutoPowerModeEnabled = cbAutoPower.Checked;
-        extraFlow.Controls.AddRange([btnAppProf, cbAutoPower]);
+        extraFlow.Controls.Add(btnAppProf);
         stack.Controls.Add(MakeCard(L.T("Автоматизация", "Automation", "自动化"), extraFlow));
     }
 
@@ -2116,6 +2113,36 @@ internal sealed class TrayCommandPopup : Form
         }
         SyncEsUi();
         univControls.Add(esFlow);
+
+        if (hw.HasDiscreteNvidiaGpu || hw.HasHighRefreshDisplay)
+        {
+            string autoSaverText = hw.HasDiscreteNvidiaGpu && hw.HasHighRefreshDisplay
+                ? L.T("Автоэкономия от батареи: выключать dGPU и 60 Гц через 10 сек (возврат от сети)", "Auto battery saver: disable dGPU & 60 Hz after 10s (restores on AC)", "电池自动省电：10 秒后关闭独显并降至 60 Hz（插电恢复）")
+                : hw.HasDiscreteNvidiaGpu
+                    ? L.T("Автоэкономия от батареи: выключать dGPU через 10 сек (возврат от сети)", "Auto battery saver: disable dGPU after 10s (restores on AC)", "电池自动省电：10 秒后关闭独显（插电恢复）")
+                    : L.T("Автоэкономия от батареи: 60 Гц через 10 сек (возврат от сети)", "Auto battery saver: 60 Hz after 10s (restores on AC)", "电池自动省电：10 秒后降至 60 Hz（插电恢复）");
+
+            var cbAutoPower = new CheckBox
+            {
+                Text = autoSaverText,
+                Checked = GpuController.AutoPowerModeEnabled,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 0, 6, 0, 0)
+            };
+            Tip(cbAutoPower, L.T(
+                "Запоминает ваше состояние до отключения зарядки: через 10 сек на батарее (если нет игр) снижает Гц и выключает dGPU. При возврате на розетку включает dGPU только если она была включена ранее (и возвращает вашу прежнюю частоту Гц).",
+                "Remembers your pre-unplug state: after 10s on battery (when idle), drops refresh rate and turns off dGPU. When reconnecting AC, re-enables dGPU only if it was on before unplugging and restores your exact prior Hz.",
+                "记住拔电前状态：使用电池 10 秒且空闲时降刷并关闭独显；接通电源后仅恢复此前开启过的独显与原刷新率。"));
+            cbAutoPower.CheckedChanged += (_, _) =>
+            {
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                {
+                    GpuController.AutoPowerModeEnabled = cbAutoPower.Checked;
+                    GpuController.ApplyTurboBoostPolicy();
+                }
+            };
+            univControls.Add(cbAutoPower);
+        }
 
         stack.Controls.Add(MakeCard(
             L.T("Автономность и защита сна (Windows)", "Battery & Sleep Protection (Windows)", "续航与睡眠保护 (Windows)"),

@@ -60,7 +60,7 @@ internal static class CustomHotkeyManager
         new("charge_once_100", L.T("Батарея: Зарядить до 100% один раз", "Battery: Charge to 100% once", "电池：单次充至 100%")),
         new("charge_limit_cycle", L.T("Батарея: Сменить лимит заряда (Дом / Офис / Путешествия / Выкл)", "Battery: Cycle charge limit (Home / Office / Travel / Off)", "电池：循环切换充电上限")),
         new("charge_turbo_toggle", L.T("Быстрая зарядка (Charge Turbo)", "Fast charge (Charge Turbo)", "超级快充 (Charge Turbo)")),
-        new("auto_power_toggle", L.T("Авторежим (Сеть/Батарея + Гц)", "Auto mode (AC/Battery + Hz)", "自动模式（电源/电池 + 刷新率）")),
+        new("auto_power_toggle", L.T("Автоэкономия от батареи (dGPU / 60 Гц)", "Auto battery saver (dGPU / 60 Hz)", "电池自动省电（独显 / 60 Hz）")),
         new("fan_dust_clean", L.T("Охлаждение: Продувка вентиляторов от пыли (вкл/выкл)", "Cooling: Fan dust cleaning (toggle)", "散热：风扇除尘模式（开关）")),
         new("lid_power_on_toggle", L.T("BIOS: Включение при открытии крышки (вкл/выкл)", "BIOS: Power on by opening lid (toggle)", "BIOS：开盖自动开机（开关）")),
         new("lid_wake_toggle", L.T("Крышка: Пробуждение из сна при открытии (вкл/выкл)", "Lid: Wake from sleep on open (toggle)", "屏幕盖：开盖唤醒（开关）")),

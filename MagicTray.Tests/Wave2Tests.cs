@@ -1289,4 +1289,53 @@ public class Wave2Tests
         Assert.Equal(20, ExtendedTools.UniversalPowerTools.NormalizeEnergySaverPreset(20));
         Assert.Equal(100, ExtendedTools.UniversalPowerTools.NormalizeEnergySaverPreset(150));
     }
+
+    [Fact]
+    public void MagicTrayContext_BuildAutoAcRestorePlan_RemembersManualDgpuOffAndExactHz()
+    {
+        var manualOff = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: false,
+            hasDiscreteGpu: true,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 165,
+            currentRefreshHz: 60);
+        Assert.False(manualOff.ShouldEnableDgpu);
+        Assert.Equal(165, manualOff.TargetRefreshHz);
+
+        var autoOff = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: true,
+            hasDiscreteGpu: true,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 120,
+            currentRefreshHz: 60);
+        Assert.True(autoOff.ShouldEnableDgpu);
+        Assert.Equal(120, autoOff.TargetRefreshHz);
+
+        var alreadyOn = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: true,
+            hasDiscreteGpu: true,
+            isDgpuCurrentlyEnabled: true,
+            previousRefreshHz: 120,
+            currentRefreshHz: 60);
+        Assert.False(alreadyOn.ShouldEnableDgpu);
+        Assert.Equal(120, alreadyOn.TargetRefreshHz);
+
+        var igpuHighHz = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: true,
+            hasDiscreteGpu: false,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 120,
+            currentRefreshHz: 60);
+        Assert.False(igpuHighHz.ShouldEnableDgpu);
+        Assert.Equal(120, igpuHighHz.TargetRefreshHz);
+
+        var unchanged = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: false,
+            hasDiscreteGpu: true,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 0,
+            currentRefreshHz: 60);
+        Assert.False(unchanged.ShouldEnableDgpu);
+        Assert.Equal(0, unchanged.TargetRefreshHz);
+    }
 }

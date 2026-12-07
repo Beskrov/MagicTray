@@ -53,7 +53,7 @@ internal static class TrayMenuVisibility
         new("gpu_oc", "power", "Разгон NVIDIA GPU (NVAPI) и лимит FPS", "NVIDIA GPU Overclock (NVAPI) & FPS cap", "NVIDIA 显卡超频 (NVAPI) 与帧率上限", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: true),
         new("turbo_boost", "power", "Turbo Boost CPU (4 режима)", "CPU Turbo Boost (4 modes)", "CPU 睿频（4 档模式）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("igpu_mode", "power", "Встроенная графика iGPU (Intel / AMD)", "Integrated GPU power mode (Intel / AMD)", "核显功耗模式 (Intel / AMD)", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
-        new("auto_power", "power", "Авторежим (Сеть/Батарея 10 сек + Гц)", "Auto mode (AC/Battery 10s + Hz)", "自动模式（电源/电池 10 秒 + 刷新率）", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: true),
+        new("auto_power", "power", "Автоэкономия от батареи (dGPU / 60 Гц)", "Auto battery saver (dGPU / 60 Hz)", "电池自动省电（独显 / 60 Hz）", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: true),
         new("app_profiles", "power", "Автопрофили игр и программ (.exe)", "Game & app auto-profiles (.exe)", "游戏与应用自动配置 (.exe)", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: false),
         new("charge_turbo", "power", "Быстрая зарядка (Charge Turbo)", "Fast charging (Charge Turbo)", "极速充电 (Charge Turbo)", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: true),
         new("fan_dust_clean", "power", "Продувка вентиляторов от пыли (BIOS)", "Fan dust cleaning (BIOS)", "风扇除尘模式 (BIOS)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
