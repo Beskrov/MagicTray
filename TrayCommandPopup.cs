@@ -382,7 +382,24 @@ internal sealed class TrayCommandPopup : Form
         if (fg == IntPtr.Zero)
             return false;
         _ = GetWindowThreadProcessId(fg, out uint pid);
-        return pid == (uint)Environment.ProcessId;
+        if (pid != (uint)Environment.ProcessId)
+            return false;
+        if (Control.FromHandle(fg) is DriverManagerForm)
+            return false;
+        return true;
+    }
+
+    internal static void CloseIfUnpinned()
+    {
+        var inst = _instance;
+        if (inst is null || inst.IsDisposed || inst._pinned)
+            return;
+        try
+        {
+            if (inst.InvokeRequired) inst.BeginInvoke(inst.Close);
+            else inst.Close();
+        }
+        catch { }
     }
 
     private void ExtendAutoCloseSuppression(int graceMs)
@@ -753,7 +770,10 @@ internal sealed class TrayCommandPopup : Form
         _btnUpdate.Click += (_, _) =>
         {
             if (ApplicationUpdateWatcher.Available is { } upd)
-                RunModalChild(() => _installUpdate(upd));
+            {
+                if (!_pinned) Close();
+                _installUpdate(upd);
+            }
         };
         SyncUpdateBadge();
 
@@ -2926,7 +2946,11 @@ internal sealed class TrayCommandPopup : Form
                     Padding = ThemePalette.ScalePadding(this, 10, 3, 10, 3),
                     Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2)
                 };
-                btnInstallOsd.Click += (_, _) => RunModalChild(_openDrivers);
+                btnInstallOsd.Click += (_, _) =>
+                {
+                    if (!_pinned) Close();
+                    _openDrivers();
+                };
                 fnControls.Add(btnInstallOsd);
             }
 
@@ -3285,7 +3309,11 @@ internal sealed class TrayCommandPopup : Form
                 tip: hasAls
                     ? L.T("Уровень подсветки клавиатуры, авторегулировка по датчику света (ALS) и ночное расписание.", "Keyboard backlight brightness, ALS auto-backlight, and schedule.", "键盘背光亮度、光感自动背光与定时计划。")
                     : L.T("Уровень подсветки клавиатуры, умный таймер простоя и ночное расписание.", "Keyboard backlight brightness, idle timer, and schedule.", "键盘背光亮度、无操作关闭与定时计划。"));
-            AddTool($"⬇ {L.T($"Драйверы и BIOS {hw.VendorBrandName}...", $"{hw.VendorBrandName} Drivers & BIOS...", $"{hw.VendorBrandName} 驱动与 BIOS...")}", () => RunModalChild(_openDrivers), tip: L.T($"Проверка и скачивание актуальных драйверов и BIOS с серверов {hw.VendorBrandName}.", $"Check and download official {hw.VendorBrandName} drivers and BIOS updates.", $"从 {hw.VendorBrandName} 服务器检查并下载驱动与 BIOS 更新。"));
+            AddTool($"⬇ {L.T($"Драйверы и BIOS {hw.VendorBrandName}...", $"{hw.VendorBrandName} Drivers & BIOS...", $"{hw.VendorBrandName} 驱动与 BIOS...")}", () =>
+            {
+                if (!_pinned) Close();
+                _openDrivers();
+            }, tip: L.T($"Проверка и скачивание актуальных драйверов и BIOS с серверов {hw.VendorBrandName}.", $"Check and download official {hw.VendorBrandName} drivers and BIOS updates.", $"从 {hw.VendorBrandName} 服务器检查并下载驱动与 BIOS 更新。"));
         }
         AddTool($"☰ {L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局...")}", () => RunModalChild(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
         AddTool($"🌀 {L.T("Анализатор шума вентиляторов...", "Fan noise analyzer...", "风扇噪音分析器...")}", () => RunModalChild(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Находит причины нагрева и шума в простое: фоновую нагрузку CPU, опросы видеокарты (D0/D3), быструю зарядку и агрессивный Turbo Boost.", "Diagnoses idle fan noise and heat: hidden CPU load, dGPU polling loops (D0/D3), fast charging heat, and Turbo Boost spikes.", "诊断空闲风扇噪音与发热原因：后台 CPU 占用、独显唤醒循环 (D0/D3)、快充发热与睿频峰值。"));

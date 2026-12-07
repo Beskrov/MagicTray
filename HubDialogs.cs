@@ -960,6 +960,33 @@ internal static class HubDialogs
         };
         idleRow.Controls.Add(cmbIdle);
 
+        var startupRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 4) };
+        startupRow.Controls.Add(new Label { Text = L.T("При запуске Windows:", "At Windows startup:", "开机启动时亮度："), AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 8, 0) });
+        KeyboardBacklightLevel?[] startupChoices =
+        [
+            null,
+            KeyboardBacklightLevel.Off,
+            KeyboardBacklightLevel.Low,
+            KeyboardBacklightLevel.High
+        ];
+        var cmbStartup = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        cmbStartup.Items.AddRange(new object[]
+        {
+            L.T("Не менять (как оставил BIOS)", "Do not change (BIOS default)", "不更改（保持 BIOS 默认）"),
+            L.T("Выключена", "Off", "关闭"),
+            L.T("Слабая", "Weak", "弱光"),
+            L.T("Сильная", "Strong", "强光")
+        });
+        cmbStartup.Width = ThemePalette.MeasureComboWidth(cmbStartup, hub.Form, 215);
+        int curStartIdx = Array.IndexOf(startupChoices, HardwareSettings.SmartBacklightStartupLevel);
+        cmbStartup.SelectedIndex = curStartIdx >= 0 ? curStartIdx : 0;
+        cmbStartup.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmbStartup.SelectedIndex >= 0 && cmbStartup.SelectedIndex < startupChoices.Length)
+                HardwareSettings.SmartBacklightStartupLevel = startupChoices[cmbStartup.SelectedIndex];
+        };
+        startupRow.Controls.Add(cmbStartup);
+
         // --- Датчик освещённости (ALS) ---
         var initialAls = AmbientLightSensor.TryReadLux();
         if (!initialAls.SensorFound && HardwareSettings.SmartBacklightAlsEnabled)
@@ -1014,11 +1041,91 @@ internal static class HubDialogs
                 $"定时背光 ({HardwareSettings.BacklightOnHour:00}:00 — {HardwareSettings.BacklightOffHour:00}:00)"),
             Checked = HardwareSettings.BacklightScheduleEnabled,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(hub.Form, 0, 6, 0, 0)
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 6, 0, 2)
         };
+
+        var schedRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(hub.Form, 18, 0, 0, 4)
+        };
+        var cmbOnHour = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        var cmbOffHour = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        for (int h = 0; h < 24; h++)
+        {
+            string label = $"{h:00}:00";
+            cmbOnHour.Items.Add(label);
+            cmbOffHour.Items.Add(label);
+        }
+        cmbOnHour.Width = ThemePalette.MeasureComboWidth(cmbOnHour, hub.Form, 76);
+        cmbOffHour.Width = ThemePalette.MeasureComboWidth(cmbOffHour, hub.Form, 76);
+        cmbOnHour.SelectedIndex = Math.Clamp(HardwareSettings.BacklightOnHour, 0, 23);
+        cmbOffHour.SelectedIndex = Math.Clamp(HardwareSettings.BacklightOffHour, 0, 23);
+
+        var cmbSchedLevel = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        cmbSchedLevel.Items.AddRange(new object[]
+        {
+            L.T("Слабая", "Weak", "弱光"),
+            L.T("Сильная", "Strong", "强光")
+        });
+        cmbSchedLevel.Width = ThemePalette.MeasureComboWidth(cmbSchedLevel, hub.Form, 96);
+        cmbSchedLevel.SelectedIndex = HardwareSettings.BacklightScheduleLevel == KeyboardBacklightLevel.High ? 1 : 0;
+
+        cmbOnHour.Enabled = cbSched.Checked;
+        cmbOffHour.Enabled = cbSched.Checked;
+        cmbSchedLevel.Enabled = cbSched.Checked;
+
+        void UpdateScheduleTitleAndApply()
+        {
+            cbSched.Text = L.T(
+                $"Расписание подсветки ({HardwareSettings.BacklightOnHour:00}:00 — {HardwareSettings.BacklightOffHour:00}:00)",
+                $"Backlight schedule ({HardwareSettings.BacklightOnHour:00}:00 — {HardwareSettings.BacklightOffHour:00}:00)",
+                $"定时背光 ({HardwareSettings.BacklightOnHour:00}:00 — {HardwareSettings.BacklightOffHour:00}:00)");
+            if (cbSched.Checked)
+                _ = schedule.SettingsChangedAsync();
+        }
+
+        cmbOnHour.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmbOnHour.SelectedIndex is >= 0 and < 24)
+            {
+                HardwareSettings.BacklightOnHour = cmbOnHour.SelectedIndex;
+                UpdateScheduleTitleAndApply();
+            }
+        };
+        cmbOffHour.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmbOffHour.SelectedIndex is >= 0 and < 24)
+            {
+                HardwareSettings.BacklightOffHour = cmbOffHour.SelectedIndex;
+                UpdateScheduleTitleAndApply();
+            }
+        };
+        cmbSchedLevel.SelectedIndexChanged += (_, _) =>
+        {
+            HardwareSettings.BacklightScheduleLevel = cmbSchedLevel.SelectedIndex == 1
+                ? KeyboardBacklightLevel.High
+                : KeyboardBacklightLevel.Low;
+            UpdateScheduleTitleAndApply();
+        };
+
+        schedRow.Controls.AddRange([
+            new Label { Text = L.T("Вкл:", "On:", "开："), AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 4, 0) },
+            cmbOnHour,
+            new Label { Text = L.T("Выкл:", "Off:", "关："), AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 8, 5, 4, 0) },
+            cmbOffHour,
+            new Label { Text = L.T("Яркость:", "Level:", "亮度："), AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 8, 5, 4, 0) },
+            cmbSchedLevel
+        ]);
+
         cbSched.CheckedChanged += (_, _) =>
         {
             HardwareSettings.BacklightScheduleEnabled = cbSched.Checked;
+            cmbOnHour.Enabled = cbSched.Checked;
+            cmbOffHour.Enabled = cbSched.Checked;
+            cmbSchedLevel.Enabled = cbSched.Checked;
             _ = schedule.SettingsChangedAsync();
             notify(cbSched.Checked
                 ? L.T("Расписание подсветки включено.", "Backlight schedule enabled.", "已开启定时背光。")
@@ -1072,21 +1179,21 @@ internal static class HubDialogs
 
             hub.AddSection(
                 L.T("Умная подсветка (требует работы в фоне)", "Smart Backlight (requires background app)", "智能背光（需后台运行）"),
-                cbMouse, cbLock, cbLowBat, idleRow, cbAls, alsRow, cbSched,
+                cbMouse, cbLock, cbLowBat, idleRow, startupRow, cbAls, alsRow, cbSched, schedRow,
                 hub.MakeHint(L.T(
-                    "Если «Пробуждение от мыши» и датчик освещённости выключены, фоновый таймер не тикает и не расходует батарею.",
-                    "When \"Wake on mouse\" and ALS auto-backlight are disabled, the background timer does not run.",
-                    "关闭「鼠标唤醒」和环境光自动背光后，后台定时器将停止运行。")));
+                    "Если «Пробуждение от мыши» и датчик освещённости выключены, фоновый таймер не тикает. Стартовая яркость применяется автоматически при входе в Windows (если включён автозапуск и расписание не перехватывает управление).",
+                    "When \"Wake on mouse\" and ALS auto-backlight are disabled, the background timer stops. Startup brightness applies automatically at Windows logon when Startup is enabled (unless Schedule overrides it).",
+                    "关闭“鼠标唤醒”与光感背光后后台定时器会停止。开启开机自启且未启用定时背光时，开机预设亮度会在登录 Windows 时自动应用。")));
         }
         else
         {
             hub.AddSection(
                 L.T("Умная подсветка (требует работы в фоне)", "Smart Backlight (requires background app)", "智能背光（需后台运行）"),
-                cbMouse, cbLock, cbLowBat, idleRow, lblAlsStatus, cbSched,
+                cbMouse, cbLock, cbLowBat, idleRow, startupRow, lblAlsStatus, cbSched, schedRow,
                 hub.MakeHint(L.T(
-                    "Если «Пробуждение от мыши» выключено, фоновый таймер не тикает и не расходует батарею.",
-                    "When \"Wake on mouse\" is disabled, the background timer does not run.",
-                    "关闭「鼠标唤醒」后，后台定时器将停止运行。")));
+                    "Если «Пробуждение от мыши» выключено, фоновый таймер не тикает. Стартовая яркость применяется автоматически при входе в Windows (если включён автозапуск и расписание не перехватывает управление).",
+                    "When \"Wake on mouse\" is disabled, the background timer stops. Startup brightness applies automatically at Windows logon when Startup is enabled (unless Schedule overrides it).",
+                    "关闭“鼠标唤醒”后后台定时器会停止。开启开机自启且未启用定时背光时，开机预设亮度会在登录 Windows 时自动应用。")));
         }
 
         hub.ShowAndCleanup();

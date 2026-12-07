@@ -1227,7 +1227,7 @@ internal static class GpuController
     {
         "F10" => 11, // Открыть Пульт MagicTray
         "F11" => 10, // Обведи и найди (OCR)
-        "F12" => 1,  // Ножницы (Snipping Tool)
+        "F12" => 2,  // Скриншот в буфер обмена
         _ => 0
     };
 
@@ -1801,9 +1801,9 @@ internal static class GpuController
             "CPU 睿频：已完全关闭（最静音；游戏可能出现卡顿）。"),
         _ => autoPowerModeEnabled
             ? L.T(
-                "Turbo Boost: Вкл. от сети, Выкл. от батареи (Авторежим).",
-                "Turbo Boost: On on AC, Off on battery (Auto mode).",
-                "CPU 睿频：插电开启，电池关闭（自动模式）。")
+                "Turbo Boost: Вкл. от сети, Выкл. от батареи (Автоэкономия от батареи).",
+                "Turbo Boost: On on AC, Off on battery (Auto battery saver).",
+                "CPU 睿频：插电开启，电池关闭（电池自动省电）。")
             : L.T(
                 "Turbo Boost: Включён (стандартный).",
                 "Turbo Boost: Enabled (standard).",

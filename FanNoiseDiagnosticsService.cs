@@ -214,6 +214,21 @@ internal static class FanNoiseDiagnosticsService
         };
     }
 
+    internal static string BuildSpikeMonitorFinalBanner(IReadOnlyList<string> caughtEvents)
+    {
+        if (caughtEvents is { Count: > 0 })
+        {
+            return L.T(
+                $"✓ Мониторинг (30 с) завершён. Пойманы триггеры: {string.Join("; ", caughtEvents)}.",
+                $"✓ 30s monitoring completed. Caught triggers: {string.Join("; ", caughtEvents)}.",
+                $"✓ 30 秒监测已完成。捕获触发因素：{string.Join("；", caughtEvents)}。");
+        }
+        return L.T(
+            "✓ Мониторинг (30 с) завершён — резких скачков за 30 с не зафиксировано.",
+            "✓ 30s monitoring completed — no sharp spikes detected in 30s.",
+            "✓ 30 秒监测已完成 — 未检测到明显突变。");
+    }
+
     internal static IReadOnlyList<FanNoiseFinding> EvaluateFindings(FanDiagnosticSnapshot s)
     {
         var findings = new List<FanNoiseFinding>();
@@ -1340,12 +1355,15 @@ internal static class FanNoiseDiagnosticsService
                     "Baseline captured. Monitoring live changes (plug/unplug AC now)...",
                     "基线已记录。正在实时监测变化（现在可插拔充电器）..."));
 
+                var latest = baseline;
+                var caughtEvents = new List<string>();
                 long deadline = Environment.TickCount64 + 30_000;
                 while (Environment.TickCount64 < deadline && !tok.IsCancellationRequested && !form.IsDisposed)
                 {
                     var cur = await CaptureSnapshotAsync(tok);
                     if (tok.IsCancellationRequested || form.IsDisposed) return;
 
+                    latest = cur;
                     var deltas = new List<string>();
                     if (cur.OnAc != baseline.OnAc)
                         deltas.Add(cur.OnAc
@@ -1366,17 +1384,30 @@ internal static class FanNoiseDiagnosticsService
                     if (baseline.DgpuSleeping && !cur.DgpuSleeping)
                         deltas.Add(L.T("проснулась дискретная dGPU", "discrete dGPU woke up", "独立显卡已唤醒"));
 
+                    foreach (var d in deltas)
+                    {
+                        if (!caughtEvents.Contains(d))
+                            caughtEvents.Add(d);
+                    }
+
                     int secLeft = Math.Max(0, (int)Math.Ceiling((deadline - Environment.TickCount64) / 1000.0));
-                    string banner = deltas.Count > 0
-                        ? L.T($"⚡ Пойман триггер (осталось {secLeft} с): {string.Join("; ", deltas)}.",
-                            $"⚡ Trigger caught ({secLeft}s left): {string.Join("; ", deltas)}.",
-                            $"⚡ 捕获到触发因素（剩余 {secLeft} 秒）：{string.Join("；", deltas)}。")
+                    if (secLeft == 0)
+                        break;
+
+                    var shownEvents = deltas.Count > 0 ? deltas : caughtEvents;
+                    string banner = shownEvents.Count > 0
+                        ? L.T($"⚡ Пойман триггер (осталось {secLeft} с): {string.Join("; ", shownEvents)}.",
+                            $"⚡ Trigger caught ({secLeft}s left): {string.Join("; ", shownEvents)}.",
+                            $"⚡ 捕获到触发因素（剩余 {secLeft} 秒）：{string.Join("；", shownEvents)}。")
                         : L.T($"Мониторинг... осталось {secLeft} с (резких скачков пока нет).",
                             $"Monitoring... {secLeft}s left (no sharp spike yet).",
                             $"监测中... 剩余 {secLeft} 秒（暂未发现明显突变）。");
 
                     RenderResults(cur, EvaluateFindings(cur), banner);
                 }
+
+                if (!tok.IsCancellationRequested && !form.IsDisposed)
+                    RenderResults(latest, EvaluateFindings(latest), BuildSpikeMonitorFinalBanner(caughtEvents));
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)

@@ -757,7 +757,7 @@ public class Wave2Tests
     {
         Assert.Equal(11, GpuController.ResolveFnKeyAction("F10", null));
         Assert.Equal(10, GpuController.ResolveFnKeyAction("F11", null));
-        Assert.Equal(1, GpuController.ResolveFnKeyAction("F12", null));
+        Assert.Equal(2, GpuController.ResolveFnKeyAction("F12", null));
         Assert.Equal(0, GpuController.ResolveFnKeyAction("F9", null));
 
         // Явный 0 («Выкл») и сохранённые действия пользователя при обновлении сохраняются.
@@ -766,7 +766,7 @@ public class Wave2Tests
         Assert.Equal(0, GpuController.ResolveFnKeyAction("F12", 0));
         Assert.Equal(5, GpuController.ResolveFnKeyAction("F10", 5));
         Assert.Equal(3, GpuController.ResolveFnKeyAction("F11", 3));
-        Assert.Equal(2, GpuController.ResolveFnKeyAction("F12", 2));
+        Assert.Equal(1, GpuController.ResolveFnKeyAction("F12", 1));
         Assert.Equal(11, GpuController.ResolveFnKeyAction("F11", 11));
     }
 
@@ -1519,5 +1519,30 @@ public class Wave2Tests
     {
         string? msg = PowerModeEventService.DescribeFirmwareAlert(0x2A5);
         Assert.False(string.IsNullOrWhiteSpace(msg));
+    }
+
+    [Fact]
+    public void FanNoiseDiagnosticsService_BuildSpikeMonitorFinalBanner_FormatsCompletedAndCaughtStates()
+    {
+        string empty = FanNoiseDiagnosticsService.BuildSpikeMonitorFinalBanner([]);
+        Assert.Contains("30", empty);
+        Assert.DoesNotContain("осталось 0", empty, StringComparison.OrdinalIgnoreCase);
+
+        string caught = FanNoiseDiagnosticsService.BuildSpikeMonitorFinalBanner(["подключена зарядка AC"]);
+        Assert.Contains("подключена зарядка AC", caught);
+        Assert.DoesNotContain("осталось 0", caught, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SmartBacklightService_ResolveStartupBrightnessLevel_RespectsLidAndSchedule()
+    {
+        Assert.Null(SmartBacklightService.ResolveStartupBrightnessLevel(null, isLidClosed: false, scheduleEnabled: false));
+        Assert.Equal(KeyboardBacklightLevel.Low, SmartBacklightService.ResolveStartupBrightnessLevel(KeyboardBacklightLevel.Low, isLidClosed: false, scheduleEnabled: false));
+        Assert.Equal(KeyboardBacklightLevel.High, SmartBacklightService.ResolveStartupBrightnessLevel(KeyboardBacklightLevel.High, isLidClosed: false, scheduleEnabled: false));
+        Assert.Equal(KeyboardBacklightLevel.Off, SmartBacklightService.ResolveStartupBrightnessLevel(KeyboardBacklightLevel.Off, isLidClosed: false, scheduleEnabled: false));
+
+        // При закрытой крышке или включённом расписании стартовый уровень не перебивает их.
+        Assert.Null(SmartBacklightService.ResolveStartupBrightnessLevel(KeyboardBacklightLevel.High, isLidClosed: true, scheduleEnabled: false));
+        Assert.Null(SmartBacklightService.ResolveStartupBrightnessLevel(KeyboardBacklightLevel.High, isLidClosed: false, scheduleEnabled: true));
     }
 }

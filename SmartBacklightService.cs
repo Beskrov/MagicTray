@@ -112,11 +112,22 @@ internal sealed class SmartBacklightService : IDisposable
         }
     }
 
+    internal static KeyboardBacklightLevel? ResolveStartupBrightnessLevel(
+        KeyboardBacklightLevel? configuredStartupLevel,
+        bool isLidClosed,
+        bool scheduleEnabled)
+        => (isLidClosed || scheduleEnabled) ? null : configuredStartupLevel;
+
     internal void ApplyStartupBrightnessIfConfigured()
     {
-        if (_disposed || _isLidClosed) return;
-        if (HardwareSettings.SmartBacklightStartupLevel is { } level)
+        if (_disposed) return;
+        if (ResolveStartupBrightnessLevel(
+                HardwareSettings.SmartBacklightStartupLevel,
+                _isLidClosed,
+                HardwareSettings.BacklightScheduleEnabled) is { } level)
+        {
             _ = ApplyLevelSilentlyAsync(level);
+        }
     }
 
     internal void OnLidStateChanged(bool isClosed)

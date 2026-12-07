@@ -1260,7 +1260,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                     L.T("Включён (стандартный)", "Enabled (standard)", "开启（标准）"),
                     () => SetTurboMode(GpuController.CpuTurboMode.Enabled),
                     @checked: curTurbo == GpuController.CpuTurboMode.Enabled,
-                    tooltip: L.T("Полная частота CPU от сети (Агрессивный). От батареи при Авторежиме буст отключается.", "Full CPU boost on AC (Aggressive). On battery, Auto mode disables boost.", "插电时全速睿频（激进）；使用电池且开启自动模式时关闭睿频。"));
+                    tooltip: L.T("Полная частота CPU от сети (Агрессивный). От батареи при «Автоэкономии от батареи» буст отключается.", "Full CPU boost on AC (Aggressive). On battery, Auto battery saver disables boost.", "插电时全速睿频（激进）；使用电池且开启“电池自动省电”时关闭睿频。"));
                 turboSub.AddItem(
                     L.T("Игровой (до 3.6 ГГц, без фризов)", "Gaming (up to 3.6 GHz, stutter-free)", "游戏限频（最高 3.6 GHz，无卡顿）"),
                     () => SetTurboMode(GpuController.CpuTurboMode.GamingCap),
@@ -1635,6 +1635,7 @@ internal sealed class MagicTrayContext : ApplicationContext
 
     private DriverManagerForm ShowDriverManager()
     {
+        TrayCommandPopup.CloseIfUnpinned();
         var form = Application.OpenForms.OfType<DriverManagerForm>().FirstOrDefault();
         if (form is null || form.IsDisposed)
         {

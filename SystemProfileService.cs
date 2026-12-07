@@ -1282,17 +1282,28 @@ internal sealed class SystemProfileService : IDisposable
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
         };
         topPanel.Controls.Add(lblTopDesc);
+        using var tip = new ToolTip { AutoPopDelay = 12000, InitialDelay = 250 };
         var cbScenariosGlobal = new CheckBox
         {
             Text = L.T(
-                "Включить автоматические сценарии по событиям Windows (0% нагрузки в фоне, без таймеров)",
-                "Enable automatic Windows event scenarios (0% background CPU, zero timers)",
-                "启用 Windows 事件自动场景（后台 0% 占用，无定时器）"),
+                "Автоматически включать профили по событиям (зарядка, батарея, монитор, блокировка)",
+                "Auto-switch profiles on events (AC, battery, external monitor, lock screen)",
+                "按系统事件自动切换配置（插拔电源、低电量、外接显示器、锁屏）"),
             Checked = ScenariosEnabled,
             AutoSize = true,
             Font = ThemePalette.BoldFont,
             Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 2)
         };
+        tip.SetToolTip(cbScenariosGlobal, L.T(
+            "Зачем: чтобы нужный профиль сам включался при подключении зарядки, переходе на батарею, заряде ≤ 25%, подключении внешнего монитора или блокировке Win+L.\n" +
+            "Как работает: слушает системные события Windows — без фоновых таймеров и с 0% нагрузки на процессор.\n" +
+            "Укажите нужные события справа внизу для каждого профиля.",
+            "Automatically switches to your chosen profile on AC/battery, ≤25% charge, external monitor, or Win+L lock.\n" +
+            "Event-driven via Windows notifications (zero timers, 0% CPU overhead).\n" +
+            "Assign triggers to any profile in the bottom-right section.",
+            "在插拔电源、电量 ≤ 25%、连接外接显示器或锁屏时自动切换配置。\n" +
+            "基于 Windows 原生事件（无轮询定时器，0% CPU 占用）。\n" +
+            "可在右下角为各配置勾选触发条件。"));
         topPanel.Controls.Add(cbScenariosGlobal);
         Label? lblAutoNote = null;
         if (GpuController.AutoPowerModeEnabled)
@@ -1300,15 +1311,19 @@ internal sealed class SystemProfileService : IDisposable
             lblAutoNote = new Label
             {
                 Text = L.T(
-                    "Примечание: включён классический «Авторежим 10 сек». Если активен сценарий «Батарея/Сеть», сценарий имеет приоритет без конфликта.",
-                    "Note: classic \"10s Auto mode\" is enabled. When an AC/Battery scenario is active, the scenario takes priority safely.",
-                    "注意：经典「10 秒自动模式」已开启；若同时启用电池/电源场景，将优先执行场景以避免冲突。"),
+                    "ℹ Сейчас также включена «Автоэкономия от батареи»: если на зарядку/батарею назначен профиль здесь, сработает именно профиль (без конфликта).",
+                    "ℹ \"Auto battery saver\" is also enabled: if a profile here has an AC/Battery trigger, the profile takes priority without conflict.",
+                    "ℹ 当前同时开启了「电池自动省电」：若此处为插拔电源指定了配置，将优先应用配置且不会冲突。"),
                 AutoSize = true,
                 MaximumSize = new Size(ThemePalette.Scale(form, 820), 0),
                 Tag = "warning",
                 Font = ThemePalette.SmallFont,
                 Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 0)
             };
+            tip.SetToolTip(lblAutoNote, L.T(
+                "«Автоэкономия от батареи» (вкладка «Питание») — простой базовый режим, а профили здесь дают более гибкие правила. Если включены оба, приоритет на событии зарядки/батареи всегда у профиля.",
+                "\"Auto battery saver\" (Power tab) is a simple baseline mode, while profiles here allow custom per-event rules. When both are on, a matching profile trigger takes priority.",
+                "「电池自动省电」（电源页）是基础省电模式，而这里的配置支持更精细的规则；同时开启时，已配置事件的方案优先执行。"));
             topPanel.Controls.Add(lblAutoNote);
         }
         outer.Controls.Add(topPanel, 0, 0);
@@ -1334,6 +1349,22 @@ internal sealed class SystemProfileService : IDisposable
         var btnResetSession = new Button { Text = L.T("Сбросить активный профиль", "Reset active profile", "重置当前配置"), Width = leftBtnW, Height = ThemePalette.Scale(form, 30), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6) };
         var btnResetDefaults = new Button { Text = L.T("Подобрать под мой ноутбук", "Match my laptop", "按本机硬件重设"), Tag = "danger", Width = leftBtnW, Height = ThemePalette.Scale(form, 30), Margin = new Padding(0) };
         leftBtns.Controls.AddRange([btnApplyNow, btnResetSession, btnResetDefaults]);
+        tip.SetToolTip(lstSlots, L.T(
+            "Список 5 слотов профилей.\n★ — активен сейчас • ● — включён • ○ — скрыт • ⚡ — есть авто-триггер по событию.",
+            "5 profile slots.\n★ = active now • ● = enabled • ○ = hidden • ⚡ = auto-trigger enabled.",
+            "5 个配置槽位。\n★ = 当前启用 • ● = 已启用 • ○ = 已隐藏 • ⚡ = 含自动触发事件。"));
+        tip.SetToolTip(btnApplyNow, L.T(
+            "Сохраняет изменения и сразу включает выбранный профиль до перезагрузки Windows.",
+            "Saves edits and immediately activates the selected profile until reboot.",
+            "保存修改并立即启用所选配置（重启后恢复）。"));
+        tip.SetToolTip(btnResetSession, L.T(
+            "Выключает временный профиль и возвращает ваши обычные базовые настройки.",
+            "Deactivates the active temporary profile and restores your baseline settings.",
+            "退出当前临时配置并恢复基础设置。"));
+        tip.SetToolTip(btnResetDefaults, L.T(
+            "Заново подбирает оптимальные заготовки профилей под ваш процессор, видеокарту и экран (слот 5 сохраняется).",
+            "Rebuilds recommended profile presets matched to your CPU, GPU, and display (keeps slot 5).",
+            "根据本机处理器、显卡与屏幕重新生成推荐预设（保留第 5 槽位）。"));
 
         leftCol.Controls.Add(lstSlots, 0, 0);
         leftCol.Controls.Add(leftBtns, 0, 1);
@@ -1359,9 +1390,15 @@ internal sealed class SystemProfileService : IDisposable
             r++;
         }
 
-        void AddRow(string labelText, Control ctrl)
+        void AddRow(string labelText, Control ctrl, string? rowTip = null)
         {
-            ed.Controls.Add(new Label { Text = labelText, AutoSize = true, Anchor = AnchorStyles.Left, Margin = ThemePalette.ScalePadding(form, 2, 6, 8, 4) }, 0, r);
+            var lbl = new Label { Text = labelText, AutoSize = true, Anchor = AnchorStyles.Left, Margin = ThemePalette.ScalePadding(form, 2, 6, 8, 4) };
+            if (!string.IsNullOrWhiteSpace(rowTip))
+            {
+                tip.SetToolTip(lbl, rowTip);
+                tip.SetToolTip(ctrl, rowTip);
+            }
+            ed.Controls.Add(lbl, 0, r);
             ctrl.Margin = ThemePalette.ScalePadding(form, 2, 3, 2, 4);
             ed.Controls.Add(ctrl, 1, r);
             r++;
@@ -1514,31 +1551,93 @@ internal sealed class SystemProfileService : IDisposable
         var txtClose = new TextBox { Width = ThemePalette.Scale(form, 300), PlaceholderText = "qbittorrent; chrome" };
 
         AddSectionHeader(L.T("Основное и производительность", "General & Performance", "常规与性能"));
-        AddRow(L.T("Название профиля:", "Profile name:", "配置名称："), txtName);
-        AddRow("", cbEnabled);
+        AddRow(L.T("Название профиля:", "Profile name:", "配置名称："), txtName, L.T(
+            "Название этого слота в Пульте, меню трея и списке горячих клавиш.",
+            "Display name shown in Control Deck, tray menu, and custom hotkeys.",
+            "在控制台、托盘菜单与快捷键列表中显示的名称。"));
+        AddRow("", cbEnabled, L.T(
+            "Если снять галочку — слот скроется с главной вкладки Пульта и перестанет срабатывать автоматически.",
+            "Uncheck to hide this slot from the Control Deck and disable its auto-triggers.",
+            "取消勾选后，该槽位将从控制台隐藏且不再自动触发。"));
         if (hw.HasHonorWmi)
-            AddRow(L.T("Режим BIOS:", "BIOS power mode:", "BIOS 性能模式："), cmbPower);
-        AddRow(L.T("CPU Turbo Boost:", "CPU Turbo Boost:", "CPU 睿频模式："), cmbTurbo);
-        AddRow(L.T("Потолок CPU (МГц, 0=авто):", "CPU max MHz (0=auto):", "CPU 上限 (MHz, 0=自动)："), maxMhzWrap);
-        AddRow(L.T("CPU EPP (-1=авто, 0..100):", "CPU EPP (-1=auto, 0..100):", "CPU 能效 EPP (-1=自动)："), numEpp);
-        AddRow(L.T("Макс. % CPU (0=авто):", "CPU max % (0=auto):", "CPU 最大百分比 (0=自动)："), numThrottle);
-        AddRow(L.T("Встроенная iGPU:", "Integrated iGPU:", "核显模式 (iGPU)："), cmbIgpu);
-        AddRow("", cbSuppressIdleTriggers);
+            AddRow(L.T("Режим BIOS:", "BIOS power mode:", "BIOS 性能模式："), cmbPower, L.T(
+                "Фирменный теплопакет и кривая вентиляторов в BIOS:\n• Умный — баланс тишины и скорости\n• Произв. — повышенная мощность от розетки\n• HUNTER — максимум мощности и оборотов (нужен штатный БП).",
+                "Firmware power limit & fan curve:\n• Smart — balanced\n• Performance — higher AC wattage\n• HUNTER — peak power & fan speed (requires original charger).",
+                "BIOS 功耗与风扇策略：\n• 智能 — 均衡\n• 高性能 — 插电提高功耗\n• HUNTER — 极限性能与高风速（需原装电源）。"));
+        AddRow(L.T("CPU Turbo Boost:", "CPU Turbo Boost:", "CPU 睿频模式："), cmbTurbo, L.T(
+            "Управляет разгоном ядер процессора (Turbo Boost):\n• Вкл. — максимальная скорость\n• Игровой — сглаженный буст для стабильного FPS и меньшего нагрева\n• Мягкий — тише в офисе\n• Отключён — минимальный нагрев и шум, максимум батареи.",
+            "Controls CPU Turbo Boost behavior:\n• Enabled — max speed\n• Gaming — smooth boost for steady FPS & lower heat\n• Efficient — quieter everyday work\n• Disabled — coolest/quietest & max battery.",
+            "控制 CPU 睿频策略：\n• 开启 — 最高速度\n• 游戏模式 — 平滑睿频兼顾帧率与控温\n• 高效节能 — 日常更安静\n• 关闭 — 最低发热与噪音、最长续航。"));
+        AddRow(L.T("Потолок CPU (МГц, 0=авто):", "CPU max MHz (0=auto):", "CPU 上限 (MHz, 0=自动)："), maxMhzWrap, L.T(
+            "Ограничивает максимальную частоту процессора (в МГц).\n0 = без ограничения (полный авто-буст); например 2600–3000 для тишины, 3600 для прохладных игр.",
+            "Caps maximum CPU frequency in MHz.\n0 = uncapped; e.g. 2600–3000 for quiet office work, 3600 for cooler gaming.",
+            "限制 CPU 最高频率 (MHz)。\n0 = 不限频；例如 2600–3000 适合静音办公，3600 适合游戏控温。"));
+        tip.SetToolTip(numMaxMhz, L.T(
+            "0 = потолок снят (полная частота CPU). Введите, например, 2600–3000 МГц для тишины или 3600 МГц для игр.",
+            "0 = uncapped. Enter e.g. 2600–3000 MHz for quiet operation or 3600 MHz for gaming.",
+            "0 = 不限频。可输入如 2600–3000 MHz 降噪，或 3600 MHz 用于游戏。"));
+        AddRow(L.T("CPU EPP (-1=авто, 0..100):", "CPU EPP (-1=auto, 0..100):", "CPU 能效 EPP (-1=自动)："), numEpp, L.T(
+            "EPP (Energy Performance Preference — баланс скорость/экономия процессора Windows):\n• -1 = как решил Windows\n• 0 = мгновенный отклик и максимум скорости\n• 50 = сбалансированно\n• 80–100 = процессор неохотно поднимает частоты (макс. тишина и автономность).",
+            "EPP (Energy Performance Preference):\n• -1 = Windows default\n• 0 = peak responsiveness & speed\n• 50 = balanced\n• 80–100 = slower frequency ramp (quietest fans & max battery).",
+            "EPP（能效偏好）：\n• -1 = 跟随 Windows 默认\n• 0 = 最高性能与响应\n• 50 = 平衡\n• 80–100 = 更保守升频，最静音最省电。"));
+        AddRow(L.T("Макс. % CPU (0=авто):", "CPU max % (0=auto):", "CPU 最大百分比 (0=自动)："), numThrottle, L.T(
+            "Аппаратное ограничение максимальной мощности CPU в процентах (PROCTHROTTLEMAX).\n0 или 100 = без урезания; 70–85% дополнительно снижает нагрев при лёгких задачах.",
+            "Maximum processor state percentage limit (PROCTHROTTLEMAX).\n0 or 100 = full 100%; 70–85% further lowers heat on light workloads.",
+            "处理器最大状态百分比上限 (PROCTHROTTLEMAX)。\n0 或 100 = 不限制；70–85% 可进一步降低轻负载发热。"));
+        AddRow(L.T("Встроенная iGPU:", "Integrated iGPU:", "核显模式 (iGPU)："), cmbIgpu, L.T(
+            "Переключает режим энергопотребления встроенной графики Intel/AMD и системный слайдер питания Windows 11 (Экономия / Баланс / Производительность).",
+            "Switches Intel/AMD integrated GPU power policy and Windows 11 Power Mode overlay (Max battery / Balanced / Max performance).",
+            "切换 Intel/AMD 核显功耗策略与 Windows 11 系统电源模式滑块。"));
+        AddRow("", cbSuppressIdleTriggers, L.T(
+            "Полезно для «Тихого» профиля: на время работы профиля ставит на паузу фоновые 3D-процессы (Live Wallpaper, утилиты мониторинга GPU), чтобы ноутбук не грелся в простое.",
+            "Great for Quiet profiles: temporarily pauses idle 3D/GPU wake triggers (e.g. Live Wallpaper, GPU monitors) so fans stay off at idle.",
+            "适合静音配置：启用期间暂停 Live Wallpaper 等后台 3D 渲染与 GPU 唤醒源，保持空闲静音。"));
         if (hw.HasDiscreteNvidiaGpu)
         {
-            AddRow(L.T("Дискретная dGPU:", "Discrete dGPU:", "独立显卡 (dGPU)："), cmbDgpu);
-            AddRow(L.T("Разгон NVIDIA:", "NVIDIA Overclock:", "NVIDIA 超频："), ocWrap);
+            AddRow(L.T("Дискретная dGPU:", "Discrete dGPU:", "独立显卡 (dGPU)："), cmbDgpu, L.T(
+                "Аппаратно включает или отключает дискретную видеокарту NVIDIA RTX через BIOS (выключение убирает 10–15 Вт паразитного нагрева; блокируется, если к RTX подключён внешний монитор).",
+                "Hardware BIOS enable/disable for NVIDIA RTX (turning off saves 10–15 W idle heat; safely blocked if an external display is connected to RTX).",
+                "通过 BIOS 硬开关 NVIDIA 独显（关闭可节省约 10–15 W 空闲功耗；若外接显示器直连 RTX 将受保护禁止关闭）。"));
+            AddRow(L.T("Разгон NVIDIA:", "NVIDIA Overclock:", "NVIDIA 超频："), ocWrap, L.T(
+                "Безопасные сдвиги частот GPU и глобальный лимит кадров (применяются только если dGPU включена).",
+                "GPU Core/Memory clock offsets and global NVIDIA FPS cap (applied only when dGPU is enabled).",
+                "GPU 核心/显存频率偏移与全局 FPS 上限（仅在独显开启时应用）。"));
+            tip.SetToolTip(cbOc, L.T("Включите, чтобы этот профиль применял указанные сдвиги частот GPU и лимит FPS.", "Enable to let this profile apply the GPU clock offsets and FPS limit.", "勾选后由本配置应用右侧超频与帧率上限。"));
+            tip.SetToolTip(numCore, L.T("Сдвиг частоты ядра Core (МГц). Стабильный запас для игр обычно +105…+120 МГц (0 = сток).", "Core clock offset (MHz). Typical safe gaming range is +105…+120 MHz (0 = stock).", "核心频率偏移 (MHz)，常规游戏稳定推荐 +105…+120 MHz（0 = 默认）。"));
+            tip.SetToolTip(numMem, L.T("Сдвиг частоты видеопамяти Mem (МГц). Обычно +250…+300 МГц (0 = сток).", "Memory clock offset (MHz). Typical safe gaming range is +250…+300 MHz (0 = stock).", "显存频率偏移 (MHz)，常规稳定推荐 +250…+300 MHz（0 = 默认）。"));
+            tip.SetToolTip(numFps, L.T("Глобальный лимит кадров FPS в драйвере NVIDIA (0 = выкл). Не используйте вместе с генерацией кадров (DLSS / FSR FG).", "Global NVIDIA driver FPS cap (0 = off). Avoid enabling with Frame Generation (DLSS / FSR FG).", "NVIDIA 驱动级全局 FPS 上限（0 = 关闭）。开启帧生成 (DLSS / FSR FG) 时请保持 0。"));
         }
 
         AddSectionHeader(L.T("Экран и цвет", "Display & Color", "屏幕与色彩"));
         if (hw.HasHighRefreshDisplay)
-            AddRow(L.T("Частота экрана (Гц):", "Refresh rate (Hz):", "屏幕刷新率 (Hz)："), cmbHz);
-        AddRow(L.T("Цветовой профиль:", "Color profile:", "色彩配置文件："), cmbColor);
+            AddRow(L.T("Частота экрана (Гц):", "Refresh rate (Hz):", "屏幕刷新率 (Hz)："), cmbHz, L.T(
+                "Частота обновления встроенного экрана: минимум (60 Гц) экономит 1–2 Вт от батареи, максимум (120/165 Гц) — плавная картинка и игры.",
+                "Built-in display refresh rate: minimum (60 Hz) saves 1–2 W on battery; maximum (120/165 Hz) gives smoothest visuals.",
+                "内置屏幕刷新率：最低档（如 60 Hz）更省电，最高档更流畅。"));
+        AddRow(L.T("Цветовой профиль:", "Color profile:", "色彩配置文件："), cmbColor, L.T(
+            "• Native — полный родной цветовой охват экрана\n• sRGB — точные естественные цвета для браузера и работы\n• DCI-P3 — расширенный кино-охват.",
+            "• Native — full native gamut\n• sRGB — accurate standard colors for web/office\n• DCI-P3 — wide cinema gamut.",
+            "• Native — 原生完整色域\n• sRGB — 网页与办公标准精准色彩\n• DCI-P3 — 广色域电影效果。"));
 
         AddSectionHeader(L.T("Сценарий (события 0% фона) и программы", "Scenario (0% idle events) & Apps", "事件触发场景与程序"));
-        AddRow(L.T("Триггеры Windows:", "Windows triggers:", "Windows 事件触发："), trigFlow);
-        AddRow(L.T("Запустить программы (;):", "Launch apps (;):", "启动程序 (;)："), txtLaunch);
-        AddRow(L.T("Закрыть процессы (;):", "Close processes (;):", "关闭进程 (;)："), txtClose);
+        AddRow(L.T("Триггеры Windows:", "Windows triggers:", "Windows 事件触发："), trigFlow, L.T(
+            "События, при которых этот профиль включится сам (работает, только если вверху окна включена главная галочка автопереключения).",
+            "Events that automatically activate this profile (requires the top auto-switch checkbox to be enabled).",
+            "满足所选事件时自动切换至此配置（需同时勾选窗口顶部的自动切换总开关）。"));
+        tip.SetToolTip(cbTrigBat, L.T("Сработает при отключении зарядки (переход на аккумулятор).", "Fires when AC charger is unplugged (battery power).", "拔掉电源切换至电池供电时触发。"));
+        tip.SetToolTip(cbTrigAc, L.T("Сработает при подключении блока питания к сети.", "Fires when AC charger is plugged in.", "接通电源适配器时触发。"));
+        tip.SetToolTip(cbTrigLow, L.T("Сработает на батарее, когда заряд опустится до 25% или ниже.", "Fires on battery when remaining charge reaches ≤ 25%.", "电池电量降至 25% 或以下时触发。"));
+        tip.SetToolTip(cbTrigMonOn, L.T("Сработает при подключении второго монитора (HDMI / Type-C).", "Fires when an external monitor is connected.", "连接外接显示器时触发。"));
+        tip.SetToolTip(cbTrigMonOff, L.T("Сработает при отключении внешнего монитора.", "Fires when the external monitor is disconnected.", "断开外接显示器时触发。"));
+        tip.SetToolTip(cbTrigLock, L.T("Сработает при блокировке экрана Windows (Win + L).", "Fires when Windows locks the screen (Win + L).", "锁屏 (Win + L) 时触发。"));
+        AddRow(L.T("Запустить программы (;):", "Launch apps (;):", "启动程序 (;)："), txtLaunch, L.T(
+            "Программы или пути к .exe через точку с запятой (;), которые запустятся при включении этого профиля (пример: steam.exe; C:\\Tools\\app.exe).",
+            "Programs or .exe paths separated by ';' to launch when this profile activates (e.g. steam.exe; C:\\Tools\\app.exe).",
+            "启用此配置时自动启动的程序列表（以分号 ';' 分隔）。"));
+        AddRow(L.T("Закрыть процессы (;):", "Close processes (;):", "关闭进程 (;)："), txtClose, L.T(
+            "Имена процессов без .exe через точку с запятой (;), которые мягко закроются при включении этого профиля (пример: qbittorrent; chrome).",
+            "Process names (without .exe) separated by ';' to close when this profile activates (e.g. qbittorrent; chrome).",
+            "启用此配置时自动关闭的进程名列表（无需 .exe，以分号 ';' 分隔）。"));
 
         editorScroll.Controls.Add(ed);
         body.Controls.Add(leftCol, 0, 0);
@@ -1548,6 +1647,8 @@ internal sealed class SystemProfileService : IDisposable
         var footer = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Margin = ThemePalette.ScalePadding(form, 0, 10, 0, 0) };
         var btnCancel = new Button { Text = L.T("Отмена", "Cancel", "取消"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 12, 3, 12, 3), DialogResult = DialogResult.Cancel };
         var btnSave = new Button { Text = L.T("Сохранить", "Save", "保存"), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 14, 3, 14, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 0), DialogResult = DialogResult.OK };
+        tip.SetToolTip(btnSave, L.T("Сохранить все изменения 5 слотов и закрыть окно.", "Save all 5 profile slots and close.", "保存全部 5 个槽位设置并关闭窗口。"));
+        tip.SetToolTip(btnCancel, L.T("Закрыть окно без сохранения последних правок.", "Close without saving recent edits.", "不保存本次修改直接关闭。"));
         footer.Controls.AddRange([btnCancel, btnSave]);
         outer.Controls.Add(footer, 0, 2);
 

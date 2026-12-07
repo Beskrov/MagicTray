@@ -13,6 +13,22 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.4.1",
+            "2026-12-07",
+            () => L.T(
+                "• Полная настройка расписания и стартовой яркости клавиатуры прямо в окне: в «Центре подсветки клавиатуры» (⚙ рядом с подсветкой или Сервис → Подсветка и ALS…) теперь можно задать час включения, час выключения, яркость по расписанию (Слабая / Сильная) и уровень подсветки при входе в Windows (добавлена защита, чтобы стартовая яркость не перебивала расписание или закрытую крышку).\r\n" +
+                "• Понятные подсказки в окне 5 профилей: переписаны формулировки автопереключения сценариев по событиям (с упоминанием «Автоэкономии от батареи» вместо старого «Авторежима») и добавлены подробные всплывающие подсказки ко всем полям редактора (EPP, потолок МГц, макс. % CPU, разгон, триггеры и запуск/закрытие программ).\r\n" +
+                "• Исправлен анализатор шума вентиляторов: 30-секундный тест «Поймать всплеск» больше не зависает на «осталось 0 с» — после завершения чётко показывает итог и сохраняет все триггеры, пойманные за эти 30 секунд.\r\n" +
+                "• Исправлено поведение Пульта и обновлена клавиша по умолчанию: Пульт больше не остаётся зависшим поверх окна при открытии «Драйверов и BIOS» / установки обновления, а для Fn + F12 по умолчанию на чистой установке теперь назначен «Скриншот в буфер обмена».",
+                "• Keyboard Schedule & Startup brightness directly inside the hub: the Keyboard Backlight Hub now lets you configure exact On/Off hours, scheduled brightness (Weak/Strong), and Windows startup brightness directly (with safety guard against overriding Schedule or closed lid).\r\n" +
+                "• Clearer 5-Profile & Scenario editor: simplified automatic event scenario wording and added plain-language hover tooltips for every profile setting (EPP, MHz cap, CPU max %, overclock, triggers, and app launch/close).\r\n" +
+                "• Fixed Fan Noise Analyzer 30s Spike Monitor: no longer stays stuck at \"0s left\" on completion and preserves every trigger caught during the 30-second window.\r\n" +
+                "• Control Deck & Fn+F12 polish: opening the non-modal Drivers & BIOS window now cleanly closes an unpinned Control Deck, and Fn+F12 defaults to \"Screenshot to clipboard\" on fresh installs.",
+                "• 键盘定时背光与开机预设亮度现已直接集成至窗口内：在“键盘背光中心”中可直接配置开启/关闭小时、定时亮度以及登录 Windows 时的预设亮度（并防止与定时或合盖状态冲突）。\r\n" +
+                "• 优化 5 组配置与事件场景编辑器：改写更通俗的事件自动切换说明，并为所有设置项（EPP、频率上限、最大百分比、超频、触发器及应用启停）补充悬停说明。\r\n" +
+                "• 修复风扇噪音分析器 30 秒突变监测：倒计时结束不再卡在“剩余 0 秒”，并完整保留 30 秒内捕获到的所有触发事件。\r\n" +
+                "• 控制台与 Fn+F12 优化：打开“驱动与 BIOS”窗口时自动关闭未固定的控制台，全新安装时 Fn+F12 默认为“全屏截图到剪贴板”。")),
+        new(
             "1.4.0",
             "2026-12-07",
             () => L.T(
