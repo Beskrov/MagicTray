@@ -60,7 +60,7 @@ internal static class KeyboardBacklightMenu
             () =>
             {
                 HardwareSettings.SmartBacklightAlsEnabled = !alsEnabled;
-                smartService.SyncTimerState();
+                smartService.NotifyAlsSettingsChanged();
             },
             @checked: alsEnabled,
             tooltip: L.T(

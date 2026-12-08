@@ -1183,7 +1183,7 @@ internal static class HubDialogs
             cbAls.CheckedChanged += (_, _) =>
             {
                 HardwareSettings.SmartBacklightAlsEnabled = cbAls.Checked;
-                smartBacklight.SyncTimerState();
+                smartBacklight.NotifyAlsSettingsChanged();
             };
 
             var alsRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 4) };
@@ -1201,7 +1201,10 @@ internal static class HubDialogs
             cmbAlsThreshold.SelectedIndexChanged += (_, _) =>
             {
                 if (cmbAlsThreshold.SelectedIndex >= 0 && cmbAlsThreshold.SelectedIndex < luxPresets.Length)
+                {
                     HardwareSettings.SmartBacklightAlsThresholdLux = luxPresets[cmbAlsThreshold.SelectedIndex];
+                    smartBacklight.NotifyAlsSettingsChanged();
+                }
             };
 
             lblAlsStatus.Margin = ThemePalette.ScalePadding(hub.Form, 10, 5, 0, 0);

@@ -1622,7 +1622,7 @@ internal sealed class TrayCommandPopup : Form
                 cbQuickAls.CheckedChanged += (_, _) =>
                 {
                     HardwareSettings.SmartBacklightAlsEnabled = cbQuickAls.Checked;
-                    _smartBacklight.SyncTimerState();
+                    _smartBacklight.NotifyAlsSettingsChanged();
                 };
                 kbFlow.Controls.Add(cbQuickAls);
             }

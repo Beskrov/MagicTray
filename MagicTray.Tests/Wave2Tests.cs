@@ -2233,4 +2233,19 @@ public class Wave2Tests
         Assert.NotEqual(Color.Empty, current.Background);
         Assert.NotEqual(Color.Empty, current.Foreground);
     }
+
+    [Fact]
+    public void SmartBacklightService_AlsManualOffPauseReset_FollowsBrightLightAndLidOpen()
+    {
+        // При темноте (< offAbove) ручная пауза остаётся, пока свет не поднимется выше offAbove.
+        Assert.True(SmartBacklightService.ResolveManualOffPausedAfterAlsReading(true, lux: 0f, turnOffAboveLux: 45f));
+        Assert.True(SmartBacklightService.ResolveManualOffPausedAfterAlsReading(true, lux: 45f, turnOffAboveLux: 45f));
+        Assert.False(SmartBacklightService.ResolveManualOffPausedAfterAlsReading(true, lux: 46f, turnOffAboveLux: 45f));
+        Assert.False(SmartBacklightService.ResolveManualOffPausedAfterAlsReading(false, lux: 10f, turnOffAboveLux: 45f));
+
+        // При открытии крышки ноутбука с активным ALS ручная пауза сбрасывается.
+        Assert.True(SmartBacklightService.ShouldClearManualOffOnLidOpen(alsEnabled: true, manualOffPaused: true));
+        Assert.False(SmartBacklightService.ShouldClearManualOffOnLidOpen(alsEnabled: false, manualOffPaused: true));
+        Assert.False(SmartBacklightService.ShouldClearManualOffOnLidOpen(alsEnabled: true, manualOffPaused: false));
+    }
 }

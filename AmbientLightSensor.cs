@@ -79,19 +79,29 @@ internal static class AmbientLightSensor
         [FieldOffset(8)] public uint uintVal;
     }
 
+    private const long NegativeSensorCacheTtlMs = 15_000;
     private static readonly Lock SensorCacheLock = new();
     private static bool? _cachedSensorAvailable;
+    private static long _negativeCacheUntilTick;
 
-    /// <summary>Кэшированная проверка наличия физического датчика освещённости (ALS) в системе.</summary>
+    /// <summary>
+    /// Кэшированная проверка наличия физического датчика освещённости (ALS) в системе.
+    /// Положительный результат кэшируется на время жизни процесса, отрицательный — только на 15 с
+    /// (на случай, если Intel ISH / HID-датчик ещё просыпается после загрузки или сна).
+    /// </summary>
     internal static bool IsSensorAvailable()
     {
+        long now = Environment.TickCount64;
         lock (SensorCacheLock)
         {
-            if (_cachedSensorAvailable.HasValue)
-                return _cachedSensorAvailable.Value;
+            if (_cachedSensorAvailable == true)
+                return true;
+            if (_cachedSensorAvailable == false && now < _negativeCacheUntilTick)
+                return false;
 
             bool available = TryReadLux().SensorFound;
             _cachedSensorAvailable = available;
+            _negativeCacheUntilTick = available ? 0 : now + NegativeSensorCacheTtlMs;
             return available;
         }
     }
@@ -118,6 +128,8 @@ internal static class AmbientLightSensor
             if (col.GetCount(out uint count) != 0 || count == 0)
                 return default;
 
+            bool anyFound = false;
+            string? fallbackName = null;
             for (uint i = 0; i < count; i++)
             {
                 ISensor? sensor = null;
@@ -127,15 +139,17 @@ internal static class AmbientLightSensor
                     if (col.GetAt(i, out sensor) != 0 || sensor is null)
                         continue;
 
+                    anyFound = true;
                     string? friendly = null;
                     _ = sensor.GetFriendlyName(out friendly);
+                    fallbackName ??= friendly;
 
                     if (sensor.GetData(out report) != 0 || report is null)
-                        return new AmbientLightReading(SensorFound: true, HasReading: false, Lux: 0f, SensorName: friendly);
+                        continue;
 
                     var key = new PROPERTYKEY { fmtid = LightLevelFmtId, pid = LightLevelLuxPid };
                     if (report.GetSensorValue(ref key, out var pv) != 0)
-                        return new AmbientLightReading(SensorFound: true, HasReading: false, Lux: 0f, SensorName: friendly);
+                        continue;
 
                     float? lux = pv.vt switch
                     {
@@ -148,8 +162,6 @@ internal static class AmbientLightSensor
 
                     if (lux is { } v && float.IsFinite(v) && v >= 0f)
                         return new AmbientLightReading(SensorFound: true, HasReading: true, Lux: v, SensorName: friendly);
-
-                    return new AmbientLightReading(SensorFound: true, HasReading: false, Lux: 0f, SensorName: friendly);
                 }
                 finally
                 {
@@ -158,7 +170,9 @@ internal static class AmbientLightSensor
                 }
             }
 
-            return default;
+            return anyFound
+                ? new AmbientLightReading(SensorFound: true, HasReading: false, Lux: 0f, SensorName: fallbackName)
+                : default;
         }
         catch
         {

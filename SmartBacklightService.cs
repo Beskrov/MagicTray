@@ -28,6 +28,7 @@ internal sealed class SmartBacklightService : IDisposable
 
     private readonly System.Windows.Forms.Timer _timer;
     private readonly SemaphoreSlim _applyGate = new(1, 1);
+    private readonly Action<int>? _suppressFirmwareBacklightFeedback;
     private Point _lastMousePos;
     private long _lastActivityTick;
     private long _lastAlsCheckTick;
@@ -35,13 +36,18 @@ internal sealed class SmartBacklightService : IDisposable
     private bool _turnedOffByLock;
     private bool _turnedOffByAls;
     private bool _manualOffPaused;
+    private bool _loggedManualPauseBlock;
     private bool _turnedOffByLid;
     private KeyboardBacklightLevel? _levelBeforeLidClose;
+    private KeyboardBacklightLevel? _lastActiveLevel;
     private volatile bool _isLidClosed;
     private bool _disposed;
 
-    internal SmartBacklightService()
+    internal SmartBacklightService(Action<int>? suppressFirmwareBacklightFeedback = null)
     {
+        _suppressFirmwareBacklightFeedback = suppressFirmwareBacklightFeedback;
+        if (HardwareSettings.KeyboardBacklight is { } cur and not KeyboardBacklightLevel.Off)
+            _lastActiveLevel = cur;
         _lastMousePos = Control.MousePosition;
         _lastActivityTick = Environment.TickCount64;
         _timer = new System.Windows.Forms.Timer { Interval = 1_000 };
@@ -74,6 +80,17 @@ internal sealed class SmartBacklightService : IDisposable
 
     internal static bool ShouldTurnOffForLowBattery(bool onAc, int batteryPercent, bool featureEnabled)
         => featureEnabled && !onAc && batteryPercent is > 0 and < 20;
+
+    /// <summary>
+    /// Если пользователь вручную выключил подсветку, переход освещённости в светлую зону (&gt; offAbove)
+    /// сбрасывает ручную паузу, чтобы с наступлением темноты автоподсветка снова сработала штатно.
+    /// </summary>
+    internal static bool ResolveManualOffPausedAfterAlsReading(bool currentManualOffPaused, float lux, float turnOffAboveLux)
+        => currentManualOffPaused && lux <= turnOffAboveLux;
+
+    /// <summary>При открытии крышки ноутбука с активным ALS снимает прежнюю ручную паузу, чтобы в темноте загорелись клавиши.</summary>
+    internal static bool ShouldClearManualOffOnLidOpen(bool alsEnabled, bool manualOffPaused)
+        => alsEnabled && manualOffPaused;
 
     internal static bool ShouldAllowAutoWake(
         bool isLidClosed,
@@ -109,7 +126,28 @@ internal sealed class SmartBacklightService : IDisposable
             _timer.Stop();
             _turnedOffByIdle = false;
             _turnedOffByAls = false;
+            _loggedManualPauseBlock = false;
         }
+    }
+
+    /// <summary>Вызывается при включении ALS или изменении порога люкс в интерфейсе.</summary>
+    internal void NotifyAlsSettingsChanged(bool clearManualPause = true)
+    {
+        if (_disposed)
+            return;
+
+        if (clearManualPause && HardwareSettings.SmartBacklightAlsEnabled)
+        {
+            _manualOffPaused = false;
+            _turnedOffByIdle = false;
+            _loggedManualPauseBlock = false;
+        }
+
+        _lastAlsCheckTick = 0;
+        SyncTimerState();
+
+        if (HardwareSettings.SmartBacklightAlsEnabled && !_isLidClosed)
+            EvaluateAlsAndApplyIfNeeded(Environment.TickCount64, bypassInterval: true);
     }
 
     internal static KeyboardBacklightLevel? ResolveStartupBrightnessLevel(
@@ -166,11 +204,34 @@ internal sealed class SmartBacklightService : IDisposable
             int pct = (int)Math.Round(status.BatteryLifePercent * 100f);
             bool lowBattery = ShouldTurnOffForLowBattery(onAc, pct, HardwareSettings.SmartBacklightOffLowBattery);
 
+            if (ShouldClearManualOffOnLidOpen(HardwareSettings.SmartBacklightAlsEnabled, _manualOffPaused))
+            {
+                _manualOffPaused = false;
+                _loggedManualPauseBlock = false;
+            }
+            _lastAlsCheckTick = 0;
+
             if (!HardwareSettings.BacklightScheduleEnabled
                 && HardwareCapabilities.Current.HasHonorWmi
                 && ShouldAllowAutoWake(false, _manualOffPaused, _turnedOffByLock, lowBattery, IsTooBrightForWake()))
             {
                 _ = ApplyLevelSilentlyAsync(restore);
+            }
+        }
+        else if (HardwareSettings.SmartBacklightAlsEnabled)
+        {
+            if (ShouldClearManualOffOnLidOpen(true, _manualOffPaused))
+            {
+                _manualOffPaused = false;
+                _loggedManualPauseBlock = false;
+            }
+            _lastAlsCheckTick = 0;
+            if (!HardwareSettings.BacklightScheduleEnabled
+                && !_turnedOffByLock
+                && !_turnedOffByIdle
+                && HardwareCapabilities.Current.HasHonorWmi)
+            {
+                EvaluateAlsAndApplyIfNeeded(Environment.TickCount64, bypassInterval: true);
             }
         }
     }
@@ -179,7 +240,10 @@ internal sealed class SmartBacklightService : IDisposable
     {
         _turnedOffByIdle = false;
         _turnedOffByAls = false;
+        _loggedManualPauseBlock = false;
         _manualOffPaused = level == KeyboardBacklightLevel.Off;
+        if (level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+            _lastActiveLevel = level;
         _lastActivityTick = Environment.TickCount64;
     }
 
@@ -264,40 +328,77 @@ internal sealed class SmartBacklightService : IDisposable
             }
         }
 
-        if (HardwareSettings.SmartBacklightAlsEnabled && !_manualOffPaused && !_turnedOffByLock && !_turnedOffByIdle
-            && now - _lastAlsCheckTick >= 5_000L)
+        if (HardwareSettings.SmartBacklightAlsEnabled && now - _lastAlsCheckTick >= 5_000L)
+            EvaluateAlsAndApplyIfNeeded(now, bypassInterval: false);
+    }
+
+    private void EvaluateAlsAndApplyIfNeeded(long now, bool bypassInterval)
+    {
+        if (!HardwareSettings.SmartBacklightAlsEnabled || _disposed || _isLidClosed)
+            return;
+        if (!bypassInterval && _lastAlsCheckTick != 0 && now - _lastAlsCheckTick < 5_000L)
+            return;
+
+        _lastAlsCheckTick = now;
+        var reading = AmbientLightSensor.TryReadLux();
+        if (!reading.HasReading)
+            return;
+
+        var (onBelow, offAbove) = GetAlsHysteresisThresholds(HardwareSettings.SmartBacklightAlsThresholdLux);
+        if (_manualOffPaused)
         {
-            _lastAlsCheckTick = now;
-            var reading = AmbientLightSensor.TryReadLux();
-            if (reading.HasReading)
+            bool stillPaused = ResolveManualOffPausedAfterAlsReading(true, reading.Lux, offAbove);
+            if (!stillPaused)
             {
-                var (onBelow, offAbove) = GetAlsHysteresisThresholds(HardwareSettings.SmartBacklightAlsThresholdLux);
-                bool currentlyOn = HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off;
-                bool wantOn = EvaluateAmbientLight(reading.Lux, currentlyOn, onBelow, offAbove);
-                if (wantOn && !currentlyOn)
-                {
-                    _turnedOffByAls = false;
-                    _ = ApplyLevelSilentlyAsync(PreferredActiveLevel());
-                }
-                else if (!wantOn && currentlyOn)
-                {
-                    _turnedOffByAls = true;
-                    _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
-                }
-                else if (wantOn && _turnedOffByAls)
-                {
-                    _turnedOffByAls = false;
-                    _ = ApplyLevelSilentlyAsync(PreferredActiveLevel());
-                }
+                _manualOffPaused = false;
+                _loggedManualPauseBlock = false;
+                AppLog.Info($"SmartBacklight ALS: bright ambient ({reading.Lux:F1} lx > {offAbove:F0} lx) cleared manual-off pause.");
             }
+            else
+            {
+                if (!_loggedManualPauseBlock)
+                {
+                    _loggedManualPauseBlock = true;
+                    AppLog.Info($"SmartBacklight ALS: paused after manual Off ({reading.Lux:F1} lx); will resume after bright light, lid open, or re-enabling Auto ALS.");
+                }
+                return;
+            }
+        }
+
+        if (_turnedOffByLock || _turnedOffByIdle)
+            return;
+
+        bool currentlyOn = HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off;
+        bool wantOn = EvaluateAmbientLight(reading.Lux, currentlyOn, onBelow, offAbove);
+        if (wantOn && !currentlyOn)
+        {
+            _turnedOffByAls = false;
+            var target = PreferredActiveLevel();
+            AppLog.Info($"SmartBacklight ALS: dark ({reading.Lux:F1} lx < {onBelow:F0} lx) -> turning backlight on ({target})");
+            _ = ApplyLevelSilentlyAsync(target);
+        }
+        else if (!wantOn && currentlyOn)
+        {
+            _turnedOffByAls = true;
+            AppLog.Info($"SmartBacklight ALS: bright ({reading.Lux:F1} lx > {offAbove:F0} lx) -> turning backlight off");
+            _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
+        }
+        else if (wantOn && _turnedOffByAls)
+        {
+            _turnedOffByAls = false;
+            var target = PreferredActiveLevel();
+            AppLog.Info($"SmartBacklight ALS: dark resume ({reading.Lux:F1} lx < {onBelow:F0} lx) -> turning backlight on ({target})");
+            _ = ApplyLevelSilentlyAsync(target);
         }
     }
 
-    private static KeyboardBacklightLevel PreferredActiveLevel()
+    private KeyboardBacklightLevel PreferredActiveLevel()
     {
         var start = HardwareSettings.SmartBacklightStartupLevel;
         if (start is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
             return start.Value;
+        if (_lastActiveLevel is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+            return _lastActiveLevel.Value;
         var cur = HardwareSettings.KeyboardBacklight;
         return cur is KeyboardBacklightLevel.High ? KeyboardBacklightLevel.High : KeyboardBacklightLevel.Low;
     }
@@ -308,6 +409,9 @@ internal sealed class SmartBacklightService : IDisposable
             return;
         try
         {
+            // Подавляем эхо WMI-событий 0x2B1..0x2B3 от прошивки на время переключения,
+            // чтобы автовыключение не воспринималось как ручное Fn+Space -> Off.
+            _suppressFirmwareBacklightFeedback?.Invoke(2500);
             bool applied = level == KeyboardBacklightLevel.Off
                 ? await PrivilegedHardware.TryRunBacklightTaskAsync(level, Elevation.Never)
                 : await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(
@@ -316,7 +420,15 @@ internal sealed class SmartBacklightService : IDisposable
                         HardwareSettings.KeyboardBacklightTimeout,
                         HardwareSettings.SmartBacklightMouseWake));
             if (applied)
+            {
                 HardwareSettings.KeyboardBacklight = level;
+                if (level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+                    _lastActiveLevel = level;
+            }
+            else
+            {
+                AppLog.Info($"SmartBacklight apply did not execute for {level} (scheduled task unavailable or non-elevated mismatch).");
+            }
         }
         catch (Exception ex)
         {

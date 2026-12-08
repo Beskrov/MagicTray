@@ -209,7 +209,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         _notifyIcon.MouseMove += OnTrayIconMouseMove;
         _notifyIcon.MouseClick += OnTrayIconMouseClick;
         _backlightSchedule = new BacklightScheduleService();
-        _smartBacklight = new SmartBacklightService();
+        _smartBacklight = new SmartBacklightService(SuppressFirmwareBacklightFeedback);
         _batteryProtection = new BatteryProtectionService();
         _batteryProtection.SetNotifier(ShowGpuBalloon);
         _keepAwake = new KeepAwakeService(ShowGpuBalloon);
@@ -900,7 +900,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                             () =>
                             {
                                 HardwareSettings.SmartBacklightAlsEnabled = !alsOn;
-                                _smartBacklight.SyncTimerState();
+                                _smartBacklight.NotifyAlsSettingsChanged();
                             },
                             @checked: alsOn);
                     }
@@ -1848,6 +1848,34 @@ internal sealed class MagicTrayContext : ApplicationContext
     private bool ShouldIgnoreBacklightEvent()
         => Environment.TickCount64 < Interlocked.Read(ref _suppressBacklightEventsUntil);
 
+    private void SuppressFirmwareBacklightFeedback(int durationMs)
+    {
+        if (durationMs <= 0)
+            return;
+        long target = Environment.TickCount64 + durationMs;
+        while (true)
+        {
+            long cur = Interlocked.Read(ref _suppressBacklightEventsUntil);
+            if (cur >= target)
+                return;
+            if (Interlocked.CompareExchange(ref _suppressBacklightEventsUntil, target, cur) == cur)
+                return;
+        }
+    }
+
+    private void RefreshLidNotificationState()
+    {
+        if (_disposed || _window.Handle == IntPtr.Zero)
+            return;
+        if (_lidNotification != IntPtr.Zero)
+        {
+            NativeMethods.UnregisterPowerSettingNotification(_lidNotification);
+            _lidNotification = IntPtr.Zero;
+        }
+        _lidNotification = NativeMethods.RegisterPowerSettingNotification(
+            _window.Handle, NativeMethods.GuidLidswitchStateChange, NativeMethods.DeviceNotifyWindowHandle);
+    }
+
     // Вызывается из WndProc (UI-поток) при подключении/отключении HID-устройства.
     // Дебаунс таймером: система шлёт пачку событий на одно физическое подключение.
     private void OnHidDeviceChange(string devicePath)
@@ -1908,6 +1936,12 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (_isLidClosed)
         {
             AppLog.Info("Display turned on while lid is closed; keeping keyboard backlight off");
+            _ = Task.Delay(1200).ContinueWith(_ =>
+            {
+                if (_disposed || _uiDispatcher.IsDisposed || !_isLidClosed)
+                    return;
+                try { _uiDispatcher.BeginInvoke(RefreshLidNotificationState); } catch { }
+            }, TaskScheduler.Default);
         }
         else
         {
@@ -3568,7 +3602,7 @@ private void HideNativeTooltip()
                     }
                     bool nextAls = !HardwareSettings.SmartBacklightAlsEnabled;
                     HardwareSettings.SmartBacklightAlsEnabled = nextAls;
-                    _smartBacklight.SyncTimerState();
+                    _smartBacklight.NotifyAlsSettingsChanged();
                     ShowGpuBalloon(nextAls
                         ? L.T("Автоподсветка клавиатуры (ALS) включена.", "Keyboard ALS auto-backlight enabled.", "键盘环境光自动背光已开启。")
                         : L.T("Автоподсветка клавиатуры (ALS) выключена.", "Keyboard ALS auto-backlight disabled.", "键盘环境光自动背光已关闭。"));
