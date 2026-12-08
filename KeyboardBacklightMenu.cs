@@ -39,7 +39,7 @@ internal static class KeyboardBacklightMenu
         foreach (var (seconds, ru, en, zh) in Timeouts)
             menu.AddItem(
                 L.T(ru, en, zh),
-                async () => await ApplyTimeoutAsync(seconds),
+                async () => _ = await ApplyTimeoutAsync(seconds),
                 @checked: timeout == seconds);
 
         menu.AddSeparator();
@@ -75,6 +75,7 @@ internal static class KeyboardBacklightMenu
             {
                 HardwareSettings.SmartBacklightMouseWake = !mouseWake;
                 smartService.SyncTimerState();
+                _ = SyncHardwareTimeoutSilentlyAsync();
             },
             @checked: mouseWake,
             tooltip: L.T("Включает подсветку при движении мыши (порог 25 px) или вводе после простоя.",
@@ -82,11 +83,11 @@ internal static class KeyboardBacklightMenu
                 "闲置后移动鼠标（25 像素阈值）或输入时自动开启背光。"));
 
         var idleSub = smartSub.AddSubMenu(L.T("Программный таймер простоя", "Software idle timeout", "软件闲置超时"));
-        int curIdle = HardwareSettings.SmartBacklightIdleSeconds;
+        int curIdle = HardwareSettings.KeyboardBacklightTimeout;
         foreach (var (sec, ru, en, zh) in Timeouts)
         {
-            int targetSec = sec;
-            idleSub.AddItem(L.T(ru, en, zh), () => HardwareSettings.SmartBacklightIdleSeconds = targetSec, @checked: curIdle == targetSec);
+            ushort targetSec = sec;
+            idleSub.AddItem(L.T(ru, en, zh), async () => _ = await ApplyTimeoutAsync(targetSec), @checked: curIdle == targetSec);
         }
 
         var startupSub = smartSub.AddSubMenu(L.T("Стартовая яркость при включении", "Startup brightness", "开机默认亮度"));
@@ -192,8 +193,14 @@ internal static class KeyboardBacklightMenu
 
     internal static Task ApplyLevelAsync(
         KeyboardBacklightLevel level, BacklightScheduleService scheduleService, SmartBacklightService smartService)
-        => HardwareCommand.ApplyAsync(
-            () => PrivilegedHardware.TryRunBacklightTaskAsync(level),
+    {
+        ushort hwSeconds = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
+            HardwareSettings.KeyboardBacklightTimeout,
+            HardwareSettings.SmartBacklightMouseWake);
+        return HardwareCommand.ApplyAsync(
+            () => level == KeyboardBacklightLevel.Off
+                ? PrivilegedHardware.TryRunBacklightTaskAsync(level)
+                : PrivilegedHardware.TryRunBacklightStateTaskAsync(level, hwSeconds),
             "--set-keyboard-backlight",
             level.ToString(),
             L.T("Не удалось изменить подсветку клавиатуры.",
@@ -205,16 +212,40 @@ internal static class KeyboardBacklightMenu
                 scheduleService.SetManualOverride();
                 smartService.NotifyManualOverride(level);
             });
+    }
 
-    private static Task ApplyTimeoutAsync(ushort seconds)
-        => HardwareCommand.ApplyAsync(
-            () => PrivilegedHardware.TryRunBacklightTimeoutTaskAsync(seconds),
+    internal static async Task<bool> ApplyTimeoutAsync(ushort seconds)
+    {
+        bool applied = false;
+        ushort hwSeconds = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
+            seconds, HardwareSettings.SmartBacklightMouseWake);
+        await HardwareCommand.ApplyAsync(
+            () => PrivilegedHardware.TryRunBacklightTimeoutTaskAsync(hwSeconds),
             "--set-keyboard-backlight-timeout",
-            seconds.ToString(),
+            hwSeconds.ToString(),
             L.T("Не удалось изменить таймаут подсветки клавиатуры.",
                 "Could not change the keyboard backlight timeout.",
                 "无法更改键盘背光超时时间。"),
-            () => HardwareSettings.KeyboardBacklightTimeout = seconds);
+            () =>
+            {
+                applied = true;
+                HardwareSettings.KeyboardBacklightTimeout = seconds;
+                HardwareSettings.SmartBacklightIdleSeconds = seconds;
+            });
+        return applied;
+    }
+
+    internal static async Task SyncHardwareTimeoutSilentlyAsync()
+    {
+        if (!HardwareCapabilities.Current.HasHonorWmi)
+            return;
+
+        ushort configured = HardwareSettings.KeyboardBacklightTimeout;
+        ushort hwSeconds = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
+            configured, HardwareSettings.SmartBacklightMouseWake);
+        if (await PrivilegedHardware.TryRunBacklightTimeoutTaskAsync(hwSeconds, Elevation.Never))
+            HardwareSettings.KeyboardBacklightTimeout = configured;
+    }
 
     private static Task ApplyFnLockAsync(bool standardFKeys)
         => HardwareCommand.ApplyAsync(

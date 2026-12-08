@@ -49,8 +49,10 @@ internal sealed class BacklightScheduleService : IDisposable
             level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed);
             try
             {
-                restored |= await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(
-                    level, HardwareSettings.KeyboardBacklightTimeout);
+                ushort hwTimeout = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
+                    HardwareSettings.KeyboardBacklightTimeout,
+                    HardwareSettings.SmartBacklightMouseWake);
+                restored |= await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(level, hwTimeout);
             }
             catch (Exception exception)
             {
@@ -124,8 +126,22 @@ internal sealed class BacklightScheduleService : IDisposable
 
             try
             {
-                if ((force || HardwareSettings.KeyboardBacklight != level)
-                    && await PrivilegedHardware.TryRunBacklightTaskAsync(level, elevation))
+                bool applied = false;
+                if (force || HardwareSettings.KeyboardBacklight != level)
+                {
+                    if (level == KeyboardBacklightLevel.Off)
+                    {
+                        applied = await PrivilegedHardware.TryRunBacklightTaskAsync(level, elevation);
+                    }
+                    else
+                    {
+                        ushort hwTimeout = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
+                            HardwareSettings.KeyboardBacklightTimeout,
+                            HardwareSettings.SmartBacklightMouseWake);
+                        applied = await PrivilegedHardware.TryRunBacklightStateTaskAsync(level, hwTimeout, elevation);
+                    }
+                }
+                if (applied)
                 {
                     HardwareSettings.KeyboardBacklight = level;
                 }

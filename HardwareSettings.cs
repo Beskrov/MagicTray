@@ -340,7 +340,9 @@ internal static class HardwareSettings
 
     internal static int SmartBacklightIdleSeconds
     {
-        get => ReadInt(SmartBacklightIdleSecondsValue) is { } value and >= 0 and <= 3600 ? value : 60;
+        get => ReadInt(SmartBacklightIdleSecondsValue) is { } value and >= 0 and <= 3600
+            ? value
+            : KeyboardBacklightTimeout;
         set => WriteInt(SmartBacklightIdleSecondsValue, Math.Clamp(value, 0, 3600));
     }
 
@@ -473,14 +475,29 @@ internal static class HardwareSettings
     }
 
     /// <summary>
+    /// Определяет таймаут автоотключения подсветки с миграцией со старого ключа SmartBacklightIdleSeconds.
+    /// </summary>
+    internal static ushort ResolveBacklightTimeoutSeconds(
+        int? hardwareTimeout,
+        int? legacySmartIdle,
+        ushort defaultSeconds = DefaultBacklightTimeout)
+    {
+        if (hardwareTimeout is >= 0 and <= ushort.MaxValue)
+            return (ushort)hardwareTimeout.Value;
+        if (legacySmartIdle is >= 0 and <= ushort.MaxValue)
+            return (ushort)legacySmartIdle.Value;
+        return defaultSeconds;
+    }
+
+    /// <summary>
     /// Таймаут автоотключения подсветки в секундах; 0 - не выключать.
     /// Если пользователь ничего не выбирал, действует умолчание - 1 минута.
     /// </summary>
     internal static ushort KeyboardBacklightTimeout
     {
-        get => ReadInt(KeyboardBacklightTimeoutValue) is { } value and >= 0 and <= ushort.MaxValue
-            ? (ushort)value
-            : DefaultBacklightTimeout;
+        get => ResolveBacklightTimeoutSeconds(
+            ReadInt(KeyboardBacklightTimeoutValue),
+            ReadInt(SmartBacklightIdleSecondsValue));
         set => WriteInt(KeyboardBacklightTimeoutValue, value);
     }
 

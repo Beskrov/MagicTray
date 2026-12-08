@@ -2198,4 +2198,30 @@ public class Wave2Tests
         Assert.Equal(ExtendedTools.IsAdmin(), currentElevated);
         Assert.False(NativeMethods.TryIsProcessElevated(0, out _));
     }
+
+    [Fact]
+    public void KeyboardBacklightController_BacklightTimeout_ResolveHardwareTimeoutSeconds_DisablesEcTimeoutWhenMouseWakeEnabled()
+    {
+        foreach (ushort sec in new ushort[] { 0, 15, 30, 60, 300 })
+        {
+            Assert.Equal(sec, KeyboardBacklightController.ResolveHardwareTimeoutSeconds(sec, mouseWakeEnabled: false));
+            Assert.Equal((ushort)0, KeyboardBacklightController.ResolveHardwareTimeoutSeconds(sec, mouseWakeEnabled: true));
+        }
+    }
+
+    [Fact]
+    public void HardwareSettings_BacklightTimeout_ResolveBacklightTimeoutSeconds_MigratesLegacyIdleAndFallsBackToDefault()
+    {
+        Assert.Equal((ushort)0, HardwareSettings.ResolveBacklightTimeoutSeconds(hardwareTimeout: 0, legacySmartIdle: 60));
+        Assert.Equal((ushort)300, HardwareSettings.ResolveBacklightTimeoutSeconds(hardwareTimeout: 300, legacySmartIdle: 0));
+        Assert.Equal((ushort)0, HardwareSettings.ResolveBacklightTimeoutSeconds(hardwareTimeout: null, legacySmartIdle: 0));
+        Assert.Equal((ushort)300, HardwareSettings.ResolveBacklightTimeoutSeconds(hardwareTimeout: null, legacySmartIdle: 300));
+        Assert.Equal((ushort)60, HardwareSettings.ResolveBacklightTimeoutSeconds(hardwareTimeout: null, legacySmartIdle: null));
+        Assert.Equal((ushort)60, HardwareSettings.ResolveBacklightTimeoutSeconds(hardwareTimeout: -5, legacySmartIdle: 999999));
+
+        Assert.True(PrivilegedHardware.TryParseBacklightState("High,0", out var parsedLvl, out var parsedSec));
+        Assert.Equal(KeyboardBacklightLevel.High, parsedLvl);
+        Assert.Equal((ushort)0, parsedSec);
+        Assert.False(PrivilegedHardware.TryParseBacklightState("Invalid", out _, out _));
+    }
 }

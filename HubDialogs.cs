@@ -930,6 +930,7 @@ internal static class HubDialogs
         {
             HardwareSettings.SmartBacklightMouseWake = cbMouse.Checked;
             smartBacklight.SyncTimerState();
+            _ = KeyboardBacklightMenu.SyncHardwareTimeoutSilentlyAsync();
         };
 
         var cbLock = new CheckBox
@@ -967,12 +968,32 @@ internal static class HubDialogs
             L.T("5 минут", "5 minutes", "5 分钟")
         });
         cmbIdle.Width = ThemePalette.MeasureComboWidth(cmbIdle, hub.Form, 160);
-        int curIdleIdx = Array.IndexOf(idleSecValues, HardwareSettings.SmartBacklightIdleSeconds);
-        cmbIdle.SelectedIndex = curIdleIdx >= 0 ? curIdleIdx : 2;
-        cmbIdle.SelectedIndexChanged += (_, _) =>
+        int curIdleIdx = Array.IndexOf(idleSecValues, (int)HardwareSettings.KeyboardBacklightTimeout);
+        int lastAppliedIdx = curIdleIdx >= 0 ? curIdleIdx : 3;
+        bool syncingIdle = false;
+        cmbIdle.SelectedIndex = lastAppliedIdx;
+        cmbIdle.SelectedIndexChanged += async (_, _) =>
         {
-            if (cmbIdle.SelectedIndex >= 0 && cmbIdle.SelectedIndex < idleSecValues.Length)
-                HardwareSettings.SmartBacklightIdleSeconds = idleSecValues[cmbIdle.SelectedIndex];
+            if (syncingIdle)
+                return;
+            int targetIdx = cmbIdle.SelectedIndex;
+            if (targetIdx < 0 || targetIdx >= idleSecValues.Length)
+                return;
+
+            bool ok = await KeyboardBacklightMenu.ApplyTimeoutAsync((ushort)idleSecValues[targetIdx]);
+            if (cmbIdle.IsDisposed)
+                return;
+
+            if (ok)
+            {
+                lastAppliedIdx = targetIdx;
+            }
+            else
+            {
+                syncingIdle = true;
+                try { cmbIdle.SelectedIndex = lastAppliedIdx; }
+                finally { syncingIdle = false; }
+            }
         };
         idleRow.Controls.Add(cmbIdle);
 

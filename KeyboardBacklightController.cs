@@ -64,4 +64,12 @@ internal sealed class KeyboardBacklightController
     {
         HonorWmi.Call(SetTimeoutCommand | ((ulong)seconds << 16));
     }
+
+    /// <summary>
+    /// Определяет аппаратный таймаут EC (в секундах) для команды BIOS 0x00001106.
+    /// При активном пробуждении от мыши отключаем клавиатурный таймер EC (0 = не выключать),
+    /// чтобы подсветка не гасла во время работы мышью — простоем тогда управляет SmartBacklightService.
+    /// </summary>
+    internal static ushort ResolveHardwareTimeoutSeconds(ushort configuredTimeoutSeconds, bool mouseWakeEnabled)
+        => mouseWakeEnabled ? (ushort)0 : configuredTimeoutSeconds;
 }

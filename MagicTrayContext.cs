@@ -1936,6 +1936,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                 HardwareSettings.KeyboardBacklight = level;
                 _backlightSchedule.SetManualOverride();
                 _smartBacklight.NotifyManualOverride(level);
+                if (level != KeyboardBacklightLevel.Off)
+                    _ = KeyboardBacklightMenu.SyncHardwareTimeoutSilentlyAsync();
                 if (!PcManagerCompatService.IsBackgroundOsdRunning())
                 {
                     string kbLabel = level switch

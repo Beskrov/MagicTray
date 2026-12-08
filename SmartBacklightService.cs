@@ -128,6 +128,10 @@ internal sealed class SmartBacklightService : IDisposable
         {
             _ = ApplyLevelSilentlyAsync(level);
         }
+        else if (HardwareCapabilities.Current.HasHonorWmi)
+        {
+            _ = KeyboardBacklightMenu.SyncHardwareTimeoutSilentlyAsync();
+        }
     }
 
     internal void OnLidStateChanged(bool isClosed)
@@ -304,7 +308,14 @@ internal sealed class SmartBacklightService : IDisposable
             return;
         try
         {
-            if (await PrivilegedHardware.TryRunBacklightTaskAsync(level, Elevation.Never))
+            bool applied = level == KeyboardBacklightLevel.Off
+                ? await PrivilegedHardware.TryRunBacklightTaskAsync(level, Elevation.Never)
+                : await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(
+                    level,
+                    KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
+                        HardwareSettings.KeyboardBacklightTimeout,
+                        HardwareSettings.SmartBacklightMouseWake));
+            if (applied)
                 HardwareSettings.KeyboardBacklight = level;
         }
         catch (Exception ex)

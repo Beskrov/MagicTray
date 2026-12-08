@@ -162,8 +162,13 @@ internal static class PrivilegedHardware
         KeyboardBacklightLevel level, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, "--apply-keyboard-backlight", level.ToString()));
 
-    internal static Task<bool> TryRunBacklightTimeoutTaskAsync(ushort seconds)
-        => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-keyboard-backlight-timeout", seconds.ToString()));
+    internal static Task<bool> TryRunBacklightTimeoutTaskAsync(
+        ushort seconds, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-keyboard-backlight-timeout", seconds.ToString()));
+
+    internal static Task<bool> TryRunBacklightStateTaskAsync(
+        KeyboardBacklightLevel level, ushort seconds, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, BacklightStateArgument, $"{level},{seconds}"));
 
     internal static Task<bool> TryRunBatteryTaskAsync(BatteryProtectionMode mode)
         => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-battery-mode", mode.ToString()));
@@ -224,7 +229,7 @@ internal static class PrivilegedHardware
     /// ещё одного запуска привилегированного экземпляра.
     /// </summary>
     internal static Task<bool> TryRunBacklightStateTaskSilentlyAsync(KeyboardBacklightLevel level, ushort seconds)
-        => Task.Run(() => TryRunTask(Elevation.Never, BacklightStateArgument, $"{level},{seconds}"));
+        => TryRunBacklightStateTaskAsync(level, seconds, Elevation.Never);
 
     internal static Task<bool> TryReadSensorsSilentlyAsync()
         => Task.Run(() => TryReadSensorsTask(Elevation.Never));
@@ -393,10 +398,12 @@ internal static class PrivilegedHardware
         }
     }
 
-    private static bool TryParseBacklightState(string value, out KeyboardBacklightLevel level, out ushort seconds)
+    internal static bool TryParseBacklightState(string? value, out KeyboardBacklightLevel level, out ushort seconds)
     {
         level = default;
         seconds = 0;
+        if (string.IsNullOrEmpty(value))
+            return false;
         var separator = value.IndexOf(',');
         return separator > 0
             && Enum.TryParse(value.AsSpan(0, separator), true, out level)

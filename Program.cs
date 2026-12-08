@@ -46,6 +46,7 @@ internal static class Program
             "--set-charge-turbo" => Interactive(AlsoRegister(SetChargeTurbo), value),
             "--set-keyboard-backlight" => Interactive(AlsoRegister(SetKeyboardBacklight), value),
             "--set-keyboard-backlight-timeout" => Interactive(AlsoRegister(SetKeyboardBacklightTimeout), value),
+            "--set-keyboard-backlight-state" => Interactive(AlsoRegister(SetKeyboardBacklightState), value),
             "--set-camera-off" => Interactive(AlsoRegister(SetCameraOff), value),
             "--set-camera-pnp" => Interactive(AlsoRegister(SetCameraPnp), value),
             "--read-sensors" => Interactive(AlsoRegister(ReadSensors), value),
@@ -64,6 +65,7 @@ internal static class Program
             "--apply-charge-turbo" => Silent(SetChargeTurbo, value),
             "--apply-keyboard-backlight" => Silent(SetKeyboardBacklight, value),
             "--apply-keyboard-backlight-timeout" => Silent(SetKeyboardBacklightTimeout, value),
+            "--apply-keyboard-backlight-state" => Silent(SetKeyboardBacklightState, value),
             "--apply-camera-off" => Silent(SetCameraOff, value),
             "--apply-camera-pnp" => Silent(SetCameraPnp, value),
 
@@ -392,7 +394,18 @@ internal static class Program
         if (!Enum.TryParse<KeyboardBacklightLevel>(value, true, out var level))
             return false;
 
-        new KeyboardBacklightController().SetLevel(level);
+        var controller = new KeyboardBacklightController();
+        if (level == KeyboardBacklightLevel.Off)
+        {
+            controller.SetLevel(level);
+        }
+        else
+        {
+            ushort hwSeconds = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
+                HardwareSettings.KeyboardBacklightTimeout,
+                HardwareSettings.SmartBacklightMouseWake);
+            controller.SetState(level, hwSeconds);
+        }
         return true;
     }
 
@@ -402,6 +415,15 @@ internal static class Program
             return false;
 
         new KeyboardBacklightController().SetTimeout(seconds);
+        return true;
+    }
+
+    private static bool SetKeyboardBacklightState(string? value)
+    {
+        if (!PrivilegedHardware.TryParseBacklightState(value, out var level, out var seconds))
+            return false;
+
+        new KeyboardBacklightController().SetState(level, seconds);
         return true;
     }
 
