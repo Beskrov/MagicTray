@@ -850,8 +850,12 @@ internal sealed partial class DriverUpdateService
         return components;
     }
 
+    /// <summary>
+    /// HONOR OSD больше не обязателен (MagicTray сам обрабатывает F7/F8, настраиваемые Fn+F10–F12
+    /// и прозрачные уведомления в углу), поэтому строгий красный баннер не показывается.
+    /// </summary>
     internal static bool ShouldWarnMissingOsd(bool isHonorDevice, bool osdInstalled, bool officialManagerInstalled)
-        => isHonorDevice && !osdInstalled && !officialManagerInstalled;
+        => false;
 
     internal static bool IsOsdInstalled()
     {
@@ -870,14 +874,14 @@ internal sealed partial class DriverUpdateService
     }
 
     internal static string GetMissingOsdShortWarning() => L.T(
-        "⚠ Драйвер HONOR OSD не установлен: без него пропадают экранные значки (CapsLock, Fn-Lock, тачпад, подсветка), а на части моделей могут не срабатывать Fn+P (режимы мощности), Fn+F7/F8 (микрофон с индикатором и камера) и назначенные в MagicTray клавиши Fn+F10–F12 (Пульт, «Обведи и найди», «Ножницы»).",
-        "⚠ HONOR OSD driver is not installed: on-screen indicators (CapsLock, Fn-Lock, touchpad, backlight) will be missing, and on some models Fn+P (power modes), Fn+F7/F8 (mic LED & camera), and MagicTray's Fn+F10–F12 actions (Control Deck, Circle to Search, Snipping Tool) may not respond.",
-        "⚠ 未安装荣耀 OSD 驱动：屏幕状态图标（大写锁定、Fn 锁定、触控板、背光）将不显示，且部分机型上 Fn+P（性能模式）、Fn+F7/F8（麦克风指示灯与摄像头）以及 MagicTray 的 Fn+F10–F12 快捷功能（控制台、画圈搜索、截图工具）可能无法响应。");
+        "HONOR OSD не установлен — MagicTray сам обрабатывает F7 (микрофон), F8 (камера), настраиваемые Fn+F10–F12 и показывает прозрачные уведомления в углу.",
+        "HONOR OSD is not installed — MagicTray natively handles F7 (mic), F8 (camera), customizable Fn+F10–F12, and translucent corner notifications.",
+        "未安装 HONOR OSD — MagicTray 自动接管 F7（麦克风）、F8（摄像头）、自定义 Fn+F10–F12 并显示半透明角落提示。");
 
     internal static string GetMissingOsdDetailedWarning() => GetMissingOsdShortWarning() + "\r\n" + L.T(
-        "Рекомендуется скачать и установить компонент «Горячие клавиши и индикаторы (OSD)» из списка ниже.",
-        "Recommended: download and install \"Hotkeys & On-Screen Display (OSD)\" from the list below.",
-        "建议从下方列表中下载并安装“快捷键与屏幕提示 (OSD)”。");
+        "При желании компонент «Горячие клавиши и индикаторы (OSD)» можно дополнительно установить из списка ниже (для фирменных крупных иконок по центру экрана и Fn+R).",
+        "Optionally, you can install \"Hotkeys & On-Screen Display (OSD)\" from the list below if you want the official center-screen icons and Fn+R.",
+        "如需官方居中大图标与 Fn+R，也可按需从下方列表安装“快捷键与屏幕提示 (OSD)”。");
 
     private static DriverComponent? TryReadNvidiaDisplayDriverFromRegistry()
     {

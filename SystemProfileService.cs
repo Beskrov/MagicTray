@@ -173,6 +173,58 @@ internal sealed class SystemProfileService : IDisposable
     /// <summary>
     /// Генерирует 5 стартовых профилей, адаптированных под конкретное железо (с NVIDIA dGPU или iGPU-only).
     /// </summary>
+    internal static (int MaxFreqMhz, int EppPercent, int MaxThrottlePercent) GetRecommendedCpuTuningForTurboMode(
+        GpuController.CpuTurboMode mode,
+        bool hasDiscreteGpu) => mode switch
+    {
+        GpuController.CpuTurboMode.Enabled => (0, 0, 100),
+        GpuController.CpuTurboMode.GamingCap => (hasDiscreteGpu ? 3600 : 3400, hasDiscreteGpu ? 25 : 20, 100),
+        GpuController.CpuTurboMode.Efficient => (0, 50, 100),
+        GpuController.CpuTurboMode.Disabled => (0, 85, 100),
+        _ => (0, -1, 0)
+    };
+
+    internal static string DescribeEffectiveCpuProfile(
+        GpuController.CpuTurboMode? mode,
+        int maxFreqMhz,
+        int eppPercent,
+        int maxThrottlePercent)
+    {
+        if (!mode.HasValue && maxFreqMhz <= 0 && eppPercent < 0 && maxThrottlePercent <= 0)
+        {
+            return L.T(
+                "Итог CPU: профиль не меняет настройки процессора (остаются текущие настройки MagicTray/Windows).",
+                "Effective CPU: this profile leaves CPU settings unchanged.",
+                "生效 CPU 策略：此配置不更改处理器设置。");
+        }
+
+        string boostDesc = mode switch
+        {
+            GpuController.CpuTurboMode.Enabled => L.T("Aggressive (полный Turbo Boost)", "Aggressive (full Turbo Boost)", "Aggressive（全速睿频）"),
+            GpuController.CpuTurboMode.GamingCap => L.T("Efficient (игровой буст)", "Efficient (gaming boost)", "Efficient（游戏平滑睿频）"),
+            GpuController.CpuTurboMode.Efficient => L.T("Efficient (мягкий буст)", "Efficient (smooth boost)", "Efficient（高效节能睿频）"),
+            GpuController.CpuTurboMode.Disabled => L.T("Отключён (только базовая частота)", "Disabled (base clock only)", "关闭（仅基础频率）"),
+            _ => L.T("Текущий режим Turbo", "Current Turbo mode", "保持当前睿频模式")
+        };
+
+        string freqDesc;
+        if (mode == GpuController.CpuTurboMode.Disabled && maxFreqMhz == 0)
+            freqDesc = L.T("Turbo выкл.", "Turbo off", "睿频已关");
+        else if (maxFreqMhz > 0)
+            freqDesc = L.T($"потолок {maxFreqMhz} МГц (приоритет у поля «Потолок CPU»)", $"cap {maxFreqMhz} MHz (from MHz field)", $"上限 {maxFreqMhz} MHz（优先采用下方上限）");
+        else if (mode == GpuController.CpuTurboMode.GamingCap)
+            freqDesc = L.T("потолок 3600 МГц от сети (встроенный в «Игровой» при 0)", "3600 MHz AC cap (Gaming built-in at 0)", "插电 3600 MHz（游戏模式内置默认值）");
+        else
+            freqDesc = L.T("без потолка МГц", "uncapped MHz", "不限频");
+
+        int effectiveEpp = eppPercent >= 0 ? eppPercent : 50;
+        int effectiveThrottle = maxThrottlePercent > 0 ? maxThrottlePercent : 100;
+        return L.T(
+            $"Итог CPU: {boostDesc} • {freqDesc} • EPP {effectiveEpp} • макс. {effectiveThrottle}%.",
+            $"Effective CPU: {boostDesc} • {freqDesc} • EPP {effectiveEpp} • max {effectiveThrottle}%.",
+            $"生效 CPU：{boostDesc} • {freqDesc} • EPP {effectiveEpp} • 上限 {effectiveThrottle}%。");
+    }
+
     internal static List<SystemProfile> CreateHardwareDefaults(HardwareProfile hw)
     {
         bool hasDgpu = hw.HasDiscreteNvidiaGpu;
@@ -695,22 +747,9 @@ internal sealed class SystemProfileService : IDisposable
             {
                 try
                 {
-                    HonorBiosPowerMode targetBiosMode = p.PowerMode switch
-                    {
-                        ProfilePowerMode.Smart => HonorBiosPowerMode.Smart,
-                        ProfilePowerMode.Performance => HonorBiosPowerMode.Performance,
-                        ProfilePowerMode.SilentPerformance => HonorBiosPowerMode.SilentPerformance,
-                        ProfilePowerMode.Hunter => HonorBiosPowerMode.Hunter,
-                        ProfilePowerMode.UltimateHunter => HonorBiosPowerMode.UltimateHunter,
-                        ProfilePowerMode.Custom => HonorBiosPowerMode.Custom,
-                        _ => HonorBiosPowerMode.Smart
-                    };
+                    HonorBiosPowerMode targetBiosMode = ResolveTargetBiosMode(p.PowerMode, hw);
 
-                    if (targetBiosMode != HonorBiosPowerMode.Smart && !hw.SupportsHunterMode && BiosPowerModeController.IsHighPowerMode(targetBiosMode))
-                    {
-                        biosSkippedNote = L.T("HUNTER недоступен без dGPU", "HUNTER unavailable without dGPU", "无独显不支持 HUNTER");
-                    }
-                    else if (targetBiosMode != HonorBiosPowerMode.Smart && !PerformanceModePolicy.CanEnable(out _))
+                    if (targetBiosMode != HonorBiosPowerMode.Smart && !PerformanceModePolicy.CanEnable(out _))
                     {
                         biosSkippedNote = L.T(
                             "режим BIOS пропущен: нужна зарядка от сети и ≥20%",
@@ -727,9 +766,23 @@ internal sealed class SystemProfileService : IDisposable
                         }
                         else
                         {
-                            bool ok = await PrivilegedHardware.TryRunBiosPowerModeTaskAsync(rawCode, elev);
-                            if (!ok && ExtendedTools.IsAdmin())
-                                ok = BiosPowerModeController.TrySetRawMode(rawCode);
+                            async Task<bool> TryApplyRawAsync(byte code)
+                            {
+                                try
+                                {
+                                    bool ok = await PrivilegedHardware.TryRunBiosPowerModeTaskAsync(code, elev);
+                                    if (!ok && ExtendedTools.IsAdmin())
+                                        ok = BiosPowerModeController.TrySetRawMode(code);
+                                    return ok;
+                                }
+                                catch (PrivilegedCommandException ex)
+                                {
+                                    AppLog.Info($"BIOS raw mode {code} rejected in profile '{p.Name}': {ex.Message}");
+                                    return false;
+                                }
+                            }
+
+                            bool ok = await TryApplyRawAsync(rawCode);
                             if (ok)
                             {
                                 BiosPowerModeController.SyncStateFromRawCode(rawCode, hw.SupportsHonorWinModes);
@@ -744,10 +797,33 @@ internal sealed class SystemProfileService : IDisposable
                             }
                             else
                             {
-                                biosSkippedNote = L.T(
-                                    "режим BIOS отклонён (подключите штатный БП)",
-                                    "BIOS mode rejected (connect original AC charger)",
-                                    "BIOS 拒绝切换（请连接原装充电器）");
+                                // Если ноутбук с dGPU не поддерживает HUNTER или подключён слабый БП,
+                                // мягко пробуем «Производительный» вместо полного отказа BIOS.
+                                bool fallbackApplied = false;
+                                if (BiosPowerModeController.IsHighPowerMode(targetBiosMode))
+                                {
+                                    HonorBiosPowerMode fallbackMode = hw.SupportsHonorWinModes
+                                        ? HonorBiosPowerMode.Hunter
+                                        : HonorBiosPowerMode.Performance;
+                                    byte fallbackRaw = BiosPowerModeController.ToRawCode(fallbackMode, hw.SupportsHonorWinModes);
+                                    if (fallbackRaw != rawCode)
+                                    {
+                                        if (currentBiosMode == fallbackMode || await TryApplyRawAsync(fallbackRaw))
+                                        {
+                                            BiosPowerModeController.SyncStateFromRawCode(fallbackRaw, hw.SupportsHonorWinModes);
+                                            appliedParts.Add(BiosPowerModeController.GetShortLabel(fallbackMode));
+                                            fallbackApplied = true;
+                                        }
+                                    }
+                                }
+
+                                if (!fallbackApplied)
+                                {
+                                    biosSkippedNote = L.T(
+                                        "режим BIOS отклонён (подключите штатный БП)",
+                                        "BIOS mode rejected (connect original AC charger)",
+                                        "BIOS 拒绝切换（请连接原装充电器）");
+                                }
                             }
                         }
                     }
@@ -771,7 +847,10 @@ internal sealed class SystemProfileService : IDisposable
                     if (!ok && ExtendedTools.IsAdmin())
                         ok = GpuController.SetDgpuStateDirect(true);
                     if (ok)
+                    {
+                        GpuController.InvalidateDgpuStateCache();
                         appliedParts.Add("dGPU ON");
+                    }
                 }
                 else if (p.DgpuAction == ProfileDgpuAction.Disable && !GpuController.HasMonitorOnNvidia())
                 {
@@ -809,7 +888,10 @@ internal sealed class SystemProfileService : IDisposable
                             if (!ok && ExtendedTools.IsAdmin())
                                 ok = GpuController.SetDgpuStateDirect(false);
                             if (ok)
+                            {
+                                GpuController.InvalidateDgpuStateCache();
                                 appliedParts.Add("dGPU OFF");
+                            }
                         }
                     }
                 }
@@ -873,7 +955,7 @@ internal sealed class SystemProfileService : IDisposable
                 hw.HasDiscreteNvidiaGpu,
                 p.ApplyGpuOc,
                 p.DgpuAction,
-                GpuController.IsDgpuEnabled(),
+                GpuController.IsDgpuEnabled(bypassCache: true),
                 GpuController.IsDgpuCurrentlySleeping(),
                 isAuto))
             {
@@ -1000,6 +1082,25 @@ internal sealed class SystemProfileService : IDisposable
         return tcs.Task;
     }
 
+    internal static HonorBiosPowerMode ResolveTargetBiosMode(ProfilePowerMode profileMode, HardwareProfile hw)
+    {
+        HonorBiosPowerMode mapped = profileMode switch
+        {
+            ProfilePowerMode.Smart => HonorBiosPowerMode.Smart,
+            ProfilePowerMode.Performance => HonorBiosPowerMode.Performance,
+            ProfilePowerMode.SilentPerformance => HonorBiosPowerMode.SilentPerformance,
+            ProfilePowerMode.Hunter => HonorBiosPowerMode.Hunter,
+            ProfilePowerMode.UltimateHunter => HonorBiosPowerMode.UltimateHunter,
+            ProfilePowerMode.Custom => HonorBiosPowerMode.Custom,
+            _ => HonorBiosPowerMode.Smart
+        };
+
+        if (!hw.SupportsHunterMode && BiosPowerModeController.IsHighPowerMode(mapped))
+            return HonorBiosPowerMode.Performance;
+
+        return mapped;
+    }
+
     internal static bool ShouldApplyGpuOcOnProfile(
         bool hasDiscreteNvidiaGpu,
         bool applyGpuOc,
@@ -1122,6 +1223,37 @@ internal sealed class SystemProfileService : IDisposable
         return parts.Count > 0
             ? string.Join(" • ", parts)
             : L.T("Без изменений параметров", "No parameter changes", "未更改任何参数");
+    }
+
+    internal static string? GetBuiltInProfileIntentHint(SystemProfile p, HardwareProfile hw)
+    {
+        string name = p.Name?.Trim() ?? "";
+        if (name.Equals("Игровой", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Gaming", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("游戏模式", StringComparison.OrdinalIgnoreCase))
+        {
+            return hw.HasDiscreteNvidiaGpu
+                ? L.T(
+                    "Зачем: отдаёт теплопакет видеокарте RTX (потолок CPU 3.6 ГГц убирает лишний нагрев и троттлинг + включает безопасный разгон GPU) ради более высокого и ровного FPS.",
+                    "Why: frees shared thermal headroom for the RTX GPU (3.6 GHz CPU cap prevents thermal throttling + enables safe GPU OC) for steadier, higher gaming FPS.",
+                    "设计思路：限制 CPU 峰值在 3.6 GHz 并开启安全显卡超频，把共享散热功耗让给独立显卡，换取更稳更高的游戏帧率。")
+                : L.T(
+                    "Зачем: отдаёт теплопакет встроенной графике (потолок CPU 3.4 ГГц убирает лишний нагрев и троттлинг) ради более ровного FPS в играх.",
+                    "Why: frees shared thermal headroom for the integrated GPU (3.4 GHz CPU cap prevents throttling) for steadier gaming FPS.",
+                    "设计思路：限制 CPU 峰值在 3.4 GHz，把共享散热功耗留给核显，换取更稳的游戏帧率。");
+        }
+
+        if (name.Equals("Максимум (Работа)", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Maximum (Work)", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("高性能办公", StringComparison.OrdinalIgnoreCase))
+        {
+            return L.T(
+                "Зачем: снимает потолок частоты CPU (полный Turbo Boost + EPP 0) без разгона GPU — максимум скорости для рендера, компиляции, архивов и процессорозависимых задач.",
+                "Why: removes the CPU clock cap (full Turbo Boost + EPP 0) without GPU OC — maximum CPU speed for rendering, compiling, and CPU-bound tasks.",
+                "设计思路：解除 CPU 频率上限（全速睿频 + EPP 0）且不对显卡超频，适合视频渲染、代码编译等 CPU 重载工作。");
+        }
+
+        return null;
     }
 
     internal static string FormatApplySummary(
@@ -1541,6 +1673,14 @@ internal sealed class SystemProfileService : IDisposable
         maxMhzWrap.Controls.AddRange([numMaxMhz, lblMaxMhzHint]);
         var numEpp = new NumericUpDown { Minimum = -1, Maximum = 100, Increment = 5, Width = ThemePalette.Scale(form, 115) };
         var numThrottle = new NumericUpDown { Minimum = 0, Maximum = 100, Increment = 5, Width = ThemePalette.Scale(form, 115) };
+        var lblCpuEffective = new Label
+        {
+            Font = ThemePalette.SmallFont,
+            Tag = "accent",
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 480), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 4)
+        };
 
         var cmbIgpu = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         cmbIgpu.Items.AddRange(new object[]
@@ -1621,7 +1761,20 @@ internal sealed class SystemProfileService : IDisposable
         var cbTrigMonOn = new CheckBox { Text = L.T("При подключении внешнего монитора", "When external monitor connected", "连接外接显示器时"), AutoSize = true };
         var cbTrigMonOff = new CheckBox { Text = L.T("При отключении внешнего монитора", "When external monitor disconnected", "断开外接显示器时"), AutoSize = true };
         var cbTrigLock = new CheckBox { Text = L.T("При блокировке экрана (Win + L)", "On screen lock (Win + L)", "锁屏时 (Win + L)"), AutoSize = true };
-        trigFlow.Controls.AddRange([cbTrigBat, cbTrigAc, cbTrigLow, cbTrigMonOn, cbTrigMonOff, cbTrigLock]);
+        var lblTriggerInactiveWarning = new Label
+        {
+            Text = L.T(
+                "⚠ Эти триггеры сейчас не работают, пока вверху окна не включена главная галочка автосценариев.",
+                "⚠ These triggers are inactive until the top auto-switch checkbox is enabled.",
+                "⚠ 这些触发条件当前不生效，请先勾选窗口顶部的自动切换总开关。"),
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 340), 0),
+            Font = ThemePalette.SmallFont,
+            Tag = "warning",
+            Visible = false,
+            Margin = ThemePalette.ScalePadding(form, 0, 4, 0, 2)
+        };
+        trigFlow.Controls.AddRange([cbTrigBat, cbTrigAc, cbTrigLow, cbTrigMonOn, cbTrigMonOff, cbTrigLock, lblTriggerInactiveWarning]);
 
         var txtLaunch = new TextBox { Width = ThemePalette.Scale(form, 300), PlaceholderText = "steam.exe; C:\\Tools\\app.exe" };
         var txtClose = new TextBox { Width = ThemePalette.Scale(form, 300), PlaceholderText = "qbittorrent; chrome" };
@@ -1641,17 +1794,32 @@ internal sealed class SystemProfileService : IDisposable
                 "Firmware power limit & fan curve:\n• Smart — balanced\n• Performance — higher AC wattage\n• HUNTER — peak power & fan speed (requires original charger).",
                 "BIOS 功耗与风扇策略：\n• 智能 — 均衡\n• 高性能 — 插电提高功耗\n• HUNTER — 极限性能与高风速（需原装电源）。"));
         AddRow(L.T("CPU Turbo Boost:", "CPU Turbo Boost:", "CPU 睿频模式："), cmbTurbo, L.T(
-            "Управляет разгоном ядер процессора (Turbo Boost):\n• Вкл. — максимальная скорость\n• Игровой — сглаженный буст для стабильного FPS и меньшего нагрева\n• Мягкий — тише в офисе\n• Отключён — минимальный нагрев и шум, максимум батареи.",
-            "Controls CPU Turbo Boost behavior:\n• Enabled — max speed\n• Gaming — smooth boost for steady FPS & lower heat\n• Efficient — quieter everyday work\n• Disabled — coolest/quietest & max battery.",
-            "控制 CPU 睿频策略：\n• 开启 — 最高速度\n• 游戏模式 — 平滑睿频兼顾帧率与控温\n• 高效节能 — 日常更安静\n• 关闭 — 最低发热与噪音、最长续航。"));
+            "Управляет политикой Turbo Boost Windows (PERFBOOSTMODE) и при переключении подставляет рекомендуемые значения в поля ниже (их можно донастроить вручную):\n" +
+            "• Вкл. (стандартный) — Aggressive, 0 МГц (без потолка), EPP 0 (для рендера и тяжёлой работы CPU)\n" +
+            "• Игровой — Efficient, потолок 3600/3400 МГц, EPP 25/20 (отдаёт теплопакет видеокарте в играх)\n" +
+            "• Мягкий — Efficient, 0 МГц (плавный авто-буст), EPP 50\n" +
+            "• Отключён — Disabled (только базовая частота), EPP 85.\n\n" +
+            "Приоритет: если в поле «Потолок CPU (МГц)» указано число > 0, действует именно оно; если 0 — используется потолок выбранного режима.",
+            "Controls Windows PERFBOOSTMODE and auto-fills recommended values in the fields below when changed (you can still customize them manually):\n" +
+            "• Enabled — Aggressive, 0 MHz (uncapped), EPP 0 (best for heavy CPU work)\n" +
+            "• Gaming — Efficient, 3600/3400 MHz cap, EPP 25/20 (frees thermal headroom for GPU in games)\n" +
+            "• Efficient — Efficient, 0 MHz (smooth boost), EPP 50\n" +
+            "• Disabled — base clock only, EPP 85.\n\n" +
+            "Priority: a non-zero CPU max MHz value overrides the preset cap; 0 uses the selected Turbo mode's default.",
+            "控制 Windows 睿频策略 (PERFBOOSTMODE)，切换时会自动填充下方推荐数值（仍可手动微调）：\n" +
+            "• 开启（标准）— Aggressive，0 MHz（不限频），EPP 0（适合 CPU 重载办公）\n" +
+            "• 游戏模式 — Efficient，3600/3400 MHz 上限，EPP 25/20（为显卡留出散热功耗空间）\n" +
+            "• 高效节能 — Efficient，0 MHz（平滑升频），EPP 50\n" +
+            "• 关闭 — 仅基础频率，EPP 85。\n\n" +
+            "优先级：下方 MHz 上限大于 0 时优先生效；为 0 时遵循所选睿频模式的默认上限。"));
         AddRow(L.T("Потолок CPU (МГц, 0=авто):", "CPU max MHz (0=auto):", "CPU 上限 (MHz, 0=自动)："), maxMhzWrap, L.T(
-            "Ограничивает максимальную частоту процессора (в МГц).\n0 = без ограничения (полный авто-буст); например 2600–3000 для тишины, 3600 для прохладных игр.",
-            "Caps maximum CPU frequency in MHz.\n0 = uncapped; e.g. 2600–3000 for quiet office work, 3600 for cooler gaming.",
-            "限制 CPU 最高频率 (MHz)。\n0 = 不限频；例如 2600–3000 适合静音办公，3600 适合游戏控温。"));
+            "Ограничивает максимальную частоту процессора (PROCFREQMAX, в МГц) и имеет приоритет над встроенным лимитом режима Turbo Boost при значении > 0.\n0 = по умолчанию режима (без потолка для «Вкл.»/«Мягкий», 3600 МГц для «Игровой»).",
+            "Caps maximum CPU frequency (PROCFREQMAX, MHz) and overrides the Turbo preset when > 0.\n0 = mode default (uncapped for Enabled/Efficient, 3600 MHz for Gaming).",
+            "限制 CPU 最高频率 (PROCFREQMAX, MHz)，大于 0 时优先覆盖睿频预设上限。\n0 = 使用模式默认（标准/节能为不限频，游戏模式为 3600 MHz）。"));
         tip.SetToolTip(numMaxMhz, L.T(
-            "0 = потолок снят (полная частота CPU). Введите, например, 2600–3000 МГц для тишины или 3600 МГц для игр.",
-            "0 = uncapped. Enter e.g. 2600–3000 MHz for quiet operation or 3600 MHz for gaming.",
-            "0 = 不限频。可输入如 2600–3000 MHz 降噪，或 3600 MHz 用于游戏。"));
+            "0 = по умолчанию режима (полная частота в «Вкл.»). Число > 0 принудительно задаёт потолок МГц (приоритетнее пресета Turbo).",
+            "0 = mode default (uncapped in Enabled). Any value > 0 enforces an explicit MHz cap (takes priority over the Turbo preset).",
+            "0 = 跟随模式默认（标准模式下不限频）。> 0 将强制应用该频率上限（优先于睿频预设）。"));
         AddRow(L.T("CPU EPP (-1=авто, 0..100):", "CPU EPP (-1=auto, 0..100):", "CPU 能效 EPP (-1=自动)："), numEpp, L.T(
             "EPP (Energy Performance Preference — баланс скорость/экономия процессора Windows):\n• -1 = как решил Windows\n• 0 = мгновенный отклик и максимум скорости\n• 50 = сбалансированно\n• 80–100 = процессор неохотно поднимает частоты (макс. тишина и автономность).",
             "EPP (Energy Performance Preference):\n• -1 = Windows default\n• 0 = peak responsiveness & speed\n• 50 = balanced\n• 80–100 = slower frequency ramp (quietest fans & max battery).",
@@ -1660,6 +1828,10 @@ internal sealed class SystemProfileService : IDisposable
             "Аппаратное ограничение максимальной мощности CPU в процентах (PROCTHROTTLEMAX).\n0 или 100 = без урезания; 70–85% дополнительно снижает нагрев при лёгких задачах.",
             "Maximum processor state percentage limit (PROCTHROTTLEMAX).\n0 or 100 = full 100%; 70–85% further lowers heat on light workloads.",
             "处理器最大状态百分比上限 (PROCTHROTTLEMAX)。\n0 或 100 = 不限制；70–85% 可进一步降低轻负载发热。"));
+        AddRow("", lblCpuEffective, L.T(
+            "Показывает фактические параметры CPU, которые будут применены Windows (powrprof) при активации этого профиля.",
+            "Shows the actual Windows power settings (powrprof) that will be applied when this profile activates.",
+            "显示启用此配置时实际应用到 Windows (powrprof) 的 CPU 参数。"));
         AddRow(L.T("Встроенная iGPU:", "Integrated iGPU:", "核显模式 (iGPU)："), cmbIgpu, L.T(
             "Переключает режим энергопотребления встроенной графики Intel/AMD и системный слайдер питания Windows 11 (Экономия / Баланс / Производительность).",
             "Switches Intel/AMD integrated GPU power policy and Windows 11 Power Mode overlay (Max battery / Balanced / Max performance).",
@@ -1730,6 +1902,48 @@ internal sealed class SystemProfileService : IDisposable
 
         bool loadingUi = false;
 
+        void UpdateTriggerInactiveWarning()
+        {
+            bool anyTrigger = cbTrigBat.Checked || cbTrigAc.Checked || cbTrigLow.Checked
+                || cbTrigMonOn.Checked || cbTrigMonOff.Checked || cbTrigLock.Checked;
+            lblTriggerInactiveWarning.Visible = anyTrigger && !cbScenariosGlobal.Checked;
+        }
+
+        cbScenariosGlobal.CheckedChanged += (_, _) => UpdateTriggerInactiveWarning();
+        foreach (var cbTrig in new[] { cbTrigBat, cbTrigAc, cbTrigLow, cbTrigMonOn, cbTrigMonOff, cbTrigLock })
+            cbTrig.CheckedChanged += (_, _) => UpdateTriggerInactiveWarning();
+
+        void UpdateCpuEffectiveLabel()
+        {
+            GpuController.CpuTurboMode? mode = cmbTurbo.SelectedIndex > 0
+                ? (GpuController.CpuTurboMode)(cmbTurbo.SelectedIndex - 1)
+                : null;
+            lblCpuEffective.Text = DescribeEffectiveCpuProfile(
+                mode,
+                (int)numMaxMhz.Value,
+                (int)numEpp.Value,
+                (int)numThrottle.Value);
+        }
+
+        cmbTurbo.SelectedIndexChanged += (_, _) =>
+        {
+            if (loadingUi) return;
+            if (cmbTurbo.SelectedIndex > 0)
+            {
+                var mode = (GpuController.CpuTurboMode)(cmbTurbo.SelectedIndex - 1);
+                var rec = GetRecommendedCpuTuningForTurboMode(mode, hw.HasDiscreteNvidiaGpu);
+                loadingUi = true;
+                numMaxMhz.Value = Math.Clamp(rec.MaxFreqMhz, 0, 6500);
+                numEpp.Value = Math.Clamp(rec.EppPercent, -1, 100);
+                numThrottle.Value = Math.Clamp(rec.MaxThrottlePercent, 0, 100);
+                loadingUi = false;
+            }
+            UpdateCpuEffectiveLabel();
+        };
+        numMaxMhz.ValueChanged += (_, _) => { if (!loadingUi) UpdateCpuEffectiveLabel(); };
+        numEpp.ValueChanged += (_, _) => { if (!loadingUi) UpdateCpuEffectiveLabel(); };
+        numThrottle.ValueChanged += (_, _) => { if (!loadingUi) UpdateCpuEffectiveLabel(); };
+
         void RefreshSlotList()
         {
             loadingUi = true;
@@ -1776,6 +1990,8 @@ internal sealed class SystemProfileService : IDisposable
 
             txtLaunch.Text = string.Join("; ", p.LaunchApps);
             txtClose.Text = string.Join("; ", p.CloseProcesses);
+            UpdateCpuEffectiveLabel();
+            UpdateTriggerInactiveWarning();
             loadingUi = false;
         }
 

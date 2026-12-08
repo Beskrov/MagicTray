@@ -852,11 +852,10 @@ public class Wave2Tests
     }
 
     [Fact]
-    public void DriverManagerForm_OsdHasCorePriorityAndDescriptionsExist()
+    public void DriverManagerForm_OsdIsOptionalExtraAndDescriptionsExist()
     {
-        Assert.True(DriverManagerForm.GetPriorityRank(38) <= 120);
-        Assert.True(DriverManagerForm.GetPriorityRank(38) < DriverManagerForm.GetPriorityRank(41));
-        Assert.True(DriverManagerForm.GetPriorityRank(38) < DriverManagerForm.GetPriorityRank(12));
+        // HONOR OSD — опциональный компонент (ДОП.): MagicTray сам заменяет F7–F12 и угловые уведомления.
+        Assert.True(DriverManagerForm.GetPriorityRank(38) > 120);
 
         Assert.False(string.IsNullOrWhiteSpace(DriverManagerForm.GetComponentPurpose(38)));
         Assert.False(string.IsNullOrWhiteSpace(DriverManagerForm.GetComponentPurpose(79)));
@@ -864,12 +863,16 @@ public class Wave2Tests
     }
 
     [Fact]
-    public void DriverUpdateService_MissingOsdWarning_GatedProperlyAndLocalized()
+    public void DriverUpdateService_MissingOsdWarning_IsNonUrgentAndLocalized()
     {
-        Assert.True(DriverUpdateService.ShouldWarnMissingOsd(true, false, false));
+        // Красный срочный баннер «Важно: нет HONOR OSD» больше не показывается.
+        Assert.False(DriverUpdateService.ShouldWarnMissingOsd(true, false, false));
         Assert.False(DriverUpdateService.ShouldWarnMissingOsd(true, true, false));
         Assert.False(DriverUpdateService.ShouldWarnMissingOsd(true, false, true));
         Assert.False(DriverUpdateService.ShouldWarnMissingOsd(false, false, false));
+
+        // Клавиша F9 по умолчанию не привязана жёстко к Wi-Fi (у разных моделей кнопка разная).
+        Assert.Equal(0, GpuController.GetDefaultFnKeyAction("F9"));
 
         var prev = L.OverrideForTests;
         try
@@ -1686,6 +1689,7 @@ public class Wave2Tests
 
         Assert.True(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [INFO] AutoPower: battery saver applied"));
         Assert.True(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [INFO] ChangeDisplaySettingsEx(\\\\.\\DISPLAY1, 165Hz) failed"));
+        Assert.True(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-08 [INFO] NVAPI SetPstates20(+90, +300 MHz): OK"));
         Assert.False(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [ERROR] AutoPower: failed"));
         Assert.False(SettingsBackupService.IsRelevantDiagnosticEventLine("2026-12-07 [INFO] Unrelated message"));
     }
@@ -1898,5 +1902,258 @@ public class Wave2Tests
         Assert.False(GpuOverclockController.PendingOcResetOnWake);
 
         GpuOverclockController.UpdateCachedOffsets(0, 0);
+    }
+
+    [Fact]
+    public void ApplicationUpdateService_BuildFlavorDetection_AndVersionComparison_WorkAccurately()
+    {
+        // Framework-dependent (Lite) runtime path -> Lite
+        Assert.Equal(
+            AppBuildFlavor.Lite,
+            ApplicationUpdateService.ClassifyBuildFlavor(@"C:\Program Files\dotnet\shared\Microsoft.NETCore.App\10.0.15\", 2_400_000));
+
+        // Self-contained (Standalone) temp extract path + ~49 MB exe -> Standalone
+        Assert.Equal(
+            AppBuildFlavor.Standalone,
+            ApplicationUpdateService.ClassifyBuildFlavor(@"C:\Users\u\AppData\Local\Temp\.net\MagicTray\abc\", 49_900_000));
+
+        // Fallback size check when runtime path is null/custom
+        Assert.Equal(AppBuildFlavor.Lite, ApplicationUpdateService.ClassifyBuildFlavor(null, 2_500_000));
+        Assert.Equal(AppBuildFlavor.Standalone, ApplicationUpdateService.ClassifyBuildFlavor(null, 48_000_000));
+
+        // 3-part version comparison treats 1.4.3 and 1.4.3.0 as equal (critical for same-version flavor switch!)
+        Assert.Equal(0, ApplicationUpdateService.CompareThreePartVersion(new Version(1, 4, 3), new Version(1, 4, 3, 0)));
+        Assert.True(ApplicationUpdateService.CompareThreePartVersion(new Version(1, 4, 4), new Version(1, 4, 3, 0)) > 0);
+        Assert.True(ApplicationUpdateService.CompareThreePartVersion(new Version(1, 4, 2), new Version(1, 4, 3, 0)) < 0);
+
+        // Selecting update matching current flavor
+        var standalone = new ApplicationUpdate(
+            new Version(1, 4, 4),
+            new Uri("https://example.com/MagicTray.exe"),
+            new Uri("https://example.com/r"),
+            49_000_000,
+            new string('a', 64),
+            AppBuildFlavor.Standalone,
+            ApplicationUpdateService.StandaloneAssetName);
+        var lite = new ApplicationUpdate(
+            new Version(1, 4, 4),
+            new Uri("https://example.com/MagicTray-lite-net10.exe"),
+            new Uri("https://example.com/r"),
+            2_400_000,
+            new string('b', 64),
+            AppBuildFlavor.Lite,
+            ApplicationUpdateService.LiteAssetName);
+
+        Assert.Equal(lite, ApplicationUpdateService.SelectUpdateForCurrentFlavor(AppBuildFlavor.Lite, hasDotNet10Desktop: true, standalone, lite));
+        Assert.Equal(standalone, ApplicationUpdateService.SelectUpdateForCurrentFlavor(AppBuildFlavor.Standalone, hasDotNet10Desktop: true, standalone, lite));
+        Assert.Equal(standalone, ApplicationUpdateService.SelectUpdateForCurrentFlavor(AppBuildFlavor.Lite, hasDotNet10Desktop: false, standalone, lite));
+
+        // Directory check for .NET 10 Desktop Runtime
+        string tempRoot = Path.Combine(Path.GetTempPath(), "MagicTray_DotNetDetect_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.False(ApplicationUpdateService.HasDotNet10DesktopInDirectory(tempRoot, out _));
+
+            // Only .NET 8 installed -> false
+            string net8 = Path.Combine(tempRoot, "shared", "Microsoft.WindowsDesktop.App", "8.0.25");
+            Directory.CreateDirectory(net8);
+            File.WriteAllText(Path.Combine(net8, "System.Windows.Forms.dll"), "");
+            Assert.False(ApplicationUpdateService.HasDotNet10DesktopInDirectory(tempRoot, out _));
+
+            // .NET 10 installed -> true with exact highest version
+            string net10a = Path.Combine(tempRoot, "shared", "Microsoft.WindowsDesktop.App", "10.0.11");
+            string net10b = Path.Combine(tempRoot, "shared", "Microsoft.WindowsDesktop.App", "10.0.15");
+            Directory.CreateDirectory(net10a);
+            Directory.CreateDirectory(net10b);
+            File.WriteAllText(Path.Combine(net10a, "System.Windows.Forms.dll"), "");
+            File.WriteAllText(Path.Combine(net10b, "System.Windows.Forms.dll"), "");
+
+            Assert.True(ApplicationUpdateService.HasDotNet10DesktopInDirectory(tempRoot, out string? foundVer));
+            Assert.Equal("10.0.15", foundVer);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void StandaloneHonorOsd_DetectionAndHardwareKeyYield_PreventDoubleToggle()
+    {
+        Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["explorer", "OSD_Daemon"]));
+        Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["osdservice.exe"]));
+        Assert.False(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["explorer", "MagicTray"]));
+
+        // Аппаратные клавиши F7/F8/F9 и WinLock уступаются работающему HONOR OSD.
+        Assert.True(PowerModeEventService.IsStandaloneOsdHandledEvent(0x287)); // Mic (F7)
+        Assert.True(PowerModeEventService.IsStandaloneOsdHandledEvent(0x288)); // Camera (F8)
+        Assert.True(PowerModeEventService.IsStandaloneOsdHandledEvent(0x289)); // Wi-Fi (F9)
+        Assert.True(PowerModeEventService.IsStandaloneOsdHandledEvent(0x28C)); // WinLock On
+        Assert.True(PowerModeEventService.IsStandaloneOsdHandledEvent(0x28D)); // WinLock Off
+
+        // Fn+F10/F11/F12, Fn+P и Fn+Space остаются в MagicTray даже при работающем HONOR OSD.
+        Assert.False(PowerModeEventService.IsStandaloneOsdHandledEvent(0x28A)); // F10
+        Assert.False(PowerModeEventService.IsStandaloneOsdHandledEvent(0x28B)); // F11
+        Assert.False(PowerModeEventService.IsStandaloneOsdHandledEvent(0x28E)); // F12
+        Assert.False(PowerModeEventService.IsStandaloneOsdHandledEvent(0x2A0)); // Fn+P Smart
+        Assert.False(PowerModeEventService.IsStandaloneOsdHandledEvent(0x2B1)); // Backlight
+    }
+
+    [Fact]
+    public void ToastPopup_CompactLayoutAndSmartPlacement_AvoidCoveringOpenDeck()
+    {
+        // Скрывает лишнюю шапку "MagicTray" у быстрых уведомлений, но показывает осмысленный заголовок и прогресс.
+        Assert.False(ToastPopup.ShouldShowTitle("MagicTray", isProgressMode: false));
+        Assert.False(ToastPopup.ShouldShowTitle("", isProgressMode: false));
+        Assert.True(ToastPopup.ShouldShowTitle("Микрофон выключен", isProgressMode: false));
+        Assert.True(ToastPopup.ShouldShowTitle("MagicTray — Бэкап драйверов", isProgressMode: true));
+
+        // Короткие сообщения скрываются быстро, длинные — чуть дольше.
+        Assert.Equal(ToastPopup.DefaultQuickDurationMs, ToastPopup.ComputeQuickDurationMs("Экран: 165 Гц"));
+        Assert.True(ToastPopup.ComputeQuickDurationMs(new string('a', 100)) > ToastPopup.DefaultQuickDurationMs);
+        Assert.True(ToastPopup.ComputeQuickDurationMs(new string('a', 200)) >= 3000);
+
+        var wa = new System.Drawing.Rectangle(0, 0, 1920, 1040);
+        var toastSize = new System.Drawing.Size(240, 32);
+
+        // Без открытого Пульта — правый нижний угол.
+        var bottomRight = ToastPopup.ComputeCornerLocation(wa, toastSize, margin: 10, openDeckBounds: null);
+        Assert.Equal(new System.Drawing.Point(1920 - 240 - 10, 1040 - 32 - 10), bottomRight);
+
+        // Когда Пульт открыт в правом нижнем углу — тост ставится аккуратно НАД Пультом без пересечения.
+        var deck = new System.Drawing.Rectangle(1400, 420, 510, 610);
+        var aboveDeck = ToastPopup.ComputeCornerLocation(wa, toastSize, margin: 10, openDeckBounds: deck);
+        var toastRectAbove = new System.Drawing.Rectangle(aboveDeck, toastSize);
+        Assert.False(toastRectAbove.IntersectsWith(deck));
+        Assert.True(toastRectAbove.Bottom <= deck.Top);
+
+        // Когда Пульт занимает почти всю высоту — тост уходит СЛЕВА от Пульта без пересечения.
+        var tallDeck = new System.Drawing.Rectangle(1400, 10, 510, 1020);
+        var leftOfDeck = ToastPopup.ComputeCornerLocation(wa, toastSize, margin: 10, openDeckBounds: tallDeck);
+        var toastRectLeft = new System.Drawing.Rectangle(leftOfDeck, toastSize);
+        Assert.False(toastRectLeft.IntersectsWith(tallDeck));
+        Assert.True(toastRectLeft.Right <= tallDeck.Left);
+    }
+
+    [Fact]
+    public void SystemProfileService_CpuTurboRecommendedTuning_AndEffectiveSummary_AreConsistent()
+    {
+        // "Вкл. (стандартный)" снимает потолок МГц (0) и ставит EPP=0.
+        var enabledRec = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.Enabled, hasDiscreteGpu: true);
+        Assert.Equal((0, 0, 100), enabledRec);
+
+        // "Игровой" ставит 3600 (с dGPU) или 3400 (с iGPU).
+        var gamingDgpu = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.GamingCap, hasDiscreteGpu: true);
+        var gamingIgpu = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.GamingCap, hasDiscreteGpu: false);
+        Assert.Equal((3600, 25, 100), gamingDgpu);
+        Assert.Equal((3400, 20, 100), gamingIgpu);
+
+        // Итоговая строка честно отражает приоритет поля МГц > 0 даже при режиме Enabled.
+        string uncappedSummary = SystemProfileService.DescribeEffectiveCpuProfile(GpuController.CpuTurboMode.Enabled, 0, 0, 100);
+        Assert.Contains("Aggressive", uncappedSummary);
+        Assert.Contains("EPP 0", uncappedSummary);
+
+        string overrideSummary = SystemProfileService.DescribeEffectiveCpuProfile(GpuController.CpuTurboMode.Enabled, 4200, 10, 100);
+        Assert.Contains("4200", overrideSummary);
+
+        string gamingZeroSummary = SystemProfileService.DescribeEffectiveCpuProfile(GpuController.CpuTurboMode.GamingCap, 0, 25, 100);
+        Assert.Contains("3600", gamingZeroSummary);
+    }
+
+    [Fact]
+    public void SystemProfileService_ResolveTargetBiosMode_AndDefaults_FallbackToPerformanceWithoutHunter()
+    {
+        var igpuHonor = new HardwareProfile(
+            ModelName: "MagicBook Pro 16",
+            BoardName: "DRA-W56",
+            CpuName: "Intel Core Ultra 5 125H",
+            CpuVendor: CpuVendor.Intel,
+            IgpuVendor: IntegratedGpuVendor.Intel,
+            HasDiscreteNvidiaGpu: false,
+            IsHonorDevice: true,
+            HasHonorWmi: true,
+            HasGoodixTouchpad: false,
+            HasSpatialAudioApo: true,
+            HasMagneticCamera: false,
+            MinRefreshHz: 60,
+            MaxRefreshHz: 165,
+            Archetype: HonorArchetype.FlagshipIntelIgpu,
+            DiscreteGpuName: "",
+            SupportsHonorWinModesOverride: false,
+            Vendor: LaptopVendor.Honor);
+
+        var defaultsIgpu = SystemProfileService.CreateHardwareDefaults(igpuHonor);
+        Assert.Equal(ProfilePowerMode.Performance, defaultsIgpu[2].PowerMode); // Игровой
+        Assert.Equal(GpuController.IntegratedGpuPowerMode.MaxPerformance, defaultsIgpu[2].IgpuMode);
+        Assert.Equal(ProfilePowerMode.Performance, defaultsIgpu[3].PowerMode); // Максимум (Работа)
+
+        // Даже если импортирован конфиг с HUNTER-ноутбука, без dGPU он мягко понижается до Performance.
+        Assert.Equal(HonorBiosPowerMode.Performance, SystemProfileService.ResolveTargetBiosMode(ProfilePowerMode.Hunter, igpuHonor));
+        Assert.Equal(HonorBiosPowerMode.Performance, SystemProfileService.ResolveTargetBiosMode(ProfilePowerMode.UltimateHunter, igpuHonor));
+
+        var hunterHonor = igpuHonor with
+        {
+            HasDiscreteNvidiaGpu = true,
+            Archetype = HonorArchetype.FlagshipNvidiaDgpu,
+            DiscreteGpuName = "NVIDIA GeForce RTX 4060 Laptop GPU"
+        };
+        var defaultsHunter = SystemProfileService.CreateHardwareDefaults(hunterHonor);
+        Assert.Equal(ProfilePowerMode.Hunter, defaultsHunter[2].PowerMode);
+        Assert.Equal(GpuController.IntegratedGpuPowerMode.Balanced, defaultsHunter[2].IgpuMode);
+        Assert.Equal(HonorBiosPowerMode.Hunter, SystemProfileService.ResolveTargetBiosMode(ProfilePowerMode.Hunter, hunterHonor));
+    }
+
+    [Fact]
+    public void GpuController_IntegratedGpuMemoryAndControlAppDetection_AreAccurate()
+    {
+        // Форматирование пула памяти: 128 МБ фикс + 17.9 ГБ динамически
+        var info = new GpuController.IgpuMemoryInfo(
+            DedicatedBytes: 128UL * 1024UL * 1024UL,
+            SharedBytes: 18366UL * 1024UL * 1024UL,
+            IsFromD3dkmt: true);
+        string summary = GpuController.FormatIntegratedGpuMemorySummary(info);
+        Assert.Contains("128", summary);
+        Assert.Contains("17.9", summary);
+
+        // Запасной режим без D3DKMT (только 50% ОЗУ = 16 ГБ)
+        var fallback = new GpuController.IgpuMemoryInfo(0, 16UL * 1024UL * 1024UL * 1024UL, false);
+        string fallbackSummary = GpuController.FormatIntegratedGpuMemorySummary(fallback);
+        Assert.Contains("16", fallbackSummary);
+
+        // Поиск Intel Graphics Software / Store / AMD Adrenalin и возврат null при отсутствии
+        var intelIgs = GpuController.DetectIntegratedGpuControlApp(
+            IntegratedGpuVendor.Intel,
+            path => path.EndsWith("IntelGraphicsSoftware.exe", StringComparison.OrdinalIgnoreCase),
+            _ => null);
+        Assert.NotNull(intelIgs);
+        Assert.Equal("Intel Graphics Software", intelIgs.Value.DisplayName);
+
+        var intelStore = GpuController.DetectIntegratedGpuControlApp(
+            IntegratedGpuVendor.Intel,
+            _ => false,
+            prefix => prefix.StartsWith("AppUp.IntelGraphicsExperience_", StringComparison.OrdinalIgnoreCase)
+                ? "AppUp.IntelGraphicsExperience_8j3eq9eme6ctt"
+                : null);
+        Assert.NotNull(intelStore);
+        Assert.True(intelStore.Value.IsStoreApp);
+        Assert.Contains("AppUp.IntelGraphicsExperience_8j3eq9eme6ctt!App", intelStore.Value.LaunchArguments);
+
+        var amdAdrenalin = GpuController.DetectIntegratedGpuControlApp(
+            IntegratedGpuVendor.Amd,
+            path => path.EndsWith("RadeonSoftware.exe", StringComparison.OrdinalIgnoreCase),
+            _ => null);
+        Assert.NotNull(amdAdrenalin);
+        Assert.Equal("AMD Adrenalin", amdAdrenalin.Value.DisplayName);
+
+        var noneInstalled = GpuController.DetectIntegratedGpuControlApp(
+            IntegratedGpuVendor.Amd,
+            _ => false,
+            _ => null);
+        Assert.Null(noneInstalled);
+
+        // Живой вызов на текущей машине не падает и возвращает ненулевой пул памяти.
+        var live = GpuController.GetIntegratedGpuMemoryInfo();
+        Assert.True(live.SharedBytes > 0);
     }
 }

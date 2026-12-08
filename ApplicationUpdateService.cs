@@ -2,29 +2,47 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32;
 
 namespace MagicTray;
+
+internal enum AppBuildFlavor
+{
+    Standalone = 0,
+    Lite = 1
+}
 
 internal sealed record ApplicationUpdate(
     Version Version,
     Uri DownloadUrl,
     Uri ReleasePageUrl,
     long Size,
-    string? Sha256);
+    string? Sha256,
+    AppBuildFlavor Flavor = AppBuildFlavor.Standalone,
+    string AssetName = ApplicationUpdateService.StandaloneAssetName);
 
 internal sealed record ApplicationUpdateCheck(
     Version? LatestVersion,
-    ApplicationUpdate? Update);
+    ApplicationUpdate? Update,
+    ApplicationUpdate? StandaloneRelease = null,
+    ApplicationUpdate? LiteRelease = null);
 
 internal sealed class ApplicationUpdateService
 {
     /// <summary>Аргумент запуска новой сборки: подождать выхода прежнего процесса.</summary>
     internal const string RestartArgument = "--restart-after";
 
+    internal const string StandaloneAssetName = "MagicTray.exe";
+    internal const string LiteAssetName = "MagicTray-lite-net10.exe";
+    internal const string DotNet10DesktopRuntimeDownloadUrl = "https://dotnet.microsoft.com/download/dotnet/10.0";
+    internal const string DotNet10WingetPackageId = "Microsoft.DotNet.DesktopRuntime.10";
+
     private const string BackupSuffix = ".old";
+    private const long LiteMaxExecutableBytes = 15L * 1024 * 1024;
 
     private static readonly Uri LatestReleaseApi =
         new("https://api.github.com/repos/Beskrov/MagicTray/releases/latest");
@@ -97,6 +115,184 @@ internal sealed class ApplicationUpdateService
 
     internal Version CurrentVersion =>
         Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0);
+
+    internal static AppBuildFlavor CurrentBuildFlavor => DetectCurrentBuildFlavor();
+
+    internal static AppBuildFlavor ClassifyBuildFlavor(string? runtimeDirectory, long? executableSizeBytes)
+    {
+        if (!string.IsNullOrWhiteSpace(runtimeDirectory)
+            && runtimeDirectory.Contains("Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase))
+        {
+            return AppBuildFlavor.Lite;
+        }
+
+        if (executableSizeBytes is > 0 and < LiteMaxExecutableBytes)
+            return AppBuildFlavor.Lite;
+
+        return AppBuildFlavor.Standalone;
+    }
+
+    private static AppBuildFlavor DetectCurrentBuildFlavor()
+    {
+        string? runtimeDir = null;
+        try { runtimeDir = RuntimeEnvironment.GetRuntimeDirectory(); } catch { }
+
+        long? exeSize = null;
+        try
+        {
+            var path = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(path)
+                && string.Equals(Path.GetExtension(path), ".exe", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(path))
+            {
+                exeSize = new FileInfo(path).Length;
+            }
+        }
+        catch { }
+
+        return ClassifyBuildFlavor(runtimeDir, exeSize);
+    }
+
+    internal static bool HasDotNet10DesktopInDirectory(string? dotnetRoot, out string? foundVersion)
+    {
+        foundVersion = null;
+        if (string.IsNullOrWhiteSpace(dotnetRoot))
+            return false;
+
+        try
+        {
+            string desktopRoot = Path.Combine(dotnetRoot, "shared", "Microsoft.WindowsDesktop.App");
+            if (!Directory.Exists(desktopRoot))
+                return false;
+
+            Version? best = null;
+            string? bestName = null;
+            foreach (var dir in Directory.GetDirectories(desktopRoot))
+            {
+                string name = Path.GetFileName(dir);
+                if (!TryParseVersion(name, out var ver) || ver.Major != 10)
+                    continue;
+                if (!File.Exists(Path.Combine(dir, "System.Windows.Forms.dll"))
+                    && !File.Exists(Path.Combine(dir, "Microsoft.WindowsDesktop.App.deps.json")))
+                    continue;
+
+                if (best is null || ver > best)
+                {
+                    best = ver;
+                    bestName = name;
+                }
+            }
+
+            if (bestName is not null)
+            {
+                foundVersion = bestName;
+                return true;
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    internal static bool IsDotNet10DesktopRuntimeInstalled(out string? foundVersion)
+    {
+        foundVersion = null;
+        string? envRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        if (HasDotNet10DesktopInDirectory(envRoot, out foundVersion))
+            return true;
+
+        string pfRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet");
+        if (HasDotNet10DesktopInDirectory(pfRoot, out foundVersion))
+            return true;
+
+        foreach (string regPath in new[]
+        {
+            @"SOFTWARE\WOW6432Node\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App",
+            @"SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App"
+        })
+        {
+            try
+            {
+                using var key = Registry.LocalMachine.OpenSubKey(regPath);
+                if (key is null) continue;
+                Version? best = null;
+                string? bestName = null;
+                foreach (var name in key.GetValueNames())
+                {
+                    if (!TryParseVersion(name, out var ver) || ver.Major != 10)
+                        continue;
+                    if (key.GetValue(name) is int flag && flag == 0)
+                        continue;
+                    if (best is null || ver > best)
+                    {
+                        best = ver;
+                        bestName = name;
+                    }
+                }
+                if (bestName is not null)
+                {
+                    foundVersion = bestName;
+                    return true;
+                }
+            }
+            catch { }
+        }
+
+        return false;
+    }
+
+    internal static string? FindWingetPath()
+    {
+        try
+        {
+            string localApp = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Microsoft", "WindowsApps", "winget.exe");
+            if (File.Exists(localApp))
+                return localApp;
+
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                string candidate = Path.Combine(dir, "winget.exe");
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    internal static int CompareThreePartVersion(Version a, Version b)
+    {
+        int cmp = a.Major.CompareTo(b.Major);
+        if (cmp != 0) return cmp;
+        cmp = a.Minor.CompareTo(b.Minor);
+        if (cmp != 0) return cmp;
+        return Math.Max(0, a.Build).CompareTo(Math.Max(0, b.Build));
+    }
+
+    internal static ApplicationUpdate? SelectUpdateForCurrentFlavor(
+        AppBuildFlavor currentFlavor,
+        bool hasDotNet10Desktop,
+        ApplicationUpdate? standaloneRelease,
+        ApplicationUpdate? liteRelease)
+    {
+        if (currentFlavor == AppBuildFlavor.Lite && hasDotNet10Desktop && liteRelease is not null)
+            return liteRelease;
+        return standaloneRelease ?? (hasDotNet10Desktop ? liteRelease : null);
+    }
+
+    internal async Task<ApplicationUpdate?> FetchLatestReleaseForFlavorAsync(
+        AppBuildFlavor targetFlavor,
+        CancellationToken cancellationToken = default)
+    {
+        var check = await CheckAsync(cancellationToken);
+        if (check is null)
+            return null;
+        return targetFlavor == AppBuildFlavor.Lite ? check.LiteRelease : check.StandaloneRelease;
+    }
 
     internal static bool TryExtractTagFromReleaseUrl(Uri? location, out string tag)
     {
@@ -176,37 +372,38 @@ internal sealed class ApplicationUpdateService
                 var tag = root.TryGetProperty("tag_name", out var tagElement) ? tagElement.GetString() : null;
                 if (!TryParseVersion(tag, out var latestVersion))
                     return new ApplicationUpdateCheck(null, null);
-                if (latestVersion <= CurrentVersion)
-                    return new ApplicationUpdateCheck(latestVersion, null);
 
                 if (!root.TryGetProperty("assets", out var assets))
                     return new ApplicationUpdateCheck(latestVersion, null);
 
+                var pageText = root.TryGetProperty("html_url", out var page) ? page.GetString() : null;
+                var releasePage = Uri.TryCreate(pageText, UriKind.Absolute, out var pageUrl)
+                    ? pageUrl
+                    : new Uri("https://github.com/Beskrov/MagicTray/releases/latest");
+
                 Uri? sumsUrl = null;
-                foreach (var asset in assets.EnumerateArray())
-                {
-                    if (asset.TryGetProperty("name", out var sumName)
-                        && string.Equals(sumName.GetString(), "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase)
-                        && asset.TryGetProperty("browser_download_url", out var sumDownloadText)
-                        && Uri.TryCreate(sumDownloadText.GetString(), UriKind.Absolute, out var parsedSumUrl))
-                    {
-                        sumsUrl = parsedSumUrl;
-                        break;
-                    }
-                }
+                ApplicationUpdate? standaloneRelease = null;
+                ApplicationUpdate? liteRelease = null;
 
                 foreach (var asset in assets.EnumerateArray())
                 {
-                    if (!asset.TryGetProperty("name", out var name)
-                        || !string.Equals(name.GetString(), "MagicTray.exe", StringComparison.OrdinalIgnoreCase)
+                    if (!asset.TryGetProperty("name", out var nameEl)
                         || !asset.TryGetProperty("browser_download_url", out var downloadText)
-                        || !Uri.TryCreate(downloadText.GetString(), UriKind.Absolute, out var downloadUrl))
+                        || !Uri.TryCreate(downloadText.GetString(), UriKind.Absolute, out var assetUrl))
                         continue;
 
-                    var pageText = root.TryGetProperty("html_url", out var page) ? page.GetString() : null;
-                    var releasePage = Uri.TryCreate(pageText, UriKind.Absolute, out var pageUrl)
-                        ? pageUrl
-                        : new Uri("https://github.com/Beskrov/MagicTray/releases/latest");
+                    string assetName = nameEl.GetString() ?? string.Empty;
+                    if (string.Equals(assetName, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sumsUrl = assetUrl;
+                        continue;
+                    }
+
+                    bool isStandalone = string.Equals(assetName, StandaloneAssetName, StringComparison.OrdinalIgnoreCase);
+                    bool isLite = string.Equals(assetName, LiteAssetName, StringComparison.OrdinalIgnoreCase);
+                    if (!isStandalone && !isLite)
+                        continue;
+
                     var size = asset.TryGetProperty("size", out var sizeElement) && sizeElement.TryGetInt64(out var value)
                         ? value
                         : 0;
@@ -216,28 +413,58 @@ internal sealed class ApplicationUpdateService
                     var sha256 = digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true
                         ? digest[7..]
                         : null;
-                    if (!IsValidSha256Hex(sha256) && sumsUrl is not null)
-                    {
-                        try
-                        {
-                            string sumsText = await SendWithProxyFallbackAsync(
-                                sumsUrl,
-                                (client, token) => client.GetStringAsync(sumsUrl, token),
-                                Http,
-                                DirectHttp,
-                                cancellationToken,
-                                perAttemptTimeout: TimeSpan.FromSeconds(15));
-                            sha256 = TryParseSha256FromSums(sumsText, "MagicTray.exe");
-                        }
-                        catch (Exception ex)
-                        {
-                            AppLog.Info($"Could not fetch SHA256SUMS.txt from release API asset: {ex.Message}");
-                        }
-                    }
-                    return new ApplicationUpdateCheck(latestVersion,
-                        new ApplicationUpdate(latestVersion, downloadUrl, releasePage, size, sha256));
+
+                    var candidate = new ApplicationUpdate(
+                        latestVersion,
+                        assetUrl,
+                        releasePage,
+                        size,
+                        sha256,
+                        isLite ? AppBuildFlavor.Lite : AppBuildFlavor.Standalone,
+                        isLite ? LiteAssetName : StandaloneAssetName);
+
+                    if (isLite)
+                        liteRelease = candidate;
+                    else
+                        standaloneRelease = candidate;
                 }
-                return new ApplicationUpdateCheck(latestVersion, null);
+
+                bool needSums = sumsUrl is not null
+                    && ((standaloneRelease is not null && !IsValidSha256Hex(standaloneRelease.Sha256))
+                        || (liteRelease is not null && !IsValidSha256Hex(liteRelease.Sha256)));
+                if (needSums && sumsUrl is not null)
+                {
+                    try
+                    {
+                        string sumsText = await SendWithProxyFallbackAsync(
+                            sumsUrl,
+                            (client, token) => client.GetStringAsync(sumsUrl, token),
+                            Http,
+                            DirectHttp,
+                            cancellationToken,
+                            perAttemptTimeout: TimeSpan.FromSeconds(15));
+                        if (standaloneRelease is not null && !IsValidSha256Hex(standaloneRelease.Sha256))
+                            standaloneRelease = standaloneRelease with { Sha256 = TryParseSha256FromSums(sumsText, StandaloneAssetName) };
+                        if (liteRelease is not null && !IsValidSha256Hex(liteRelease.Sha256))
+                            liteRelease = liteRelease with { Sha256 = TryParseSha256FromSums(sumsText, LiteAssetName) };
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Info($"Could not fetch SHA256SUMS.txt from release API asset: {ex.Message}");
+                    }
+                }
+
+                ApplicationUpdate? activeUpdate = null;
+                if (CompareThreePartVersion(latestVersion, CurrentVersion) > 0)
+                {
+                    activeUpdate = SelectUpdateForCurrentFlavor(
+                        CurrentBuildFlavor,
+                        IsDotNet10DesktopRuntimeInstalled(out _),
+                        standaloneRelease,
+                        liteRelease);
+                }
+
+                return new ApplicationUpdateCheck(latestVersion, activeUpdate, standaloneRelease, liteRelease);
             }
 
             AppLog.Info($"Application update check got no answer: {(int)response.StatusCode} ({response.ReasonPhrase}); falling back to GitHub releases/latest redirect");
@@ -298,15 +525,14 @@ internal sealed class ApplicationUpdateService
                 return null;
             }
 
-            if (latestVersion <= CurrentVersion)
-                return new ApplicationUpdateCheck(latestVersion, null);
-
             string encodedTag = Uri.EscapeDataString(tag);
             var releasePage = new Uri($"https://github.com/Beskrov/MagicTray/releases/tag/{encodedTag}");
-            var downloadUrl = new Uri($"https://github.com/Beskrov/MagicTray/releases/download/{encodedTag}/MagicTray.exe");
+            var standaloneUrl = new Uri($"https://github.com/Beskrov/MagicTray/releases/download/{encodedTag}/{StandaloneAssetName}");
+            var liteUrl = new Uri($"https://github.com/Beskrov/MagicTray/releases/download/{encodedTag}/{LiteAssetName}");
             var sumsUrl = new Uri($"https://github.com/Beskrov/MagicTray/releases/download/{encodedTag}/SHA256SUMS.txt");
 
-            string? sha256 = null;
+            string? standaloneSha256 = null;
+            string? liteSha256 = null;
             try
             {
                 string sumsText = await SendWithProxyFallbackAsync(
@@ -316,16 +542,32 @@ internal sealed class ApplicationUpdateService
                     DirectHttp,
                     cancellationToken,
                     perAttemptTimeout: TimeSpan.FromSeconds(15));
-                sha256 = TryParseSha256FromSums(sumsText, "MagicTray.exe");
+                standaloneSha256 = TryParseSha256FromSums(sumsText, StandaloneAssetName);
+                liteSha256 = TryParseSha256FromSums(sumsText, LiteAssetName);
             }
             catch (Exception ex)
             {
                 AppLog.Info($"Could not fetch SHA256SUMS.txt via redirect fallback: {ex.Message}");
             }
 
-            return new ApplicationUpdateCheck(
-                latestVersion,
-                new ApplicationUpdate(latestVersion, downloadUrl, releasePage, 0, sha256));
+            var standaloneRelease = new ApplicationUpdate(
+                latestVersion, standaloneUrl, releasePage, 0, standaloneSha256,
+                AppBuildFlavor.Standalone, StandaloneAssetName);
+            var liteRelease = new ApplicationUpdate(
+                latestVersion, liteUrl, releasePage, 0, liteSha256,
+                AppBuildFlavor.Lite, LiteAssetName);
+
+            ApplicationUpdate? activeUpdate = null;
+            if (CompareThreePartVersion(latestVersion, CurrentVersion) > 0)
+            {
+                activeUpdate = SelectUpdateForCurrentFlavor(
+                    CurrentBuildFlavor,
+                    IsDotNet10DesktopRuntimeInstalled(out _),
+                    standaloneRelease,
+                    liteRelease);
+            }
+
+            return new ApplicationUpdateCheck(latestVersion, activeUpdate, standaloneRelease, liteRelease);
         }
         catch (OperationCanceledException)
         {
@@ -345,7 +587,8 @@ internal sealed class ApplicationUpdateService
     {
         var updateDirectory = Path.Combine(UpdateRoot, update.Version.ToString());
         Directory.CreateDirectory(updateDirectory);
-        var downloadedPath = Path.Combine(updateDirectory, "MagicTray.exe");
+        string safeAssetName = string.IsNullOrWhiteSpace(update.AssetName) ? StandaloneAssetName : Path.GetFileName(update.AssetName);
+        var downloadedPath = Path.Combine(updateDirectory, safeAssetName);
 
         using (var response = await SendWithProxyFallbackAsync(
                    update.DownloadUrl,

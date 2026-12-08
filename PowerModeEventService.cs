@@ -35,6 +35,7 @@ internal sealed class PowerModeEventService : IDisposable
     private readonly Action<string>? _onFirmwareAlert;
     private readonly Func<bool>? _shouldIgnoreBacklightEvent;
     private readonly Func<bool>? _shouldYieldFirmwareHotkeys;
+    private readonly Func<bool>? _shouldYieldStandaloneOsdEvents;
     private readonly Action? _onPowerSwitchRejected;
     private ManagementEventWatcher? _watcher;
     private long _lastEventTime;
@@ -59,7 +60,8 @@ internal sealed class PowerModeEventService : IDisposable
         Action? onWifiKey = null,
         Action<string>? onFirmwareAlert = null,
         Func<bool>? shouldYieldFirmwareHotkeys = null,
-        Action? onPowerSwitchRejected = null)
+        Action? onPowerSwitchRejected = null,
+        Func<bool>? shouldYieldStandaloneOsdEvents = null)
     {
         _onModeChanged = onModeChanged;
         _onBacklightChanged = onBacklightChanged;
@@ -71,6 +73,7 @@ internal sealed class PowerModeEventService : IDisposable
         _onFirmwareAlert = onFirmwareAlert;
         _shouldYieldFirmwareHotkeys = shouldYieldFirmwareHotkeys;
         _onPowerSwitchRejected = onPowerSwitchRejected;
+        _shouldYieldStandaloneOsdEvents = shouldYieldStandaloneOsdEvents;
     }
 
     internal static string? DescribeFirmwareAlert(uint code) => code switch
@@ -146,6 +149,11 @@ internal sealed class PowerModeEventService : IDisposable
 
         var code = Convert.ToUInt32(value) & 0xFFFF;
         if (IsYieldableActionEvent(code) && _shouldYieldFirmwareHotkeys?.Invoke() == true)
+            return;
+        // Официальный автономный драйвер HONOR OSD (osdservice / OSD_Daemon) сам переключает
+        // микрофон (F7), камеру (F8), Wi-Fi (F9) и WinLock даже без PC Manager.
+        // Повторное переключение со стороны MagicTray даёт двойной клик (!(!x) == x) и ломает клавиши.
+        if (IsStandaloneOsdHandledEvent(code) && _shouldYieldStandaloneOsdEvents?.Invoke() == true)
             return;
 
         if (code == MicMuteKeyCode)
@@ -253,6 +261,11 @@ internal sealed class PowerModeEventService : IDisposable
         HardwareSettings.PerformanceModeActive = _currentState;
         _onModeChanged(_currentState);
     }
+
+    internal static bool IsStandaloneOsdHandledEvent(uint code)
+        => code is MicMuteKeyCode or CameraKeyCode or WifiKeyCode
+            or WinLockOnCode or WinLockOffCode
+            or LegacyCameraOnCode or LegacyCameraOffCode;
 
     private static bool IsYieldableActionEvent(uint code)
         => code is MicMuteKeyCode or CameraKeyCode or WifiKeyCode or 0x28A or 0x28B or ScreenshotKeyCode

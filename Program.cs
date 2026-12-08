@@ -34,7 +34,7 @@ internal static class Program
         {
             "--set-battery-mode" => Interactive(AlsoRegister(SetBatteryMode), value),
             "--set-power-unlock" => Interactive(AlsoRegister(SetPowerUnlock), value),
-            "--set-gpu-oc" => GpuOverclockController.RunCli(value ?? string.Empty),
+            "--set-gpu-oc" => SetGpuOcAndRegister(value ?? string.Empty),
             "--set-idle-services" => IdleTriggerService.RunCli(value ?? string.Empty),
             "--set-dgpu" => Interactive(AlsoRegister(SetDgpu), value),
             "--set-fn-lock" => Interactive(AlsoRegister(SetFnLock), value),
@@ -199,6 +199,17 @@ internal static class Program
         PrivilegedHardware.EnsureRegistered();
         return true;
     };
+
+    private static int SetGpuOcAndRegister(string value)
+    {
+        int code = GpuOverclockController.RunCli(value);
+        if (code == 0 && ExtendedTools.IsAdmin())
+        {
+            try { PrivilegedHardware.EnsureRegistered(); }
+            catch { }
+        }
+        return code;
+    }
 
     private static bool SetBatteryMode(string? value)
     {

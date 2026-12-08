@@ -31,6 +31,15 @@ internal sealed class TrayCommandPopup : Form
 
     private static TrayCommandPopup? _instance;
 
+    internal static Rectangle? GetVisibleBounds()
+    {
+        var inst = _instance;
+        if (inst is null || inst.IsDisposed || !inst.Visible || !inst.IsHandleCreated)
+            return null;
+        try { return inst.Bounds; }
+        catch { return null; }
+    }
+
     private readonly SystemProfileService _profiles;
     private readonly SmartBacklightService _smartBacklight;
     private readonly BacklightScheduleService _schedule;
@@ -1223,7 +1232,11 @@ internal sealed class TrayCommandPopup : Form
                     Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
                     Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 3)
                 };
-                _tip?.SetToolTip(b, $"{slot + 1}. {profile.Name}:\n{SystemProfileService.DescribeProfileShort(profile, hw)}");
+                string? intentHint = SystemProfileService.GetBuiltInProfileIntentHint(profile, hw);
+                string profTip = intentHint is not null
+                    ? $"{slot + 1}. {profile.Name}:\n{SystemProfileService.DescribeProfileShort(profile, hw)}\n\n{intentHint}"
+                    : $"{slot + 1}. {profile.Name}:\n{SystemProfileService.DescribeProfileShort(profile, hw)}";
+                _tip?.SetToolTip(b, profTip);
                 b.Click += (_, _) =>
                 {
                     using (SuppressAutoCloseScope(postGraceMs: 1200, restoreFocusOnExit: true))
@@ -1722,7 +1735,66 @@ internal sealed class TrayCommandPopup : Form
             }
         };
 
-        stack.Controls.Add(MakeCard(L.T("Процессор и встроенная графика", "CPU & Integrated GPU", "处理器与核显"), lblProfileOverrideNote, cpuRow, igpuRow));
+        var igpuInfoWrap = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 0)
+        };
+        var igpuMemInfo = GpuController.GetIntegratedGpuMemoryInfo();
+        string igpuMemText = GpuController.FormatIntegratedGpuMemorySummary(igpuMemInfo);
+        if (!string.IsNullOrEmpty(igpuMemText))
+        {
+            var lblIgpuMem = new Label
+            {
+                Text = igpuMemText,
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(GetCardInnerWidth(), 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+            };
+            Tip(lblIgpuMem, L.T(
+                "Windows (WDDM) автоматически выделяет встроенной графике общую память из ОЗУ по мере надобности — фиксированный объём (например 128 МБ) является лишь стартовым резервом, а не ограничением.\nНа поддерживаемых Intel Core Ultra и AMD Ryzen порог памяти можно менять в фирменной панели драйвера.",
+                "Windows (WDDM) dynamically allocates shared system RAM to integrated graphics as needed — the fixed size (e.g. 128 MB) is only an initial reservation, not a hard limit.\nOn supported Intel Core Ultra and AMD Ryzen laptops, the memory cap can be adjusted in the vendor graphics app.",
+                "Windows (WDDM) 会按需将系统内存动态分配给核显，固定显存（如 128 MB）只是初始保留而非上限。\n支持该功能的 Intel Core Ultra 与 AMD Ryzen 机型可在官方显卡软件中调整共享上限。"));
+            igpuInfoWrap.Controls.Add(lblIgpuMem);
+        }
+
+        if (GpuController.DetectIntegratedGpuControlApp(hw.IgpuVendor) is { } igpuApp)
+        {
+            var btnIgpuApp = new Button
+            {
+                Text = L.T($"Открыть {igpuApp.DisplayName}", $"Open {igpuApp.DisplayName}", $"打开 {igpuApp.DisplayName}"),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
+                Margin = new Padding(0)
+            };
+            Tip(btnIgpuApp, L.T(
+                $"Открыть установленную панель {igpuApp.DisplayName}: там находятся официальные настройки памяти iGPU (на поддерживаемых моделях), апскейлинг XeSS/FSR и игровые профили.",
+                $"Launch installed {igpuApp.DisplayName}: contains official iGPU memory settings (on supported models), XeSS/FSR, and game profiles.",
+                $"打开已安装的 {igpuApp.DisplayName}：可查看官方核显显存设置（若机型支持）、XeSS/FSR 与游戏配置。"));
+            btnIgpuApp.Click += (_, _) =>
+            {
+                if (!GpuController.TryLaunchIntegratedGpuControlApp(igpuApp))
+                {
+                    _notify(L.T(
+                        $"Не удалось открыть {igpuApp.DisplayName}.",
+                        $"Could not open {igpuApp.DisplayName}.",
+                        $"无法打开 {igpuApp.DisplayName}。"));
+                }
+            };
+            igpuInfoWrap.Controls.Add(btnIgpuApp);
+        }
+
+        var cpuIgpuControls = new List<Control> { lblProfileOverrideNote, cpuRow, igpuRow };
+        if (igpuInfoWrap.Controls.Count > 0)
+            cpuIgpuControls.Add(igpuInfoWrap);
+
+        stack.Controls.Add(MakeCard(L.T("Процессор и встроенная графика", "CPU & Integrated GPU", "处理器与核显"), cpuIgpuControls.ToArray()));
         _syncGraphicsTabUi();
 
         if (hw.HasDiscreteNvidiaGpu)
@@ -2850,7 +2922,7 @@ internal sealed class TrayCommandPopup : Form
             lblDeckKeysHint));
 
         // 2. Клавиши HONOR / HUAWEI (Fn) — сразу над пользовательскими, чтобы не терялись при длинном списке
-        Label? lblF10 = null, lblF11 = null, lblF12 = null, lblCompatNote = null;
+        Label? lblF10 = null, lblF11 = null, lblF12 = null, lblCompatNote = null, lblOsdStatus = null;
         Button? btnForceFullControl = null;
         if (hw.HasHonorWmi)
         {
@@ -2926,9 +2998,9 @@ internal sealed class TrayCommandPopup : Form
             var lblFirmwareKeys = new Label
             {
                 Text = L.T(
-                    "Выше можно переназначить Fn+F10–F12. Набор остальных штатных Fn-клавиш зависит от модели ноутбука.",
-                    "Customize Fn+F10–F12 above. Other built-in Fn shortcuts depend on the laptop model.",
-                    "可在上方自定义 Fn+F10–F12，其余内置 Fn 快捷键因机型而异。"),
+                    "Выше можно переназначить фирменные клавиши Fn+F10–F12 под ваш ноутбук. Остальные штатные Fn-клавиши (F1–F9) работают как задумано прошивкой модели.",
+                    "Customize firmware Fn+F10–F12 shortcuts above. Other standard Fn keys (F1–F9) follow your laptop firmware natively.",
+                    "可在上方自定义笔记本 Fn+F10–F12 快捷键，其余 Fn 键 (F1–F9) 保持机身固件原功能。"),
                 Font = ThemePalette.SmallFont,
                 Tag = "muted",
                 AutoSize = true,
@@ -2970,35 +3042,15 @@ internal sealed class TrayCommandPopup : Form
             };
             fnControls.Add(btnForceFullControl);
 
-            if (DriverUpdateService.ShouldWarnMissingOsd(
-                    hw.IsHonorOrHuaweiDevice,
-                    DriverUpdateService.IsOsdInstalled(),
-                    PcManagerCompatService.IsOfficialManagerInstalled()))
+            lblOsdStatus = new Label
             {
-                fnControls.Add(new Label
-                {
-                    Text = DriverUpdateService.GetMissingOsdShortWarning(),
-                    Font = ThemePalette.SmallFont,
-                    Tag = "danger",
-                    AutoSize = true,
-                    MaximumSize = new Size(cardInnerW, 0),
-                    Margin = ThemePalette.ScalePadding(this, 0, 6, 0, 4)
-                });
-                var btnInstallOsd = new Button
-                {
-                    Text = L.T($"Установить OSD (Драйверы {hw.VendorBrandName})…", $"Install OSD ({hw.VendorBrandName} Drivers)…", $"安装 OSD（{hw.VendorBrandName} 驱动）…"),
-                    Font = ThemePalette.SmallFont,
-                    AutoSize = true,
-                    Padding = ThemePalette.ScalePadding(this, 10, 3, 10, 3),
-                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2)
-                };
-                btnInstallOsd.Click += (_, _) =>
-                {
-                    if (!_pinned) Close();
-                    _openDrivers();
-                };
-                fnControls.Add(btnInstallOsd);
-            }
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(cardInnerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 2)
+            };
+            fnControls.Add(lblOsdStatus);
 
             stack.Controls.Add(MakeCard(
                 L.T($"Клавиши {hw.VendorBrandName} (Fn)", $"{hw.VendorBrandName} Fn Keys", $"{hw.VendorBrandName} Fn 快捷键"),
@@ -3287,9 +3339,24 @@ internal sealed class TrayCommandPopup : Form
             }
             ThemePalette.Apply(lblCustomList);
 
+            bool bgOsdRunning = PcManagerCompatService.IsBackgroundOsdRunning();
             if (lblF10 is not null) lblF10.Text = GpuController.GetFnKeyActionLabel("F10");
             if (lblF11 is not null) lblF11.Text = GpuController.GetFnKeyActionLabel("F11");
             if (lblF12 is not null) lblF12.Text = GpuController.GetFnKeyActionLabel("F12");
+
+            if (lblOsdStatus is not null)
+            {
+                lblOsdStatus.Text = bgOsdRunning
+                    ? L.T(
+                        "HONOR OSD запущен: F7 (микрофон) и F8 (камера) обрабатываются им без дублей; Fn+F10–F12 — в MagicTray.",
+                        "HONOR OSD is running: F7 (mic) and F8 (camera) are handled cleanly by OSD; Fn+F10–F12 run in MagicTray.",
+                        "HONOR OSD 正在运行：F7（麦克风）与 F8（摄像头）由 OSD 处理（无双重触发）；Fn+F10–F12 由 MagicTray 处理。")
+                    : L.T(
+                        "HONOR OSD не запущен — MagicTray сам обрабатывает F7 (микрофон), F8 (камера), настраиваемые Fn+F10–F12 и показывает прозрачные уведомления в углу.",
+                        "HONOR OSD is not running — MagicTray natively handles F7 (mic), F8 (camera), custom Fn+F10–F12, and translucent click-through corner notifications.",
+                        "未运行 HONOR OSD — MagicTray 自动接管 F7（麦克风）、F8（摄像头）、自定义 Fn+F10–F12 并以半透明防穿透角落提示替代。");
+                ThemePalette.Apply(lblOsdStatus);
+            }
 
             if (lblCompatNote is not null)
             {

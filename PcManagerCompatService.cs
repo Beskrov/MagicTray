@@ -68,6 +68,7 @@ internal static class PcManagerCompatService
 
     private static readonly Lock Gate = new();
     private static CompetingSoftwareInfo _cached;
+    private static bool _cachedBackgroundOsdRunning;
     private static long _cachedTick = -CacheTtlMilliseconds;
     private static bool _dialogOpen;
 
@@ -198,6 +199,34 @@ internal static class PcManagerCompatService
     internal static bool ShouldShowStartupPrompt(PcManagerCompatMode mode, bool noticeDismissed, bool competingRunning)
         => competingRunning && !noticeDismissed && mode == PcManagerCompatMode.Auto;
 
+    internal static bool DetectBackgroundOsdFromProcessNames(IEnumerable<string>? processNames)
+    {
+        if (processNames is null)
+            return false;
+
+        foreach (var raw in processNames)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+
+            string normalized = raw.Trim();
+            if (normalized.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                normalized = normalized[..^4];
+
+            if (BackgroundOsdProcesses.Contains(normalized))
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static bool IsBackgroundOsdRunning(bool bypassCache = false)
+    {
+        _ = DetectLive(bypassCache);
+        lock (Gate)
+            return _cachedBackgroundOsdRunning;
+    }
+
     internal static CompetingSoftwareInfo DetectLive(bool bypassCache = false)
     {
         long now = Environment.TickCount64;
@@ -237,10 +266,12 @@ internal static class PcManagerCompatService
             }
         }
 
+        bool backgroundOsdRunning = DetectBackgroundOsdFromProcessNames(names);
         var result = DetectFromProcessNames(names, IsOfficialManagerInstalled());
         lock (Gate)
         {
             _cached = result;
+            _cachedBackgroundOsdRunning = backgroundOsdRunning;
             _cachedTick = Environment.TickCount64;
         }
         return result;

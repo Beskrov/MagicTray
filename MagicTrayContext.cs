@@ -302,7 +302,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         try
         {
             var events = new PowerModeEventService(
-                HandlePowerModeChanged,
+                HandleFirmwarePowerModeChanged,
                 HandleKeyboardBacklightChanged,
                 HandleMicMuteKey,
                 HandleCameraKey,
@@ -311,7 +311,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                 null,
                 ShowGpuBalloon,
                 PcManagerCompatService.ShouldYieldFirmwareHotkeys,
-                HandlePowerSwitchRejected);
+                HandlePowerSwitchRejected,
+                () => PcManagerCompatService.IsBackgroundOsdRunning());
             events.Start();
             _powerModeEvents = events;
             // Приложение могло закрыться, пока служба поднималась.
@@ -927,8 +928,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                             "Configure custom global keyboard shortcuts (Ctrl / Alt / Shift / Win) for MagicTray actions, apps, and URLs.",
                             "为 MagicTray 功能、程序和链接配置自定义全局快捷键。"));
                     var fnSubInKb = kbSub.AddSubMenu(
-                        L.T("Клавиши Fn + F10 / F11 / F12", "Fn + F10 / F11 / F12 keys", "Fn + F10 / F11 / F12 快捷键"),
-                        L.T("Назначение быстрых действий на функциональные клавиши ноутбука.", "Assign quick actions to laptop Fn keys.", "为笔记本功能键分配快捷操作。"));
+                        L.T("Клавиши Fn + F10–F12", "Fn + F10–F12 keys", "Fn + F10–F12 快捷键"),
+                        L.T("Назначение быстрых действий на фирменные клавиши ноутбука Fn + F10, F11 и F12.", "Assign quick actions to laptop firmware keys Fn + F10, F11, and F12.", "为笔记本功能键 Fn + F10/F11/F12 分配快捷操作。"));
                     foreach (var k in new[] { "F10", "F11", "F12" })
                     {
                         var keyTag = k;
@@ -1478,8 +1479,8 @@ internal sealed class MagicTrayContext : ApplicationContext
             case "fn_keys":
             {
                 var fnSub = target.AddSubMenu(
-                    L.T("Клавиши Fn + F10 / F11 / F12", "Fn + F10 / F11 / F12 keys", "Fn + F10 / F11 / F12 快捷键"),
-                    L.T("Назначение быстрых действий на функциональные клавиши ноутбука.", "Assign quick actions to laptop Fn keys.", "为笔记本功能键分配快捷操作。"));
+                    L.T("Клавиши Fn + F10–F12", "Fn + F10–F12 keys", "Fn + F10–F12 快捷键"),
+                    L.T("Назначение быстрых действий на фирменные клавиши ноутбука Fn + F10, F11 и F12.", "Assign quick actions to laptop firmware keys Fn + F10, F11, and F12.", "为笔记本功能键 Fn + F10/F11/F12 分配快捷操作。"));
                 foreach (var k in new[] { "F10", "F11", "F12" })
                 {
                     var keyTag = k;
@@ -1765,7 +1766,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         AppLog.Error(message);
     }
 
-    private async void ApplyPowerModeChange(bool enabled)
+    private async void ApplyPowerModeChange(bool enabled, bool showCornerHudIfNoOsd = false)
     {
         if (_disposed)
             return;
@@ -1787,7 +1788,19 @@ internal sealed class MagicTrayContext : ApplicationContext
 
         UpdateTrayIcon();
         TrayCommandPopup.NotifyBiosPowerModeSynced();
+        if (showCornerHudIfNoOsd && !PcManagerCompatService.IsBackgroundOsdRunning())
+        {
+            string modeLabel = HardwareSettings.HunterModeActive
+                ? L.T("Режим питания: HUNTER", "Power mode: HUNTER", "性能模式：HUNTER")
+                : enabled
+                    ? L.T("Режим питания: Производительный", "Power mode: Performance", "性能模式：高能")
+                    : L.T("Режим питания: Умный", "Power mode: Smart", "性能模式：智能");
+            ShowGpuBalloon(modeLabel);
+        }
     }
+
+    private void HandleFirmwarePowerModeChanged(bool enabled)
+        => HandlePowerModeChanged(enabled, showCornerHudIfNoOsd: true);
 
     private void HandlePowerSwitchRejected()
     {
@@ -1815,14 +1828,14 @@ internal sealed class MagicTrayContext : ApplicationContext
         }
     }
 
-    private void HandlePowerModeChanged(bool enabled)
+    private void HandlePowerModeChanged(bool enabled, bool showCornerHudIfNoOsd = false)
     {
         if (_disposed || _uiDispatcher.IsDisposed || _tooltipHandle == IntPtr.Zero)
             return;
 
         try
         {
-            _uiDispatcher.BeginInvoke(() => ApplyPowerModeChange(enabled));
+            _uiDispatcher.BeginInvoke(() => ApplyPowerModeChange(enabled, showCornerHudIfNoOsd));
         }
         catch (InvalidOperationException)
         {
@@ -1921,6 +1934,16 @@ internal sealed class MagicTrayContext : ApplicationContext
                 HardwareSettings.KeyboardBacklight = level;
                 _backlightSchedule.SetManualOverride();
                 _smartBacklight.NotifyManualOverride(level);
+                if (!PcManagerCompatService.IsBackgroundOsdRunning())
+                {
+                    string kbLabel = level switch
+                    {
+                        KeyboardBacklightLevel.High => L.T("Подсветка клавиатуры: Сильная", "Keyboard backlight: High", "键盘背光：高"),
+                        KeyboardBacklightLevel.Low => L.T("Подсветка клавиатуры: Слабая", "Keyboard backlight: Low", "键盘背光：低"),
+                        _ => L.T("Подсветка клавиатуры: Выкл", "Keyboard backlight: Off", "键盘背光：关")
+                    };
+                    ShowGpuBalloon(kbLabel);
+                }
             });
         }
         catch (InvalidOperationException)
@@ -2041,7 +2064,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         });
     }
 
-    // Уведомление показывает значок в трее, а он живёт в потоке интерфейса.
+    // Компактное всплывающее уведомление в углу (не блокирует Пульт и не копится в очереди Windows).
     private void ShowNotification(string title, string text)
     {
         if (_disposed || _uiDispatcher.IsDisposed)
@@ -2054,11 +2077,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                 if (_disposed)
                     return;
 
-                _notifyIcon.ShowBalloonTip(
-                    NotificationTimeoutMilliseconds,
-                    title,
-                    text,
-                    ToolTipIcon.Info);
+                ToastPopup.Show(title, text, ToastPopup.ComputeQuickDurationMs(text));
             });
         }
         catch (InvalidOperationException)
@@ -2334,7 +2353,7 @@ private void HideNativeTooltip()
             return;
         }
 
-        try { ToastPopup.Show("MagicTray", text, 3500); }
+        try { ToastPopup.Show("MagicTray", text, ToastPopup.ComputeQuickDurationMs(text)); }
         catch { }
     }
 

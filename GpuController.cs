@@ -2302,6 +2302,329 @@ internal static class GpuController
         }
     }
 
+    internal readonly record struct IgpuMemoryInfo(ulong DedicatedBytes, ulong SharedBytes, bool IsFromD3dkmt);
+
+    internal readonly record struct IgpuControlAppInfo(
+        string DisplayName,
+        string LaunchTarget,
+        string LaunchArguments,
+        bool IsStoreApp);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string DeviceName;
+        public uint hAdapter;
+        public long AdapterLuid;
+        public uint VidPnSourceId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3DKMT_SEGMENTSIZEINFO
+    {
+        public ulong DedicatedVideoMemorySize;
+        public ulong DedicatedSystemMemorySize;
+        public ulong SharedSystemMemorySize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3DKMT_QUERYADAPTERINFO
+    {
+        public uint hAdapter;
+        public uint Type;
+        public IntPtr pPrivateDriverData;
+        public uint PrivateDriverDataSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3DKMT_CLOSEADAPTER
+    {
+        public uint hAdapter;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("gdi32.dll")]
+    private static extern int D3DKMTOpenAdapterFromGdiDisplayName(ref D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME pData);
+
+    [DllImport("gdi32.dll")]
+    private static extern int D3DKMTQueryAdapterInfo(ref D3DKMT_QUERYADAPTERINFO pData);
+
+    [DllImport("gdi32.dll")]
+    private static extern int D3DKMTCloseAdapter(ref D3DKMT_CLOSEADAPTER pData);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    private static string? TryFindActiveIntegratedDisplayGdiName()
+    {
+        const uint DisplayDeviceAttachedToDesktop = 0x00000001;
+        const uint DisplayDeviceMirroringDriver = 0x00000008;
+        try
+        {
+            for (uint i = 0; i < 16; i++)
+            {
+                var dev = new DISPLAY_DEVICEW { cb = Marshal.SizeOf<DISPLAY_DEVICEW>() };
+                if (!EnumDisplayDevicesW(null, i, ref dev, 0))
+                    break;
+
+                if ((dev.StateFlags & DisplayDeviceAttachedToDesktop) == 0
+                    || (dev.StateFlags & DisplayDeviceMirroringDriver) != 0)
+                    continue;
+
+                string desc = dev.DeviceString ?? string.Empty;
+                string id = dev.DeviceID ?? string.Empty;
+                if (desc.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+                    || id.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (desc.Contains("Intel", StringComparison.OrdinalIgnoreCase)
+                    || desc.Contains("AMD", StringComparison.OrdinalIgnoreCase)
+                    || desc.Contains("Radeon", StringComparison.OrdinalIgnoreCase)
+                    || desc.Contains("Qualcomm", StringComparison.OrdinalIgnoreCase)
+                    || desc.Contains("Adreno", StringComparison.OrdinalIgnoreCase)
+                    || id.Contains("VEN_8086", StringComparison.OrdinalIgnoreCase)
+                    || id.Contains("VEN_1002", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrWhiteSpace(dev.DeviceName))
+                        return dev.DeviceName;
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>
+    /// Пассивно получает реальный пул памяти встроенной графики (фиксированный резерв + динамическая WDDM-память из ОЗУ).
+    /// Обращается ТОЛЬКО к активному Intel/AMD дисплею через D3DKMT и НИКОГДА не открывает и не будит дискретную NVIDIA (D3cold).
+    /// </summary>
+    internal static IgpuMemoryInfo GetIntegratedGpuMemoryInfo()
+    {
+        try
+        {
+            string? igpuDisplay = TryFindActiveIntegratedDisplayGdiName();
+            if (!string.IsNullOrWhiteSpace(igpuDisplay))
+            {
+                var open = new D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME { DeviceName = igpuDisplay };
+                if (D3DKMTOpenAdapterFromGdiDisplayName(ref open) == 0 && open.hAdapter != 0)
+                {
+                    try
+                    {
+                        int size = Marshal.SizeOf<D3DKMT_SEGMENTSIZEINFO>();
+                        IntPtr ptr = Marshal.AllocHGlobal(size);
+                        try
+                        {
+                            var q = new D3DKMT_QUERYADAPTERINFO
+                            {
+                                hAdapter = open.hAdapter,
+                                Type = 3, // KMTQAITYPE_GETSEGMENTSIZE
+                                pPrivateDriverData = ptr,
+                                PrivateDriverDataSize = (uint)size
+                            };
+                            if (D3DKMTQueryAdapterInfo(ref q) == 0)
+                            {
+                                var seg = Marshal.PtrToStructure<D3DKMT_SEGMENTSIZEINFO>(ptr);
+                                ulong dedicated = seg.DedicatedVideoMemorySize + seg.DedicatedSystemMemorySize;
+                                if (seg.SharedSystemMemorySize > 0 || dedicated > 0)
+                                    return new IgpuMemoryInfo(dedicated, seg.SharedSystemMemorySize, IsFromD3dkmt: true);
+                            }
+                        }
+                        finally
+                        {
+                            Marshal.FreeHGlobal(ptr);
+                        }
+                    }
+                    finally
+                    {
+                        var close = new D3DKMT_CLOSEADAPTER { hAdapter = open.hAdapter };
+                        _ = D3DKMTCloseAdapter(ref close);
+                    }
+                }
+            }
+        }
+        catch { }
+
+        // Запасной вариант без D3DKMT (например, если встроенный экран выключен): стандартный пул WDDM = 50% ОЗУ.
+        try
+        {
+            var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+            if (GlobalMemoryStatusEx(ref mem) && mem.ullTotalPhys > 0)
+                return new IgpuMemoryInfo(0, mem.ullTotalPhys / 2, IsFromD3dkmt: false);
+        }
+        catch { }
+
+        return new IgpuMemoryInfo(0, 0, IsFromD3dkmt: false);
+    }
+
+    internal static string FormatByteSizeShort(ulong bytes)
+    {
+        const double gib = 1024.0 * 1024.0 * 1024.0;
+        const double mib = 1024.0 * 1024.0;
+        if (bytes >= 1024UL * 1024UL * 1024UL)
+        {
+            double gb = bytes / gib;
+            double rounded = Math.Round(gb, 1);
+            string num = Math.Abs(rounded - Math.Round(rounded)) < 0.05
+                ? ((int)Math.Round(rounded)).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : rounded.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+            return L.T($"{num} ГБ", $"{num} GB", $"{num} GB");
+        }
+
+        ulong mb = (ulong)Math.Max(1, Math.Round(bytes / mib));
+        return L.T($"{mb} МБ", $"{mb} MB", $"{mb} MB");
+    }
+
+    internal static string FormatIntegratedGpuMemorySummary(IgpuMemoryInfo info)
+    {
+        if (info.DedicatedBytes > 0 && info.SharedBytes > 0)
+        {
+            string ded = FormatByteSizeShort(info.DedicatedBytes);
+            string shr = FormatByteSizeShort(info.SharedBytes);
+            return L.T(
+                $"Память iGPU: {ded} фикс. + до {shr} динамически",
+                $"iGPU memory: {ded} fixed + up to {shr} shared",
+                $"核显显存：{ded} 固定 + 最高 {shr} 动态共享");
+        }
+
+        if (info.SharedBytes > 0)
+        {
+            string shr = FormatByteSizeShort(info.SharedBytes);
+            return L.T(
+                $"Память iGPU: до {shr} динамически (из ОЗУ)",
+                $"iGPU memory: up to {shr} dynamic (shared RAM)",
+                $"核显显存：最高 {shr} 动态共享（系统内存）");
+        }
+
+        return string.Empty;
+    }
+
+    private static string? FindInstalledStorePackageFamily(string namePrefix)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(
+                @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
+            if (key is not null)
+            {
+                foreach (var sub in key.GetSubKeyNames())
+                {
+                    if (!sub.StartsWith(namePrefix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var parts = sub.Split('_');
+                    if (parts.Length >= 2)
+                        return $"{parts[0]}_{parts[^1]}";
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications");
+            if (key is not null)
+            {
+                foreach (var sub in key.GetSubKeyNames())
+                {
+                    if (!sub.StartsWith(namePrefix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var parts = sub.Split('_');
+                    if (parts.Length >= 2)
+                        return $"{parts[0]}_{parts[^1]}";
+                }
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    internal static IgpuControlAppInfo? DetectIntegratedGpuControlApp(IntegratedGpuVendor vendor)
+        => DetectIntegratedGpuControlApp(vendor, File.Exists, FindInstalledStorePackageFamily);
+
+    internal static IgpuControlAppInfo? DetectIntegratedGpuControlApp(
+        IntegratedGpuVendor vendor,
+        Func<string, bool> fileExists,
+        Func<string, string?> findStoreFamily)
+    {
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (string.IsNullOrWhiteSpace(pf))
+            pf = @"C:\Program Files";
+
+        if (vendor == IntegratedGpuVendor.Amd)
+        {
+            string adrenalin = Path.Combine(pf, "AMD", "CNext", "CNext", "RadeonSoftware.exe");
+            if (fileExists(adrenalin))
+                return new IgpuControlAppInfo("AMD Adrenalin", adrenalin, "", IsStoreApp: false);
+
+            string radeonSettings = Path.Combine(pf, "AMD", "CNext", "CNext", "RadeonSettings.exe");
+            if (fileExists(radeonSettings))
+                return new IgpuControlAppInfo("AMD Radeon Settings", radeonSettings, "", IsStoreApp: false);
+
+            string? amdStore = findStoreFamily("AdvancedMicroDevicesInc-2.AMDRadeonSoftware_");
+            if (!string.IsNullOrWhiteSpace(amdStore))
+                return new IgpuControlAppInfo("AMD Adrenalin", "explorer.exe", $@"shell:AppsFolder\{amdStore}!App", IsStoreApp: true);
+
+            return null;
+        }
+
+        if (vendor == IntegratedGpuVendor.Intel)
+        {
+            string igs = Path.Combine(pf, "Intel", "Intel Graphics Software", "IntelGraphicsSoftware.exe");
+            if (fileExists(igs))
+                return new IgpuControlAppInfo("Intel Graphics Software", igs, "", IsStoreApp: false);
+
+            string arcCtrl = Path.Combine(pf, "Intel", "Intel Arc Control", "IntelArcControl.exe");
+            if (fileExists(arcCtrl))
+                return new IgpuControlAppInfo("Intel Arc Control", arcCtrl, "", IsStoreApp: false);
+
+            string arcAssist = Path.Combine(pf, "Intel", "Intel Arc Control", "ArcControlAssist.exe");
+            if (fileExists(arcAssist))
+                return new IgpuControlAppInfo("Intel Arc Control", arcAssist, "", IsStoreApp: false);
+
+            string? igccStore = findStoreFamily("AppUp.IntelGraphicsExperience_");
+            if (!string.IsNullOrWhiteSpace(igccStore))
+                return new IgpuControlAppInfo("Intel Graphics Command Center", "explorer.exe", $@"shell:AppsFolder\{igccStore}!App", IsStoreApp: true);
+        }
+
+        return null;
+    }
+
+    internal static bool TryLaunchIntegratedGpuControlApp(IgpuControlAppInfo app)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = app.LaunchTarget,
+                Arguments = app.LaunchArguments,
+                UseShellExecute = true
+            };
+            using var proc = Process.Start(psi);
+            return proc is not null || app.IsStoreApp;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"Failed to launch integrated GPU app '{app.DisplayName}'", ex);
+            return false;
+        }
+    }
+
     /// <summary>
     /// Временно применяет расширенный профиль процессора (Turbo Boost, потолок МГц, EPP и макс. % нагрузки)
     /// без перезаписи пользовательского дефолта в реестре MagicTray.

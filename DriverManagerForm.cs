@@ -624,16 +624,6 @@ internal sealed class DriverManagerForm : Form
                 Text = $"{L.T("MagicTray — BIOS и обновления драйверов", "MagicTray — BIOS & Driver Updates", "MagicTray — BIOS 与驱动程序更新")}: {ReadModel()}";
             }
 
-            bool osdInstalled = components.Any(c => c.Id == 38 && c.CurrentVersion != "0")
-                || DriverUpdateService.IsOsdInstalled();
-            bool showMissingOsdBanner = DriverUpdateService.ShouldWarnMissingOsd(
-                HardwareCapabilities.Current.IsHonorOrHuaweiDevice,
-                osdInstalled,
-                PcManagerCompatService.IsOfficialManagerInstalled());
-
-            if (showMissingOsdBanner)
-                AddMissingOsdBanner();
-
             // 1. Ключевой раздел: BIOS и сама утилита MagicTray.
             bool showBios = bios is not null && (!onlyUpdates || updatesById.GetValueOrDefault(23)?.IsUpdate == true);
             bool showApp = !onlyUpdates || applicationCheck?.Update is not null;
@@ -654,9 +644,7 @@ internal sealed class DriverManagerForm : Form
                 .ToList();
 
             var filteredDrivers = onlyUpdates
-                ? sortedDrivers.Where(c =>
-                    updatesById.GetValueOrDefault(c.Id)?.IsUpdate == true
-                    || (showMissingOsdBanner && c.Id == 38 && updatesById.ContainsKey(38))).ToList()
+                ? sortedDrivers.Where(c => updatesById.GetValueOrDefault(c.Id)?.IsUpdate == true).ToList()
                 : sortedDrivers;
 
             if (filteredDrivers.Count > 0)
@@ -697,54 +685,6 @@ internal sealed class DriverManagerForm : Form
     }
 
     private int S(int px) => LogicalToDeviceUnits(px);
-
-    private void AddMissingOsdBanner()
-    {
-        var banner = new TableLayoutPanel
-        {
-            ColumnCount = 1,
-            RowCount = 2,
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = _highPrioBg,
-            Padding = new Padding(S(12), S(9), S(12), S(10)),
-            Margin = new Padding(0, S(2), 0, S(8))
-        };
-        banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        banner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        banner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var lblTitle = new Label
-        {
-            Text = L.T(
-                "Важно: не установлен драйвер HONOR OSD (горячие клавиши)",
-                "Important: HONOR OSD driver (hotkeys & indicators) is missing",
-                "重要提示：未安装荣耀 OSD 驱动（快捷键与屏幕提示）"),
-            Font = BoldFont,
-            ForeColor = _updateColor,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left | AnchorStyles.Right,
-            Margin = new Padding(0, 0, 0, S(4))
-        };
-
-        var lblBody = new Label
-        {
-            Text = DriverUpdateService.GetMissingOsdDetailedWarning(),
-            Font = SmallFont,
-            ForeColor = _colors.Foreground,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left | AnchorStyles.Right,
-            Margin = Padding.Empty
-        };
-
-        banner.Controls.Add(lblTitle, 0, 0);
-        banner.Controls.Add(lblBody, 0, 1);
-
-        int r = _cardsStack.RowCount++;
-        _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        _cardsStack.Controls.Add(banner, 0, r);
-    }
 
     private void AddGroupHeader(string text)
     {
@@ -911,10 +851,13 @@ internal sealed class DriverManagerForm : Form
             ? (_colors.IsDark ? Color.FromArgb(40, 44, 54) : Color.FromArgb(247, 249, 252))
             : _colors.Surface;
 
+        var currentFlavor = ApplicationUpdateService.CurrentBuildFlavor;
+        bool isLite = currentFlavor == AppBuildFlavor.Lite;
+
         var row = new TableLayoutPanel
         {
             ColumnCount = 4,
-            RowCount = 2,
+            RowCount = 3,
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -926,6 +869,7 @@ internal sealed class DriverManagerForm : Form
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(96)));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(195)));
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -944,10 +888,13 @@ internal sealed class DriverManagerForm : Form
 
         var lblTitle = new Label
         {
-            Text = "MagicTray",
+            Text = isLite
+                ? L.T("MagicTray  •  Лёгкая версия (~2,3 МБ)", "MagicTray  •  Lite build (~2.3 MB)", "MagicTray  •  轻量版（约 2.3 MB）")
+                : L.T("MagicTray  •  Автономная версия (~48 МБ)", "MagicTray  •  Standalone build (~48 MB)", "MagicTray  •  独立完整版（约 48 MB）"),
             Font = BoldFont,
             ForeColor = _colors.Foreground,
             AutoSize = true,
+            AutoEllipsis = true,
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, S(8), S(2))
         };
@@ -962,6 +909,41 @@ internal sealed class DriverManagerForm : Form
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, S(8), 0)
         };
+
+        var targetFlavor = isLite ? AppBuildFlavor.Standalone : AppBuildFlavor.Lite;
+        var switchLink = new LinkLabel
+        {
+            Text = isLite
+                ? L.T(
+                    "Переключиться на автономную версию (~48 МБ, для флешки / ПК без .NET 10) — настройки сохранятся",
+                    "Switch to Standalone (~48 MB, for USB / PCs without .NET 10) — keeps all settings",
+                    "切换至独立完整版（约 48 MB，适合 U 盘或未装 .NET 10 的电脑）— 保留全部设置")
+                : L.T(
+                    "Переключиться на лёгкую версию (~2,3 МБ) — функции не отличаются, настройки сохранятся",
+                    "Switch to Lite build (~2.3 MB) — identical features, keeps all settings",
+                    "切换至轻量版（约 2.3 MB）— 功能完全一致，保留全部设置"),
+            Font = SmallFont,
+            AutoSize = true,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            LinkColor = _colors.Accent,
+            ActiveLinkColor = _colors.Accent,
+            VisitedLinkColor = _colors.Accent,
+            Cursor = Cursors.Hand,
+            LinkBehavior = LinkBehavior.HoverUnderline,
+            Margin = new Padding(0, S(3), S(8), 0)
+        };
+        _toolTip.SetToolTip(switchLink, isLite
+            ? L.T(
+                "Заменит MagicTray.exe на автономную сборку (~48 МБ со встроенным .NET 10) — удобно для запуска с флешки или на других ПК без установки .NET 10. Функционал тот же, все настройки и автозапуск сохранятся.",
+                "Replaces MagicTray.exe with the standalone build (~48 MB with bundled .NET 10) — handy for running from a USB drive or on PCs without .NET 10. Identical features, all settings and autostart are preserved.",
+                "将 MagicTray.exe 替换为内置 .NET 10 的独立完整版（约 48 MB），方便放进 U 盘或在未安装 .NET 10 的电脑上直接运行。功能完全一致，所有设置与开机自启都会完整保留。")
+            : L.T(
+                "Заменит MagicTray.exe на лёгкую сборку (~2,3 МБ, использует системный .NET 10 Desktop Runtime). Функционал полностью идентичен, все настройки, профили и автозапуск сохранятся.",
+                "Replaces MagicTray.exe with the lite build (~2.3 MB, uses system .NET 10 Desktop Runtime). Features are 100% identical and all settings, profiles, and autostart are preserved.",
+                "将 MagicTray.exe 替换为轻量版（约 2.3 MB，使用系统 .NET 10 Desktop Runtime）。功能完全一致，所有设置、配置方案与开机自启都会完整保留。"));
+        switchLink.LinkClicked += async (_, _) =>
+            await RunUiActionAsync(() => SwitchBuildFlavorAsync(targetFlavor, switchLink), "Build flavor switch failed");
 
         var update = check?.Update;
         var displayedVersion = update?.Version ?? check?.LatestVersion ?? _applicationUpdateService.CurrentVersion;
@@ -986,10 +968,13 @@ internal sealed class DriverManagerForm : Form
         };
         if (update is not null)
         {
+            string flavorText = update.Flavor == AppBuildFlavor.Lite
+                ? L.T("лёгкая, ~2,3 МБ", "Lite, ~2.3 MB", "轻量版，约 2.3 MB")
+                : L.T("автономная, ~48 МБ", "Standalone, ~48 MB", "独立版，约 48 MB");
             _toolTip.SetToolTip(link, L.T(
-                $"Нажмите, чтобы скачать и установить MagicTray {update.Version}.",
-                $"Click to download and install MagicTray {update.Version}.",
-                $"点击下载并安装 MagicTray {update.Version}。"));
+                $"Нажмите, чтобы скачать и установить MagicTray {update.Version.ToString(3)} ({flavorText}). Все настройки сохранятся.",
+                $"Click to download and install MagicTray {update.Version.ToString(3)} ({flavorText}). All settings are preserved.",
+                $"点击下载并安装 MagicTray {update.Version.ToString(3)}（{flavorText}）。所有设置将完整保留。"));
         }
         link.LinkClicked += async (_, _) =>
         {
@@ -998,12 +983,13 @@ internal sealed class DriverManagerForm : Form
         };
 
         row.Controls.Add(badge, 0, 0);
-        row.SetRowSpan(badge, 2);
+        row.SetRowSpan(badge, 3);
         row.Controls.Add(lblTitle, 1, 0);
         row.Controls.Add(lblPurpose, 1, 1);
+        row.Controls.Add(switchLink, 1, 2);
         row.Controls.Add(new Label { Text = string.Empty, Dock = DockStyle.Fill }, 2, 0);
         row.Controls.Add(link, 3, 0);
-        row.SetRowSpan(link, 2);
+        row.SetRowSpan(link, 3);
 
         int stackRow = _cardsStack.RowCount++;
         _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1033,7 +1019,7 @@ internal sealed class DriverManagerForm : Form
         14 => 70,   // Audio
         317 => 75,  // AMD Audio CoProcessor
         65 => 80,   // Intel Smart Sound
-        38 => 85,   // HONOR OSD (Hotkeys & on-screen indicators)
+        38 => 165,  // HONOR OSD (optional on-screen icons & Fn+R — MagicTray handles F7-F12 natively)
         4 => 90,    // Serial IO (touchpad/sensors)
         316 => 95,  // AMD Sensor Fusion Hub
         41 => 100,  // Monitor EDID
@@ -1128,9 +1114,9 @@ internal sealed class DriverManagerForm : Form
         12 => L.T("Аппаратный сторожевой таймер: отслеживает критические зависания системы",
                   "Hardware watchdog timer: monitors critical system lockups",
                   "硬件看门狗定时器：监控系统严重死机"),
-        38 => L.T("Экранные значки (CapsLock, Fn-Lock, микрофон, тачпад) и корректная работа фирменных клавиш Fn HONOR",
-                  "On-screen indicators (CapsLock, Fn-Lock, mic, touchpad) and proper HONOR Fn hotkey support",
-                  "显示大写锁定、Fn 锁定、麦克风、触控板屏幕提示并保障荣耀 Fn 快捷键正常"),
+        38 => L.T("Фирменные экранные значки HONOR OSD и Fn+R (необязательно: без него MagicTray сам обрабатывает F7–F12 и показывает прозрачные уведомления в углу)",
+                  "Official HONOR on-screen icons & Fn+R (optional: MagicTray handles F7–F12 and translucent corner notifications natively)",
+                  "荣耀官方屏幕图标与 Fn+R（可选：未安装时 MagicTray 本身即可处理 F7–F12 与半透明角落提示）"),
         79 => L.T("Концентратор датчиков Intel (ISH): датчик света, крышки и ориентации",
                   "Intel Integrated Sensor Hub (ISH): ambient light, lid, and orientation sensors",
                   "Intel 集成传感器中枢 (ISH)：环境光、开合盖与方向传感器"),
@@ -1338,6 +1324,328 @@ internal sealed class DriverManagerForm : Form
                 link.Enabled = true;
             }
         }
+    }
+
+    private async Task SwitchBuildFlavorAsync(AppBuildFlavor targetFlavor, LinkLabel switchLink)
+    {
+        if (!TryGetTransferToken(out var token))
+            return;
+
+        string? detectedRuntime = null;
+        if (targetFlavor == AppBuildFlavor.Lite
+            && !ApplicationUpdateService.IsDotNet10DesktopRuntimeInstalled(out detectedRuntime))
+        {
+            bool installedNow = await PromptInstallDotNet10DesktopRuntimeAsync(token);
+            if (!installedNow || _isFormClosed || IsDisposed)
+                return;
+            if (!ApplicationUpdateService.IsDotNet10DesktopRuntimeInstalled(out detectedRuntime))
+                return;
+        }
+
+        string confirmPrompt = targetFlavor == AppBuildFlavor.Lite
+            ? L.T(
+                $"Обнаружен .NET 10 Desktop Runtime ({detectedRuntime ?? "10.0"}).\n\n"
+                + "Переключить MagicTray на лёгкую версию (~2,3 МБ вместо ~48 МБ)?\n\n"
+                + "• Функционал полностью идентичен — ничего не отключается.\n"
+                + "• Все ваши настройки, профили, хоткеи и автозапуск сохранятся.\n"
+                + "• Файл MagicTray.exe обновится на месте и программа перезапустится.",
+                $".NET 10 Desktop Runtime ({detectedRuntime ?? "10.0"}) is installed.\n\n"
+                + "Switch MagicTray to the Lite build (~2.3 MB instead of ~48 MB)?\n\n"
+                + "• Features are 100% identical — nothing is removed.\n"
+                + "• All settings, profiles, hotkeys, and autostart are preserved.\n"
+                + "• MagicTray.exe will be replaced in place and restarted automatically.",
+                $"已检测到 .NET 10 Desktop Runtime（{detectedRuntime ?? "10.0"}）。\n\n"
+                + "是否将 MagicTray 切换至轻量版（约 2.3 MB，原约 48 MB）？\n\n"
+                + "• 功能 100% 一致，没有任何删减。\n"
+                + "• 所有设置、配置方案、快捷键和开机自启都会保留。\n"
+                + "• 将原地替换 MagicTray.exe 并自动重启。")
+            : L.T(
+                "Переключить MagicTray на автономную версию (~48 МБ со встроенным .NET 10)?\n\n"
+                + "• Автономная версия не зависит от системного .NET 10.\n"
+                + "• Функционал полностью идентичен, все настройки и автозапуск сохранятся.\n"
+                + "• Файл MagicTray.exe обновится на месте и программа перезапустится.",
+                "Switch MagicTray to the Standalone build (~48 MB with bundled .NET 10)?\n\n"
+                + "• Runs without requiring system .NET 10.\n"
+                + "• Features are 100% identical and all settings & autostart are preserved.\n"
+                + "• MagicTray.exe will be replaced in place and restarted automatically.",
+                "是否将 MagicTray 切换至独立完整版（约 48 MB，内置 .NET 10）？\n\n"
+                + "• 无需系统安装 .NET 10 即可独立运行。\n"
+                + "• 功能 100% 一致，所有设置和开机自启都会保留。\n"
+                + "• 将原地替换 MagicTray.exe 并自动重启。");
+
+        if (MessageBox.Show(this, confirmPrompt, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        if (_isFormClosed || IsDisposed)
+            return;
+
+        var targetRelease = targetFlavor == AppBuildFlavor.Lite
+            ? _lastAppCheck?.LiteRelease
+            : _lastAppCheck?.StandaloneRelease;
+
+        if (targetRelease is null)
+        {
+            var prevText = switchLink.Text;
+            switchLink.Enabled = false;
+            switchLink.Text = L.T("Поиск релиза на GitHub…", "Checking GitHub release…", "正在查询 GitHub 版本…");
+            try
+            {
+                targetRelease = await _applicationUpdateService.FetchLatestReleaseForFlavorAsync(targetFlavor, token);
+            }
+            finally
+            {
+                if (!_isFormClosed && !IsDisposed && !switchLink.IsDisposed)
+                {
+                    switchLink.Text = prevText;
+                    switchLink.Enabled = true;
+                }
+            }
+        }
+
+        if (_isFormClosed || IsDisposed)
+            return;
+
+        if (targetRelease is null)
+        {
+            MessageBox.Show(this,
+                L.T(
+                    "Не удалось получить ссылку на выбранную сборку с GitHub. Проверьте подключение к интернету и попробуйте снова.",
+                    "Could not fetch the selected build from GitHub. Check your internet connection and try again.",
+                    "无法从 GitHub 获取所选版本文件。请检查网络连接后重试。"),
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (ApplicationUpdateService.CompareThreePartVersion(targetRelease.Version, _applicationUpdateService.CurrentVersion) < 0)
+        {
+            MessageBox.Show(this,
+                L.T(
+                    $"На GitHub сейчас доступна версия {targetRelease.Version.ToString(3)}, а у вас уже установлена более новая {_applicationUpdateService.CurrentVersion.ToString(3)}. Переключение отложено, чтобы не понижать версию.",
+                    $"GitHub currently offers version {targetRelease.Version.ToString(3)}, while you are already running a newer build ({_applicationUpdateService.CurrentVersion.ToString(3)}). Switching was skipped to avoid downgrading.",
+                    $"GitHub 当前最新版本为 {targetRelease.Version.ToString(3)}，而您正在运行更新的 {_applicationUpdateService.CurrentVersion.ToString(3)}。为避免降级已取消切换。"),
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        await DownloadApplicationUpdateAsync(targetRelease, switchLink);
+    }
+
+    private async Task<bool> PromptInstallDotNet10DesktopRuntimeAsync(CancellationToken token)
+    {
+        string? wingetPath = ApplicationUpdateService.FindWingetPath();
+        int chosenAction = 0; // 0 = cancel, 1 = winget, 2 = open website
+
+        using (var dlg = new Form
+        {
+            Text = L.T("Требуется .NET 10 Desktop Runtime", ".NET 10 Desktop Runtime Required", "需要 .NET 10 Desktop Runtime"),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
+        })
+        {
+            dlg.Padding = ThemePalette.ScalePadding(dlg, 16);
+            int contentWidth = ThemePalette.Scale(dlg, 460);
+
+            var stack = new TableLayoutPanel
+            {
+                ColumnCount = 1,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill
+            };
+            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            var lblHeadline = new Label
+            {
+                Text = L.T(
+                    "На этом компьютере не найден .NET 10 Desktop Runtime (x64).",
+                    ".NET 10 Desktop Runtime (x64) was not found on this PC.",
+                    "此电脑未检测到 .NET 10 Desktop Runtime (x64)。"),
+                Font = ThemePalette.BoldFont,
+                AutoSize = true,
+                MaximumSize = new Size(contentWidth, 0),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+            };
+
+            var lblWhy = new Label
+            {
+                Text = L.T(
+                    "Зачем он нужен:\n"
+                    + "• Это официальная бесплатная системная библиотека Microsoft (~55 МБ, ставится в Windows один раз).\n"
+                    + "• С ней лёгкая версия MagicTray весит всего ~2,3 МБ вместо ~48 МБ и обновляется в 20 раз быстрее.\n"
+                    + "• Функционал полностью одинаковый, все ваши настройки, профили и автозапуск сохранятся.\n\n"
+                    + "Если не хотите ничего дополнительно устанавливать, можно остаться на автономной версии (~48 МБ) — она уже работает полностью автономно.",
+                    "Why is it needed:\n"
+                    + "• It is Microsoft's official free Windows system runtime (~55 MB, installed once).\n"
+                    + "• With it installed, the Lite build of MagicTray is only ~2.3 MB instead of ~48 MB and updates ~20× faster.\n"
+                    + "• Features are 100% identical, and all your settings, profiles, and autostart are preserved.\n\n"
+                    + "If you prefer not to install anything extra, you can simply stay on the Standalone build (~48 MB).",
+                    "为什么需要安装它：\n"
+                    + "• 这是微软官方免费的 Windows 运行库（约 55 MB，只需安装一次）。\n"
+                    + "• 安装后，MagicTray 轻量版体积仅约 2.3 MB（独立版约 48 MB），更新下载快 20 倍。\n"
+                    + "• 功能完全一致，您的所有设置、配置方案与开机自启都会完整保留。\n\n"
+                    + "如不想额外安装组件，继续使用当前独立完整版（约 48 MB）即可。"),
+                Font = ThemePalette.BaseFont,
+                AutoSize = true,
+                MaximumSize = new Size(contentWidth, 0),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 14)
+            };
+
+            var btnFlow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = true,
+                AutoSize = true,
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty
+            };
+
+            var btnCancel = new Button
+            {
+                Text = L.T("Отмена", "Cancel", "取消"),
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(dlg, 12, 4, 12, 4),
+                DialogResult = DialogResult.Cancel
+            };
+            btnFlow.Controls.Add(btnCancel);
+
+            var btnSite = new Button
+            {
+                Text = L.T("Скачать с сайта Microsoft…", "Download from Microsoft…", "前往微软官网下载…"),
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(dlg, 12, 4, 12, 4),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 6, 0),
+                Tag = wingetPath is null ? "primary" : null
+            };
+            btnSite.Click += (_, _) => { chosenAction = 2; dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+            btnFlow.Controls.Add(btnSite);
+
+            if (wingetPath is not null)
+            {
+                var btnWinget = new Button
+                {
+                    Text = L.T("Установить автоматически (winget)", "Install automatically (winget)", "自动安装 (winget)"),
+                    AutoSize = true,
+                    Padding = ThemePalette.ScalePadding(dlg, 12, 4, 12, 4),
+                    Margin = ThemePalette.ScalePadding(dlg, 0, 0, 6, 0),
+                    Tag = "primary"
+                };
+                btnWinget.Click += (_, _) => { chosenAction = 1; dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+                btnFlow.Controls.Add(btnWinget);
+                dlg.AcceptButton = btnWinget;
+            }
+            else
+            {
+                dlg.AcceptButton = btnSite;
+            }
+
+            dlg.CancelButton = btnCancel;
+            stack.Controls.Add(lblHeadline, 0, 0);
+            stack.Controls.Add(lblWhy, 0, 1);
+            stack.Controls.Add(btnFlow, 0, 2);
+            dlg.Controls.Add(stack);
+
+            ThemePalette.Apply(dlg);
+            ThemePalette.EnsureFormFitsContent(dlg);
+            if (dlg.ShowDialog(this) != DialogResult.OK)
+                return false;
+        }
+
+        if (_isFormClosed || IsDisposed)
+            return false;
+
+        if (chosenAction == 2)
+        {
+            try
+            {
+                using var _ = Process.Start(new ProcessStartInfo(ApplicationUpdateService.DotNet10DesktopRuntimeDownloadUrl)
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Failed to open .NET 10 download URL", ex);
+            }
+
+            MessageBox.Show(this,
+                L.T(
+                    "Открыта официальная страница Microsoft.\n\nСкачайте и установите «.NET Desktop Runtime 10.0 — Windows x64», затем снова нажмите «Переключиться на лёгкую версию».",
+                    "Opened the official Microsoft download page.\n\nDownload and install \".NET Desktop Runtime 10.0 — Windows x64\", then click \"Switch to Lite build\" again.",
+                    "已打开微软官方下载页面。\n\n请下载并安装 “.NET Desktop Runtime 10.0 — Windows x64”，安装完成后再次点击“切换至轻量版”。"),
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return false;
+        }
+
+        if (chosenAction == 1 && wingetPath is not null)
+        {
+            var prevStatus = _statusLabel.Text;
+            var prevColor = _statusLabel.ForeColor;
+            SetBusy(true);
+            _exportButton.Enabled = false;
+            _importButton.Enabled = false;
+            _statusLabel.Text = L.T(
+                "Установка .NET 10 Desktop Runtime через winget…",
+                "Installing .NET 10 Desktop Runtime via winget…",
+                "正在通过 winget 安装 .NET 10 Desktop Runtime…");
+            _statusLabel.ForeColor = _colors.Accent;
+            try
+            {
+                var psi = new ProcessStartInfo(wingetPath)
+                {
+                    UseShellExecute = true
+                };
+                psi.ArgumentList.Add("install");
+                psi.ArgumentList.Add("--id");
+                psi.ArgumentList.Add(ApplicationUpdateService.DotNet10WingetPackageId);
+                psi.ArgumentList.Add("--exact");
+                psi.ArgumentList.Add("--source");
+                psi.ArgumentList.Add("winget");
+                psi.ArgumentList.Add("--accept-package-agreements");
+                psi.ArgumentList.Add("--accept-source-agreements");
+
+                using var proc = Process.Start(psi);
+                if (proc is not null)
+                    await proc.WaitForExitAsync(token);
+            }
+            catch (OperationCanceledException) { return false; }
+            catch (Exception ex)
+            {
+                AppLog.Error("winget .NET 10 install failed", ex);
+                if (!_isFormClosed && !IsDisposed)
+                    MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            finally
+            {
+                if (!_isFormClosed && !IsDisposed)
+                {
+                    SetBusy(false);
+                    _statusLabel.Text = prevStatus;
+                    _statusLabel.ForeColor = prevColor;
+                    _exportButton.Enabled = true;
+                    _importButton.Enabled = true;
+                }
+            }
+
+            if (_isFormClosed || IsDisposed)
+                return false;
+
+            if (ApplicationUpdateService.IsDotNet10DesktopRuntimeInstalled(out _))
+                return true;
+
+            MessageBox.Show(this,
+                L.T(
+                    ".NET 10 Desktop Runtime после завершения winget не обнаружен (возможно, установка была отменена). Вы можете скачать его с сайта Microsoft или повторить попытку.",
+                    ".NET 10 Desktop Runtime was not detected after winget exited (installation may have been cancelled). You can download it from Microsoft or try again.",
+                    "winget 结束后未检测到 .NET 10 Desktop Runtime（可能已取消安装）。您可以前往微软官网手动下载或重试。"),
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        return false;
     }
 
     internal static bool TryGetExistingDownloadedPath(

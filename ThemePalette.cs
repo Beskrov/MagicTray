@@ -104,6 +104,7 @@ internal static class ThemePalette
     internal static Font TitleFont { get; } = new("Segoe UI", 10.5f, FontStyle.Bold);
     internal static Font BoldFont { get; } = new("Segoe UI", 9f, FontStyle.Bold);
     internal static Font SmallFont { get; } = new("Segoe UI", 8.5f, FontStyle.Regular);
+    internal static Font SmallBoldFont { get; } = new("Segoe UI", 8.5f, FontStyle.Bold);
 
     private static readonly ThemeColors LightColors = new(
         IsDark: false,

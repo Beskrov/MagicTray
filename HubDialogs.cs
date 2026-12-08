@@ -587,14 +587,30 @@ internal static class HubDialogs
         };
         igpuRow.Controls.Add(cmbIgpu);
 
+        var igpuExtraControls = new List<Control> { cpuRow, igpuRow };
+        string hubIgpuMem = GpuController.FormatIntegratedGpuMemorySummary(GpuController.GetIntegratedGpuMemoryInfo());
+        if (!string.IsNullOrEmpty(hubIgpuMem))
+            igpuExtraControls.Add(hub.MakeHint(hubIgpuMem));
+        if (GpuController.DetectIntegratedGpuControlApp(hw.IgpuVendor) is { } hubIgpuApp)
+        {
+            var btnHubIgpuApp = new Button
+            {
+                Text = L.T($"Открыть {hubIgpuApp.DisplayName}", $"Open {hubIgpuApp.DisplayName}", $"打开 {hubIgpuApp.DisplayName}"),
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(hub.Form, 8, 3, 8, 3),
+                Margin = ThemePalette.ScalePadding(hub.Form, 0, 2, 0, 4)
+            };
+            btnHubIgpuApp.Click += (_, _) => GpuController.TryLaunchIntegratedGpuControlApp(hubIgpuApp);
+            igpuExtraControls.Add(btnHubIgpuApp);
+        }
+        igpuExtraControls.Add(hub.MakeHint(L.T(
+            "Совет для игр: режим «Игровой (≤3.6 ГГц)» снижает нагрев процессора и отдаёт общий теплопакет видеокарте (как RTX, так и встроенной Intel Arc / AMD Radeon).",
+            "Gaming tip: \"Gaming cap (≤3.6 GHz)\" reduces CPU heat and frees shared TDP for the GPU (both RTX and integrated Intel Arc / AMD Radeon).",
+            "游戏建议：「游戏限频 (≤3.6 GHz)」可降低 CPU 发热并将功耗让给显卡（RTX 或 Intel Arc / AMD 核显）。")));
+
         hub.AddSection(
             L.T("Процессор (CPU) и встроенная графика (iGPU)", "CPU & Integrated GPU (iGPU)", "处理器 (CPU) 与核显 (iGPU)"),
-            cpuRow,
-            igpuRow,
-            hub.MakeHint(L.T(
-                "Совет для игр: режим «Игровой (≤3.6 ГГц)» снижает нагрев процессора и отдаёт общий теплопакет видеокарте (как RTX, так и встроенной Intel Arc / AMD Radeon).",
-                "Gaming tip: \"Gaming cap (≤3.6 GHz)\" reduces CPU heat and frees shared TDP for the GPU (both RTX and integrated Intel Arc / AMD Radeon).",
-                "游戏建议：「游戏限频 (≤3.6 GHz)」可降低 CPU 发热并将功耗让给显卡（RTX 或 Intel Arc / AMD 核显）。")));
+            igpuExtraControls.ToArray());
 
         // --- Дискретная NVIDIA GPU + быстрый встроенный разгон (если есть на ноутбуке) ---
         if (hw.HasDiscreteNvidiaGpu)

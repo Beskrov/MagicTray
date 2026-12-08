@@ -575,6 +575,7 @@ internal static class GpuOverclockController
                 {
                     LastKnownCoreMhz = clampedCore;
                     LastKnownMemMhz = clampedMem;
+                    AppLog.Info($"NVAPI SetPstates20(+{clampedCore}, +{clampedMem} MHz): OK");
                     return true;
                 }
 
@@ -590,6 +591,42 @@ internal static class GpuOverclockController
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// Читает фактические сдвиги частот из NVAPI ТОЛЬКО если dGPU уже активна (D0).
+    /// Если видеокарта спит в D3cold или отключена, немедленно возвращает false и НЕ будит её.
+    /// </summary>
+    internal static bool TryReadLiveOffsetsIfActive(out int coreMhz, out int memMhz)
+    {
+        coreMhz = 0;
+        memMhz = 0;
+        if (!GpuController.HasDiscreteGpu()
+            || GpuController.GetDgpuPowerState(bypassCache: true) != GpuController.DgpuPowerState.Active)
+            return false;
+
+        bool initialized = false;
+        try
+        {
+            initialized = InitNvApi(out _);
+            if (!initialized || !TryReadCapabilitiesInSession(out _, out var caps, out _))
+                return false;
+
+            coreMhz = caps.CoreEditable ? Math.Max(0, caps.CurCoreMhz) : 0;
+            memMhz = caps.MemEditable ? Math.Max(0, caps.CurMemMhz) : 0;
+            LastKnownGpuName = caps.GpuName;
+            LastKnownCoreMhz = coreMhz;
+            LastKnownMemMhz = memMhz;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (initialized) UnloadNvApi();
+        }
     }
     internal static bool PendingOcResetOnWake { get; private set; }
 

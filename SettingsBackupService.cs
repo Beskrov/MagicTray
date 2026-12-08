@@ -510,7 +510,8 @@ internal static partial class SettingsBackupService
             || line.Contains("SetDgpuStateDirect", StringComparison.Ordinal)
             || line.Contains("PowerMode", StringComparison.Ordinal)
             || line.Contains("ChangeDisplaySettingsEx", StringComparison.Ordinal)
-            || line.Contains("NvidiaService", StringComparison.Ordinal);
+            || line.Contains("NvidiaService", StringComparison.Ordinal)
+            || line.Contains("NVAPI SetPstates20", StringComparison.Ordinal);
     }
 
     private static string DescribeProfilesSummary()
@@ -646,7 +647,16 @@ internal static partial class SettingsBackupService
         {
             var hw = HardwareCapabilities.Current;
             string gpuName = string.IsNullOrWhiteSpace(hw.DiscreteGpuName) ? "none" : hw.DiscreteGpuName;
-            sb.AppendLine($"dGPU: {GpuController.GetDgpuPowerState()} (HasDiscrete={hw.HasDiscreteNvidiaGpu}, Name={gpuName}, MonitorOnNvidia={GpuController.HasMonitorOnNvidia()}, AutoPower={GpuController.AutoPowerModeEnabled})");
+            var dgpuState = GpuController.GetDgpuPowerState();
+            string ocPart = string.Empty;
+            if (hw.HasDiscreteNvidiaGpu)
+            {
+                ocPart = dgpuState == GpuController.DgpuPowerState.Active
+                    && GpuOverclockController.TryReadLiveOffsetsIfActive(out int liveCore, out int liveMem)
+                    ? $", Oc=+{liveCore}/+{liveMem}MHz"
+                    : $", Oc=cached(+{GpuOverclockController.LastKnownCoreMhz}/+{GpuOverclockController.LastKnownMemMhz}MHz)";
+            }
+            sb.AppendLine($"dGPU: {dgpuState} (HasDiscrete={hw.HasDiscreteNvidiaGpu}, Name={gpuName}, MonitorOnNvidia={GpuController.HasMonitorOnNvidia()}, AutoPower={GpuController.AutoPowerModeEnabled}{ocPart})");
         }
         catch
         {
@@ -679,7 +689,8 @@ internal static partial class SettingsBackupService
             bool installed = PcManagerCompatService.IsOfficialManagerInstalled();
             bool yieldFn = PcManagerCompatService.ShouldYieldForMode(mode, compat.Detected);
             string procs = compat.Detected && compat.MatchedProcesses.Count > 0 ? string.Join(", ", compat.MatchedProcesses) : "none";
-            sb.AppendLine($"PcManagerCompat: Mode={mode}, Installed={installed}, Detected={compat.Detected} ({procs}), YieldingFn={yieldFn}");
+            bool osdRunning = PcManagerCompatService.IsBackgroundOsdRunning();
+            sb.AppendLine($"PcManagerCompat: Mode={mode}, Installed={installed}, Detected={compat.Detected} ({procs}), YieldingFn={yieldFn}, OsdRunning={osdRunning}");
         }
         catch
         {
