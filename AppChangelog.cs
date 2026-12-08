@@ -13,6 +13,13 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.4.8",
+            "2026-12-08",
+            () => L.T(
+                "• Исправлено самопроизвольное выключение подсветки клавиатуры через 1 минуту при выбранном «Не выключать»: раньше окно «Подсветка клавиатуры...» (пункт «Гасить при простое») и подменю «Умная подсветка → Программный таймер простоя» сохраняли значение только в отдельный программный ключ и не передавали таймаут в контроллер ноутбука (EC / BIOS), из-за чего оставалось значение по умолчанию (60 с). Теперь все меню и настройки синхронизированы, прежний выбор «Не выключать» (0 с) подхватывается автоматически, при включённом пробуждении от мыши таймер контроллера отключается (0 с), а выбранный таймаут надёжно переприменяется при запуске, после сна, по расписанию и при нажатии Fn + Пробел.",
+                "• Fixed keyboard backlight turning off after 1 minute even when set to \"Never\": the Keyboard Backlight Hub (Idle timeout) and the Smart Backlight -> Software idle timeout submenu previously saved only a software registry key without sending the timeout to BIOS EC, leaving the 60-second hardware default active on wake. All UI menus now stay synchronized with BIOS EC (0x1106), automatically migrate any previously saved \"Never\" (0s) setting, keep the EC timeout disabled when mouse-wake is active, and reinforce your timeout at startup, on display wake, on schedule, and after Fn + Space.",
+                "• 修复已设为“不关闭”时键盘背光仍会在 1 分钟后自动熄灭的问题：此前“键盘背光中心”的“无操作关闭”与“智能背光 → 软件闲置超时”子菜单仅保存独立软件键值，未同步写入主板 EC/BIOS，导致唤醒后仍按默认 60 秒熄灭。现已将所有入口统一并立即写入 BIOS EC (0x1106)，自动迁移此前保存的“不关闭 (0 秒)”设置，开启鼠标唤醒时关闭 EC 超时，并在开机、唤醒、定时计划及按 Fn + 空格后持久生效。")),
+        new(
             "1.4.7",
             "2026-12-08",
             () => L.T(
