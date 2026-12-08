@@ -463,11 +463,13 @@ internal sealed class EasterEggForm : Form
     private const int SnakeCols = 24;
     private const int SnakeRows = 16;
     private readonly LinkedList<Point> _snake = new();
+    private readonly List<Point> _prevSnake = [];
     private Point _snakeDir = new(1, 0);
-    private Point _nextDir = new(1, 0);
+    private readonly Queue<Point> _snakeInputQueue = new();
     private Point _lantern;
     private bool _lanternIsIngot;
     private int _eatenCount;
+    private int _snakeStepEvery = 8;
     private int _snakeTickCounter;
 
     // --- 4. «ТЕТРА-БЛОК '89» ---
@@ -777,17 +779,115 @@ internal sealed class EasterEggForm : Form
     internal sealed class RetroSoundEngine : IDisposable
     {
         private const int SampleRate = 44100;
-        private const uint SND_ASYNC = 0x0001u;
-        private const uint SND_NODEFAULT = 0x0002u;
-        private const uint SND_MEMORY = 0x0004u;
+        private const int BlockSamples = 882; // 20 ms at 44100 Hz
+        private const int BufferCount = 4;
+        private const int MaxVoices = 10;
+        private const uint WaveMapper = uint.MaxValue;
+        private const uint WHDR_DONE = 0x00000001u;
 
-        [DllImport("winmm.dll", SetLastError = false)]
-        private static extern bool PlaySound(IntPtr pszSound, IntPtr hmod, uint fdwSound);
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct WAVEFORMATEX
+        {
+            public ushort wFormatTag;
+            public ushort nChannels;
+            public uint nSamplesPerSec;
+            public uint nAvgBytesPerSec;
+            public ushort nBlockAlign;
+            public ushort wBitsPerSample;
+            public ushort cbSize;
+        }
 
-        private readonly object _sync = new();
-        private readonly Dictionary<(int StartFreq, int EndFreq, int DurationMs), IntPtr> _cache = new();
-        private long _lastPlayTickMs;
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WAVEHDR
+        {
+            public IntPtr lpData;
+            public uint dwBufferLength;
+            public uint dwBytesRecorded;
+            public IntPtr dwUser;
+            public uint dwFlags;
+            public uint dwLoops;
+            public IntPtr lpNext;
+            public IntPtr reserved;
+        }
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutOpen(out IntPtr hwo, uint uDeviceID, ref WAVEFORMATEX lpFormat, IntPtr dwCallback, IntPtr dwInstance, uint fdwOpen);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutPrepareHeader(IntPtr hwo, IntPtr pwh, uint cbwh);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutWrite(IntPtr hwo, IntPtr pwh, uint cbwh);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutUnprepareHeader(IntPtr hwo, IntPtr pwh, uint cbwh);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutReset(IntPtr hwo);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutClose(IntPtr hwo);
+
+        internal sealed class SynthVoice
+        {
+            public int StartFreqHz;
+            public int EndFreqHz;
+            public int TotalSamples;
+            public int ElapsedSamples;
+            public double Phase;
+            public float Volume;
+        }
+
+        private readonly object _voiceLock = new();
+        private readonly List<SynthVoice> _voices = new(MaxVoices);
+        private Thread? _audioThread;
+        private volatile bool _running;
         private bool _disposed;
+
+        internal static void MixVoicesBlock(List<SynthVoice> voices, short[] output, int sampleRate = SampleRate)
+        {
+            if (voices.Count == 0)
+            {
+                Array.Clear(output);
+                return;
+            }
+
+            int fadeInSamples = Math.Max(1, (int)Math.Round(sampleRate * 0.004));
+            int fadeOutSamples = Math.Max(1, (int)Math.Round(sampleRate * 0.008));
+
+            for (int s = 0; s < output.Length; s++)
+            {
+                double sum = 0.0;
+                for (int vi = 0; vi < voices.Count; vi++)
+                {
+                    var v = voices[vi];
+                    if (v.ElapsedSamples >= v.TotalSamples)
+                        continue;
+
+                    double t = v.TotalSamples > 1 ? v.ElapsedSamples / (double)(v.TotalSamples - 1) : 1.0;
+                    double freq = v.StartFreqHz + (v.EndFreqHz - v.StartFreqHz) * t;
+                    v.Phase += 2.0 * Math.PI * freq / sampleRate;
+
+                    double wave = (Math.Sin(v.Phase) + 0.28 * Math.Sin(3.0 * v.Phase) + 0.12 * Math.Sin(5.0 * v.Phase)) / 1.15;
+                    double fIn = v.ElapsedSamples < fadeInSamples ? v.ElapsedSamples / (double)fadeInSamples : 1.0;
+                    int remain = v.TotalSamples - 1 - v.ElapsedSamples;
+                    double fOut = remain < fadeOutSamples ? remain / (double)fadeOutSamples : 1.0;
+                    double decay = Math.Pow(1.0 - t, 1.25);
+
+                    sum += wave * v.Volume * fIn * fOut * decay;
+                    v.ElapsedSamples++;
+                }
+
+                double limited = Math.Tanh(sum) * 0.90;
+                output[s] = (short)Math.Clamp((int)Math.Round(limited * short.MaxValue), short.MinValue, short.MaxValue);
+            }
+
+            for (int vi = voices.Count - 1; vi >= 0; vi--)
+            {
+                if (voices[vi].ElapsedSamples >= voices[vi].TotalSamples)
+                    voices.RemoveAt(vi);
+            }
+        }
 
         internal static byte[] BuildRetroToneWav(int startFreqHz, int endFreqHz, int durationMs, float volume = 0.22f)
         {
@@ -797,9 +897,21 @@ internal sealed class EasterEggForm : Form
             float clampedVol = Math.Clamp(volume, 0.05f, 0.30f);
 
             int sampleCount = Math.Max(1, (int)Math.Round(SampleRate * (clampedMs / 1000.0)));
+            var samples = new short[sampleCount];
+            var voices = new List<SynthVoice>(1)
+            {
+                new()
+                {
+                    StartFreqHz = clampedStart,
+                    EndFreqHz = clampedEnd,
+                    TotalSamples = sampleCount,
+                    Volume = clampedVol
+                }
+            };
+            MixVoicesBlock(voices, samples, SampleRate);
+
             int dataBytes = sampleCount * 2;
             var wav = new byte[44 + dataBytes];
-
             Encoding.ASCII.GetBytes("RIFF", wav.AsSpan(0, 4));
             BitConverter.TryWriteBytes(wav.AsSpan(4, 4), 36 + dataBytes);
             Encoding.ASCII.GetBytes("WAVE", wav.AsSpan(8, 4));
@@ -813,28 +925,7 @@ internal sealed class EasterEggForm : Form
             BitConverter.TryWriteBytes(wav.AsSpan(34, 2), (short)16);
             Encoding.ASCII.GetBytes("data", wav.AsSpan(36, 4));
             BitConverter.TryWriteBytes(wav.AsSpan(40, 4), dataBytes);
-
-            int fadeInSamples = Math.Max(1, (int)Math.Round(SampleRate * 0.004));
-            int fadeOutSamples = Math.Max(1, (int)Math.Round(SampleRate * 0.008));
-            double phase = 0.0;
-
-            for (int i = 0; i < sampleCount; i++)
-            {
-                double t = sampleCount > 1 ? i / (double)(sampleCount - 1) : 1.0;
-                double freq = clampedStart + (clampedEnd - clampedStart) * t;
-                phase += 2.0 * Math.PI * freq / SampleRate;
-
-                double wave = (Math.Sin(phase) + 0.28 * Math.Sin(3.0 * phase) + 0.12 * Math.Sin(5.0 * phase)) / 1.15;
-                double fadeIn = i < fadeInSamples ? i / (double)fadeInSamples : 1.0;
-                int remain = sampleCount - 1 - i;
-                double fadeOut = remain < fadeOutSamples ? remain / (double)fadeOutSamples : 1.0;
-                double decay = Math.Pow(1.0 - t, 1.25);
-
-                double sampleF = wave * clampedVol * fadeIn * fadeOut * decay * short.MaxValue;
-                short sample = (short)Math.Clamp((int)Math.Round(sampleF), short.MinValue, short.MaxValue);
-                BitConverter.TryWriteBytes(wav.AsSpan(44 + i * 2, 2), sample);
-            }
-
+            Buffer.BlockCopy(samples, 0, wav, 44, dataBytes);
             return wav;
         }
 
@@ -843,51 +934,153 @@ internal sealed class EasterEggForm : Form
             int clampedMs = Math.Clamp(durationMs, 65, 260);
             int clampedStart = Math.Clamp(startFreqHz, 80, 4000);
             int clampedEnd = Math.Clamp(endFreqHz, 80, 4000);
+            int totalSamples = Math.Max(1, (int)Math.Round(SampleRate * (clampedMs / 1000.0)));
 
-            lock (_sync)
+            lock (_voiceLock)
             {
                 if (_disposed) return;
 
-                long now = Environment.TickCount64;
-                if (!priority && now - _lastPlayTickMs < 35)
-                    return;
+                EnsureAudioThreadLocked();
+                if (_voices.Count >= MaxVoices)
+                    _voices.RemoveAt(0);
 
-                var key = (clampedStart, clampedEnd, clampedMs);
-                if (!_cache.TryGetValue(key, out IntPtr ptr))
+                _voices.Add(new SynthVoice
                 {
-                    byte[] wav = BuildRetroToneWav(clampedStart, clampedEnd, clampedMs);
-                    ptr = Marshal.AllocHGlobal(wav.Length);
-                    Marshal.Copy(wav, 0, ptr, wav.Length);
-                    _cache[key] = ptr;
+                    StartFreqHz = clampedStart,
+                    EndFreqHz = clampedEnd,
+                    TotalSamples = totalSamples,
+                    Volume = priority ? 0.24f : 0.19f
+                });
+            }
+        }
+
+        private void EnsureAudioThreadLocked()
+        {
+            if (_running || _disposed) return;
+            _running = true;
+            _audioThread = new Thread(AudioLoop)
+            {
+                IsBackground = true,
+                Priority = ThreadPriority.AboveNormal,
+                Name = "MagicTray.RetroAudio"
+            };
+            _audioThread.Start();
+        }
+
+        private void AudioLoop()
+        {
+            var fmt = new WAVEFORMATEX
+            {
+                wFormatTag = 1,
+                nChannels = 1,
+                nSamplesPerSec = SampleRate,
+                wBitsPerSample = 16,
+                nBlockAlign = 2,
+                nAvgBytesPerSec = SampleRate * 2,
+                cbSize = 0
+            };
+
+            if (waveOutOpen(out IntPtr hwo, WaveMapper, ref fmt, IntPtr.Zero, IntPtr.Zero, 0u) != 0 || hwo == IntPtr.Zero)
+            {
+                _running = false;
+                return;
+            }
+
+            uint hdrSize = (uint)Marshal.SizeOf<WAVEHDR>();
+            int bufBytes = BlockSamples * 2;
+            var hdrPtrs = new IntPtr[BufferCount];
+            var dataPtrs = new IntPtr[BufferCount];
+            var prepared = new bool[BufferCount];
+            var mixBuf = new short[BlockSamples];
+            var byteBuf = new byte[bufBytes];
+
+            try
+            {
+                for (int i = 0; i < BufferCount; i++)
+                {
+                    dataPtrs[i] = Marshal.AllocHGlobal(bufBytes);
+                    Marshal.Copy(byteBuf, 0, dataPtrs[i], bufBytes);
+                    hdrPtrs[i] = Marshal.AllocHGlobal((int)hdrSize);
+                    var hdr = new WAVEHDR
+                    {
+                        lpData = dataPtrs[i],
+                        dwBufferLength = (uint)bufBytes
+                    };
+                    Marshal.StructureToPtr(hdr, hdrPtrs[i], false);
+                    if (waveOutPrepareHeader(hwo, hdrPtrs[i], hdrSize) == 0)
+                    {
+                        prepared[i] = true;
+                        _ = waveOutWrite(hwo, hdrPtrs[i], hdrSize);
+                    }
                 }
 
-                _lastPlayTickMs = now;
-                try { _ = PlaySound(ptr, IntPtr.Zero, SND_MEMORY | SND_ASYNC | SND_NODEFAULT); } catch { }
+                while (_running)
+                {
+                    bool wroteAny = false;
+                    for (int i = 0; i < BufferCount; i++)
+                    {
+                        if (!prepared[i]) continue;
+                        var hdr = Marshal.PtrToStructure<WAVEHDR>(hdrPtrs[i]);
+                        if ((hdr.dwFlags & WHDR_DONE) == 0)
+                            continue;
+
+                        lock (_voiceLock)
+                        {
+                            MixVoicesBlock(_voices, mixBuf, SampleRate);
+                        }
+
+                        Buffer.BlockCopy(mixBuf, 0, byteBuf, 0, bufBytes);
+                        Marshal.Copy(byteBuf, 0, dataPtrs[i], bufBytes);
+                        _ = waveOutWrite(hwo, hdrPtrs[i], hdrSize);
+                        wroteAny = true;
+                    }
+
+                    Thread.Sleep(wroteAny ? 2 : 5);
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                try { _ = waveOutReset(hwo); } catch { }
+                for (int i = 0; i < BufferCount; i++)
+                {
+                    if (prepared[i] && hdrPtrs[i] != IntPtr.Zero)
+                    {
+                        try { _ = waveOutUnprepareHeader(hwo, hdrPtrs[i], hdrSize); } catch { }
+                    }
+                    if (hdrPtrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(hdrPtrs[i]);
+                    if (dataPtrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(dataPtrs[i]);
+                }
+                try { _ = waveOutClose(hwo); } catch { }
             }
         }
 
         internal void Stop()
         {
-            lock (_sync)
+            lock (_voiceLock)
             {
-                if (_disposed) return;
-                try { _ = PlaySound(IntPtr.Zero, IntPtr.Zero, 0u); } catch { }
+                _voices.Clear();
             }
         }
 
         public void Dispose()
         {
-            lock (_sync)
+            Thread? threadToJoin;
+            lock (_voiceLock)
             {
                 if (_disposed) return;
                 _disposed = true;
-                try { _ = PlaySound(IntPtr.Zero, IntPtr.Zero, 0u); } catch { }
-                foreach (IntPtr ptr in _cache.Values)
-                {
-                    if (ptr != IntPtr.Zero)
-                        Marshal.FreeHGlobal(ptr);
-                }
-                _cache.Clear();
+                _running = false;
+                _voices.Clear();
+                threadToJoin = _audioThread;
+                _audioThread = null;
+            }
+
+            if (threadToJoin is { IsAlive: true })
+            {
+                try { threadToJoin.Join(500); } catch { }
             }
         }
     }
@@ -955,8 +1148,11 @@ internal sealed class EasterEggForm : Form
                 _snake.AddLast(new Point(10, 8));
                 _snake.AddLast(new Point(9, 8));
                 _snake.AddLast(new Point(8, 8));
+                _prevSnake.Clear();
+                _prevSnake.AddRange(_snake);
                 _snakeDir = new Point(1, 0);
-                _nextDir = new Point(1, 0);
+                _snakeInputQueue.Clear();
+                _snakeStepEvery = 8;
                 _snakeTickCounter = 0;
                 _eatenCount = 0;
                 _lanternIsIngot = false;
@@ -1155,10 +1351,10 @@ internal sealed class EasterEggForm : Form
 
             case EasterEggGame.JadeSnake:
                 if (e.KeyCode == Keys.Space) { _paused = !_paused; _soundEngine.Stop(); Invalidate(); return; }
-                if ((e.KeyCode is Keys.Up or Keys.W) && _snakeDir.Y != 1) _nextDir = new Point(0, -1);
-                else if ((e.KeyCode is Keys.Down or Keys.S) && _snakeDir.Y != -1) _nextDir = new Point(0, 1);
-                else if ((e.KeyCode is Keys.Left or Keys.A) && _snakeDir.X != 1) _nextDir = new Point(-1, 0);
-                else if ((e.KeyCode is Keys.Right or Keys.D) && _snakeDir.X != -1) _nextDir = new Point(1, 0);
+                if (e.KeyCode is Keys.Up or Keys.W) TryEnqueueSnakeDirection(_snakeInputQueue, _snakeDir, new Point(0, -1));
+                else if (e.KeyCode is Keys.Down or Keys.S) TryEnqueueSnakeDirection(_snakeInputQueue, _snakeDir, new Point(0, 1));
+                else if (e.KeyCode is Keys.Left or Keys.A) TryEnqueueSnakeDirection(_snakeInputQueue, _snakeDir, new Point(-1, 0));
+                else if (e.KeyCode is Keys.Right or Keys.D) TryEnqueueSnakeDirection(_snakeInputQueue, _snakeDir, new Point(1, 0));
                 break;
 
             case EasterEggGame.TetraBlock:
@@ -1416,13 +1612,30 @@ internal sealed class EasterEggForm : Form
         }
     }
 
+    internal static bool TryEnqueueSnakeDirection(Queue<Point> queue, Point currentDir, Point requestedDir)
+    {
+        if (queue.Count >= 3)
+            return false;
+
+        Point reference = queue.Count > 0 ? queue.Last() : currentDir;
+        if (requestedDir == reference)
+            return false;
+        if (requestedDir.X == -reference.X && requestedDir.Y == -reference.Y)
+            return false;
+
+        queue.Enqueue(requestedDir);
+        return true;
+    }
+
     private void StepJadeSnake()
     {
-        int stepEvery = Math.Max(4, 10 - _score / 40);
-        if (++_snakeTickCounter < stepEvery) return;
+        _snakeStepEvery = Math.Max(4, 8 - _score / 60);
+        if (++_snakeTickCounter < _snakeStepEvery) return;
         _snakeTickCounter = 0;
 
-        _snakeDir = _nextDir;
+        if (_snakeInputQueue.Count > 0)
+            _snakeDir = _snakeInputQueue.Dequeue();
+
         var head = _snake.First!.Value;
         var next = new Point(head.X + _snakeDir.X, head.Y + _snakeDir.Y);
 
@@ -1432,6 +1645,9 @@ internal sealed class EasterEggForm : Form
             PlayTone(260, 120, 170, priority: true);
             return;
         }
+
+        _prevSnake.Clear();
+        _prevSnake.AddRange(_snake);
 
         _snake.AddFirst(next);
         if (next == _lantern)
@@ -2283,24 +2499,54 @@ internal sealed class EasterEggForm : Form
             g.DrawLine(outerGold, lx, ly + 9, lx, ly + 13);
         }
 
-        // Нефритовый дракон: голова с рожками и усами, чешуйчатый гребень, сужающийся хвост.
-        int idx = 0;
-        int total = Math.Max(1, _snake.Count);
+        // Нефритовый дракон: плавная 60 FPS интерполяция между клетками, рожки, усы и бесшовные повороты.
+        var curSegments = _snake.ToList();
+        int total = Math.Max(1, curSegments.Count);
+        float sub = (_paused || _gameOver)
+            ? 1f
+            : Math.Clamp(_snakeTickCounter / (float)Math.Max(1, _snakeStepEvery), 0f, 1f);
+
         using var whiskerPen = new Pen(Color.FromArgb(248, 215, 95), 1.6f);
-        foreach (var seg in _snake)
+        for (int idx = total - 1; idx >= 0; idx--)
         {
+            Point cur = curSegments[idx];
+            Point prev = _prevSnake.Count > 0
+                ? _prevSnake[Math.Min(idx, _prevSnake.Count - 1)]
+                : cur;
+
+            float fx = prev.X + (cur.X - prev.X) * sub;
+            float fy = prev.Y + (cur.Y - prev.Y) * sub;
+
             float t = (float)idx / total;
             float inset = idx == total - 1 ? 4f : (idx == 0 ? 0.5f : 1.5f);
             var col = Color.FromArgb((int)(38 + t * 24), (int)(220 - t * 80), (int)(130 - t * 35));
             using var sb = new SolidBrush(col);
-            var r = new RectangleF(offX + seg.X * cell + inset, offY + seg.Y * cell + inset, cell - inset * 2f, cell - inset * 2f);
+
+            // Заполняем угловой сустав, чтобы при резком повороте на 90° не было зазора между головой и шеей.
+            if (idx > 0 && cur != prev && _prevSnake.Count > idx)
+            {
+                Point prevPrev = curSegments[idx - 1];
+                if (prevPrev.X != cur.X && prevPrev.Y != cur.Y)
+                {
+                    var cornerRect = new RectangleF(offX + cur.X * cell + 1.5f, offY + cur.Y * cell + 1.5f, cell - 3f, cell - 3f);
+                    g.FillRoundedRectangleSafe(sb, cornerRect.X, cornerRect.Y, cornerRect.Width, cornerRect.Height, 4f);
+                }
+            }
+
+            var r = new RectangleF(offX + fx * cell + inset, offY + fy * cell + inset, cell - inset * 2f, cell - inset * 2f);
             g.FillRoundedRectangleSafe(sb, r.X, r.Y, r.Width, r.Height, idx == 0 ? 7f : 4f);
 
             if (idx == 0)
             {
                 float hx = r.X + r.Width / 2f, hy = r.Y + r.Height / 2f;
-                // Рожки и золотые усы дракона, ориентированные по направлению движения.
-                float dx = _snakeDir.X, dy = _snakeDir.Y;
+                // Рожки и золотые усы дракона, ориентированные по фактическому направлению движения головы.
+                float dx = cur.X - prev.X;
+                float dy = cur.Y - prev.Y;
+                if (Math.Abs(dx) < 0.01f && Math.Abs(dy) < 0.01f)
+                {
+                    dx = _snakeDir.X;
+                    dy = _snakeDir.Y;
+                }
                 float px = -dy, py = dx;
                 g.DrawLine(whiskerPen, hx - dx * 5 + px * 5, hy - dy * 5 + py * 5, hx - dx * 11 + px * 9, hy - dy * 11 + py * 9);
                 g.DrawLine(whiskerPen, hx - dx * 5 - px * 5, hy - dy * 5 - py * 5, hx - dx * 11 - px * 9, hy - dy * 11 - py * 9);
@@ -2313,7 +2559,6 @@ internal sealed class EasterEggForm : Form
             {
                 g.FillEllipse(goldBrush, r.X + r.Width / 2f - 2f, r.Y + r.Height / 2f - 2f, 4f, 4f);
             }
-            idx++;
         }
     }
 

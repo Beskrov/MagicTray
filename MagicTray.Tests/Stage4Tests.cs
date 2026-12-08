@@ -234,4 +234,52 @@ public class Stage4Tests
         Assert.True(WindowsClipboardHistoryBridge.IsTextTruncated("line1\nline2\nline3\nline4\nline5\nline6"));
         Assert.True(WindowsClipboardHistoryBridge.IsTextTruncated(new string('A', 400)));
     }
+
+    [Fact]
+    public void EasterEggForm_RetroSoundMixer_PolyphonicRapidFireNeverDropsOrClips()
+    {
+        var voices = new List<EasterEggForm.RetroSoundEngine.SynthVoice>();
+        for (int i = 0; i < 8; i++)
+        {
+            voices.Add(new EasterEggForm.RetroSoundEngine.SynthVoice
+            {
+                StartFreqHz = 1180 - i * 40,
+                EndFreqHz = 480 - i * 20,
+                TotalSamples = 44100 * 90 / 1000,
+                Volume = i % 2 == 0 ? 0.24f : 0.19f
+            });
+        }
+
+        var block = new short[882]; // 20ms block
+        for (int b = 0; b < 4; b++)
+        {
+            EasterEggForm.RetroSoundEngine.MixVoicesBlock(voices, block);
+            int maxAbs = 0;
+            foreach (short s in block)
+            {
+                int abs = Math.Abs((int)s);
+                if (abs > maxAbs) maxAbs = abs;
+                Assert.True(abs < short.MaxValue, $"Hard clipping detected in block {b}: {s}");
+            }
+            Assert.True(maxAbs > 1000, $"Expected continuous audio output in block {b}, got maxAbs={maxAbs}");
+        }
+    }
+
+    [Fact]
+    public void EasterEggForm_SnakeDirectionQueue_BuffersRapidTurnsAndBlocksReversal()
+    {
+        var queue = new Queue<Point>();
+        var currentRight = new Point(1, 0);
+
+        Assert.False(EasterEggForm.TryEnqueueSnakeDirection(queue, currentRight, new Point(-1, 0)));
+        Assert.False(EasterEggForm.TryEnqueueSnakeDirection(queue, currentRight, new Point(1, 0)));
+
+        Assert.True(EasterEggForm.TryEnqueueSnakeDirection(queue, currentRight, new Point(0, 1)));
+        Assert.False(EasterEggForm.TryEnqueueSnakeDirection(queue, currentRight, new Point(0, 1)));
+        Assert.True(EasterEggForm.TryEnqueueSnakeDirection(queue, currentRight, new Point(-1, 0)));
+        Assert.True(EasterEggForm.TryEnqueueSnakeDirection(queue, currentRight, new Point(0, -1)));
+        Assert.False(EasterEggForm.TryEnqueueSnakeDirection(queue, currentRight, new Point(1, 0)));
+
+        Assert.Equal([new Point(0, 1), new Point(-1, 0), new Point(0, -1)], queue.ToArray());
+    }
 }
