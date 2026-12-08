@@ -1966,7 +1966,24 @@ internal static class ExtendedTools
     // 6. Окно «Справка и батарея» (BatteryHealth + шпаргалка + ссылки)
     // =========================================================================
 
-    internal sealed class InfoAndHelpForm : Form { }
+    internal sealed class InfoAndHelpForm : Form
+    {
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
+                return cp;
+            }
+        }
+
+        public InfoAndHelpForm()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        }
+    }
 
     private static InfoAndHelpForm? _infoAndHelpForm;
 
@@ -2034,6 +2051,7 @@ internal static class ExtendedTools
         string batText = batSb.ToString();
 
         var disposables = new List<IDisposable>();
+        _ = ProcessEfficiency.OptCurrentThreadOutOfEfficiencyMode();
         var form = new InfoAndHelpForm
         {
             Text = L.T("MagicTray — Справка и контакты", "MagicTray — Help & Contacts", "MagicTray — 帮助与联系"),
@@ -2048,6 +2066,7 @@ internal static class ExtendedTools
         };
         try
         {
+        form.SuspendLayout();
         form.Padding = ThemePalette.ScalePadding(form, 12);
 
         var root = new TableLayoutPanel
@@ -2588,6 +2607,7 @@ internal static class ExtendedTools
             ProcessEfficiency.TrimWorkingSet();
         };
         ThemePalette.Apply(form);
+        form.ResumeLayout(false);
         ThemePalette.ClampFormToWorkingArea(form);
         _infoAndHelpForm = form;
         form.Show();

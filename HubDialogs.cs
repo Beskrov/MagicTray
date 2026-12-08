@@ -45,6 +45,7 @@ internal static class HubDialogs
 
         internal HubBuilder(string windowTitle, string headerTitle)
         {
+            _ = ProcessEfficiency.OptCurrentThreadOutOfEfficiencyMode();
             _compact = IsCompactMode;
             Form = new Form
             {
@@ -57,6 +58,7 @@ internal static class HubDialogs
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink
             };
+            Form.SuspendLayout();
             Form.Padding = ThemePalette.ScalePadding(Form, 12);
 
             Root = new TableLayoutPanel
@@ -189,6 +191,7 @@ internal static class HubDialogs
             Form.Controls.Add(Root);
             Form.AcceptButton = btnClose;
             Form.CancelButton = btnClose;
+            Form.ResumeLayout(false);
             ThemePalette.Apply(Form);
             ApplyCompactState();
 
@@ -217,7 +220,6 @@ internal static class HubDialogs
 
             Form.ShowDialog();
             Form.Dispose();
-            ProcessEfficiency.TrimWorkingSet();
         }
 
         private void ApplyCompactState()

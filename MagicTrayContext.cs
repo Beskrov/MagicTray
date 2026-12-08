@@ -185,6 +185,7 @@ internal sealed class MagicTrayContext : ApplicationContext
             0, 0, 0, 0,
             NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
         ProcessEfficiency.EnableEfficiencyMode();
+        _ = ProcessEfficiency.OptCurrentThreadOutOfEfficiencyMode();
         _applicationUpdates = new ApplicationUpdateWatcher();
         ApplicationUpdateWatcher.Changed += OnApplicationUpdateChanged;
         // Выбор, сделанный до появления отдельного значения в реестре,

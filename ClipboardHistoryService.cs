@@ -1322,7 +1322,6 @@ internal sealed class ClipboardHistoryService : IDisposable
             if (ownerService is not null && ReferenceEquals(ownerService._activeFlyout, form))
                 ownerService._activeFlyout = null;
             form.Dispose();
-            ProcessEfficiency.TrimWorkingSet();
         };
 
         if (preloadedEntries is not null)

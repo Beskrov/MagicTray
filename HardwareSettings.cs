@@ -95,6 +95,7 @@ internal static class HardwareSettings
     private const string TrayIconAutoPromotedPathValue = "TrayIconAutoPromotedPath";
     private const string QuietTriggersMigratedValue = "QuietTriggersMigrated";
     private const string AutoBatteryRestoreValue = "AutoBatteryRestoreState";
+    private const string AuxBestScoresValue = "AuxBestScores";
 
     internal readonly record struct AutoBatteryRestoreSnapshot(
         bool DisabledDgpu,
@@ -798,6 +799,49 @@ internal static class HardwareSettings
     {
         get => ParseAutoBatteryRestore(ReadString(AutoBatteryRestoreValue));
         set => WriteString(AutoBatteryRestoreValue, value.HasAnyPending ? SerializeAutoBatteryRestore(value) : null);
+    }
+
+    internal static Dictionary<EasterEggGame, int> ParseAuxBestScores(string? raw)
+    {
+        var map = new Dictionary<EasterEggGame, int>();
+        if (string.IsNullOrWhiteSpace(raw))
+            return map;
+
+        foreach (string part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq <= 0 || eq >= part.Length - 1)
+                continue;
+
+            string key = part[..eq].Trim();
+            string val = part[(eq + 1)..].Trim();
+            if (Enum.TryParse<EasterEggGame>(key, out var game)
+                && int.TryParse(val, out int score)
+                && score > 0)
+            {
+                map[game] = score;
+            }
+        }
+        return map;
+    }
+
+    internal static string? SerializeAuxBestScores(IReadOnlyDictionary<EasterEggGame, int>? scores)
+    {
+        if (scores is null || scores.Count == 0)
+            return null;
+
+        var parts = scores
+            .Where(kv => kv.Value > 0)
+            .OrderBy(kv => (int)kv.Key)
+            .Select(kv => $"{kv.Key}={kv.Value}");
+        string serialized = string.Join(';', parts);
+        return serialized.Length == 0 ? null : serialized;
+    }
+
+    internal static Dictionary<EasterEggGame, int> AuxBestScores
+    {
+        get => ParseAuxBestScores(ReadString(AuxBestScoresValue));
+        set => WriteString(AuxBestScoresValue, SerializeAuxBestScores(value));
     }
 
     private static string? ReadString(string name)

@@ -2224,4 +2224,17 @@ public class Wave2Tests
         Assert.Equal((ushort)0, parsedSec);
         Assert.False(PrivilegedHardware.TryParseBacklightState("Invalid", out _, out _));
     }
+
+    [Fact]
+    public void ProcessEfficiency_AndThemePalette_UiResponsivenessHelpersWork()
+    {
+        // Отказ от EcoQoS на UI-потоке и сброс кэша темы должны выполняться без исключений.
+        _ = ProcessEfficiency.OptCurrentThreadOutOfEfficiencyMode();
+        ThemePalette.InvalidateThemeCache();
+        var mode = ThemePalette.Mode;
+        var current = ThemePalette.Current;
+        Assert.True(Enum.IsDefined(typeof(AppThemeMode), mode));
+        Assert.NotEqual(Color.Empty, current.Background);
+        Assert.NotEqual(Color.Empty, current.Foreground);
+    }
 }

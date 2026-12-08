@@ -282,4 +282,79 @@ public class Stage4Tests
 
         Assert.Equal([new Point(0, 1), new Point(-1, 0), new Point(0, -1)], queue.ToArray());
     }
+
+    [Fact]
+    public void HardwareSettings_AuxBestScores_RoundTripsAndIgnoresMalformedOrNonPositive()
+    {
+        Assert.Null(HardwareSettings.SerializeAuxBestScores(new Dictionary<EasterEggGame, int>()));
+        Assert.Null(HardwareSettings.SerializeAuxBestScores(new Dictionary<EasterEggGame, int>
+        {
+            [EasterEggGame.FrameCatcher] = 0,
+            [EasterEggGame.SpaceShield] = -5
+        }));
+        Assert.Empty(HardwareSettings.ParseAuxBestScores(null));
+        Assert.Empty(HardwareSettings.ParseAuxBestScores("bad;FrameCatcher=0;Unknown=99;JadeSnake=abc"));
+
+        var input = new Dictionary<EasterEggGame, int>
+        {
+            [EasterEggGame.FrameCatcher] = 42,
+            [EasterEggGame.TetraBlock] = 1800,
+            [EasterEggGame.SpaceShield] = 650
+        };
+        string? raw = HardwareSettings.SerializeAuxBestScores(input);
+        Assert.False(string.IsNullOrWhiteSpace(raw));
+
+        var parsed = HardwareSettings.ParseAuxBestScores(raw);
+        Assert.Equal(3, parsed.Count);
+        Assert.Equal(42, parsed[EasterEggGame.FrameCatcher]);
+        Assert.Equal(1800, parsed[EasterEggGame.TetraBlock]);
+        Assert.Equal(650, parsed[EasterEggGame.SpaceShield]);
+    }
+
+    [Fact]
+    public void EasterEggForm_SoundButtonAndEnterRestart_DoesNotToggleSoundAndCelebratesRecord()
+    {
+        Exception? captured = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var form = EasterEggForm.CreateForTests(EasterEggGame.FrameCatcher, seedBestScore: 20);
+                form.ClickSoundButtonForTests();
+                Assert.True(form.SoundEnabledForTests);
+
+                form.SetScoreAndAdvanceForTests(15);
+                Assert.False(form.NewBestCelebratedForTests);
+                Assert.Equal(20, form.BestScoreForTests);
+
+                form.SetScoreAndAdvanceForTests(25);
+                Assert.True(form.NewBestCelebratedForTests);
+                Assert.True(form.NewBestBannerTicksForTests > 0);
+                Assert.Equal(25, form.BestScoreForTests);
+
+                using (var bmp = new Bitmap(580, 456))
+                using (var g = Graphics.FromImage(bmp))
+                    form.RenderFrameToGraphics(g);
+
+                form.SetScoreAndAdvanceForTests(25, gameOver: true);
+                Assert.True(form.IsGameOverForTests);
+
+                bool handled = form.SimulateCmdKeyForTests(System.Windows.Forms.Keys.Enter);
+                Assert.True(handled);
+                Assert.False(form.IsGameOverForTests);
+                Assert.True(form.SoundEnabledForTests);
+                Assert.Equal(25, form.BestScoreForTests);
+            }
+            catch (Exception ex)
+            {
+                captured = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (captured is not null)
+            ExceptionDispatchInfo.Capture(captured).Throw();
+    }
 }

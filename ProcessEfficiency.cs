@@ -9,6 +9,7 @@ namespace MagicTray;
 internal static class ProcessEfficiency
 {
     private const int ProcessPowerThrottling = 4;
+    private const int ThreadPowerThrottling = 3;
     private const uint ProcessPowerThrottlingCurrentVersion = 1;
     private const uint ProcessPowerThrottlingExecutionSpeed = 0x1;
 
@@ -23,12 +24,22 @@ internal static class ProcessEfficiency
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
 
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentThread();
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetProcessInformation(
         IntPtr hProcess,
         int processInformationClass,
         ref PROCESS_POWER_THROTTLING_STATE processInformation,
         int processInformationSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetThreadInformation(
+        IntPtr hThread,
+        int threadInformationClass,
+        ref PROCESS_POWER_THROTTLING_STATE threadInformation,
+        int threadInformationSize);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetProcessWorkingSetSizeEx(
@@ -57,6 +68,33 @@ internal static class ProcessEfficiency
         catch
         {
             // На Windows 10 или старых сборках EcoQoS может быть недоступен — игнорируем.
+        }
+    }
+
+    /// <summary>
+    /// Выводит текущий UI-поток из режима EcoQoS (энергосберегающие ядра),
+    /// чтобы открытие окон, раскладка и GDI+ отрисовка работали без рывков и задержек,
+    /// пока остальные фоновые потоки процесса остаются в энергоэффективном режиме.
+    /// </summary>
+    internal static bool OptCurrentThreadOutOfEfficiencyMode()
+    {
+        try
+        {
+            var state = new PROCESS_POWER_THROTTLING_STATE
+            {
+                Version = ProcessPowerThrottlingCurrentVersion,
+                ControlMask = ProcessPowerThrottlingExecutionSpeed,
+                StateMask = 0
+            };
+            return SetThreadInformation(
+                GetCurrentThread(),
+                ThreadPowerThrottling,
+                ref state,
+                Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+        }
+        catch
+        {
+            return false;
         }
     }
 

@@ -448,10 +448,51 @@ internal static class ThemePalette
         }
     }
 
+    private const long SystemThemeCacheTtlMs = 1000;
+    private static readonly Lock ThemeCacheLock = new();
+    private static AppThemeMode? _cachedMode;
+    private static bool _cachedSystemAppsDark;
+    private static long _systemAppsDarkExpiresTick;
+    private static int _themeWatcherAttached;
+
+    private static void EnsureThemeWatcher()
+    {
+        if (Interlocked.Exchange(ref _themeWatcherAttached, 1) != 0)
+            return;
+        try
+        {
+            SystemEvents.UserPreferenceChanged += (_, e) =>
+            {
+                if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle)
+                    InvalidateThemeCache();
+            };
+        }
+        catch
+        {
+            // В тестовых/изолированных средах подписка может быть недоступна — полагаемся на TTL-кэш.
+        }
+    }
+
+    internal static void InvalidateThemeCache()
+    {
+        lock (ThemeCacheLock)
+        {
+            _cachedMode = null;
+            _systemAppsDarkExpiresTick = 0;
+        }
+    }
+
     internal static AppThemeMode Mode
     {
         get
         {
+            lock (ThemeCacheLock)
+            {
+                if (_cachedMode.HasValue)
+                    return _cachedMode.Value;
+            }
+
+            AppThemeMode resolved = AppThemeMode.Auto;
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
@@ -459,14 +500,19 @@ internal static class ThemePalette
                 {
                     int val = Convert.ToInt32(raw);
                     if (Enum.IsDefined(typeof(AppThemeMode), val))
-                        return (AppThemeMode)val;
+                        resolved = (AppThemeMode)val;
                 }
             }
             catch { }
-            return AppThemeMode.Auto;
+
+            lock (ThemeCacheLock)
+                _cachedMode = resolved;
+            return resolved;
         }
         set
         {
+            lock (ThemeCacheLock)
+                _cachedMode = value;
             try
             {
                 using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
@@ -479,13 +525,29 @@ internal static class ThemePalette
 
     internal static bool IsSystemAppsDark()
     {
+        EnsureThemeWatcher();
+        long now = Environment.TickCount64;
+        lock (ThemeCacheLock)
+        {
+            if (now < _systemAppsDarkExpiresTick)
+                return _cachedSystemAppsDark;
+        }
+
+        bool dark = false;
         try
         {
-            return Convert.ToInt32(Registry.GetValue(
+            dark = Convert.ToInt32(Registry.GetValue(
                 @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
                 "AppsUseLightTheme", 1)) == 0;
         }
-        catch { return false; }
+        catch { }
+
+        lock (ThemeCacheLock)
+        {
+            _cachedSystemAppsDark = dark;
+            _systemAppsDarkExpiresTick = now + SystemThemeCacheTtlMs;
+        }
+        return dark;
     }
 
     internal static bool ResolveIsDark(AppThemeMode mode, bool systemUsesDark) => mode switch
@@ -530,7 +592,8 @@ internal static class ThemePalette
             form.HandleCreated += (_, _) => ApplyTitleBar(form.Handle, Current.IsDark);
 
         ApplyRecursive(form, palette);
-        form.Invalidate(true);
+        if (form.IsHandleCreated)
+            form.Invalidate(true);
     }
 
     internal static void Apply(Control control)
@@ -539,7 +602,8 @@ internal static class ThemePalette
         ApplySingle(control, palette);
         if (control.HasChildren)
             ApplyRecursive(control, palette);
-        control.Invalidate(true);
+        if (control.IsHandleCreated)
+            control.Invalidate(true);
     }
 
     private static void ApplyRecursive(Control parent, ThemeColors palette)

@@ -71,8 +71,24 @@ internal sealed class DriverManagerForm : Form
     private ApplicationUpdate? _requestedApplicationUpdate;
     private bool _isFormClosed;
 
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
+            return cp;
+        }
+    }
+
     internal DriverManagerForm(Task<IReadOnlyList<DriverComponent>>? initialComponentsTask = null)
     {
+        _ = ProcessEfficiency.OptCurrentThreadOutOfEfficiencyMode();
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        SuspendLayout();
+        try
+        {
         _initialComponentsTask = initialComponentsTask;
         _highPrioBg = _colors.IsDark ? Color.FromArgb(78, 38, 42) : Color.FromArgb(254, 226, 226);
         _midPrioBg = _colors.IsDark ? Color.FromArgb(35, 58, 86) : Color.FromArgb(219, 234, 254);
@@ -114,6 +130,11 @@ internal sealed class DriverManagerForm : Form
         layout.Controls.Add(BuildFooterPanel(), 0, 3);
         Controls.Add(layout);
         ThemePalette.ClampFormToWorkingArea(this);
+        }
+        finally
+        {
+            ResumeLayout(false);
+        }
 
         _updateAllButton.Click += async (_, _) => await RunUiActionAsync(UpdateAllAsync, "Batch driver update failed");
         _refreshButton.Click += async (_, _) => await RunUiActionAsync(() => ScanAsync(force: true), "Manual driver scan failed");

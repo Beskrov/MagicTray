@@ -415,6 +415,7 @@ internal sealed class EasterEggForm : Form
     private EasterEggGame _game;
     private readonly EasterEggGame[] _orderedGames;
     private readonly Dictionary<EasterEggGame, int> _bestScores = new();
+    private readonly bool _persistBestScores;
     private readonly FlowLayoutPanel _topBar;
     private readonly List<Button> _tabButtons = [];
     private readonly Button _soundButton;
@@ -422,6 +423,9 @@ internal sealed class EasterEggForm : Form
     private readonly RetroSoundEngine _soundEngine = new();
     private Font? _barFont;
     private bool _soundEnabled;
+    private int _initialBestBeforeRun;
+    private bool _newBestCelebrated;
+    private int _newBestBannerTicks;
 
     // Финальное ЭЛТ-досье науки и космоса (рисуется строго в GraphicsUnit.Pixel).
     private bool _dossierActive;
@@ -510,11 +514,25 @@ internal sealed class EasterEggForm : Form
         EasterEggGame initialGame,
         ScienceMilestone? declassifiedMilestone = null,
         float? dpiScaleOverride = null,
-        Size? workingAreaOverride = null)
+        Size? workingAreaOverride = null,
+        bool persistBestScores = true)
     {
         var lang = L.OverrideForTests ?? L.Detect(System.Globalization.CultureInfo.CurrentUICulture);
         _orderedGames = GetOrderedGames(lang);
         _game = initialGame;
+        _persistBestScores = persistBestScores;
+        if (_persistBestScores)
+        {
+            try
+            {
+                foreach (var kv in HardwareSettings.AuxBestScores)
+                {
+                    if (kv.Value > 0)
+                        _bestScores[kv.Key] = kv.Value;
+                }
+            }
+            catch { }
+        }
 
         DoubleBuffered = true;
         KeyPreview = true;
@@ -612,6 +630,7 @@ internal sealed class EasterEggForm : Form
 
         FormClosed += (_, _) =>
         {
+            CommitScoreAndCheckBest();
             _timer.Stop();
             _timer.Dispose();
             _soundEngine.Dispose();
@@ -754,10 +773,46 @@ internal sealed class EasterEggForm : Form
             b.FlatAppearance.BorderColor = active ? Color.FromArgb(110, 180, 255) : Color.FromArgb(66, 72, 86);
         }
         ResetGame();
+        ActiveControl = null;
         Focus();
     }
 
     private int BestScore => _bestScores.GetValueOrDefault(_game, 0);
+
+    internal static EasterEggForm CreateForTests(EasterEggGame initialGame, int seedBestScore = 0)
+    {
+        var form = new EasterEggForm(initialGame, null, 1.0f, new Size(1920, 1040), persistBestScores: false);
+        if (seedBestScore > 0)
+        {
+            form._bestScores[initialGame] = seedBestScore;
+            form.ResetGame();
+        }
+        return form;
+    }
+
+    internal bool SimulateCmdKeyForTests(Keys keyData)
+    {
+        Message msg = default;
+        return ProcessCmdKey(ref msg, keyData);
+    }
+
+    internal void ClickSoundButtonForTests()
+    {
+        typeof(Control)
+            .GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(_soundButton, [EventArgs.Empty]);
+    }
+    internal void SetScoreAndAdvanceForTests(int score, bool gameOver = false)
+    {
+        _score = score;
+        _gameOver = gameOver;
+        CommitScoreAndCheckBest();
+    }
+    internal bool IsGameOverForTests => _gameOver;
+    internal bool SoundEnabledForTests => _soundEnabled;
+    internal bool NewBestCelebratedForTests => _newBestCelebrated;
+    internal int NewBestBannerTicksForTests => _newBestBannerTicks;
+    internal int BestScoreForTests => BestScore;
 
     private void ToggleSound()
     {
@@ -767,6 +822,7 @@ internal sealed class EasterEggForm : Form
             PlayTone(780, 1046, 85, priority: true);
         else
             _soundEngine.Stop();
+        ActiveControl = null;
         Focus();
     }
 
@@ -1108,6 +1164,9 @@ internal sealed class EasterEggForm : Form
         _paused = false;
         _score = 0;
         _lives = 3;
+        _initialBestBeforeRun = BestScore;
+        _newBestCelebrated = false;
+        _newBestBannerTicks = 0;
         _particles.Clear();
         _keyLeft = _keyRight = false;
 
@@ -1291,14 +1350,15 @@ internal sealed class EasterEggForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (_dossierActive && keyData is Keys.Enter or Keys.Space)
+        Keys key = keyData & Keys.KeyCode;
+        if (_dossierActive && key is Keys.Enter or Keys.Return or Keys.Space)
         {
-            OnKeyDown(new KeyEventArgs(keyData));
+            OnKeyDown(new KeyEventArgs(key));
             return true;
         }
-        if (keyData is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Space)
+        if (key is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Space or Keys.Enter or Keys.Return)
         {
-            OnKeyDown(new KeyEventArgs(keyData));
+            OnKeyDown(new KeyEventArgs(key));
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -1386,6 +1446,7 @@ internal sealed class EasterEggForm : Form
                 if (e.KeyCode is Keys.Space or Keys.Up or Keys.W) FirePlayerLaser();
                 break;
         }
+        CommitScoreAndCheckBest();
     }
 
     protected override void OnKeyUp(KeyEventArgs e)
@@ -1441,9 +1502,57 @@ internal sealed class EasterEggForm : Form
         PlayTone(1180, 480, 75);
     }
 
+    private void CommitScoreAndCheckBest()
+    {
+        if (_score <= BestScore)
+            return;
+
+        bool brokePreviousRecord = _initialBestBeforeRun > 0 && !_newBestCelebrated && _score > _initialBestBeforeRun;
+        _bestScores[_game] = _score;
+        if (_persistBestScores)
+        {
+            try { HardwareSettings.AuxBestScores = _bestScores; }
+            catch { }
+        }
+        if (brokePreviousRecord)
+            TriggerNewRecordCelebration();
+    }
+
+    private void TriggerNewRecordCelebration()
+    {
+        _newBestCelebrated = true;
+        _newBestBannerTicks = 145;
+        PlayTone(988, 1568, 125, priority: true);
+
+        switch (_game)
+        {
+            case EasterEggGame.FrameCatcher:
+                SpawnSparks(500f, TopBarHeight + 56f, Color.FromArgb(46, 58, 42), 10);
+                SpawnSparks(500f, TopBarHeight + 56f, Color.FromArgb(148, 130, 56), 6);
+                break;
+            case EasterEggGame.BrickBreaker:
+                SpawnSparks(250f, TopBarHeight + 18f, Color.FromArgb(250, 204, 21), 10);
+                SpawnSparks(262f, TopBarHeight + 18f, Color.Cyan, 8);
+                break;
+            case EasterEggGame.JadeSnake:
+                SpawnSparks(320f, TopBarHeight + 18f, Color.FromArgb(250, 204, 21), 12);
+                SpawnSparks(332f, TopBarHeight + 18f, Color.FromArgb(52, 211, 153), 6);
+                break;
+            case EasterEggGame.TetraBlock:
+                SpawnSparks(338f, TopBarHeight + 136f, Color.FromArgb(46, 58, 42), 10);
+                SpawnSparks(338f, TopBarHeight + 136f, Color.FromArgb(165, 138, 46), 6);
+                break;
+            case EasterEggGame.SpaceShield:
+                SpawnSparks(265f, TopBarHeight + 18f, Color.LimeGreen, 10);
+                SpawnSparks(275f, TopBarHeight + 18f, Color.FromArgb(250, 204, 21), 8);
+                break;
+        }
+    }
+
     private void Step()
     {
         _frameTick++;
+        if (_newBestBannerTicks > 0) _newBestBannerTicks--;
         for (int i = _particles.Count - 1; i >= 0; i--)
         {
             var p = _particles[i];
@@ -1459,7 +1568,7 @@ internal sealed class EasterEggForm : Form
 
         if (_paused || _gameOver)
         {
-            if (_particles.Count > 0) Invalidate();
+            if (_particles.Count > 0 || _newBestBannerTicks > 0) Invalidate();
             return;
         }
 
@@ -1472,8 +1581,7 @@ internal sealed class EasterEggForm : Form
             case EasterEggGame.SpaceShield: StepSpaceShield(); break;
         }
 
-        if (_score > BestScore)
-            _bestScores[_game] = _score;
+        CommitScoreAndCheckBest();
         Invalidate();
     }
 
@@ -1847,6 +1955,9 @@ internal sealed class EasterEggForm : Form
             g.FillEllipse(br, p.X - 2.5f, p.Y - 2.5f, 5f, 5f);
         }
 
+        if (_newBestBannerTicks > 0 && !_gameOver)
+            PaintNewBestBadge(g);
+
         if (_paused || _gameOver)
         {
             using var dim = new SolidBrush(Color.FromArgb(175, 14, 16, 22));
@@ -1895,13 +2006,54 @@ internal sealed class EasterEggForm : Form
         SwitchGame(_game);
     }
 
+    private void PaintNewBestBadge(Graphics g)
+    {
+        float fade = Math.Clamp(Math.Min(_newBestBannerTicks / 24f, (145 - _newBestBannerTicks + 6) / 10f), 0f, 1f);
+        int alpha = Math.Clamp((int)(fade * 225f), 0, 225);
+        if (alpha <= 8) return;
+
+        string text = L.T("★ НОВЫЙ РЕКОРД!", "★ NEW BEST!", "★ 新纪录!");
+        using var font = new Font("Segoe UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+        RectangleF pill = _game switch
+        {
+            EasterEggGame.FrameCatcher => new RectangleF(195f, TopBarHeight + 46f, 190f, 18f),
+            EasterEggGame.TetraBlock => new RectangleF(LogicalWidth - 186f, TopBarHeight + 11f, 152f, 18f),
+            _ => new RectangleF(LogicalWidth - 156f, TopBarHeight + 8f, 140f, 19f)
+        };
+
+        if (_game == EasterEggGame.FrameCatcher)
+        {
+            using var bg = new SolidBrush(Color.FromArgb(Math.Min(190, alpha), 34, 46, 30));
+            using var fg = new SolidBrush(Color.FromArgb(alpha, 212, 226, 186));
+            g.FillRoundedRectangleSafe(bg, pill.X, pill.Y, pill.Width, pill.Height, 4f);
+            g.DrawString(text, font, fg, pill, fmt);
+            return;
+        }
+
+        Color accent = _game switch
+        {
+            EasterEggGame.BrickBreaker => Color.FromArgb(244, 114, 182),
+            EasterEggGame.JadeSnake => Color.FromArgb(250, 204, 21),
+            EasterEggGame.TetraBlock => Color.FromArgb(232, 188, 52),
+            _ => Color.FromArgb(74, 222, 128)
+        };
+        using var pillBg = new SolidBrush(Color.FromArgb(Math.Min(155, alpha), 20, 24, 34));
+        using var pillPen = new Pen(Color.FromArgb(alpha, accent), 1.2f);
+        using var textBrush = new SolidBrush(Color.FromArgb(alpha, accent));
+        g.FillRoundedRectangleSafe(pillBg, pill.X, pill.Y, pill.Width, pill.Height, 5f);
+        g.DrawRoundedRectangleSafe(pillPen, pill.X, pill.Y, pill.Width, pill.Height, 5f);
+        g.DrawString(text, font, textBrush, pill, fmt);
+    }
+
     internal static (bool AllFit, string FailureDetails) VerifyConsoleLayoutAtScale(AppLanguage language, float dpiScale, Size workingArea)
     {
         var previousOverride = L.OverrideForTests;
         L.OverrideForTests = language;
         try
         {
-            using var form = new EasterEggForm(GetOrderedGames(language)[0], null, dpiScale, workingArea);
+            using var form = new EasterEggForm(GetOrderedGames(language)[0], null, dpiScale, workingArea, persistBestScores: false);
             form.PerformLayout();
             form._topBar.PerformLayout();
 
@@ -1988,10 +2140,18 @@ internal sealed class EasterEggForm : Form
 
             using var fBig = new Font("Segoe UI", 20f, FontStyle.Bold, GraphicsUnit.Pixel);
             using var fSmall = new Font("Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var fBestBadge = new Font("Segoe UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+            using var fStamp = new Font("Consolas", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
             string overTitle = L.T("ИГРА ОКОНЧЕНА  •  Счёт: 9999", "GAME OVER  •  Score: 9999", "游戏结束  •  得分：9999");
             string overSub = L.T("Enter / R — заново  •  P — пауза  •  Esc — выход", "Enter / R — restart  •  P — pause  •  Esc — close", "Enter / R — 重来  •  P — 暂停  •  Esc — 退出");
+            string bestBadge = L.T("★ НОВЫЙ РЕКОРД!", "★ NEW BEST!", "★ 新纪录!");
+            string fcStamp = L.T("ЭЛЕКТРОНИКА • ЦЕНА 25₽", "POCKET LCD • MADE IN 1984", "电子掌机 • 童年 1984");
+            string tetStamp = L.T("9999-В-1  •  2×AA  •  КИРПИЧИК '89", "9999-IN-1  •  2×AA  •  BRICK GAME '89", "9999合一  •  2×AA  •  俄罗斯方块 '89");
             if (g.MeasureString(overTitle, fBig).Width > LogicalWidth - 32f ||
-                g.MeasureString(overSub, fSmall).Width > LogicalWidth - 32f)
+                g.MeasureString(overSub, fSmall).Width > LogicalWidth - 32f ||
+                g.MeasureString(bestBadge, fBestBadge).Width > 134f ||
+                g.MeasureString(fcStamp, fStamp).Width > 236f ||
+                g.MeasureString(tetStamp, fStamp).Width > LogicalWidth - 76f)
             {
                 return (false, $"{language}@{dpiScale:F2}: Pause/GameOver overlay overflows");
             }
@@ -2180,6 +2340,15 @@ internal sealed class EasterEggForm : Form
         using var lcdGhost = new SolidBrush(Color.FromArgb(24, 28, 38, 26));
         using var lcdGhostPen = new Pen(Color.FromArgb(28, 28, 38, 26), 2f);
         using var railPen = new Pen(Color.FromArgb(46, 58, 42), 3.5f);
+
+        // Ненавязчивое ностальгическое клеймо на заднем стекле ЖК-экрана (под спрайтами).
+        using (var stampBrush = new SolidBrush(Color.FromArgb(44, 28, 38, 26)))
+        using (var stampFont = new Font("Consolas", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var stampFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            string stamp = L.T("ЭЛЕКТРОНИКА • ЦЕНА 25₽", "POCKET LCD • MADE IN 1984", "电子掌机 • 童年 1984");
+            g.DrawString(stamp, stampFont, stampBrush, new RectangleF(165f, lcdRect.Bottom - 23f, 250f, 16f), stampFmt);
+        }
 
         // 7-сегментное табло счёта + «призрачные» сегменты 8888.
         DrawSevenSegNumber(g, lcdRect.Right - 108, lcdRect.Top + 10, _score, 4, lcdDark, lcdGhost);
@@ -2400,6 +2569,23 @@ internal sealed class EasterEggForm : Form
         for (int y = TopBarHeight; y < LogicalHeight; y += 4)
             g.DrawLine(scanPen, 0, y, LogicalWidth, y);
 
+        // Тихий ностальгический силуэт аудиокассеты / VHS на левом краю горизонта.
+        using (var retroPen = new Pen(Color.FromArgb(42, 244, 114, 182), 1.1f))
+        using (var retroBrush = new SolidBrush(Color.FromArgb(42, 244, 114, 182)))
+        using (var retroFont = new Font("Consolas", 9f, FontStyle.Bold, GraphicsUnit.Pixel))
+        {
+            float cx0 = 32f, cy0 = horizonY - 38f;
+            g.DrawRoundedRectangleSafe(retroPen, cx0, cy0, 58f, 34f, 3f);
+            g.DrawRectangle(retroPen, cx0 + 7f, cy0 + 6f, 44f, 15f);
+            g.DrawEllipse(retroPen, cx0 + 14f, cy0 + 9f, 8f, 8f);
+            g.DrawEllipse(retroPen, cx0 + 36f, cy0 + 9f, 8f, 8f);
+            g.DrawLine(retroPen, cx0 + 10f, cy0 + 34f, cx0 + 16f, cy0 + 27f);
+            g.DrawLine(retroPen, cx0 + 48f, cy0 + 34f, cx0 + 42f, cy0 + 27f);
+            g.DrawLine(retroPen, cx0 + 16f, cy0 + 27f, cx0 + 42f, cy0 + 27f);
+            string label = L.T("МК-60 • A", "MIX '84 • A", "C-60 • A");
+            g.DrawString(label, retroFont, retroBrush, cx0 + 6f, cy0 - 13f);
+        }
+
         using var hudFont = new Font("Consolas", 14f, FontStyle.Bold, GraphicsUnit.Pixel);
         string wideTag = _widePaddleTicks > 0 ? "  [WIDE]" : "";
         g.DrawString($"NEON '84   SCORE {_score:D4}   BEST {BestScore:D4}   ♥ {_lives}{wideTag}", hudFont, Brushes.Cyan, 20, TopBarHeight + 12);
@@ -2475,6 +2661,19 @@ internal sealed class EasterEggForm : Form
         g.DrawRectangle(innerGold, offX - 1, offY - 1, w + 2, h + 2);
         foreach (var (cx0, cy0) in new[] { (offX - 5, offY - 5), (offX + w - 5, offY - 5), (offX - 5, offY + h - 5), (offX + w - 5, offY + h - 5) })
             g.DrawRectangle(outerGold, cx0, cy0, 10, 10);
+
+        // Тонкая «шёлковая» печать-напутствие в правом нижнем углу поля (под змейкой).
+        using (var sealPen = new Pen(Color.FromArgb(30, 255, 220, 120), 1f))
+        using (var sealBrush = new SolidBrush(Color.FromArgb(30, 255, 220, 120)))
+        using (var sealFont = new Font("Consolas", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var sealFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            float sx = offX + w - 138f, sy = offY + h - 30f;
+            g.DrawRectangle(sealPen, sx, sy, 22f, 22f);
+            g.DrawRectangle(sealPen, sx + 2f, sy + 2f, 18f, 18f);
+            g.DrawString(L.T("97", "97", "福"), sealFont, sealBrush, new RectangleF(sx, sy, 22f, 22f), sealFmt);
+            g.DrawString(L.T("МОНОХРОМ 3310", "POCKET 3310", "吉祥如意"), sealFont, sealBrush, sx + 27f, sy + 5f);
+        }
 
         // Добыча: красный бумажный фонарик ИЛИ золотой слиток удачи (юаньбао).
         float lx = offX + _lantern.X * cell + 10;
@@ -2581,6 +2780,15 @@ internal sealed class EasterEggForm : Form
         using var lcdFrame = new Pen(Color.FromArgb(62, 74, 56), 2f);
         g.DrawRoundedRectangleSafe(lcdFrame, lcd.X, lcd.Y, lcd.Width, lcd.Height, 6f);
 
+        // Тиснение на нижней пластиковой кромке корпуса (как на настоящей приставке 90-х).
+        using (var moldBrush = new SolidBrush(Color.FromArgb(105, 112, 126)))
+        using (var moldFont = new Font("Consolas", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var moldFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            string moldText = L.T("9999-В-1  •  2×AA  •  КИРПИЧИК '89", "9999-IN-1  •  2×AA  •  BRICK GAME '89", "9999合一  •  2×AA  •  俄罗斯方块 '89");
+            g.DrawString(moldText, moldFont, moldBrush, new RectangleF(34f, LogicalHeight - 20f, LogicalWidth - 68f, 14f), moldFmt);
+        }
+
         int cell = 18;
         int boardX = lcd.X + 26;
         int boardY = lcd.Y + 14;
@@ -2684,6 +2892,21 @@ internal sealed class EasterEggForm : Form
         using var saturnRing = new Pen(Color.FromArgb(75, 210, 180, 130), 2.5f);
         g.FillEllipse(saturnBody, LogicalWidth - 110, TopBarHeight + 48, 34, 34);
         g.DrawArc(saturnRing, LogicalWidth - 126, TopBarHeight + 58, 66, 14, -20, 220);
+
+        // Тихий пролёт исторического зонда/спутника на заднем плане глубокого космоса.
+        using (var probePen = new Pen(Color.FromArgb(44, 148, 197, 255), 1.1f))
+        using (var probeBrush = new SolidBrush(Color.FromArgb(44, 148, 197, 255)))
+        using (var probeFont = new Font("Consolas", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+        {
+            float px = 48f + (_frameTick * 0.22f) % 360f;
+            float py = TopBarHeight + 50f;
+            g.DrawEllipse(probePen, px - 4f, py - 4f, 8f, 8f);
+            g.DrawLine(probePen, px - 3f, py - 2f, px - 14f, py - 8f);
+            g.DrawLine(probePen, px - 3f, py + 2f, px - 15f, py + 6f);
+            g.DrawLine(probePen, px + 3f, py - 2f, px - 10f, py - 10f);
+            g.DrawLine(probePen, px + 3f, py + 2f, px - 11f, py + 9f);
+            g.DrawString(L.T("ПС-1", "VGR-1", "DFH-1"), probeFont, probeBrush, px + 8f, py - 6f);
+        }
 
         using var hudFont = new Font("Consolas", 14f, FontStyle.Bold, GraphicsUnit.Pixel);
         g.DrawString($"WAVE {_wave}   SCORE {_score:D4}   BEST {BestScore:D4}   ♥ {_lives}", hudFont, Brushes.LimeGreen, 18, TopBarHeight + 10);

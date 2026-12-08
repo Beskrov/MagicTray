@@ -16,6 +16,17 @@ internal sealed class TrayCommandPopup : Form
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwcpRound = 2;
     private const int WmDisplayChange = 0x007E;
+    private const int WsExComposited = 0x02000000;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= WsExComposited;
+            return cp;
+        }
+    }
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -30,6 +41,7 @@ internal sealed class TrayCommandPopup : Form
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     private static TrayCommandPopup? _instance;
+    private bool _buildingUi;
 
     internal static Rectangle? GetVisibleBounds()
     {
@@ -728,39 +740,64 @@ internal sealed class TrayCommandPopup : Form
         try
         {
             PopulateTab(idx, _tabStacks[idx], _hw);
-            ThemePalette.Apply(page);
+            if (!_buildingUi)
+                ThemePalette.Apply(page);
         }
         finally
         {
-            page.ResumeLayout(true);
+            page.ResumeLayout(!_buildingUi);
         }
     }
 
     private void SelectTab(int idx)
     {
         _activeTab = Math.Clamp(idx, 0, _tabPages.Count - 1);
-        EnsureTabPopulated(_activeTab);
-        for (int i = 0; i < _tabPages.Count; i++)
+        if (!_buildingUi)
+            SuspendLayout();
+        try
         {
-            _tabPages[i].Visible = i == _activeTab;
-            _tabButtons[i].Tag = i == _activeTab ? "primary" : null;
-            ThemePalette.Apply(_tabButtons[i]);
+            EnsureTabPopulated(_activeTab);
+            for (int i = 0; i < _tabPages.Count; i++)
+            {
+                bool active = i == _activeTab;
+                if (_tabPages[i].Visible != active)
+                    _tabPages[i].Visible = active;
+                string? wantTag = active ? "primary" : null;
+                if (!Equals(_tabButtons[i].Tag, wantTag))
+                {
+                    _tabButtons[i].Tag = wantTag;
+                    if (!_buildingUi)
+                        ThemePalette.Apply(_tabButtons[i]);
+                }
+            }
+            if (_activeTab == 0)
+            {
+                _syncDeckTabUi?.Invoke();
+                _syncDeckBatteryUi?.Invoke();
+            }
+            if (_activeTab == 1)
+                _syncGraphicsTabUi?.Invoke();
+            if (_activeTab == 2)
+                _syncPowerBatteryUi?.Invoke();
+            if (_activeTab == HotkeysTabIndex)
+                _syncHotkeysTabUi?.Invoke();
         }
-        if (_activeTab == 0)
+        finally
         {
-            _syncDeckTabUi?.Invoke();
-            _syncDeckBatteryUi?.Invoke();
+            if (!_buildingUi)
+                ResumeLayout(true);
         }
-        if (_activeTab == 1)
-            _syncGraphicsTabUi?.Invoke();
-        if (_activeTab == 2)
-            _syncPowerBatteryUi?.Invoke();
-        if (_activeTab == HotkeysTabIndex)
-            _syncHotkeysTabUi?.Invoke();
     }
 
     private void BuildUi()
     {
+        _ = ProcessEfficiency.OptCurrentThreadOutOfEfficiencyMode();
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        _buildingUi = true;
+        SuspendLayout();
+        try
+        {
         _tip = new ToolTip { AutoPopDelay = 16000, InitialDelay = 250, ReshowDelay = 100, ShowAlways = true };
         var hw = HardwareCapabilities.Current;
         _hw = hw;
@@ -1044,8 +1081,14 @@ internal sealed class TrayCommandPopup : Form
         }
 
         Controls.Add(root);
-        ThemePalette.Apply(this);
         SelectTab(_activeTab);
+        ThemePalette.Apply(this);
+        }
+        finally
+        {
+            _buildingUi = false;
+            ResumeLayout(false);
+        }
     }
 
     internal static int ComputeHorizontalTabBarHeight(int scaledMinimumHeight, int maxButtonPreferredHeight)
