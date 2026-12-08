@@ -36,6 +36,7 @@ internal sealed class PowerModeEventService : IDisposable
     private readonly Func<bool>? _shouldIgnoreBacklightEvent;
     private readonly Func<bool>? _shouldYieldFirmwareHotkeys;
     private readonly Func<bool>? _shouldYieldStandaloneOsdEvents;
+    private readonly Action? _onStandaloneOsdCameraSync;
     private readonly Action? _onPowerSwitchRejected;
     private ManagementEventWatcher? _watcher;
     private long _lastEventTime;
@@ -61,7 +62,8 @@ internal sealed class PowerModeEventService : IDisposable
         Action<string>? onFirmwareAlert = null,
         Func<bool>? shouldYieldFirmwareHotkeys = null,
         Action? onPowerSwitchRejected = null,
-        Func<bool>? shouldYieldStandaloneOsdEvents = null)
+        Func<bool>? shouldYieldStandaloneOsdEvents = null,
+        Action? onStandaloneOsdCameraSync = null)
     {
         _onModeChanged = onModeChanged;
         _onBacklightChanged = onBacklightChanged;
@@ -74,6 +76,7 @@ internal sealed class PowerModeEventService : IDisposable
         _shouldYieldFirmwareHotkeys = shouldYieldFirmwareHotkeys;
         _onPowerSwitchRejected = onPowerSwitchRejected;
         _shouldYieldStandaloneOsdEvents = shouldYieldStandaloneOsdEvents;
+        _onStandaloneOsdCameraSync = onStandaloneOsdCameraSync;
     }
 
     internal static string? DescribeFirmwareAlert(uint code) => code switch
@@ -153,8 +156,14 @@ internal sealed class PowerModeEventService : IDisposable
         // Официальный автономный драйвер HONOR OSD (osdservice / OSD_Daemon) сам переключает
         // микрофон (F7), камеру (F8), Wi-Fi (F9) и WinLock даже без PC Manager.
         // Повторное переключение со стороны MagicTray даёт двойной клик (!(!x) == x) и ломает клавиши.
+        // Но для камеры (F8) дополнительно пассивно синхронизируем системный тумблер приватности Windows,
+        // т.к. старый драйвер multipinmft.dll не всегда гасит MJPG/Studio Effects на свежей Windows 11.
         if (IsStandaloneOsdHandledEvent(code) && _shouldYieldStandaloneOsdEvents?.Invoke() == true)
+        {
+            if (code == CameraKeyCode && Accept(ref _lastCameraKeyTime))
+                _onStandaloneOsdCameraSync?.Invoke();
             return;
+        }
 
         if (code == MicMuteKeyCode)
         {

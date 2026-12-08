@@ -255,6 +255,15 @@ internal static partial class NativeMethods
     internal static partial bool SetForegroundWindow(IntPtr hWnd);
 
     [LibraryImport("user32.dll")]
+    internal static partial IntPtr GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    internal static partial uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [LibraryImport("user32.dll")]
+    internal static partial short GetAsyncKeyState(int vKey);
+
+    [LibraryImport("user32.dll")]
     internal static partial int TrackPopupMenuEx(
         IntPtr menu, uint flags, int x, int y, IntPtr window, IntPtr tpmParams);
 

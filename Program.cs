@@ -47,6 +47,7 @@ internal static class Program
             "--set-keyboard-backlight" => Interactive(AlsoRegister(SetKeyboardBacklight), value),
             "--set-keyboard-backlight-timeout" => Interactive(AlsoRegister(SetKeyboardBacklightTimeout), value),
             "--set-camera-off" => Interactive(AlsoRegister(SetCameraOff), value),
+            "--set-camera-pnp" => Interactive(AlsoRegister(SetCameraPnp), value),
             "--read-sensors" => Interactive(AlsoRegister(ReadSensors), value),
 
             "--apply-battery-mode" => Silent(SetBatteryMode, value),
@@ -64,6 +65,7 @@ internal static class Program
             "--apply-keyboard-backlight" => Silent(SetKeyboardBacklight, value),
             "--apply-keyboard-backlight-timeout" => Silent(SetKeyboardBacklightTimeout, value),
             "--apply-camera-off" => Silent(SetCameraOff, value),
+            "--apply-camera-pnp" => Silent(SetCameraPnp, value),
 
             // Приходит и со значением (через фоновую задачу), и без него,
             // когда задача ещё не установлена и приложение поднимается через UAC.
@@ -325,6 +327,14 @@ internal static class Program
 
         CameraMuteController.SetCameraOff(off);
         return true;
+    }
+
+    private static bool SetCameraPnp(string? value)
+    {
+        if (!bool.TryParse(value, out var off))
+            return false;
+
+        return CameraMuteController.SetCameraPnpOnly(off);
     }
 
     private static bool ReadSensors(string? requestId)

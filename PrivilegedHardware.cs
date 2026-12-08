@@ -152,6 +152,9 @@ internal static class PrivilegedHardware
     internal static bool TryRunCameraTask(bool off)
         => TryRunTask(Elevation.Interactive, "--apply-camera-off", off.ToString());
 
+    internal static Task<bool> TryRunCameraPnpTaskAsync(bool off, Elevation elevation = Elevation.UnlessDeclined)
+        => Task.Run(() => TryRunTask(elevation, "--apply-camera-pnp", off.ToString()));
+
     internal static bool TryRunGrantCameraAccessTask(Elevation elevation)
         => TryRunTask(elevation, "--grant-camera-access", "1");
 
@@ -317,6 +320,7 @@ internal static class PrivilegedHardware
         or "--apply-gpu-oc"
         or "--apply-idle-services"
         or "--apply-camera-off"
+        or "--apply-camera-pnp"
         or "--grant-brightness-access"
         or "--grant-camera-access"
         or "--read-sensors" => true,
@@ -369,6 +373,8 @@ internal static class PrivilegedHardware
             case "--apply-camera-off" when bool.TryParse(value, out var cameraOff):
                 CameraMuteController.SetCameraOff(cameraOff);
                 return true;
+            case "--apply-camera-pnp" when bool.TryParse(value, out var cameraPnpOff):
+                return CameraMuteController.SetCameraPnpOnly(cameraPnpOff);
             case "--apply-idle-services":
                 return IdleTriggerService.RunCli(value) == 0;
             case "--apply-gpu-oc":

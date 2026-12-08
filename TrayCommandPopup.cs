@@ -2995,6 +2995,45 @@ internal sealed class TrayCommandPopup : Form
                 fnControls.Add(cbFnLock);
             }
 
+            if (CameraMuteController.TryGetCameraPnpDisabledState().HasValue)
+            {
+                var cbHardCameraPnp = new CheckBox
+                {
+                    Text = L.T("Жёсткое отключение камеры по F8 (PnP)", "Hard camera disable on F8 (PnP)", "按 F8 硬件级禁用摄像头 (PnP)"),
+                    Checked = CameraMuteController.ShouldUseHardPnpDisable(),
+                    AutoSize = true,
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+                };
+                Tip(cbHardCameraPnp, L.T(
+                    "• Вкл (PnP): полностью отключает устройство камеры в Windows — гарантированно перекрывает видео в Telegram, браузерах, «Камере» и Windows Studio Effects (при активном звонке кадр замирает). Автоматически выбрано для multipinmft.dll и Windows 11 со Studio Effects.\n" +
+                    "• Выкл (мягкий режим): переключает только флаг драйвера HONOR CameraStatus (плавный чёрный кадр без зависания звонка; работает на SonixDeviceMFT без Studio Effects).",
+                    "• On (PnP): disables the camera device in Windows — guarantees privacy in Telegram, browsers, Camera app, and Windows Studio Effects (freezes active call video). Auto-selected for multipinmft.dll and Windows Studio Effects.\n" +
+                    "• Off (soft mode): toggles only HONOR's CameraStatus flag (smooth black frame without freezing active calls; works on SonixDeviceMFT without Studio Effects).",
+                    "• 开启 (PnP)：在 Windows 系统层直接禁用摄像头设备，确保在 Telegram、浏览器、相机与 Studio Effects 中彻底断流（通话中画面会定格）。自动适配 multipinmft.dll 与 Studio Effects。\n" +
+                    "• 关闭（柔和模式）：仅切换 HONOR 驱动 CameraStatus 标志（黑屏不中断通话，适用于无 Studio Effects 的 SonixDeviceMFT）。"));
+                cbHardCameraPnp.Click += async (_, _) =>
+                {
+                    bool enableHard = cbHardCameraPnp.Checked;
+                    HardwareSettings.CameraHardPnpDisable = enableHard;
+                    if (!enableHard && CameraMuteController.TryGetCameraPnpDisabledState() == true)
+                    {
+                        // Если пользователь отключил жёсткий PnP-режим, а камера сейчас отключена в PnP — сразу вернём её.
+                        try
+                        {
+                            _ = await PrivilegedHardware.TryRunCameraPnpTaskAsync(false, Elevation.UnlessDeclined);
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLog.Error("Could not re-enable camera PnP after switching to soft mode", ex);
+                        }
+                    }
+                    _notify(enableHard
+                        ? L.T("Камера (F8): жёсткое отключение в системе (PnP).", "Camera (F8): hard system disable (PnP).", "摄像头 (F8)：已切换为硬件级禁用 (PnP)。")
+                        : L.T("Камера (F8): мягкий режим драйвера (чёрный кадр).", "Camera (F8): soft driver mode (black frame).", "摄像头 (F8)：已切换为驱动柔和黑屏模式。"));
+                };
+                fnControls.Add(cbHardCameraPnp);
+            }
+
             var lblFirmwareKeys = new Label
             {
                 Text = L.T(
@@ -3340,9 +3379,24 @@ internal sealed class TrayCommandPopup : Form
             ThemePalette.Apply(lblCustomList);
 
             bool bgOsdRunning = PcManagerCompatService.IsBackgroundOsdRunning();
-            if (lblF10 is not null) lblF10.Text = GpuController.GetFnKeyActionLabel("F10");
-            if (lblF11 is not null) lblF11.Text = GpuController.GetFnKeyActionLabel("F11");
-            if (lblF12 is not null) lblF12.Text = GpuController.GetFnKeyActionLabel("F12");
+            bool yieldFnKeys = PcManagerCompatService.ShouldYieldFirmwareHotkeys();
+            var compatInfoNow = PcManagerCompatService.DetectLive();
+            string compatMgrShort = string.IsNullOrWhiteSpace(compatInfoNow.PrimaryAppName) ? "PC Manager" : compatInfoNow.PrimaryAppName;
+
+            void SetFnRowLabel(Label? lbl, string keyTag)
+            {
+                if (lbl is null) return;
+                string actLabel = GpuController.GetFnKeyActionLabel(keyTag);
+                lbl.Text = yieldFnKeys
+                    ? L.T($"{actLabel} (пауза — {compatMgrShort})", $"{actLabel} (paused — {compatMgrShort})", $"{actLabel}（已让出 — {compatMgrShort}）")
+                    : actLabel;
+                lbl.Tag = yieldFnKeys ? "muted" : null;
+                ThemePalette.Apply(lbl);
+            }
+
+            SetFnRowLabel(lblF10, "F10");
+            SetFnRowLabel(lblF11, "F11");
+            SetFnRowLabel(lblF12, "F12");
 
             if (lblOsdStatus is not null)
             {

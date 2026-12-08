@@ -308,11 +308,12 @@ internal sealed class MagicTrayContext : ApplicationContext
                 HandleCameraKey,
                 HandleScreenshotKey,
                 ShouldIgnoreBacklightEvent,
-                null,
+                HandleWifiKeyFromFirmware,
                 ShowGpuBalloon,
                 PcManagerCompatService.ShouldYieldFirmwareHotkeys,
                 HandlePowerSwitchRejected,
-                () => PcManagerCompatService.IsBackgroundOsdRunning());
+                () => PcManagerCompatService.IsBackgroundOsdRunning(),
+                HandleStandaloneOsdCameraSync);
             events.Start();
             _powerModeEvents = events;
             // Приложение могло закрыться, пока служба поднималась.
@@ -1999,25 +2000,83 @@ internal sealed class MagicTrayContext : ApplicationContext
         });
     }
 
+    private int _cameraOsdSyncInFlight;
+    private int _cameraOsdSyncPending;
+
+    // Пассивная синхронизация аппаратного PnP-состояния камеры (SetupAPI DICS_DISABLE/ENABLE)
+    // после того, как автономный HONOR OSD обработал F8 и обновил CameraStatus.
+    // Не меняет CameraStatus и не дублирует иконку OSD; при быстрых повторных кликах сворачивает очередь к финальному состоянию.
+    private void HandleStandaloneOsdCameraSync()
+    {
+        if (_disposed || !CameraMuteController.ShouldUseHardPnpDisable())
+            return;
+
+        Interlocked.Exchange(ref _cameraOsdSyncPending, 1);
+        if (Interlocked.Exchange(ref _cameraOsdSyncInFlight, 1) != 0)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!_disposed && Interlocked.Exchange(ref _cameraOsdSyncPending, 0) != 0)
+                {
+                    int? before = CameraMuteController.ReadHonorCameraStatusRaw();
+                    int? after = before;
+                    for (int i = 0; i < 8; i++)
+                    {
+                        await Task.Delay(40).ConfigureAwait(false);
+                        if (_disposed)
+                            return;
+                        after = CameraMuteController.ReadHonorCameraStatusRaw();
+                        if (after.HasValue && after != before)
+                            break;
+                    }
+
+                    if (!after.HasValue)
+                        continue;
+
+                    bool wantOff = after.Value == 0;
+                    bool? currentPnpOff = CameraMuteController.TryGetCameraPnpDisabledState();
+                    if (currentPnpOff.HasValue && currentPnpOff.Value == wantOff)
+                        continue;
+
+                    bool ok = await PrivilegedHardware.TryRunCameraPnpTaskAsync(wantOff, Elevation.UnlessDeclined).ConfigureAwait(false);
+                    AppLog.Info($"Synced Camera PnP with HONOR OSD (CameraStatus={after.Value}, disable={wantOff}, ok={ok})");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Failed to sync Camera PnP with HONOR OSD", ex);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _cameraOsdSyncInFlight, 0);
+                if (!_disposed && Volatile.Read(ref _cameraOsdSyncPending) != 0)
+                    HandleStandaloneOsdCameraSync();
+            }
+        });
+    }
+
     /// <summary>
     /// Состояние камеры нигде не видно - ни лампочки на клавише, ни индикатора
     /// в системе, - поэтому о переключении сообщает уведомление оболочки.
     /// </summary>
     private void ShowCameraNotification(bool off)
     {
-        bool privacyFallback = CameraMuteController.UsesWindowsPrivacyFallback;
+        bool hardPnp = CameraMuteController.ShouldUseHardPnpDisable();
         ShowNotification(
             off
                 ? L.T("Камера выключена", "Camera is off", "摄像头已关闭")
                 : L.T("Камера включена", "Camera is on", "摄像头已开启"),
-            privacyFallback
+            hardPnp
                 ? (off
-                    ? L.T("Доступ приложений к камере заблокирован (приватность Windows).",
-                        "Camera access blocked for apps (Windows Privacy).",
-                        "已通过 Windows 隐私设置阻止应用访问摄像头。")
-                    : L.T("Доступ приложений к камере восстановлен.",
-                        "Camera access restored for apps.",
-                        "已恢复应用对摄像头的访问。"))
+                    ? L.T("Камера аппаратно отключена в системе (PnP).",
+                        "Camera device disabled in Windows (PnP).",
+                        "摄像头已在系统层硬件禁用 (PnP)。")
+                    : L.T("Камера снова активна.",
+                        "Camera device is active again.",
+                        "摄像头已重新启用。"))
                 : (off
                     ? L.T("Приложения получают чёрный кадр.",
                         "Apps receive a black frame.",
@@ -2027,7 +2086,73 @@ internal sealed class MagicTrayContext : ApplicationContext
                         "应用程序可以再次获取画面。")));
     }
 
-    // Клавиша F9. Переключает Wi-Fi нативно через wlanapi.dll.
+    // Клавиша F9 (WMI 0x289 = KEY_WLAN).
+    // Срабатывает только если HONOR OSD не запущен и на модели это реально Wi-Fi, а не проекция экрана (Win+P).
+    private void HandleWifiKeyFromFirmware()
+    {
+        if (_disposed)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            if (IsDisplayProjectionTriggered())
+                return;
+            await Task.Delay(60).ConfigureAwait(false);
+            if (_disposed || IsDisplayProjectionTriggered())
+                return;
+
+            if (WifiToggleController.Toggle() is { } enabled)
+            {
+                ShowGpuBalloon(enabled
+                    ? L.T("Wi-Fi включён.", "Wi-Fi enabled.", "Wi-Fi 已开启。")
+                    : L.T("Wi-Fi выключен.", "Wi-Fi disabled.", "Wi-Fi 已关闭。"));
+            }
+        });
+    }
+
+    private static bool IsDisplayProjectionTriggered()
+    {
+        try
+        {
+            if ((NativeMethods.GetAsyncKeyState(0x5B) & 0x8000) != 0 // VK_LWIN
+                || (NativeMethods.GetAsyncKeyState(0x5C) & 0x8000) != 0 // VK_RWIN
+                || (NativeMethods.GetAsyncKeyState(0x50) & 0x8000) != 0) // 'P'
+                return true;
+
+            using var dispProcs = new DisposableProcessArray(Process.GetProcessesByName("DisplaySwitch"));
+            if (dispProcs.Length > 0)
+                return true;
+
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            if (fg != IntPtr.Zero)
+            {
+                _ = NativeMethods.GetWindowThreadProcessId(fg, out uint pid);
+                if (pid != 0)
+                {
+                    using var p = Process.GetProcessById((int)pid);
+                    if (p.ProcessName.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase)
+                        || p.ProcessName.Equals("ShellHost", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private readonly struct DisposableProcessArray(Process[] items) : IDisposable
+    {
+        public int Length => items.Length;
+        public void Dispose()
+        {
+            foreach (var p in items)
+            {
+                try { p.Dispose(); } catch { }
+            }
+        }
+    }
+
+    // Ручное переключение Wi-Fi (хоткей wifi_toggle).
     private void HandleWifiKey()
     {
         if (_disposed)

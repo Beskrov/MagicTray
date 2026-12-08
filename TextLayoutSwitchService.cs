@@ -41,6 +41,17 @@ internal sealed class TextLayoutSwitchService : IDisposable
     private const ushort VkV = 0x56;
     private const ushort VkLWin = 0x5B;
     private const ushort VkRWin = 0x5C;
+    private const ushort VkLShift = 0xA0;
+    private const ushort VkRShift = 0xA1;
+    private const ushort VkLControl = 0xA2;
+    private const ushort VkRControl = 0xA3;
+    private const ushort VkLMenu = 0xA4;
+    private const ushort VkRMenu = 0xA5;
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenElevationClass = 20;
+    private const int ErrorAccessDenied = 5;
 
     private const uint WmInputLangChangeRequest = 0x0050;
     private const int PrimaryLangRussian = 0x19;
@@ -56,10 +67,16 @@ internal sealed class TextLayoutSwitchService : IDisposable
     private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
@@ -69,6 +86,18 @@ internal sealed class TextLayoutSwitchService : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int GetKeyboardLayoutList(int nBuff, [Out] IntPtr[]? lpList);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass, out uint tokenInformation, int tokenInformationLength, out int returnLength);
 
     [StructLayout(LayoutKind.Explicit)]
     private struct INPUT
@@ -114,6 +143,9 @@ internal sealed class TextLayoutSwitchService : IDisposable
     private bool _caseRegistered;
     private int _busy;
     private bool _disposed;
+
+    internal static bool? LastLayoutHotkeyRegistered { get; private set; }
+    internal static bool? LastCaseHotkeyRegistered { get; private set; }
 
     internal bool LayoutHotkeyActive => _layoutRegistered;
     internal bool LayoutHotkeyConflicted => !_layoutRegistered && HardwareSettings.TextLayoutHotkeyKey != 0;
@@ -365,11 +397,13 @@ internal sealed class TextLayoutSwitchService : IDisposable
         uint layoutKey = HardwareSettings.TextLayoutHotkeyKey;
         if (layoutKey != 0 && (layoutMods != 0 || IsStandaloneKeyAllowed((Keys)layoutKey)))
             _layoutRegistered = RegisterHotKey(_hwnd, LayoutHotkeyId, layoutMods | ModNoRepeat, layoutKey);
+        LastLayoutHotkeyRegistered = layoutKey == 0 ? null : _layoutRegistered;
 
         uint caseMods = HardwareSettings.TextCaseHotkeyModifiers;
         uint caseKey = HardwareSettings.TextCaseHotkeyKey;
         if (caseKey != 0 && (caseMods != 0 || IsStandaloneKeyAllowed((Keys)caseKey)))
             _caseRegistered = RegisterHotKey(_hwnd, CaseHotkeyId, caseMods | ModNoRepeat, caseKey);
+        LastCaseHotkeyRegistered = caseKey == 0 ? null : _caseRegistered;
 
         return true;
     }
@@ -404,7 +438,17 @@ internal sealed class TextLayoutSwitchService : IDisposable
         ClipboardSnapshot? savedClipboard = null;
         try
         {
-            await WaitForModifierReleaseAsync();
+            if (IsForegroundWindowHigherIntegrity())
+            {
+                _notify?.Invoke(L.T(
+                    "Активное окно запущено от Администратора — Windows блокирует замену текста из обычного процесса. Нажмите «🛡» в Пульте, чтобы перезапустить MagicTray от Администратора.",
+                    "The active window is running as Administrator — Windows blocks text replacement from a standard process. Click \"🛡\" in Control Deck to elevate MagicTray.",
+                    "当前窗口以管理员权限运行，Windows 阻止普通进程替换文本。请点击控制台中的「🛡」以管理员身份重启 MagicTray。"));
+                return;
+            }
+
+            uint triggerVk = caseOnly ? HardwareSettings.TextCaseHotkeyKey : HardwareSettings.TextLayoutHotkeyKey;
+            await WaitForModifierReleaseAsync(triggerVk);
             ReleaseStuckModifiers();
 
             savedClipboard = CaptureClipboardSnapshot();
@@ -412,14 +456,14 @@ internal sealed class TextLayoutSwitchService : IDisposable
             uint seq0 = GetClipboardSequenceNumber();
             SendKeyChord(VkControl, VkC);
 
-            bool copied = await WaitClipboardSequenceChangeAsync(seq0, 220);
+            bool copied = await WaitClipboardSequenceChangeAsync(seq0, 280);
             if (!copied && HardwareSettings.TextLayoutLastWordFallback)
             {
                 SendCtrlShiftLeft();
-                await Task.Delay(45);
+                await Task.Delay(60);
                 uint seq1 = GetClipboardSequenceNumber();
                 SendKeyChord(VkControl, VkC);
-                copied = await WaitClipboardSequenceChangeAsync(seq1, 220);
+                copied = await WaitClipboardSequenceChangeAsync(seq1, 280);
             }
 
             if (!copied || !Clipboard.ContainsText())
@@ -442,9 +486,9 @@ internal sealed class TextLayoutSwitchService : IDisposable
             }
 
             SetClipboardTextNoHistory(converted);
-            await Task.Delay(25);
+            await Task.Delay(30);
             SendKeyChord(VkControl, VkV);
-            await Task.Delay(140);
+            await Task.Delay(220);
 
             if (!caseOnly && HardwareSettings.TextLayoutAutoSwitchKeyboard && targetLayout != TargetKeyboardLayout.None)
                 SwitchForegroundKeyboardLayout(targetLayout);
@@ -464,11 +508,62 @@ internal sealed class TextLayoutSwitchService : IDisposable
         }
     }
 
-    private static async Task WaitForModifierReleaseAsync()
+    /// <summary>
+    /// Проверяет Windows UIPI: обычный (не-админский) процесс не может отправлять SendInput
+    /// в окно программы, запущенной от имени Администратора.
+    /// </summary>
+    internal static bool IsForegroundWindowHigherIntegrity()
+    {
+        if (ExtendedTools.IsAdmin())
+            return false;
+
+        try
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero)
+                return false;
+
+            _ = GetWindowThreadProcessId(fg, out uint pid);
+            if (pid == 0 || pid == (uint)Environment.ProcessId)
+                return false;
+
+            IntPtr hProc = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+            if (hProc == IntPtr.Zero)
+                return Marshal.GetLastWin32Error() == ErrorAccessDenied;
+
+            try
+            {
+                if (!OpenProcessToken(hProc, TokenQuery, out IntPtr hTok))
+                    return Marshal.GetLastWin32Error() == ErrorAccessDenied;
+
+                try
+                {
+                    if (GetTokenInformation(hTok, TokenElevationClass, out uint elevated, sizeof(uint), out _))
+                        return elevated != 0;
+                    return false;
+                }
+                finally
+                {
+                    CloseHandle(hTok);
+                }
+            }
+            finally
+            {
+                CloseHandle(hProc);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task WaitForModifierReleaseAsync(uint triggerVk)
     {
         for (int attempt = 0; attempt < 40; attempt++)
         {
-            if (!IsAnyModifierPressed())
+            bool triggerDown = triggerVk != 0 && (GetAsyncKeyState((int)triggerVk) & 0x8000) != 0;
+            if (!IsAnyModifierPressed() && !triggerDown)
                 break;
             await Task.Delay(15);
         }
@@ -481,19 +576,35 @@ internal sealed class TextLayoutSwitchService : IDisposable
         || (GetAsyncKeyState(VkLWin) & 0x8000) != 0
         || (GetAsyncKeyState(VkRWin) & 0x8000) != 0;
 
+    private static INPUT MakeKeyInput(ushort vk, bool keyUp, bool extended = false)
+    {
+        uint flags = (keyUp ? KeyeventfKeyup : 0u) | (extended ? KeyeventfExtendedkey : 0u);
+        return new INPUT
+        {
+            type = InputKeyboard,
+            ki = new KEYBDINPUT
+            {
+                wVk = vk,
+                wScan = (ushort)MapVirtualKeyW(vk, 0),
+                dwFlags = flags
+            }
+        };
+    }
+
     private static void ReleaseStuckModifiers()
     {
-        var ups = new List<INPUT>(4);
-        foreach (ushort vk in new[] { VkControl, VkShift, VkMenu, VkLWin, VkRWin })
+        var ups = new List<INPUT>(8);
+        (ushort Vk, bool Extended)[] mods =
+        [
+            (VkLControl, false), (VkRControl, true),
+            (VkLShift, false), (VkRShift, true),
+            (VkLMenu, false), (VkRMenu, true),
+            (VkLWin, true), (VkRWin, true)
+        ];
+        foreach (var (vk, ext) in mods)
         {
             if ((GetAsyncKeyState(vk) & 0x8000) != 0)
-            {
-                ups.Add(new INPUT
-                {
-                    type = InputKeyboard,
-                    ki = new KEYBDINPUT { wVk = vk, dwFlags = KeyeventfKeyup }
-                });
-            }
+                ups.Add(MakeKeyInput(vk, keyUp: true, extended: ext));
         }
         if (ups.Count > 0)
             _ = SendInput((uint)ups.Count, ups.ToArray(), Marshal.SizeOf<INPUT>());
@@ -501,12 +612,13 @@ internal sealed class TextLayoutSwitchService : IDisposable
 
     private static void SendKeyChord(ushort modifierVk, ushort keyVk)
     {
+        ushort actualMod = modifierVk == VkControl ? VkLControl : modifierVk;
         var inputs = new INPUT[]
         {
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = modifierVk } },
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = keyVk } },
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = keyVk, dwFlags = KeyeventfKeyup } },
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = modifierVk, dwFlags = KeyeventfKeyup } }
+            MakeKeyInput(actualMod, keyUp: false),
+            MakeKeyInput(keyVk, keyUp: false),
+            MakeKeyInput(keyVk, keyUp: true),
+            MakeKeyInput(actualMod, keyUp: true)
         };
         _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
     }
@@ -515,12 +627,12 @@ internal sealed class TextLayoutSwitchService : IDisposable
     {
         var inputs = new INPUT[]
         {
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = VkControl } },
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = VkShift } },
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = VkLeft, dwFlags = KeyeventfExtendedkey } },
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = VkLeft, dwFlags = KeyeventfExtendedkey | KeyeventfKeyup } },
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = VkShift, dwFlags = KeyeventfKeyup } },
-            new() { type = InputKeyboard, ki = new KEYBDINPUT { wVk = VkControl, dwFlags = KeyeventfKeyup } }
+            MakeKeyInput(VkLControl, keyUp: false),
+            MakeKeyInput(VkLShift, keyUp: false),
+            MakeKeyInput(VkLeft, keyUp: false, extended: true),
+            MakeKeyInput(VkLeft, keyUp: true, extended: true),
+            MakeKeyInput(VkLShift, keyUp: true),
+            MakeKeyInput(VkLControl, keyUp: true)
         };
         _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
     }

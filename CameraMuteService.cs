@@ -75,20 +75,19 @@ internal sealed class CameraMuteService
 
         try
         {
-            // Права ещё не выданы. Сначала выдаём их: запуск задачи стоит секунд,
-            // и платить эту цену на каждом нажатии незачем - после выдачи значение
-            // пишется прямо отсюда.
+            // Для PnP-отключения камеры требуется привилегированный экземпляр — запускаем фоновую задачу напрямую.
+            if (CameraMuteController.ShouldUseHardPnpDisable() && CameraMuteController.TryGetCameraPnpDisabledState().HasValue)
+                return PrivilegedHardware.TryRunCameraTask(off);
+
+            // Права на ветку реестра ещё не выданы: выдаём один раз и пишем напрямую.
             if (GrantAccessOnce(Elevation.Interactive) && CameraMuteController.TrySetCameraOff(off))
                 return true;
 
-            // Выдать права не удалось - остаётся длинный путь: значение пишет
-            // сама привилегированная задача.
             if (PrivilegedHardware.TryRunCameraTask(off))
                 return true;
         }
         catch (Exception exception)
         {
-            // В том числе отказ от запроса UAC - клавиша тогда просто не сработала.
             AppLog.Error("Could not switch the camera", exception);
             return false;
         }

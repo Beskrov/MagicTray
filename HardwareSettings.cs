@@ -46,6 +46,7 @@ internal static class HardwareSettings
     private const string ChargeOnceFullReachedUtcValue = "ChargeOnceFullReachedUtc";
     private const string FnLockEnabledValue = "FnLockEnabled";
     private const string FnLockSupportedValue = "FnLockSupported";
+    private const string CameraHardPnpDisableValue = "CameraHardPnpDisable";
     private const string LidPowerOnEnabledValue = "LidPowerOnEnabled";
     private const string LidPowerOnSupportedValue = "LidPowerOnSupported";
     private const string ChargeTurboEnabledValue = "ChargeTurboEnabled";
@@ -260,6 +261,17 @@ internal static class HardwareSettings
     {
         get => ReadInt(FnLockEnabledValue) is { } value ? value != 0 : null;
         set => WriteInt(FnLockEnabledValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    /// <summary>
+    /// null — умный автовыбор (мягкий чёрный кадр на SonixDeviceMFT без Studio Effects,
+    /// жёсткое PnP-отключение на multipinmft / Windows Studio Effects);
+    /// true/false — явный выбор пользователя во вкладке «Хоткеи».
+    /// </summary>
+    internal static bool? CameraHardPnpDisable
+    {
+        get => ReadInt(CameraHardPnpDisableValue) is { } value ? value != 0 : null;
+        set => WriteInt(CameraHardPnpDisableValue, value.HasValue ? value.Value ? 1 : 0 : null);
     }
 
     internal static bool? FnLockSupported

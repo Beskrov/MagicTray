@@ -13,6 +13,22 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.4.5",
+            "2026-12-08",
+            () => L.T(
+                "• Надёжное отключение камеры по F8 на Windows 11 (умный PnP-режим + галочка): на моделях с multipinmft.dll и Windows Studio Effects (hvcam://), где старый драйвер HONOR не гасит кадр, MagicTray теперь автоматически использует нативное аппаратное отключение PnP-устройства камеры (SetupAPI) — гарантированно перекрывает видео в Telegram, браузерах, «Камере» и Studio Effects (не трогая микрофон и ИК-камеру Windows Hello), синхронизируется с работающим HONOR OSD без дублей уведомлений и настраивается галочкой «Жёсткое отключение камеры по F8 (PnP)» во вкладке «Хоткеи» (на SonixDeviceMFT без Studio Effects по умолчанию остаётся мягкий чёрный кадр без стоп-кадра в звонках).\r\n" +
+                "• Замена раскладки и регистра (TextLayout): добавлена проверка Windows UIPI (если активное окно запущено от Администратора, а MagicTray — без прав админа, вместо тишины появляется понятное уведомление с подсказкой нажать «🛡» в Пульте), реальные скан-коды клавиш (MapVirtualKeyW), ожидание отпускания самой клавиши хоткея (включая CapsLock и `), раздельное отпускание левых/правых модификаторов, увеличенные паузы для браузеров/Electron и отображение точного статуса хоткеев (ok/busy) в диагностике.\r\n" +
+                "• Нативный Wi-Fi по Fn + F9 (с защитой от проекции Win + P): на ноутбуках HONOR с иконкой Wi-Fi на F9 без HONOR OSD клавиша снова переключает Wi-Fi с угловым уведомлением, а на моделях с проекцией Win + P срабатывает двойная защита (никаких ложных уведомлений и отключений Wi-Fi).\r\n" +
+                "• Прозрачность режима совместимости с PC Manager: при активной совместимости строки Fn + F10–F12 в Пульте явно помечаются «(пауза — PC Manager)», а внутри окна настройки клавиши выводится наглядное предупреждение.",
+                "• Reliable F8 Camera Kill on Windows 11 (Smart PnP mode + toggle): on laptops with multipinmft.dll or Windows Studio Effects (hvcam://) where legacy HONOR MFT drivers fail to blank MJPG frames, MagicTray now automatically uses native SetupAPI PnP disable/enable (strictly on RGB Camera devices — leaving mic and Windows Hello IR untouched), syncs cleanly with running HONOR OSD without duplicate notifications, and exposes a \"Hard camera disable on F8 (PnP)\" toggle in Hotkeys (keeping smooth soft black-frame mode by default on SonixDeviceMFT without Studio Effects).\r\n" +
+                "• Text Layout & Case Switcher reliability: detects Windows UIPI when the active window is elevated while MagicTray runs standard (showing a clear toast guiding you to click \"🛡\" in Control Deck instead of failing silently), adds hardware scan codes (MapVirtualKeyW), waits for trigger key release (including CapsLock/`), releases left/right modifiers individually, tunes Chromium/Electron paste timings, and reports exact hotkey registration status (ok/busy) in Diagnostics.\r\n" +
+                "• Native Fn + F9 Wi-Fi toggle with Win + P projection guard: restores native Wi-Fi toggling on HONOR laptops with a WMI Wi-Fi F9 key when HONOR OSD is absent, while detecting Windows Projection (Win + P / DisplaySwitch / ShellHost) so projection laptops never see false Wi-Fi toggles.\r\n" +
+                "• Clearer PC Manager compatibility status: Fn + F10–F12 rows in Control Deck now show \"(paused — PC Manager)\" when yielding, and the key editor dialog displays an inline warning banner.",
+                "• Windows 11 下可靠的 F8 摄像头关闭（智能 PnP 模式与开关）：在 multipinmft.dll 或启用 Windows Studio Effects (hvcam://) 导致旧驱动无法黑屏的机型上，MagicTray 自动启用原生 SetupAPI 硬件级禁用/启用摄像头（仅作用于普通 RGB 摄像头，不影响麦克风与 Windows Hello 红外镜头），与运行中的 HONOR OSD 无缝同步且不重复弹窗，并在“快捷键”页提供“按 F8 硬件级禁用摄像头 (PnP)”勾选开关（无 Studio Effects 的 SonixDeviceMFT 默认保留不中断通话的柔和黑屏模式）。\r\n" +
+                "• 文本布局与大小写转换加固：检测 Windows UIPI（前台窗口为管理员权限时明确提示点击控制台「🛡」提权），补充硬件扫描码 (MapVirtualKeyW)、等待触发键释放、分别释放左右修饰键、优化浏览器/Electron 粘贴时序，并在诊断报告中显示快捷键注册状态 (ok/busy)。\r\n" +
+                "• 带 Win + P 投屏防误触的原生 Fn + F9 Wi-Fi 开关：无 HONOR OSD 时为带 WMI Wi-Fi 键的机型恢复原生 Wi-Fi 切换，同时识别 Win + P / 投屏面板避免误关闭 Wi-Fi。\r\n" +
+                "• 电脑管家兼容模式提示更直观：控制台 Fn + F10–F12 列表直接标注“已让出”，按键配置弹窗内新增醒目提醒。")),
+        new(
             "1.4.4",
             "2026-12-08",
             () => L.T(

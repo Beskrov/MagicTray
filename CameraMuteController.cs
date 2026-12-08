@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using Microsoft.Win32;
 
 namespace MagicTray;
@@ -31,6 +33,99 @@ internal static class CameraMuteController
     private const string WindowsWebcamNonPackagedPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged";
 
     internal static bool UsesWindowsPrivacyFallback => !HasHonorCameraMftDriver();
+
+    internal static bool HasSonixCameraMftDriver()
+    {
+        try
+        {
+            return File.Exists(Path.Combine(Environment.SystemDirectory, "SonixDeviceMFT.dll"));
+        }
+        catch { return false; }
+    }
+
+    internal static bool HasMultipinCameraMftDriver()
+    {
+        try
+        {
+            return File.Exists(Path.Combine(Environment.SystemDirectory, "multipinmft.dll"));
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Пассивно проверяет наличие компонента Windows Studio Effects (MEP / hvcam://) в реестре устройств.
+    /// На Windows 11 со Studio Effects старые DMFT-драйверы камеры часто не могут закрасить MJPG-кадры.
+    /// </summary>
+    internal static bool HasWindowsStudioEffectsActive()
+    {
+        try
+        {
+            using var driverEnum = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\SWD\DRIVERENUM");
+            if (driverEnum is not null)
+            {
+                foreach (var sub in driverEnum.GetSubKeyNames())
+                {
+                    if (sub.Contains("MEP_CAMERA_COMPONENT", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            using var devClasses = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\DeviceClasses\{e5323777-f976-4f5b-9b55-b94699c46e44}");
+            if (devClasses is not null)
+            {
+                foreach (var iface in devClasses.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var dp = devClasses.OpenSubKey($@"{iface}\#GLOBAL\Device Parameters");
+                        if (dp?.GetValue("FSMEnableMSEffects") is int fsm && fsm != 0)
+                            return true;
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    internal static bool ResolveDefaultHardPnpDisable(
+        bool hasSonixMft,
+        bool hasMultipinMft,
+        bool hasWindowsStudioEffects,
+        bool hasCameraPnpDevice)
+    {
+        if (!hasCameraPnpDevice)
+            return false;
+
+        // На драйвере SonixDeviceMFT без Windows Studio Effects мягкий «чёрный кадр» (CameraStatus=0)
+        // работает без зависания активного видеозвонка.
+        if (hasSonixMft && !hasWindowsStudioEffects)
+            return false;
+
+        // На multipinmft.dll, при включённых Windows Studio Effects (hvcam://) или без HONOR MFT
+        // гарантированно работает аппаратное PnP-отключение устройства камеры.
+        _ = hasMultipinMft;
+        return true;
+    }
+
+    internal static bool ShouldUseHardPnpDisable()
+    {
+        if (HardwareSettings.CameraHardPnpDisable is { } explicitChoice)
+            return explicitChoice;
+
+        return ResolveDefaultHardPnpDisable(
+            HasSonixCameraMftDriver(),
+            HasMultipinCameraMftDriver(),
+            HasWindowsStudioEffectsActive(),
+            TryGetCameraPnpDisabledState().HasValue);
+    }
 
     /// <summary>
     /// Проверяет, действительно ли установлен драйвер HONOR Camera MFT (SonixDeviceMFT / multipinmft)
@@ -113,25 +208,289 @@ internal static class CameraMuteController
         }
     }
 
-    /// <summary>
-    /// true - камера сейчас выключена. Если фирменный MFT-драйвер не найден,
-    /// состояние читается из переключателя приватности Windows (ConsentStore\webcam).
-    /// </summary>
-    internal static bool IsCameraOff()
-    {
-        if (!HasHonorCameraMftDriver())
-            return IsWindowsPrivacyCameraDenied();
+    private static readonly Guid DevClassCameraGuid = new("ca3e7ab9-b4c3-4ae6-8251-579ef933890f");
+    private const uint DigcfPresent = 0x00000002;
+    private const uint DifPropertyChange = 0x00000012;
+    private const uint DicsEnable = 0x00000001;
+    private const uint DicsDisable = 0x00000002;
+    private const uint DicsFlagGlobal = 0x00000001;
+    private const uint SpdrpFriendlyName = 0x0000000C;
+    private const uint SpdrpDeviceDesc = 0x00000000;
+    private const uint DnHasProblem = 0x00000400;
+    private const uint CmProbDisabled = 22;
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SpDevInfoData
+    {
+        public uint cbSize;
+        public Guid ClassGuid;
+        public uint DevInst;
+        public IntPtr Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SpClassInstallHeader
+    {
+        public uint cbSize;
+        public uint InstallFunction;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SpPropChangeParams
+    {
+        public SpClassInstallHeader ClassInstallHeader;
+        public uint StateChange;
+        public uint Scope;
+        public uint HwProfile;
+    }
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SetupDiGetClassDevsW(
+        ref Guid classGuid,
+        string? enumerator,
+        IntPtr hwndParent,
+        uint flags);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiEnumDeviceInfo(
+        IntPtr deviceInfoSet,
+        uint memberIndex,
+        ref SpDevInfoData deviceInfoData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiGetDeviceRegistryPropertyW(
+        IntPtr deviceInfoSet,
+        ref SpDevInfoData deviceInfoData,
+        uint property,
+        out uint propertyRegDataType,
+        byte[]? propertyBuffer,
+        uint propertyBufferSize,
+        out uint requiredSize);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiGetDeviceInstanceIdW(
+        IntPtr deviceInfoSet,
+        ref SpDevInfoData deviceInfoData,
+        StringBuilder? deviceInstanceId,
+        uint deviceInstanceIdSize,
+        out uint requiredSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiSetClassInstallParamsW(
+        IntPtr deviceInfoSet,
+        ref SpDevInfoData deviceInfoData,
+        ref SpPropChangeParams classInstallParams,
+        uint classInstallParamsSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiCallClassInstaller(
+        uint installFunction,
+        IntPtr deviceInfoSet,
+        ref SpDevInfoData deviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+    [DllImport("cfgmgr32.dll")]
+    private static extern uint CM_Get_DevNode_Status(
+        out uint status,
+        out uint problemNumber,
+        uint devInst,
+        uint flags);
+
+    internal static bool IsIrBiometricCameraName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+        return name.Contains("IR Camera", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Infrared", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Windows Hello", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(" IR", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ReadDevicePropertyString(IntPtr hDevInfo, ref SpDevInfoData devInfo, uint property)
+    {
+        var buf = new byte[512];
+        if (!SetupDiGetDeviceRegistryPropertyW(hDevInfo, ref devInfo, property, out _, buf, (uint)buf.Length, out uint req)
+            || req < 2)
+            return string.Empty;
+        int len = (int)Math.Min(req, (uint)buf.Length);
+        return Encoding.Unicode.GetString(buf, 0, len).TrimEnd('\0').Trim();
+    }
+
+    private static string ReadDeviceInstanceId(IntPtr hDevInfo, ref SpDevInfoData devInfo)
+    {
+        var sb = new StringBuilder(256);
+        return SetupDiGetDeviceInstanceIdW(hDevInfo, ref devInfo, sb, (uint)sb.Capacity, out _)
+            ? sb.ToString()
+            : string.Empty;
+    }
+
+    private sealed record CameraPnpEntry(uint Index, uint DevInst, string Name, string InstanceId, bool IsDisabled, bool IsIr);
+
+    private static List<CameraPnpEntry> EnumerateCameraDevices(out IntPtr hDevInfo)
+    {
+        var list = new List<CameraPnpEntry>();
+        Guid guid = DevClassCameraGuid;
+        hDevInfo = SetupDiGetClassDevsW(ref guid, null, IntPtr.Zero, DigcfPresent);
+        if (hDevInfo == IntPtr.Zero || hDevInfo == new IntPtr(-1))
+        {
+            hDevInfo = IntPtr.Zero;
+            return list;
+        }
+
+        for (uint i = 0; i < 32; i++)
+        {
+            var dev = new SpDevInfoData { cbSize = (uint)Marshal.SizeOf<SpDevInfoData>() };
+            if (!SetupDiEnumDeviceInfo(hDevInfo, i, ref dev))
+                break;
+
+            string name = ReadDevicePropertyString(hDevInfo, ref dev, SpdrpFriendlyName);
+            if (string.IsNullOrWhiteSpace(name))
+                name = ReadDevicePropertyString(hDevInfo, ref dev, SpdrpDeviceDesc);
+            string instId = ReadDeviceInstanceId(hDevInfo, ref dev);
+
+            bool disabled = CM_Get_DevNode_Status(out uint st, out uint prob, dev.DevInst, 0) == 0
+                && (st & DnHasProblem) != 0
+                && prob == CmProbDisabled;
+
+            list.Add(new CameraPnpEntry(i, dev.DevInst, name, instId, disabled, IsIrBiometricCameraName(name)));
+        }
+
+        // Если есть обычная RGB-камера, не трогаем ИК-камеру Windows Hello.
+        bool hasRgb = list.Any(e => !e.IsIr);
+        if (hasRgb)
+            list.RemoveAll(e => e.IsIr);
+
+        return list;
+    }
+
+    /// <summary>
+    /// Пассивно читает реальное состояние PnP-устройства камеры (Class=Camera).
+    /// Возвращает null, если в системе нет камеры данного класса.
+    /// </summary>
+    internal static bool? TryGetCameraPnpDisabledState()
+    {
+        IntPtr hDevInfo = IntPtr.Zero;
+        try
+        {
+            var cams = EnumerateCameraDevices(out hDevInfo);
+            if (cams.Count == 0)
+                return null;
+            return cams.All(c => c.IsDisabled);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (hDevInfo != IntPtr.Zero)
+                _ = SetupDiDestroyDeviceInfoList(hDevInfo);
+        }
+    }
+
+    /// <summary>
+    /// Аппаратно отключает или включает PnP-устройство камеры через нативный SetupAPI (DIF_PROPERTYCHANGE).
+    /// Требует прав администратора (выполняется через привилегированную задачу без UAC).
+    /// Гарантированно перекрывает видеопоток в Telegram, браузерах, «Камере» и Windows Studio Effects.
+    /// </summary>
+    internal static bool SetCameraPnpDisabled(bool disable)
+    {
+        IntPtr hDevInfo = IntPtr.Zero;
+        try
+        {
+            var cams = EnumerateCameraDevices(out hDevInfo);
+            if (cams.Count == 0)
+                return false;
+
+            bool allOk = true;
+            foreach (var cam in cams)
+            {
+                if (cam.IsDisabled == disable)
+                    continue;
+
+                var dev = new SpDevInfoData { cbSize = (uint)Marshal.SizeOf<SpDevInfoData>() };
+                if (!SetupDiEnumDeviceInfo(hDevInfo, cam.Index, ref dev))
+                {
+                    allOk = false;
+                    continue;
+                }
+
+                var prop = new SpPropChangeParams
+                {
+                    ClassInstallHeader = new SpClassInstallHeader
+                    {
+                        cbSize = (uint)Marshal.SizeOf<SpClassInstallHeader>(),
+                        InstallFunction = DifPropertyChange
+                    },
+                    StateChange = disable ? DicsDisable : DicsEnable,
+                    Scope = DicsFlagGlobal,
+                    HwProfile = 0
+                };
+
+                bool ok = SetupDiSetClassInstallParamsW(hDevInfo, ref dev, ref prop, (uint)Marshal.SizeOf<SpPropChangeParams>())
+                    && SetupDiCallClassInstaller(DifPropertyChange, hDevInfo, ref dev);
+                if (!ok)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    AppLog.Error($"Camera PnP {(disable ? "disable" : "enable")} failed for '{cam.Name}' ({cam.InstanceId}): Win32={err}");
+                    allOk = false;
+                }
+                else
+                {
+                    AppLog.Info($"Camera PnP {(disable ? "disabled" : "enabled")}: {cam.Name} ({cam.InstanceId})");
+                }
+            }
+            return allOk;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"SetCameraPnpDisabled({disable}) failed", ex);
+            return false;
+        }
+        finally
+        {
+            if (hDevInfo != IntPtr.Zero)
+                _ = SetupDiDestroyDeviceInfoList(hDevInfo);
+        }
+    }
+
+    internal static int? ReadHonorCameraStatusRaw()
+    {
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(SettingsPath);
-            return key?.GetValue(CameraStatusValue) as int? == 0;
+            return key?.GetValue(CameraStatusValue) as int?;
         }
         catch (Exception exception)
         {
             AppLog.Error("Could not read the camera switch", exception);
-            return false;
+            return null;
         }
+    }
+
+    internal static bool ResolveCameraOffState(bool? pnpDisabled, bool hasHonorMft, int? honorCameraStatus, bool windowsPrivacyDenied)
+    {
+        if (pnpDisabled.HasValue)
+            return pnpDisabled.Value;
+        return hasHonorMft
+            ? (honorCameraStatus == 0 || windowsPrivacyDenied)
+            : windowsPrivacyDenied;
+    }
+
+    /// <summary>
+    /// true - камера сейчас выключена (при жёстком режиме — по PnP-состоянию устройства камеры;
+    /// при мягком режиме — по флагу HONOR CameraStatus или приватности Windows).
+    /// </summary>
+    internal static bool IsCameraOff()
+    {
+        bool useHardPnp = ShouldUseHardPnpDisable();
+        bool? pnpDisabled = useHardPnp ? TryGetCameraPnpDisabledState() : null;
+        bool hasMft = HasHonorCameraMftDriver();
+        bool privacyDenied = pnpDisabled.HasValue ? false : IsWindowsPrivacyCameraDenied();
+        int? rawStatus = (!pnpDisabled.HasValue && hasMft) ? ReadHonorCameraStatusRaw() : null;
+        return ResolveCameraOffState(pnpDisabled, hasMft, rawStatus, privacyDenied);
     }
 
     /// <summary>
@@ -139,6 +498,9 @@ internal static class CameraMuteController
     /// </summary>
     internal static bool IsWriteAllowed()
     {
+        if (ShouldUseHardPnpDisable() && TryGetCameraPnpDisabledState().HasValue)
+            return ExtendedTools.IsAdmin();
+
         if (!HasHonorCameraMftDriver())
             return true;
 
@@ -147,11 +509,19 @@ internal static class CameraMuteController
     }
 
     /// <summary>
-    /// Быстрый путь: запись из обычного процесса. Возвращает false, пока право
-    /// на запись не выдано, - тогда вызывающий идёт через привилегированную задачу.
+    /// Прямая запись из текущего процесса: в жёстком PnP-режиме требует прав администратора (иначе уходит
+    /// в фоновую задачу); в мягком режиме пишет CameraStatus напрямую после однократной выдачи прав.
     /// </summary>
     internal static bool TrySetCameraOff(bool off)
     {
+        if (ShouldUseHardPnpDisable() && TryGetCameraPnpDisabledState().HasValue)
+        {
+            if (!ExtendedTools.IsAdmin())
+                return false;
+            SetCameraOff(off);
+            return true;
+        }
+
         if (!HasHonorCameraMftDriver())
             return TrySetWindowsPrivacyCameraDenied(off);
 
@@ -191,16 +561,39 @@ internal static class CameraMuteController
         }
     }
 
-    // Выполняется в привилегированном экземпляре приложения.
+    // Выполняется в привилегированном экземпляре приложения:
+    // при активном жёстком PnP-режиме отключает устройство камеры (и синхронизирует CameraStatus);
+    // при мягком режиме меняет только HONOR CameraStatus.
     internal static void SetCameraOff(bool off)
     {
-        using var key = Registry.LocalMachine.CreateSubKey(SettingsPath, true)
-            ?? throw new InvalidOperationException(L.T(
-                "Не удалось открыть ветку выключателя камеры.",
-                "Could not open the camera switch key.",
-                "无法打开摄像头开关注册表项。"));
-        key.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
+        bool hardPnp = ShouldUseHardPnpDisable();
+        bool pnpOk = hardPnp && SetCameraPnpDisabled(off);
+        if (HasHonorCameraMftDriver())
+        {
+            try
+            {
+                using var key = Registry.LocalMachine.CreateSubKey(SettingsPath, true);
+                key?.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Could not write HONOR CameraStatus", ex);
+                if (!pnpOk)
+                    throw;
+            }
+        }
+        else if (!pnpOk)
+        {
+            throw new InvalidOperationException(L.T(
+                "Не удалось переключить устройство камеры.",
+                "Could not toggle the camera device.",
+                "无法切换摄像头设备。"));
+        }
     }
+
+    // Выполняется в привилегированном экземпляре при синхронизации с работающим HONOR OSD
+    // (не трогает CameraStatus, чтобы не конфликтовать с OSD).
+    internal static bool SetCameraPnpOnly(bool off) => SetCameraPnpDisabled(off);
 
     // Выполняется в привилегированном экземпляре приложения.
     internal static void GrantAccess()

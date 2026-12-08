@@ -2156,4 +2156,33 @@ public class Wave2Tests
         var live = GpuController.GetIntegratedGpuMemoryInfo();
         Assert.True(live.SharedBytes > 0);
     }
+
+    [Fact]
+    public void CameraMuteController_ResolveCameraOffState_AndIrFilter_AreAccurate()
+    {
+        // Если есть реальное PnP-состояние камеры — оно имеет приоритет над реестром.
+        Assert.True(CameraMuteController.ResolveCameraOffState(pnpDisabled: true, hasHonorMft: true, honorCameraStatus: 1, windowsPrivacyDenied: false));
+        Assert.False(CameraMuteController.ResolveCameraOffState(pnpDisabled: false, hasHonorMft: true, honorCameraStatus: 0, windowsPrivacyDenied: true));
+
+        // Запасной путь без PnP-камеры: реестр HONOR MFT или приватность Windows.
+        Assert.False(CameraMuteController.ResolveCameraOffState(pnpDisabled: null, hasHonorMft: true, honorCameraStatus: 1, windowsPrivacyDenied: false));
+        Assert.True(CameraMuteController.ResolveCameraOffState(pnpDisabled: null, hasHonorMft: true, honorCameraStatus: 0, windowsPrivacyDenied: false));
+        Assert.True(CameraMuteController.ResolveCameraOffState(pnpDisabled: null, hasHonorMft: false, honorCameraStatus: 1, windowsPrivacyDenied: true));
+
+        // Фильтр ИК-камеры Windows Hello
+        Assert.True(CameraMuteController.IsIrBiometricCameraName("Integrated IR Camera"));
+        Assert.True(CameraMuteController.IsIrBiometricCameraName("Windows Hello Infrared"));
+        Assert.False(CameraMuteController.IsIrBiometricCameraName("Honor Camera"));
+        Assert.False(CameraMuteController.IsIrBiometricCameraName("Integrated Webcam"));
+
+        // Умный автовыбор жёсткого PnP-отключения:
+        // Sonix без Studio Effects -> мягкий чёрный кадр (false)
+        Assert.False(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: true, hasMultipinMft: false, hasWindowsStudioEffects: false, hasCameraPnpDevice: true));
+        // Sonix со Studio Effects -> жёсткий PnP (true)
+        Assert.True(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: true, hasMultipinMft: false, hasWindowsStudioEffects: true, hasCameraPnpDevice: true));
+        // multipinmft.dll -> жёсткий PnP (true)
+        Assert.True(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: false, hasMultipinMft: true, hasWindowsStudioEffects: false, hasCameraPnpDevice: true));
+        // Без PnP-камеры -> false
+        Assert.False(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: false, hasMultipinMft: true, hasWindowsStudioEffects: true, hasCameraPnpDevice: false));
+    }
 }

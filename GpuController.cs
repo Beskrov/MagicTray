@@ -1612,7 +1612,35 @@ internal static class GpuController
         root.Controls.Add(txtExe, 0, 2);
         root.Controls.Add(btnBrowse, 1, 2);
 
-        root.Controls.Add(btnPanel, 0, 3);
+        int btnRow = 3;
+        bool compatYield = PcManagerCompatService.ShouldYieldFirmwareHotkeys();
+        var compatLive = PcManagerCompatService.DetectLive();
+        if (compatYield || compatLive.Detected)
+        {
+            string mgrName = string.IsNullOrWhiteSpace(compatLive.PrimaryAppName) ? "PC Manager" : compatLive.PrimaryAppName;
+            var lblCompatWarn = new Label
+            {
+                Text = compatYield
+                    ? L.T(
+                        $"⚠ Сейчас активен режим совместимости с {mgrName}: MagicTray уступает клавишу Fn + {keyTag}, поэтому действие здесь не сработает, пока не включить «Полный контроль» (или не закрыть/удалить {mgrName}).",
+                        $"⚠ Compatibility mode with {mgrName} is active: MagicTray yields Fn + {keyTag}, so this action will not fire until you enable Full Control (or close/uninstall {mgrName}).",
+                        $"⚠ 当前与 {mgrName} 处于兼容模式：MagicTray 已让出 Fn + {keyTag}，在切换为“完全控制”或退出 {mgrName} 前此操作不会触发。")
+                    : L.T(
+                        $"⚠ Обнаружен {mgrName} (режим «Полный контроль»): нажатие Fn + {keyTag} может срабатывать одновременно в обеих программах.",
+                        $"⚠ {mgrName} detected (Full Control mode): pressing Fn + {keyTag} may trigger in both apps simultaneously.",
+                        $"⚠ 检测到 {mgrName}（完全控制模式）：按下 Fn + {keyTag} 可能会同时触发两个软件的操作。"),
+                Font = ThemePalette.SmallFont,
+                Tag = "warning",
+                AutoSize = true,
+                MaximumSize = new Size(targetW, 0),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            root.Controls.Add(lblCompatWarn, 0, btnRow);
+            root.SetColumnSpan(lblCompatWarn, 2);
+            btnRow++;
+        }
+
+        root.Controls.Add(btnPanel, 0, btnRow);
         root.SetColumnSpan(btnPanel, 2);
 
         form.Controls.Add(root);
