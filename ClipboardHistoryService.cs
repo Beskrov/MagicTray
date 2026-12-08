@@ -438,9 +438,6 @@ internal sealed class ClipboardHistoryService : IDisposable
 
         bool pinned = false;
         var cardTip = new ToolTip();
-        var historyLoadTask = (testMode || preloadedEntries is not null)
-            ? null
-            : Task.Run(() => WindowsClipboardHistoryBridge.ReadHistory(25));
 
         void CloseFlyoutNow()
         {
@@ -750,8 +747,10 @@ internal sealed class ClipboardHistoryService : IDisposable
                 expandedIds.Remove(entry.Id);
 
             if (!preserveOuterRedraw)
+            {
                 SetRedraw(feedPanel, false);
-            feedPanel.SuspendLayout();
+                feedPanel.SuspendLayout();
+            }
             card.SuspendLayout();
             cardGrid.SuspendLayout();
             try
@@ -896,14 +895,14 @@ internal sealed class ClipboardHistoryService : IDisposable
                 cardGrid.ResumeLayout(true);
                 card.ResumeLayout(true);
                 if (!preserveOuterRedraw)
-                    feedFlow.PerformLayout();
-                feedPanel.ResumeLayout(true);
-                if (!preserveOuterRedraw)
                 {
+                    feedFlow.PerformLayout();
+                    feedPanel.ResumeLayout(true);
                     if (expand)
                         feedPanel.ScrollControlIntoView(card);
                     SetRedraw(feedPanel, true);
                     feedPanel.Invalidate(true);
+                    feedPanel.Update();
                 }
             }
         }
@@ -965,6 +964,45 @@ internal sealed class ClipboardHistoryService : IDisposable
                     emptyCard.Controls.Add(box);
                     feedFlow.Controls.Add(emptyCard);
                     ThemePalette.Apply(emptyCard);
+                    return;
+                }
+
+                if (lastStatus is WindowsHistoryStatus.AccessDenied or WindowsHistoryStatus.Unavailable)
+                {
+                    var errCard = new Panel
+                    {
+                        Tag = "card",
+                        Width = cardWidth,
+                        AutoSize = true,
+                        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                        Padding = ScalePad(12, 12, 12, 12),
+                        Margin = ScalePad(0, 4, 0, 6)
+                    };
+                    var box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Tag = "card", Dock = DockStyle.Fill };
+                    box.Controls.Add(new Label
+                    {
+                        Text = L.T(
+                            "Windows временно не дала доступ к истории буфера обмена (окно не успело стать активным).",
+                            "Windows temporarily denied clipboard history access (focus switch in progress).",
+                            "Windows 暂时拒绝访问剪贴板历史（正在切换窗口焦点）。"),
+                        Font = uiBaseFont,
+                        AutoSize = true,
+                        MaximumSize = new Size(cardWidth - ScalePx(24), 0),
+                        Margin = ScalePad(0, 0, 0, 10)
+                    });
+                    var btnRetry = new Button
+                    {
+                        Text = L.T("Обновить", "Retry", "重试"),
+                        Tag = "primary",
+                        Font = uiBaseFont,
+                        AutoSize = true,
+                        Padding = ScalePad(10, 4, 10, 4)
+                    };
+                    btnRetry.Click += (_, _) => _ = LoadHistoryAsync(forceReload: true);
+                    box.Controls.Add(btnRetry);
+                    errCard.Controls.Add(box);
+                    feedFlow.Controls.Add(errCard);
+                    ThemePalette.Apply(errCard);
                     return;
                 }
 
@@ -1150,10 +1188,11 @@ internal sealed class ClipboardHistoryService : IDisposable
             }
             finally
             {
-                feedFlow.ResumeLayout(false);
+                feedFlow.ResumeLayout(true);
                 feedPanel.ResumeLayout(true);
                 SetRedraw(feedPanel, true);
                 feedPanel.Invalidate(true);
+                feedPanel.Update();
             }
         }
 
@@ -1171,14 +1210,23 @@ internal sealed class ClipboardHistoryService : IDisposable
                     Margin = ScalePad(6, 12, 6, 6)
                 });
                 ThemePalette.Apply(feedFlow);
+                feedPanel.Invalidate(true);
+                feedPanel.Update();
             }
 
             try
             {
-                var (status, loaded) = (!forceReload && historyLoadTask is not null)
-                    ? await historyLoadTask
-                    : await Task.Run(() => WindowsClipboardHistoryBridge.ReadHistory(25));
-                historyLoadTask = null;
+                var (status, loaded) = await Task.Run(() => WindowsClipboardHistoryBridge.ReadHistory(25));
+                for (int attempt = 0; attempt < 2 && status == WindowsHistoryStatus.AccessDenied && !form.IsDisposed; attempt++)
+                {
+                    await Task.Delay(70);
+                    if (form.IsDisposed)
+                        return;
+                    form.Activate();
+                    SetForegroundWindow(form.Handle);
+                    (status, loaded) = await Task.Run(() => WindowsClipboardHistoryBridge.ReadHistory(25));
+                }
+
                 if (form.IsDisposed)
                     return;
                 lastStatus = status;
@@ -1187,7 +1235,6 @@ internal sealed class ClipboardHistoryService : IDisposable
             }
             catch (Exception ex)
             {
-                historyLoadTask = null;
                 AppLog.Error("Clipboard flyout load failed", ex);
                 if (!form.IsDisposed)
                 {
@@ -1290,6 +1337,8 @@ internal sealed class ClipboardHistoryService : IDisposable
         {
             form.Shown += (_, _) =>
             {
+                form.Activate();
+                SetForegroundWindow(form.Handle);
                 txtFilter.Focus();
                 _ = LoadHistoryAsync();
             };

@@ -1537,7 +1537,8 @@ internal sealed class TrayCommandPopup : Form
             }
             AddBat(L.T("Дом 70%", "Home 70%", "居家 70%"), BatteryProtectionMode.Home, L.T("Ограничивает заряд до 70% для постоянной работы от розетки — минимальный износ батареи.", "Caps charge at 70% when mostly plugged in — lowest battery wear.", "适合长期插电使用：充电上限 70%，最大程度减缓电池老化。"));
             AddBat(L.T("Офис 90%", "Office 90%", "办公 90%"), BatteryProtectionMode.Office, L.T("Ограничивает заряд до 90%: оптимальный баланс ресурса батареи и запаса на выезд.", "Caps charge at 90%: balanced battery longevity and mobile runtime.", "适合日常办公：充电上限 90%，兼顾寿命与外出续航。"));
-            AddBat(L.T("Дорога 100%", "Travel", "差旅"), BatteryProtectionMode.Travel, L.T("Заряжает батарею до 100% перед поездкой.", "Charges battery up to 100% before traveling.", "出差前充满至 100%，获得最大续航。"));
+            AddBat(L.T("Дорога 95%", "Travel 95%", "差旅 95%"), BatteryProtectionMode.Travel, L.T("Заряжает батарею до максимума с защитой от микроподзарядок.", "Charges battery near 100% while minimizing trickle cycles.", "充电至 95% 以上，减少涓流循环并兼顾续航。"));
+            AddBat(L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"), BatteryProtectionMode.Disabled, L.T("Отключает аппаратный порог зарядки BIOS (обычная зарядка до 100%).", "Disables BIOS charge limit (standard 100% charging).", "关闭硬件充电上限，恢复常规充满至 100%。"));
             SyncDeckBat();
             quickControls.Add(batFlow);
 
