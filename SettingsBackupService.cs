@@ -17,6 +17,134 @@ namespace MagicTray;
 /// </summary>
 internal static partial class SettingsBackupService
 {
+    internal sealed record DisplayMetricInfo(
+        string DeviceName,
+        bool IsPrimary,
+        int PhysicalWidth,
+        int PhysicalHeight,
+        int LogicalWidth,
+        int LogicalHeight,
+        int ScalePercent,
+        int RefreshHz);
+
+    private const int EnumCurrentSettings = -1;
+    private const uint MonitorDefaultToNearest = 2;
+    private const int MdtEffectiveDpi = 0;
+    private static readonly IntPtr DpiAwarenessContextPerMonitorAwareV2 = new(-4);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PointStruct
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DevModeW
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmDeviceName;
+        public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX, dmPositionY;
+        public uint dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmFormName;
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public uint dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(PointStruct pt, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettingsW(string? lpszDeviceName, int iModeNum, ref DevModeW lpDevMode);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    internal static IReadOnlyList<DisplayMetricInfo> CaptureDisplayMetrics()
+    {
+        var list = new List<DisplayMetricInfo>();
+        IntPtr prevContext = IntPtr.Zero;
+        bool switchedContext = false;
+
+        try
+        {
+            try
+            {
+                prevContext = SetThreadDpiAwarenessContext(DpiAwarenessContextPerMonitorAwareV2);
+                switchedContext = prevContext != IntPtr.Zero;
+            }
+            catch
+            {
+            }
+
+            foreach (var screen in Screen.AllScreens)
+            {
+                var dm = new DevModeW { dmSize = (ushort)Marshal.SizeOf<DevModeW>() };
+                bool hasMode = false;
+                try { hasMode = EnumDisplaySettingsW(screen.DeviceName, EnumCurrentSettings, ref dm); } catch { }
+
+                int physW = hasMode && dm.dmPelsWidth > 0 ? (int)dm.dmPelsWidth : screen.Bounds.Width;
+                int physH = hasMode && dm.dmPelsHeight > 0 ? (int)dm.dmPelsHeight : screen.Bounds.Height;
+                int hz = hasMode && dm.dmDisplayFrequency > 0 ? (int)dm.dmDisplayFrequency : 0;
+
+                int scalePct = 100;
+                try
+                {
+                    int centerX = hasMode && dm.dmPelsWidth > 0
+                        ? dm.dmPositionX + physW / 2
+                        : screen.Bounds.Left + screen.Bounds.Width / 2;
+                    int centerY = hasMode && dm.dmPelsHeight > 0
+                        ? dm.dmPositionY + physH / 2
+                        : screen.Bounds.Top + screen.Bounds.Height / 2;
+                    IntPtr hMon = MonitorFromPoint(new PointStruct { X = centerX, Y = centerY }, MonitorDefaultToNearest);
+                    if (hMon != IntPtr.Zero && GetDpiForMonitor(hMon, MdtEffectiveDpi, out uint dpiX, out _) == 0 && dpiX > 0)
+                        scalePct = Math.Max(100, (int)Math.Round(dpiX / 96.0 * 100.0));
+                }
+                catch
+                {
+                }
+
+                int logicalW = (int)Math.Round(physW * 100.0 / scalePct);
+                int logicalH = (int)Math.Round(physH * 100.0 / scalePct);
+                string cleanName = screen.DeviceName.StartsWith(@"\\.\", StringComparison.Ordinal)
+                    ? screen.DeviceName[4..]
+                    : screen.DeviceName;
+
+                list.Add(new DisplayMetricInfo(cleanName, screen.Primary, physW, physH, logicalW, logicalH, scalePct, hz));
+            }
+        }
+        finally
+        {
+            if (switchedContext)
+            {
+                try { _ = SetThreadDpiAwarenessContext(prevContext); } catch { }
+            }
+        }
+
+        return list;
+    }
+
+    internal static string FormatDisplayMetricsSummary(IReadOnlyList<DisplayMetricInfo> displays)
+    {
+        if (displays.Count == 0)
+            return "none";
+
+        return string.Join(", ", displays.Select(d =>
+        {
+            string star = d.IsPrimary ? "*" : string.Empty;
+            string hzPart = d.RefreshHz > 0 ? $"/{d.RefreshHz}Hz" : string.Empty;
+            return $"{d.DeviceName}{star}:{d.PhysicalWidth}x{d.PhysicalHeight}@{d.ScalePercent}%{hzPart}";
+        }));
+    }
+
     private const string RegistryPath = @"Software\MagicTray";
     internal const string GitHubNewIssueUrl = "https://github.com/Beskrov/MagicTray/issues/new";
 
@@ -617,15 +745,13 @@ internal static partial class SettingsBackupService
 
         try
         {
-            int displayCount = Screen.AllScreens.Length;
-            var primary = Screen.PrimaryScreen?.Bounds ?? Rectangle.Empty;
-            int dpiPct = 100;
-            try
-            {
-                using var g = Graphics.FromHwnd(IntPtr.Zero);
-                dpiPct = (int)Math.Round(g.DpiX / 96f * 100f);
-            }
-            catch { }
+            var displays = CaptureDisplayMetrics();
+            int displayCount = displays.Count > 0 ? displays.Count : Screen.AllScreens.Length;
+            var prim = displays.FirstOrDefault(d => d.IsPrimary) ?? displays.FirstOrDefault();
+            string primaryText = prim is not null
+                ? $"{prim.PhysicalWidth}x{prim.PhysicalHeight}@{prim.ScalePercent}% (logical {prim.LogicalWidth}x{prim.LogicalHeight})"
+                : $"{(Screen.PrimaryScreen?.Bounds.Width ?? 0)}x{(Screen.PrimaryScreen?.Bounds.Height ?? 0)}@100%";
+            string screensSummary = FormatDisplayMetricsSummary(displays);
 
             int curHz = GpuController.GetCurrentRefreshRate();
             var hw = HardwareCapabilities.Current;
@@ -636,7 +762,7 @@ internal static partial class SettingsBackupService
             bool? alsBrightOn = alsBrightSupp ? GpuController.GetAdaptiveBrightnessEnabled() : null;
             int bright = BrightnessController.GetCurrentBrightness();
             string brightText = bright >= 0 ? $"{bright}%" : "N/A";
-            sb.AppendLine($"Display: Count={displayCount}, Primary={primary.Width}x{primary.Height}@{dpiPct}%, Refresh={curHz}Hz ({hw.MinRefreshHz}..{hw.MaxRefreshHz}Hz), DRR={drrSupp}/{drrOn}, WinALS={alsBrightSupp}/{(alsBrightOn.HasValue ? alsBrightOn.Value.ToString() : "N/A")}, Brightness={brightText}, BuiltInActive={colorInfo.PanelActive}, Pipeline={colorInfo.Pipeline?.ToString() ?? "N/A"}, Label={colorInfo.MenuLabel}");
+            sb.AppendLine($"Display: Count={displayCount}, Primary={primaryText}, Screens=[{screensSummary}], Refresh={curHz}Hz ({hw.MinRefreshHz}..{hw.MaxRefreshHz}Hz), DRR={drrSupp}/{drrOn}, WinALS={alsBrightSupp}/{(alsBrightOn.HasValue ? alsBrightOn.Value.ToString() : "N/A")}, Brightness={brightText}, BuiltInActive={colorInfo.PanelActive}, Pipeline={colorInfo.Pipeline?.ToString() ?? "N/A"}, Label={colorInfo.MenuLabel}");
         }
         catch
         {

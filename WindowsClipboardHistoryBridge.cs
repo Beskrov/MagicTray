@@ -90,6 +90,31 @@ internal static unsafe class WindowsClipboardHistoryBridge
         return joined;
     }
 
+    internal static bool IsTextTruncated(string? raw, int maxLines = 5, int maxChars = 340)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        var normalized = raw.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+        var lines = normalized.Split('\n');
+        var kept = new List<string>(Math.Min(maxLines, lines.Length));
+        foreach (var line in lines)
+        {
+            string trimmed = line.TrimEnd();
+            if (trimmed.Length == 0 && kept.Count == 0)
+                continue;
+            kept.Add(trimmed);
+            if (kept.Count >= maxLines)
+                break;
+        }
+
+        if (lines.Length > maxLines)
+            return true;
+
+        string joined = string.Join(Environment.NewLine, kept);
+        return joined.Length > maxChars;
+    }
+
     internal static bool IsHistoryEnabled()
     {
         try

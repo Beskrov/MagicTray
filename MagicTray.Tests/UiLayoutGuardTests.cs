@@ -521,4 +521,75 @@ public sealed partial class UiLayoutGuardTests
             }
         }
     }
+
+    [Fact]
+    public void ClipboardFlyout_ExpandedAndCollapsedCards_NoClippingAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float DpiScale)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 1.00f),
+                (new Rectangle(0, 0, 1600, 900), 1.25f),
+                (new Rectangle(0, 0, 1920, 1040), 1.50f),
+                (new Rectangle(0, 0, 2560, 1560), 1.67f),
+                (new Rectangle(0, 0, 2560, 1560), 1.75f),
+                (new Rectangle(0, 0, 3072, 1840), 2.00f)
+            };
+
+            string longBody = string.Join("\n", Enumerable.Range(1, 14).Select(i =>
+                $"Line {i:D2}: MagicTray multi-line diagnostic log and telemetry payload verification sample text."));
+            Assert.True(longBody.Length > 800);
+
+            var entries = new WindowsClipboardEntry[]
+            {
+                new() { Id = "short-1", Timestamp = DateTimeOffset.Now, IsImage = false, Text = "Short command snippet" },
+                new() { Id = "long-collapsed", Timestamp = DateTimeOffset.Now, IsImage = false, Text = longBody },
+                new() { Id = "long-expanded", Timestamp = DateTimeOffset.Now, IsImage = false, Text = longBody }
+            };
+            var expanded = new HashSet<string>(StringComparer.Ordinal) { "long-expanded" };
+
+            static IEnumerable<Control> WalkAll(Control root)
+            {
+                foreach (Control c in root.Controls)
+                {
+                    yield return c;
+                    foreach (Control child in WalkAll(c))
+                        yield return child;
+                }
+            }
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, dpiScale) in configs)
+                {
+                    using var form = ClipboardHistoryService.CreateFlyoutForLayoutTest(entries, expanded, wa, dpiScale);
+                    var issues = ThemePalette.InspectLayoutOverflow(form);
+                    Assert.True(
+                        issues.Count == 0,
+                        $"ClipboardFlyout overflow [{lang}] at {wa.Width}x{wa.Height} ({dpiScale:F2}x):\n"
+                        + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                    var allControls = WalkAll(form).ToList();
+                    Assert.DoesNotContain(allControls, c =>
+                        c.Text is "Вставить целиком" or "Paste all" or "全部粘贴");
+
+                    string expandText = L.T("Раскрыть ▾", "Expand ▾", "展开 ▾");
+                    string collapseText = L.T("Свернуть ▴", "Collapse ▴", "收起 ▴");
+                    string copySelText = L.T("Копировать выделенное", "Copy selection", "复制选中");
+                    Assert.Contains(allControls.OfType<LinkLabel>(), l => l.Text == expandText);
+                    Assert.Contains(allControls.OfType<LinkLabel>(), l => l.Text == collapseText);
+                    Assert.Contains(allControls.OfType<Button>(), b => b.Text == copySelText);
+
+                    var expandedBoxes = allControls
+                        .OfType<TextBox>()
+                        .Where(tb => tb.ReadOnly && tb.Multiline && tb.Text.Contains("Line 14:"))
+                        .ToList();
+                    Assert.Single(expandedBoxes);
+                    Assert.True(expandedBoxes[0].ShortcutsEnabled);
+                    Assert.True(form.Width <= wa.Width && form.Height <= wa.Height);
+                }
+            });
+        });
+    }
 }

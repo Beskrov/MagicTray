@@ -132,6 +132,7 @@ public class Stage4Tests
             (1.50f, new Size(2560, 1600)),
             (1.67f, new Size(2560, 1600)),
             (1.75f, new Size(2560, 1600)),
+            (2.00f, new Size(3072, 1920)),
             (2.00f, new Size(3840, 2160))
         };
 
@@ -204,5 +205,33 @@ public class Stage4Tests
 
             Assert.InRange(maxAbs, 2000, 12000);
         }
+    }
+
+    [Fact]
+    public void SettingsBackupService_DisplayMetrics_CapturesAndFormatsPhysicalResolutionAndScale()
+    {
+        var live = SettingsBackupService.CaptureDisplayMetrics();
+        Assert.NotEmpty(live);
+        foreach (var d in live)
+        {
+            Assert.True(d.PhysicalWidth > 0 && d.PhysicalHeight > 0);
+            Assert.True(d.ScalePercent >= 100);
+        }
+
+        string formatted = SettingsBackupService.FormatDisplayMetricsSummary(
+        [
+            new SettingsBackupService.DisplayMetricInfo("DISPLAY2", true, 3072, 1920, 1536, 960, 200, 165),
+            new SettingsBackupService.DisplayMetricInfo("DISPLAY1", false, 1920, 1080, 1920, 1080, 100, 60)
+        ]);
+        Assert.Equal("DISPLAY2*:3072x1920@200%/165Hz, DISPLAY1:1920x1080@100%/60Hz", formatted);
+    }
+
+    [Fact]
+    public void WindowsClipboardHistoryBridge_IsTextTruncated_DetectsLongLinesAndLongStrings()
+    {
+        Assert.False(WindowsClipboardHistoryBridge.IsTextTruncated("short snippet"));
+        Assert.False(WindowsClipboardHistoryBridge.IsTextTruncated("line1\nline2\nline3\nline4\nline5"));
+        Assert.True(WindowsClipboardHistoryBridge.IsTextTruncated("line1\nline2\nline3\nline4\nline5\nline6"));
+        Assert.True(WindowsClipboardHistoryBridge.IsTextTruncated(new string('A', 400)));
     }
 }

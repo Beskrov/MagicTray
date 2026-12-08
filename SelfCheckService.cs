@@ -67,7 +67,8 @@ internal sealed record SelfCheckSnapshot(
     long ElapsedMs,
     double WorkingSetMb,
     IReadOnlyList<string> Errors,
-    LaptopVendor Vendor = LaptopVendor.Generic);
+    LaptopVendor Vendor = LaptopVendor.Generic,
+    string DisplayDetails = "");
 
 /// <summary>
 /// Пассивная CLI-самодиагностика без создания окна/иконки трея, захвата SingleInstance,
@@ -203,7 +204,14 @@ internal static class SelfCheckService
         var dgpuPowerState = Probe("GPU.DgpuPowerState", errors, GpuController.DgpuPowerState.Unknown, () => GpuController.GetDgpuPowerState(bypassCache: true));
         bool hasMonitorOnNvidia = Probe("GPU.HasMonitorOnNvidia", errors, false, GpuController.HasMonitorOnNvidia);
 
-        int displayCount = Probe("Display.Count", errors, -1, () => Screen.AllScreens.Length);
+        IReadOnlyList<SettingsBackupService.DisplayMetricInfo> displayMetrics = [];
+        try { displayMetrics = SettingsBackupService.CaptureDisplayMetrics(); } catch { }
+        int displayCount = displayMetrics.Count > 0
+            ? displayMetrics.Count
+            : Probe("Display.Count", errors, -1, () => Screen.AllScreens.Length);
+        string displayDetails = displayMetrics.Count > 0
+            ? SettingsBackupService.FormatDisplayMetricsSummary(displayMetrics)
+            : "";
         var colorInfo = Probe("Display.ColorPipeline", errors,
             new ExtendedTools.DisplayColorManager.SelfCheckColorInfo(false, null, "Unavailable"),
             ExtendedTools.DisplayColorManager.GetSelfCheckInfo);
@@ -312,7 +320,8 @@ internal static class SelfCheckService
             ElapsedMs: sw.ElapsedMilliseconds,
             WorkingSetMb: workingSetMb,
             Errors: errors,
-            Vendor: profile?.Vendor ?? LaptopVendor.Generic);
+            Vendor: profile?.Vendor ?? LaptopVendor.Generic,
+            DisplayDetails: displayDetails);
     }
 
     internal static string FormatReport(SelfCheckSnapshot s)
@@ -361,6 +370,8 @@ internal static class SelfCheckService
         sb.AppendLine($"DgpuPowerState={dgpuStateLabel}");
         sb.AppendLine($"HasMonitorOnNvidia={s.HasMonitorOnNvidia}");
         sb.AppendLine($"DisplayCount={s.DisplayCount}");
+        if (!string.IsNullOrWhiteSpace(s.DisplayDetails))
+            sb.AppendLine($"Displays={s.DisplayDetails}");
         sb.AppendLine($"BuiltInDisplayActive={s.BuiltInDisplayActive}");
         sb.AppendLine($"BuiltInColorPipeline={(s.BuiltInColorPipeline.HasValue ? s.BuiltInColorPipeline.Value.ToString() : "N/A")}");
         sb.AppendLine($"ColorMenuLabel={s.ColorMenuLabel}");
