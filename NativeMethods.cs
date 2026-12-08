@@ -361,6 +361,7 @@ internal static partial class NativeMethods
     internal static readonly uint WmTaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
     internal static readonly uint WmActivateRunningInstance = RegisterWindowMessageW("MagicTray.ActivateRunningInstance");
     internal static readonly uint WmLaunchCircleSearch = RegisterWindowMessageW("MagicTray.LaunchCircleSearch");
+    internal static readonly uint WmExitForElevation = RegisterWindowMessageW("MagicTray.ExitForElevation");
 
     internal static void BroadcastActivateRunningInstance()
     {
@@ -380,6 +381,80 @@ internal static partial class NativeMethods
                 _ = PostMessageW(new IntPtr(0xFFFF), WmLaunchCircleSearch, IntPtr.Zero, IntPtr.Zero);
         }
         catch { }
+    }
+
+    internal static void BroadcastExitForElevation()
+    {
+        try
+        {
+            if (WmExitForElevation != 0)
+                _ = PostMessageW(new IntPtr(0xFFFF), WmExitForElevation, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch { }
+    }
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenElevationClass = 20;
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial IntPtr OpenProcess(
+        uint dwDesiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
+        uint dwProcessId);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseHandle(IntPtr hObject);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool OpenProcessToken(
+        IntPtr processHandle,
+        uint desiredAccess,
+        out IntPtr tokenHandle);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetTokenInformation(
+        IntPtr tokenHandle,
+        int tokenInformationClass,
+        out uint tokenInformation,
+        int tokenInformationLength,
+        out int returnLength);
+
+    internal static bool TryIsProcessElevated(int processId, out bool isElevated)
+    {
+        isElevated = false;
+        if (processId <= 0)
+            return false;
+
+        IntPtr hProc = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (hProc == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            if (!OpenProcessToken(hProc, TokenQuery, out IntPtr hToken))
+                return false;
+
+            try
+            {
+                if (!GetTokenInformation(hToken, TokenElevationClass, out uint elevated, sizeof(uint), out _))
+                    return false;
+
+                isElevated = elevated != 0;
+                return true;
+            }
+            finally
+            {
+                _ = CloseHandle(hToken);
+            }
+        }
+        finally
+        {
+            _ = CloseHandle(hProc);
+        }
     }
 
     internal static void AllowWindowMessage(IntPtr hwnd, uint message)

@@ -157,6 +157,7 @@ internal sealed class MagicTrayContext : ApplicationContext
             OnClipboardUpdated,
             RestoreTrayIcon,
             OnActivateRunningInstance,
+            OnExitForElevation,
             () => TriggerCircleSearchDelayed(80),
             id => (_clipboardHistory?.HandleHotkeyMessage(id) ?? false)
                || (_circleSearch?.HandleHotkeyMessage(id) ?? false)
@@ -430,7 +431,7 @@ internal sealed class MagicTrayContext : ApplicationContext
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !_disposed)
         {
             _disposed = true;
             _touchpadService.Dispose();
@@ -1986,6 +1987,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                     "应用程序可以再次获取声音。"));
     }
 
+    private int _cameraManualToggleInFlight;
+
     // Клавиша F8. Запись в реестр и, при первом нажатии, запуск привилегированной
     // задачи - поток события WMI на это занимать нельзя.
     private void HandleCameraKey()
@@ -1993,10 +1996,24 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (_disposed)
             return;
 
+        // В жёстком PnP-режиме (~1 сек) отбрасываем лишние клики, пока текущее переключение ещё идёт,
+        // чтобы быстрый спам не выстраивал 5-секундную очередь перезагрузок устройства.
+        bool hardPnp = CameraMuteController.ShouldUseHardPnpDisable();
+        if (hardPnp && Interlocked.Exchange(ref _cameraManualToggleInFlight, 1) != 0)
+            return;
+
         _ = Task.Run(() =>
         {
-            if (_cameraMute.Toggle() is { } off)
-                ShowCameraNotification(off);
+            try
+            {
+                if (_cameraMute.Toggle() is { } off)
+                    ShowCameraNotification(off);
+            }
+            finally
+            {
+                if (hardPnp)
+                    Interlocked.Exchange(ref _cameraManualToggleInFlight, 0);
+            }
         });
     }
 
@@ -2043,6 +2060,12 @@ internal sealed class MagicTrayContext : ApplicationContext
 
                     bool ok = await PrivilegedHardware.TryRunCameraPnpTaskAsync(wantOff, Elevation.UnlessDeclined).ConfigureAwait(false);
                     AppLog.Info($"Synced Camera PnP with HONOR OSD (CameraStatus={after.Value}, disable={wantOff}, ok={ok})");
+
+                    // Если за время PnP (~1 сек) HONOR OSD успел переключить CameraStatus обратно,
+                    // сразу делаем финальную досинхронизацию к актуальному состоянию.
+                    int? postStatus = CameraMuteController.ReadHonorCameraStatusRaw();
+                    if (postStatus.HasValue && postStatus.Value != after.Value)
+                        Interlocked.Exchange(ref _cameraOsdSyncPending, 1);
                 }
             }
             catch (Exception ex)
@@ -2363,6 +2386,33 @@ internal sealed class MagicTrayContext : ApplicationContext
             try { _uiDispatcher.BeginInvoke(() => ShowCommandPopup(0)); }
             catch (InvalidOperationException) { }
         }
+    }
+
+    private void OnExitForElevation()
+    {
+        if (_disposed || ExtendedTools.IsAdmin())
+            return;
+
+        AppLog.Info("Exiting standard instance to hand over to elevated MagicTray.");
+        if (!_uiDispatcher.IsDisposed)
+        {
+            try
+            {
+                _uiDispatcher.BeginInvoke(() =>
+                {
+                    if (!_disposed && !ExtendedTools.IsAdmin())
+                    {
+                        Application.Exit();
+                        ExitThread();
+                    }
+                });
+                return;
+            }
+            catch (InvalidOperationException) { }
+        }
+
+        Application.Exit();
+        ExitThread();
     }
 
     private sealed class TooltipPopupForm : Form
@@ -3610,12 +3660,13 @@ private void HideNativeTooltip()
         private readonly Action _onClipboardUpdate;
         private readonly Action _onTaskbarCreated;
         private readonly Action _onActivateInstance;
+        private readonly Action _onExitForElevation;
         private readonly Action _onLaunchCircleSearch;
         private readonly Func<int, bool> _onExtraHotkey;
 
         internal MessageWindow(Action<string?> onTooltip,
             Action onDisplayResume, Action<bool> onLidStateChanged, Action onPowerStatusChanged, Action<string> onDeviceChange, Action onClipboardUpdate,
-            Action onTaskbarCreated, Action onActivateInstance, Action onLaunchCircleSearch,
+            Action onTaskbarCreated, Action onActivateInstance, Action onExitForElevation, Action onLaunchCircleSearch,
             Func<int, bool> onExtraHotkey)
         {
             _onTooltip = onTooltip;
@@ -3626,11 +3677,13 @@ private void HideNativeTooltip()
             _onClipboardUpdate = onClipboardUpdate;
             _onTaskbarCreated = onTaskbarCreated;
             _onActivateInstance = onActivateInstance;
+            _onExitForElevation = onExitForElevation;
             _onLaunchCircleSearch = onLaunchCircleSearch;
             _onExtraHotkey = onExtraHotkey;
             CreateHandle(new CreateParams());
             NativeMethods.AllowWindowMessage(Handle, NativeMethods.WmTaskbarCreated);
             NativeMethods.AllowWindowMessage(Handle, NativeMethods.WmActivateRunningInstance);
+            NativeMethods.AllowWindowMessage(Handle, NativeMethods.WmExitForElevation);
             NativeMethods.AllowWindowMessage(Handle, NativeMethods.WmLaunchCircleSearch);
         }
 
@@ -3646,6 +3699,11 @@ private void HideNativeTooltip()
             if (NativeMethods.WmActivateRunningInstance != 0 && msg == NativeMethods.WmActivateRunningInstance)
             {
                 _onActivateInstance();
+                return;
+            }
+            if (NativeMethods.WmExitForElevation != 0 && msg == NativeMethods.WmExitForElevation)
+            {
+                _onExitForElevation();
                 return;
             }
             if (NativeMethods.WmLaunchCircleSearch != 0 && msg == NativeMethods.WmLaunchCircleSearch)

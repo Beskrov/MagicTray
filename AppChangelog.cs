@@ -13,6 +13,16 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.4.6",
+            "2026-12-08",
+            () => L.T(
+                "• Перехват единственного экземпляра при запуске от администратора: если MagicTray уже работает в трее с обычными правами (например, из автозагрузки Windows), запуск копии от имени администратора (через админский ярлык или ПКМ → «Запуск от имени администратора») теперь мягко закрывает обычную копию и передаёт управление копии с правами администратора (синий щит «🛡✓»), вместо того чтобы просто открывать старое окно без прав.\r\n" +
+                "• Устойчивость к быстрым нажатиям F8 при аппаратном отключении камеры (PnP): убрана потеря повторного нажатия быстрее 400 мс при синхронизации с работающим HONOR OSD, добавлена контрольная перепроверка CameraStatus после PnP-операции (чтобы камера и индикатор OSD не расходились при двойных кликах) и защита от наложения параллельных ручных переключений без OSD.",
+                "• Elevated launch takeover for single-instance mode: launching MagicTray as Administrator (via an admin shortcut or right-click -> \"Run as administrator\") while a standard copy is already running in the tray now cleanly closes the standard instance and hands over the single-instance lock to the elevated copy (blue shield badge) instead of activating the old standard window and exiting.\r\n" +
+                "• Rapid F8 camera PnP toggle hardening: removed the <400 ms debounce drop during passive HONOR OSD camera sync, added a post-PnP CameraStatus re-check so ultra-fast double presses stay in sync with HONOR OSD, and added single-flight protection against overlapping manual PnP camera toggles when HONOR OSD is absent.",
+                "• 管理员启动自动接管单实例：当普通权限的 MagicTray 已在托盘运行（例如开机自启）时，再通过管理员快捷方式或右键“以管理员身份运行”启动，新版会自动平滑关闭旧普通实例并由管理员实例接管（控制台顶部亮起蓝色盾牌），不再只是唤醒旧普通窗口后退出。\r\n" +
+                "• 快速连按 F8 硬件级禁用摄像头 (PnP) 防抖加固：移除与运行中 HONOR OSD 被动同步时低于 400 毫秒的丢弃窗口，在 PnP 切换完成后增加 CameraStatus 二次校验以防极速双击状态错位，并为无 OSD 时的手动 PnP 切换加入单飞并发保护。")),
+        new(
             "1.4.5",
             "2026-12-08",
             () => L.T(

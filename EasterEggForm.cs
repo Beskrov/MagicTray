@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
@@ -215,30 +216,82 @@ internal sealed class RetroLatchButton : Control
 /// </summary>
 internal sealed class EasterEggForm : Form
 {
-    private const int HashRounds = 1500;
     private const string SettingsPath = @"Software\MagicTray";
     private const string UnlockTokenValueName = "AuxConsoleToken";
+    internal const int RelaySolvedState = 0xFF;
 
-    private static readonly HashSet<string> Stage1Digests = new(StringComparer.Ordinal)
-    {
-        "0fb5c482ca5f899f471fe8735eaec1f09dab64eae89795d4b8a6f45dcc3d6436",
-        "158db5a42caa009de7542d086d6ba5a81012c41dbca06ba8ab9008843bcdf738",
-        "25273cfe640208599b69cf9148f9a5eb6267b5fbd770d80cad0327362bfbcccc"
-    };
+    internal sealed record ScienceMilestone(
+        AppLanguage Language,
+        int Day,
+        int Month,
+        int Year,
+        string Clue,
+        string Title,
+        string Fact);
 
-    private static readonly HashSet<string> Stage2Digests = new(StringComparer.Ordinal)
-    {
-        "513c51cac4de72cd53b451f3a375e5296ef03ac22e856c84a775e2db7e68b542",
-        "6dcef2accd4a61a52027d626b3de32af6ead6c652ea16986ee44fc606b6129ad",
-        "a7e52767d218f300da6c3fa78dd22c1f75c3abf6af5a098f73b2c87d20d726fc"
-    };
+    private static readonly ScienceMilestone[] ScienceMilestones =
+    [
+        // Русский (наука и космос)
+        new(AppLanguage.Russian, 12, 4, 1961,
+            "Первый человек покинул Землю: 108 минут на орбите и один виток вокруг планеты.",
+            "Первый полёт человека в космос",
+            "Юрий Гагарин на корабле «Восток-1» стартовал с Байконура и открыл дорогу человечеству в космос."),
+        new(AppLanguage.Russian, 4, 10, 1957,
+            "Короткий радиосигнал «бип-бип» с околоземной орбиты впервые услышала вся планета.",
+            "Запуск «Спутника-1»",
+            "Первый в истории искусственный спутник Земли положил начало космической эре человечества."),
+        new(AppLanguage.Russian, 7, 5, 1895,
+            "В Петербурге впервые публично продемонстрирована передача радиосигнала без проводов.",
+            "Демонстрация первого радиоприёмника",
+            "Александр Попов представил прибор для приёма электромагнитных волн — эта дата стала Днём радио."),
 
-    private static readonly Dictionary<string, EasterEggGame> Stage3Digests = new(StringComparer.Ordinal)
+        // English (science & space)
+        new(AppLanguage.English, 20, 7, 1969,
+            "First footprints on another world: two explorers descend to the Sea of Tranquility.",
+            "Apollo 11 Moon Landing",
+            "Neil Armstrong and Buzz Aldrin landed Lunar Module Eagle on the Moon, fulfilling a centuries-old dream."),
+        new(AppLanguage.English, 17, 12, 1903,
+            "Twelve seconds above sandy dunes — the first powered, controlled heavier-than-air flight.",
+            "First Powered Airplane Flight",
+            "Orville and Wilbur Wright flew the Wright Flyer at Kitty Hawk, launching the age of modern aviation."),
+        new(AppLanguage.English, 12, 3, 1989,
+            "A quiet memo at CERN proposes hypertext across networks, planting the seed of the Web.",
+            "Proposal for the World Wide Web",
+            "Tim Berners-Lee wrote 'Information Management: A Proposal', laying the blueprint for the modern Web."),
+
+        // 中文（科学与航天）
+        new(AppLanguage.Chinese, 15, 10, 2003,
+            "首位中国航天员飞入太空，绕地球飞行十四圈后平安返回。",
+            "神舟五号首次载人航天",
+            "杨利伟搭乘神舟五号从酒泉升空，中国成为世界上第三个独立掌握载人航天技术的国家。"),
+        new(AppLanguage.Chinese, 24, 4, 1970,
+            "中国首颗人造地球卫星进入轨道，太空首次播送熟悉的乐曲。",
+            "东方红一号发射成功",
+            "东方红一号拉开中国航天探索序幕，每年的4月24日由此被定为中国航天日。"),
+        new(AppLanguage.Chinese, 3, 1, 2019,
+            "人类探测器首次在月球背面实现软着陆，揭开月背的神秘面纱。",
+            "嫦娥四号软着陆月球背面",
+            "嫦娥四号成功降落冯·卡门撞击坑，并通过“鹊桥”中继星传回人类首张月背近景影像。")
+    ];
+
+    private static readonly Lazy<int[][]> RelayStagePools = new(BuildRelayStagePools);
+
+    private static int[][] BuildRelayStagePools()
     {
-        ["de7050254b24e10c7f060ab899f0de927bc8ff5d3ea6a4e79a6ae1e674258b60"] = EasterEggGame.FrameCatcher,
-        ["3c867e8fcc2938e52be54c21e2e8b0f97bd487c0be92f19eb9e0cc42ee45e6ba"] = EasterEggGame.BrickBreaker,
-        ["8b47090e66b468170d196def11da8b6baf021f74be90e9e337d75db7c2f3c8ac"] = EasterEggGame.JadeSnake
-    };
+        var s2 = new List<int>();
+        var s3 = new List<int>();
+        var s4 = new List<int>();
+        for (int state = 0; state < RelaySolvedState; state++)
+        {
+            switch (GetMinRelayMovesToSolve(state))
+            {
+                case 2: s2.Add(state); break;
+                case 3: s3.Add(state); break;
+                case 4: s4.Add(state); break;
+            }
+        }
+        return [s2.ToArray(), s3.ToArray(), s4.ToArray()];
+    }
 
     internal static int EncodeByte(bool[] levers)
     {
@@ -254,43 +307,131 @@ internal sealed class EasterEggForm : Form
         return value;
     }
 
-    internal static string ComputeStageDigest(int stage, int s1, int s2 = 0, int s3 = 0)
+    internal static bool[] DecodeByte(int value)
     {
-        string payload = stage switch
+        var result = new bool[8];
+        for (int i = 0; i < 8; i++)
+            result[i] = ((value >> (7 - i)) & 1) != 0;
+        return result;
+    }
+
+    internal static int GetRelayToggleMask(int index)
+    {
+        if (index is < 0 or > 7)
+            return 0;
+
+        int mask = 1 << (7 - index);
+        if (index > 0)
+            mask |= 1 << (7 - (index - 1));
+        if (index < 7)
+            mask |= 1 << (7 - (index + 1));
+        return mask;
+    }
+
+    internal static int ApplyRelayMove(int state, int index)
+        => index is >= 0 and <= 7 ? (state ^ GetRelayToggleMask(index)) & 0xFF : state & 0xFF;
+
+    internal static int GetMinRelayMovesToSolve(int state)
+    {
+        if (state is < 0 or > 0xFF)
+            return -1;
+        if (state == RelaySolvedState)
+            return 0;
+
+        int best = int.MaxValue;
+        for (int pressMask = 1; pressMask < 256; pressMask++)
         {
-            1 => $"MT-AUX8:S1:{s1 & 0xFF:X2}:v2",
-            2 => $"MT-AUX8:S2:{s1 & 0xFF:X2}:{s2 & 0xFF:X2}:v2",
-            3 => $"MT-AUX8:S3:{s1 & 0xFF:X2}:{s2 & 0xFF:X2}:{s3 & 0xFF:X2}:v2",
-            _ => string.Empty
-        };
-        byte[] data = Encoding.UTF8.GetBytes(payload);
-        for (int i = 0; i < HashRounds; i++)
-            data = SHA256.HashData(data);
-        return Convert.ToHexString(data).ToLowerInvariant();
+            int effect = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                if ((pressMask & (1 << i)) != 0)
+                    effect ^= GetRelayToggleMask(i);
+            }
+            if (((state ^ effect) & 0xFF) == RelaySolvedState)
+            {
+                int moves = BitOperations.PopCount((uint)pressMask);
+                if (moves < best)
+                    best = moves;
+            }
+        }
+        return best == int.MaxValue ? -1 : best;
     }
 
-    internal static bool MatchStage1(int s1)
+    internal static int GetTargetRelayMovesForStage(int stage) => stage switch
     {
-        if (s1 is < 0 or > 255)
-            return false;
-        return Stage1Digests.Contains(ComputeStageDigest(1, s1));
+        0 => 2,
+        1 => 3,
+        _ => 4
+    };
+
+    internal static int GenerateRelayStage(int stage, Random? rng = null)
+    {
+        int idx = Math.Clamp(stage, 0, 2);
+        int[] pool = RelayStagePools.Value[idx];
+        return pool.Length > 0 ? pool[(rng ?? Random.Shared).Next(pool.Length)] : 0;
     }
 
-    internal static bool MatchStage2(int s1, int s2)
+    internal static IReadOnlyList<ScienceMilestone> GetMilestonesForLanguage(AppLanguage lang)
+        => ScienceMilestones.Where(m => m.Language == lang).ToArray();
+
+    internal static ScienceMilestone PickRandomMilestone(AppLanguage lang, Random? rng = null)
     {
-        if (s1 is < 0 or > 255 || s2 is < 0 or > 255)
-            return false;
-        return Stage2Digests.Contains(ComputeStageDigest(2, s1, s2));
+        var list = GetMilestonesForLanguage(lang);
+        if (list.Count == 0)
+            list = GetMilestonesForLanguage(AppLanguage.English);
+        return list[(rng ?? Random.Shared).Next(list.Count)];
     }
 
-    internal static string ComputePuzzleEditionId(IEnumerable<string> stage3Digests)
+    internal static (int Day, int Month, int Year) GenerateInitialChronographDate(ScienceMilestone target, Random? rng = null)
     {
-        string combined = string.Join('|', stage3Digests.OrderBy(static s => s, StringComparer.Ordinal));
+        var r = rng ?? Random.Shared;
+        int day = r.Next(1, 29);
+        if (day == target.Day)
+            day = (day % 28) + 1;
+
+        int month = r.Next(1, 13);
+        if (month == target.Month)
+            month = (month % 12) + 1;
+
+        int delta = r.Next(12, 29);
+        int sign = r.Next(2) == 0 ? -1 : 1;
+        int year = Math.Clamp(target.Year + sign * delta, 1880, 2030);
+        if (year == target.Year)
+            year = Math.Clamp(target.Year - sign * delta, 1880, 2030);
+        if (year == target.Year)
+            year = target.Year >= 2000 ? target.Year - 15 : target.Year + 15;
+
+        return (day, month, year);
+    }
+
+    internal static (int DaySign, int MonthSign, int YearSign, double SignalQuality) EvaluateChronographAttempt(
+        ScienceMilestone target, int day, int month, int year)
+    {
+        int daySign = Math.Sign(target.Day - day);
+        int monthSign = Math.Sign(target.Month - month);
+        int yearSign = Math.Sign(target.Year - year);
+
+        if (daySign == 0 && monthSign == 0 && yearSign == 0)
+            return (0, 0, 0, 1.0);
+
+        double dScore = 1.0 - Math.Min(1.0, Math.Abs(target.Day - day) / 15.0);
+        double mScore = 1.0 - Math.Min(1.0, Math.Abs(target.Month - month) / 6.0);
+        double yScore = 1.0 - Math.Min(1.0, Math.Abs(target.Year - year) / 40.0);
+        double quality = Math.Clamp(dScore * 0.25 + mScore * 0.25 + yScore * 0.50, 0.05, 0.96);
+        return (daySign, monthSign, yearSign, quality);
+    }
+
+    internal static string ComputePuzzleEditionId(IEnumerable<string> tokens)
+    {
+        string combined = string.Join('|', tokens.OrderBy(static s => s, StringComparer.Ordinal));
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes("MT-AUX8-EDITION:" + combined));
         return Convert.ToHexString(hash).ToLowerInvariant()[..16];
     }
 
-    internal static string CurrentPuzzleEditionId => ComputePuzzleEditionId(Stage3Digests.Keys);
+    internal static string CurrentPuzzleEditionId => ComputePuzzleEditionId(
+        ScienceMilestones
+            .Select(m => $"{m.Language}:{m.Year:D4}-{m.Month:D2}-{m.Day:D2}")
+            .Prepend("AUX8-RELAY-CHRONO-V3"));
 
     internal static bool IsUnlockedForCurrentPuzzle()
     {
@@ -326,18 +467,12 @@ internal sealed class EasterEggForm : Form
         catch { }
     }
 
+    internal static string GetIdleHint() => "AUX-8  •  ●";
+
     internal static string GetUnlockedHint() => L.T(
         "AUX-8  •  Доступ открыт! Нажмите ● для запуска ретро-консоли (ПКМ — закрыть замок)",
         "AUX-8  •  Unlocked! Click ● to launch Retro Console (right-click to re-lock)",
         "AUX-8  •  已解锁！点击 ● 启动复古主机（右键重新上锁）");
-
-    internal static EasterEggGame? MatchStage3(int s1, int s2, int s3)
-    {
-        if (s1 is < 0 or > 255 || s2 is < 0 or > 255 || s3 is < 0 or > 255)
-            return null;
-        string digest = ComputeStageDigest(3, s1, s2, s3);
-        return Stage3Digests.TryGetValue(digest, out var game) ? game : null;
-    }
 
     internal static EasterEggGame GetDefaultGameForLanguage(AppLanguage lang) => lang switch
     {
@@ -357,17 +492,17 @@ internal sealed class EasterEggForm : Form
     internal static string GetHintForCurrentLanguage(int stage = 0) => stage switch
     {
         1 => L.T(
-            "AUX-8 (BIN)  [II/III]  •  Байконур, позывной «Кедр»  •  ММ → ●",
-            "AUX-8 (BIN)  [II/III]  •  Tranquility Base, «Eagle»  •  MM → ●",
-            "AUX-8 (BIN)  [II/III]  •  酒泉发射，五号首飞  •  月(MM) → ●"),
+            "AUX-8  [II/III]  •  Выровнять все 8 диодов → ●",
+            "AUX-8  [II/III]  •  Align all 8 LEDs → ●",
+            "AUX-8  [II/III]  •  点亮全部 8 颗灯 → ●"),
         2 => L.T(
-            "AUX-8 (BIN)  [III/III]  •  Байконур, позывной «Кедр»  •  ГГ (XX в.) → ●",
-            "AUX-8 (BIN)  [III/III]  •  Tranquility Base, «Eagle»  •  YY (20th c.) → ●",
-            "AUX-8 (BIN)  [III/III]  •  酒泉发射，五号首飞  •  年(YY) → ●"),
+            "AUX-8  [III/III]  •  Выровнять все 8 диодов → ●",
+            "AUX-8  [III/III]  •  Align all 8 LEDs → ●",
+            "AUX-8  [III/III]  •  点亮全部 8 颗灯 → ●"),
         _ => L.T(
-            "AUX-8 (BIN)  [I/III]  •  Байконур, позывной «Кедр»  •  ДД → ●",
-            "AUX-8 (BIN)  [I/III]  •  Tranquility Base, «Eagle»  •  DD → ●",
-            "AUX-8 (BIN)  [I/III]  •  酒泉发射，五号首飞  •  日(DD) → ●")
+            "AUX-8  [I/III]  •  Выровнять все 8 диодов → ●",
+            "AUX-8  [I/III]  •  Align all 8 LEDs → ●",
+            "AUX-8  [I/III]  •  点亮全部 8 颗灯 → ●")
     };
 
     private static string GetGameShortName(EasterEggGame game) => game switch
@@ -380,13 +515,33 @@ internal sealed class EasterEggForm : Form
     };
 
     private const int TopBarHeight = 36;
+    private const int ChronoLockDelayTicks = 90;
 
     private EasterEggGame _game;
     private readonly EasterEggGame[] _orderedGames;
     private readonly Dictionary<EasterEggGame, int> _bestScores = new();
+    private readonly FlowLayoutPanel _topBar;
     private readonly List<Button> _tabButtons = [];
     private readonly Button _soundButton;
     private bool _soundEnabled;
+
+    // Фаза 2: не-копируемый ЭЛТ-хронограф науки и космоса.
+    private bool _calibrationActive;
+    private bool _calibrationCompleted;
+    private ScienceMilestone? _chronoTarget;
+    private int _chronoDay;
+    private int _chronoMonth;
+    private int _chronoYear;
+    private int _chronoDaySign;
+    private int _chronoMonthSign;
+    private int _chronoYearSign;
+    private double _chronoSignalQuality;
+    private int _chronoAttempts;
+    private bool _chronoLocked;
+    private int _chronoLockTicks;
+    private int _chronoFocus; // 0=ДД, 1=ММ, 2=ГГГГ
+    private string _chronoTypedBuffer = string.Empty;
+    private Point _chronoMousePos = new(-1, -1);
 
     private readonly System.Windows.Forms.Timer _timer;
     private readonly Random _rng = new();
@@ -464,7 +619,7 @@ internal sealed class EasterEggForm : Form
     private readonly PointF[] _stars = new PointF[48];
     private readonly List<(RectangleF Rect, int Hp)> _bunkers = [];
 
-    private EasterEggForm(EasterEggGame initialGame)
+    private EasterEggForm(EasterEggGame initialGame, bool requireDateCalibration = false)
     {
         var lang = L.Detect(System.Globalization.CultureInfo.CurrentUICulture);
         _orderedGames = GetOrderedGames(lang);
@@ -482,7 +637,7 @@ internal sealed class EasterEggForm : Form
         Font = new Font("Segoe UI", 8.5f);
         BackColor = Color.FromArgb(20, 22, 28);
 
-        var topBar = new FlowLayoutPanel
+        _topBar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = TopBarHeight,
@@ -508,7 +663,7 @@ internal sealed class EasterEggForm : Form
             btn.FlatAppearance.BorderSize = 1;
             btn.Click += (_, _) => SwitchGame(target);
             _tabButtons.Add(btn);
-            topBar.Controls.Add(btn);
+            _topBar.Controls.Add(btn);
         }
 
         _soundButton = new Button
@@ -531,14 +686,30 @@ internal sealed class EasterEggForm : Form
             if (_soundEnabled) BeepAsync(880, 35);
             Focus();
         };
-        topBar.Controls.Add(_soundButton);
-        Controls.Add(topBar);
+        _topBar.Controls.Add(_soundButton);
+        Controls.Add(_topBar);
 
         for (int i = 0; i < _stars.Length; i++)
             _stars[i] = new PointF(_rng.Next(580), TopBarHeight + _rng.Next(420));
 
         ThemePalette.ApplyTitleBar(Handle, dark: true);
-        SwitchGame(initialGame);
+
+        if (requireDateCalibration)
+        {
+            _calibrationActive = true;
+            _topBar.Visible = false;
+            _chronoTarget = PickRandomMilestone(lang, _rng);
+            (_chronoDay, _chronoMonth, _chronoYear) = GenerateInitialChronographDate(_chronoTarget, _rng);
+            (_, _, _, _chronoSignalQuality) = EvaluateChronographAttempt(_chronoTarget, _chronoDay, _chronoMonth, _chronoYear);
+            Text = L.T(
+                "AUX-8 — Хронограф науки и космоса",
+                "AUX-8 — Science & Space Chronograph",
+                "AUX-8 — 科学与航天编年仪");
+        }
+        else
+        {
+            SwitchGame(initialGame);
+        }
 
         _timer = new System.Windows.Forms.Timer { Interval = 16 };
         _timer.Tick += (_, _) => Step();
@@ -556,6 +727,13 @@ internal sealed class EasterEggForm : Form
     {
         using var form = new EasterEggForm(game);
         form.ShowDialog(owner);
+    }
+
+    internal static bool ShowCalibrationAndGame(EasterEggGame initialGame, IWin32Window? owner = null)
+    {
+        using var form = new EasterEggForm(initialGame, requireDateCalibration: true);
+        form.ShowDialog(owner);
+        return form._calibrationCompleted;
     }
 
     private void SwitchGame(EasterEggGame next)
@@ -784,6 +962,12 @@ internal sealed class EasterEggForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (_calibrationActive && keyData is Keys.Tab or (Keys.Tab | Keys.Shift) or Keys.Enter
+            or Keys.PageUp or Keys.PageDown or (Keys.Up | Keys.Shift) or (Keys.Down | Keys.Shift))
+        {
+            OnKeyDown(new KeyEventArgs(keyData));
+            return true;
+        }
         if (keyData is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Space)
         {
             OnKeyDown(new KeyEventArgs(keyData));
@@ -796,6 +980,13 @@ internal sealed class EasterEggForm : Form
     {
         base.OnKeyDown(e);
         if (e.KeyCode == Keys.Escape) { Close(); return; }
+
+        if (_calibrationActive)
+        {
+            HandleChronoKeyDown(e);
+            return;
+        }
+
         if (e.KeyCode == Keys.R) { ResetGame(); return; }
         if (e.KeyCode == Keys.P && !_gameOver) { _paused = !_paused; Invalidate(); return; }
         if (_gameOver && e.KeyCode == Keys.Enter) { ResetGame(); return; }
@@ -871,6 +1062,11 @@ internal sealed class EasterEggForm : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (_calibrationActive)
+        {
+            _chronoMousePos = ToChronoLogicalPoint(e.Location);
+            return;
+        }
         if (_paused || _gameOver || e.Y < TopBarHeight) return;
 
         if (_game == EasterEggGame.BrickBreaker)
@@ -888,8 +1084,35 @@ internal sealed class EasterEggForm : Form
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        if (_calibrationActive)
+        {
+            HandleChronoMouseDown(ToChronoLogicalPoint(e.Location));
+            return;
+        }
         if (_game == EasterEggGame.SpaceShield && !_paused && !_gameOver && e.Y >= TopBarHeight)
             FirePlayerLaser();
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (!_calibrationActive || _chronoLocked || e.Delta == 0)
+            return;
+
+        Point pt = ToChronoLogicalPoint(e.Location);
+        int col = _chronoFocus;
+        for (int i = 0; i < 3; i++)
+        {
+            var (_, box, _, _, _) = GetChronoDrumHitboxes(i);
+            var band = new Rectangle(box.X - 36, box.Y - 32, box.Width + 72, box.Height + 68);
+            if (band.Contains(pt))
+            {
+                col = i;
+                _chronoFocus = i;
+                break;
+            }
+        }
+        AdjustChronoField(col, e.Delta > 0 ? 1 : -1);
     }
 
     private void FirePlayerLaser()
@@ -908,6 +1131,14 @@ internal sealed class EasterEggForm : Form
             var p = _particles[i];
             p.X += p.Vx; p.Y += p.Vy; p.Life -= 0.045f;
             if (p.Life <= 0f) _particles.RemoveAt(i);
+        }
+
+        if (_calibrationActive)
+        {
+            if (_chronoLocked && _chronoLockTicks < ChronoLockDelayTicks)
+                _chronoLockTicks++;
+            Invalidate();
+            return;
         }
 
         if (_paused || _gameOver)
@@ -1234,6 +1465,24 @@ internal sealed class EasterEggForm : Form
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        if (_calibrationActive)
+        {
+            float sx = Math.Max(0.5f, ClientSize.Width / 580f);
+            float sy = Math.Max(0.5f, ClientSize.Height / 456f);
+            var saved = g.Save();
+            g.ScaleTransform(sx, sy);
+            PaintChronograph(g);
+            foreach (var p in _particles)
+            {
+                int alpha = Math.Clamp((int)(p.Life * 255), 0, 255);
+                using var br = new SolidBrush(Color.FromArgb(alpha, p.Color));
+                g.FillEllipse(br, p.X - 2.5f, p.Y - 2.5f, 5f, 5f);
+            }
+            g.Restore(saved);
+            return;
+        }
+
         g.SetClip(new Rectangle(0, TopBarHeight, ClientSize.Width, ClientSize.Height - TopBarHeight));
 
         switch (_game)
@@ -1269,6 +1518,449 @@ internal sealed class EasterEggForm : Form
             g.DrawString(title, fBig, Brushes.White, (ClientSize.Width - s1.Width) / 2f, midY - 24f);
             g.DrawString(sub, fSmall, Brushes.LightGray, (ClientSize.Width - s2.Width) / 2f, midY + 12f);
         }
+    }
+
+    private Point ToChronoLogicalPoint(Point p)
+    {
+        float sx = Math.Max(0.5f, ClientSize.Width / 580f);
+        float sy = Math.Max(0.5f, ClientSize.Height / 456f);
+        return new Point((int)Math.Round(p.X / sx), (int)Math.Round(p.Y / sy));
+    }
+
+    private static (Rectangle Up, Rectangle Box, Rectangle Down, Rectangle Minus10, Rectangle Plus10) GetChronoDrumHitboxes(int col) => col switch
+    {
+        0 => (new Rectangle(66, 260, 86, 22), new Rectangle(66, 286, 86, 44), new Rectangle(66, 334, 86, 22), Rectangle.Empty, Rectangle.Empty),
+        1 => (new Rectangle(196, 260, 86, 22), new Rectangle(196, 286, 86, 44), new Rectangle(196, 334, 86, 22), Rectangle.Empty, Rectangle.Empty),
+        _ => (new Rectangle(358, 260, 114, 22), new Rectangle(358, 286, 114, 44), new Rectangle(358, 334, 114, 22), new Rectangle(322, 286, 32, 44), new Rectangle(476, 286, 32, 44))
+    };
+
+    private static Rectangle GetChronoActionButtonRect() => new(130, 396, 320, 40);
+
+    private void AdjustChronoField(int col, int delta)
+    {
+        if (_chronoLocked)
+            return;
+
+        _chronoFocus = Math.Clamp(col, 0, 2);
+        _chronoTypedBuffer = string.Empty;
+        switch (_chronoFocus)
+        {
+            case 0:
+                _chronoDay = Math.Clamp(_chronoDay + delta, 1, 31);
+                break;
+            case 1:
+                _chronoMonth = Math.Clamp(_chronoMonth + delta, 1, 12);
+                break;
+            case 2:
+                _chronoYear = Math.Clamp(_chronoYear + delta, 1880, 2030);
+                break;
+        }
+
+        if (_chronoTarget is not null)
+            (_, _, _, _chronoSignalQuality) = EvaluateChronographAttempt(_chronoTarget, _chronoDay, _chronoMonth, _chronoYear);
+        BeepAsync(520 + _chronoFocus * 90, 18);
+        Invalidate();
+    }
+
+    private void SubmitChronoCheck()
+    {
+        if (_chronoTarget is null || _chronoLocked)
+            return;
+
+        _chronoTypedBuffer = string.Empty;
+        _chronoAttempts++;
+        (_chronoDaySign, _chronoMonthSign, _chronoYearSign, _chronoSignalQuality) =
+            EvaluateChronographAttempt(_chronoTarget, _chronoDay, _chronoMonth, _chronoYear);
+
+        if (_chronoDaySign == 0 && _chronoMonthSign == 0 && _chronoYearSign == 0)
+        {
+            _chronoLocked = true;
+            _chronoLockTicks = 0;
+            SpawnSparks(290f, 88f, Color.FromArgb(74, 222, 128), 22);
+            SpawnSparks(290f, 195f, Color.FromArgb(250, 204, 21), 16);
+            BeepAsync(1046, 80);
+        }
+        else
+        {
+            int matchedCount = (_chronoDaySign == 0 ? 1 : 0) + (_chronoMonthSign == 0 ? 1 : 0) + (_chronoYearSign == 0 ? 1 : 0);
+            BeepAsync(340 + matchedCount * 140, 45);
+        }
+
+        Invalidate();
+    }
+
+    private void FinishChronographAndOpenConsole()
+    {
+        if (!_chronoLocked || _chronoLockTicks < ChronoLockDelayTicks)
+            return;
+
+        _calibrationCompleted = true;
+        _calibrationActive = false;
+        _topBar.Visible = true;
+        MarkUnlockedForCurrentPuzzle();
+        SwitchGame(_game);
+    }
+
+    private void HandleChronoKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Enter)
+        {
+            if (!_chronoLocked)
+                SubmitChronoCheck();
+            else if (_chronoLockTicks >= ChronoLockDelayTicks)
+                FinishChronographAndOpenConsole();
+            return;
+        }
+
+        if (_chronoLocked)
+            return;
+
+        if (e.KeyCode == Keys.Tab)
+        {
+            _chronoFocus = (_chronoFocus + (e.Shift ? 2 : 1)) % 3;
+            _chronoTypedBuffer = string.Empty;
+            Invalidate();
+            return;
+        }
+        if (e.KeyCode == Keys.Left)
+        {
+            _chronoFocus = (_chronoFocus + 2) % 3;
+            _chronoTypedBuffer = string.Empty;
+            Invalidate();
+            return;
+        }
+        if (e.KeyCode == Keys.Right)
+        {
+            _chronoFocus = (_chronoFocus + 1) % 3;
+            _chronoTypedBuffer = string.Empty;
+            Invalidate();
+            return;
+        }
+
+        int step10 = (_chronoFocus == 2) ? 10 : 3;
+        if (e.KeyCode == Keys.Up) { AdjustChronoField(_chronoFocus, e.Shift ? step10 : 1); return; }
+        if (e.KeyCode == Keys.Down) { AdjustChronoField(_chronoFocus, -(e.Shift ? step10 : 1)); return; }
+        if (e.KeyCode == Keys.PageUp) { AdjustChronoField(_chronoFocus, step10); return; }
+        if (e.KeyCode == Keys.PageDown) { AdjustChronoField(_chronoFocus, -step10); return; }
+
+        if (e.KeyCode == Keys.Back)
+        {
+            if (_chronoTypedBuffer.Length > 0)
+            {
+                _chronoTypedBuffer = _chronoTypedBuffer[..^1];
+                Invalidate();
+            }
+            return;
+        }
+
+        int? digit = e.KeyCode switch
+        {
+            >= Keys.D0 and <= Keys.D9 => e.KeyCode - Keys.D0,
+            >= Keys.NumPad0 and <= Keys.NumPad9 => e.KeyCode - Keys.NumPad0,
+            _ => null
+        };
+        if (digit is null)
+            return;
+
+        string nextBuf = _chronoTypedBuffer + digit.Value;
+        if (_chronoFocus is 0 or 1)
+        {
+            int maxVal = _chronoFocus == 0 ? 31 : 12;
+            if (nextBuf.Length > 2)
+                nextBuf = digit.Value.ToString();
+
+            int parsed = int.Parse(nextBuf);
+            if (nextBuf.Length == 1)
+            {
+                _chronoTypedBuffer = nextBuf;
+                if (parsed >= 1)
+                {
+                    if (_chronoFocus == 0) _chronoDay = parsed;
+                    else _chronoMonth = parsed;
+                }
+            }
+            else
+            {
+                if (parsed >= 1 && parsed <= maxVal)
+                {
+                    if (_chronoFocus == 0) _chronoDay = parsed;
+                    else _chronoMonth = parsed;
+                    _chronoTypedBuffer = string.Empty;
+                }
+                else if (digit.Value >= 1)
+                {
+                    if (_chronoFocus == 0) _chronoDay = digit.Value;
+                    else _chronoMonth = digit.Value;
+                    _chronoTypedBuffer = digit.Value.ToString();
+                }
+                else
+                {
+                    _chronoTypedBuffer = string.Empty;
+                }
+            }
+        }
+        else
+        {
+            if (nextBuf.Length > 4)
+                nextBuf = digit.Value.ToString();
+            _chronoTypedBuffer = nextBuf;
+            if (_chronoTypedBuffer.Length == 4)
+            {
+                _chronoYear = Math.Clamp(int.Parse(_chronoTypedBuffer), 1880, 2030);
+                _chronoTypedBuffer = string.Empty;
+            }
+        }
+
+        if (_chronoTarget is not null)
+            (_, _, _, _chronoSignalQuality) = EvaluateChronographAttempt(_chronoTarget, _chronoDay, _chronoMonth, _chronoYear);
+        Invalidate();
+    }
+
+    private void HandleChronoMouseDown(Point pt)
+    {
+        var btnRect = GetChronoActionButtonRect();
+        if (btnRect.Contains(pt))
+        {
+            if (!_chronoLocked)
+                SubmitChronoCheck();
+            else if (_chronoLockTicks >= ChronoLockDelayTicks)
+                FinishChronographAndOpenConsole();
+            return;
+        }
+
+        if (_chronoLocked)
+            return;
+
+        for (int col = 0; col < 3; col++)
+        {
+            var (up, box, down, minus10, plus10) = GetChronoDrumHitboxes(col);
+            if (up.Contains(pt)) { AdjustChronoField(col, 1); return; }
+            if (down.Contains(pt)) { AdjustChronoField(col, -1); return; }
+            if (!minus10.IsEmpty && minus10.Contains(pt)) { AdjustChronoField(col, -10); return; }
+            if (!plus10.IsEmpty && plus10.Contains(pt)) { AdjustChronoField(col, 10); return; }
+            if (box.Contains(pt))
+            {
+                _chronoFocus = col;
+                _chronoTypedBuffer = string.Empty;
+                Invalidate();
+                return;
+            }
+        }
+    }
+
+    private void PaintChronograph(Graphics g)
+    {
+        // Тёмно-изумрудный ЭЛТ-фон и тонкие сканлайны.
+        g.Clear(Color.FromArgb(10, 18, 14));
+        using (var scanPen = new Pen(Color.FromArgb(16, 120, 255, 175), 1f))
+        {
+            for (int y = 0; y < 456; y += 3)
+                g.DrawLine(scanPen, 0, y, 580, y);
+        }
+
+        using var outerPen = new Pen(Color.FromArgb(36, 98, 66), 2f);
+        g.DrawRoundedRectangleSafe(outerPen, 10, 10, 560, 436, 10f);
+
+        using var fHeader = new Font("Consolas", 9.5f, FontStyle.Bold);
+        using var fSmall = new Font("Segoe UI", 8.5f);
+        using var fClue = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        using var fFact = new Font("Segoe UI", 8.75f);
+        using var fDrumVal = new Font("Consolas", 19f, FontStyle.Bold);
+        using var fDrumLabel = new Font("Consolas", 8.5f, FontStyle.Bold);
+        using var fBadge = new Font("Consolas", 8f, FontStyle.Bold);
+        using var fBtn = new Font("Segoe UI", 10f, FontStyle.Bold);
+
+        // Верхняя строка телеметрии.
+        using (var emeraldText = new SolidBrush(Color.FromArgb(110, 231, 168)))
+            g.DrawString("AUX-8 // TELEMETRY CHRONOGRAPH", fHeader, emeraldText, 26, 18);
+
+        int pct = (int)Math.Round(_chronoSignalQuality * 100);
+        Color sigColor = _chronoLocked || _chronoSignalQuality >= 0.85
+            ? Color.FromArgb(74, 222, 128)
+            : _chronoSignalQuality >= 0.55
+                ? Color.FromArgb(250, 204, 21)
+                : Color.FromArgb(248, 113, 113);
+        string sigText = L.T($"СИГНАЛ {pct}%", $"SIGNAL {pct}%", $"信号 {pct}%");
+        var sigSize = g.MeasureString(sigText, fHeader);
+        using (var sigBrush = new SolidBrush(sigColor))
+            g.DrawString(sigText, fHeader, sigBrush, 554 - sigSize.Width, 18);
+
+        // Окно осциллографа.
+        var scopeRect = new Rectangle(26, 44, 528, 86);
+        using (var scopeBg = new SolidBrush(Color.FromArgb(7, 13, 10)))
+            g.FillRoundedRectangleSafe(scopeBg, scopeRect.X, scopeRect.Y, scopeRect.Width, scopeRect.Height, 6f);
+        using (var gridPen = new Pen(Color.FromArgb(32, 74, 222, 128), 1f))
+        {
+            for (int gx = scopeRect.Left + 44; gx < scopeRect.Right; gx += 44)
+                g.DrawLine(gridPen, gx, scopeRect.Top + 4, gx, scopeRect.Bottom - 4);
+            for (int gy = scopeRect.Top + 21; gy < scopeRect.Bottom; gy += 21)
+                g.DrawLine(gridPen, scopeRect.Left + 4, gy, scopeRect.Right - 4, gy);
+        }
+        using (var scopePen = new Pen(Color.FromArgb(44, 112, 74), 1.5f))
+            g.DrawRoundedRectangleSafe(scopePen, scopeRect.X, scopeRect.Y, scopeRect.Width, scopeRect.Height, 6f);
+
+        // Волна осциллографа: чем ближе дата, тем ровнее и стабильнее синусоида.
+        double q = _chronoLocked ? 1.0 : _chronoSignalQuality;
+        double noiseAmp = (1.0 - q) * 18.0;
+        double waveAmp = 8.0 + q * 22.0;
+        float midY = scopeRect.Top + scopeRect.Height / 2f;
+        var pts = new PointF[132];
+        for (int i = 0; i < pts.Length; i++)
+        {
+            float t = i / (float)(pts.Length - 1);
+            float x = scopeRect.Left + 10 + t * (scopeRect.Width - 20);
+            double phase = t * (4.0 + (1.0 - q) * 9.0) * Math.PI - _frameTick * (0.09 + (1.0 - q) * 0.14);
+            double harm = Math.Sin(t * 23.0 + _frameTick * 0.37) * noiseAmp
+                        + Math.Cos(t * 41.0 - _frameTick * 0.51) * (noiseAmp * 0.55);
+            float y = midY - (float)(Math.Sin(phase) * waveAmp + harm);
+            pts[i] = new PointF(x, Math.Clamp(y, scopeRect.Top + 6f, scopeRect.Bottom - 6f));
+        }
+        using (var glowPen = new Pen(Color.FromArgb(75, sigColor), 4.5f))
+            g.DrawLines(glowPen, pts);
+        using (var wavePen = new Pen(sigColor, 1.8f))
+            g.DrawLines(wavePen, pts);
+
+        // Панель исторической загадки или памятной карточки.
+        var cardRect = new Rectangle(26, 140, 528, 108);
+        using (var cardBg = new SolidBrush(_chronoLocked ? Color.FromArgb(14, 34, 24) : Color.FromArgb(14, 24, 19)))
+            g.FillRoundedRectangleSafe(cardBg, cardRect.X, cardRect.Y, cardRect.Width, cardRect.Height, 6f);
+        using (var cardBorder = new Pen(_chronoLocked ? Color.FromArgb(74, 222, 128) : Color.FromArgb(46, 108, 74), _chronoLocked ? 2f : 1.2f))
+            g.DrawRoundedRectangleSafe(cardBorder, cardRect.X, cardRect.Y, cardRect.Width, cardRect.Height, 6f);
+
+        using var centerFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        if (_chronoTarget is not null)
+        {
+            if (!_chronoLocked)
+            {
+                var clueBox = new RectangleF(cardRect.X + 16, cardRect.Y + 10, cardRect.Width - 32, 62);
+                using var clueBrush = new SolidBrush(Color.FromArgb(220, 248, 232));
+                g.DrawString(_chronoTarget.Clue, fClue, clueBrush, clueBox, centerFmt);
+
+                string howTo = L.T(
+                    "Настройте дату события: ДД • ММ • ГГГГ  (▲/▼, колёсико, цифры, Enter)",
+                    "Tune event date: DD • MM • YYYY  (▲/▼, wheel, digits, Enter)",
+                    "调节事件日期：日 • 月 • 年  （▲/▼、滚轮、数字键、Enter）");
+                var hintBox = new RectangleF(cardRect.X + 12, cardRect.Bottom - 28, cardRect.Width - 24, 22);
+                using var hintBrush = new SolidBrush(Color.FromArgb(132, 194, 158));
+                g.DrawString(howTo, fSmall, hintBrush, hintBox, centerFmt);
+            }
+            else
+            {
+                string titleLine = $"{_chronoTarget.Day:D2}.{_chronoTarget.Month:D2}.{_chronoTarget.Year:D4}  —  {_chronoTarget.Title}";
+                var titleBox = new RectangleF(cardRect.X + 14, cardRect.Y + 10, cardRect.Width - 28, 30);
+                using (var titleBrush = new SolidBrush(Color.FromArgb(110, 250, 168)))
+                    g.DrawString(titleLine, fClue, titleBrush, titleBox, centerFmt);
+
+                var factBox = new RectangleF(cardRect.X + 16, cardRect.Y + 42, cardRect.Width - 32, 58);
+                using (var factBrush = new SolidBrush(Color.FromArgb(220, 248, 232)))
+                    g.DrawString(_chronoTarget.Fact, fFact, factBrush, factBox, centerFmt);
+            }
+        }
+
+        // Три барабана: День / Месяц / Год.
+        string[] labels =
+        [
+            L.T("ДД", "DD", "日"),
+            L.T("ММ", "MM", "月"),
+            L.T("ГГГГ", "YYYY", "年")
+        ];
+        int[] signs = [_chronoDaySign, _chronoMonthSign, _chronoYearSign];
+        string yearDisplay = (_chronoFocus == 2 && _chronoTypedBuffer.Length > 0)
+            ? _chronoTypedBuffer.PadRight(4, '_')
+            : $"{_chronoYear:D4}";
+        string[] values = [$"{_chronoDay:D2}", $"{_chronoMonth:D2}", yearDisplay];
+
+        for (int col = 0; col < 3; col++)
+        {
+            var (up, box, down, minus10, plus10) = GetChronoDrumHitboxes(col);
+            bool focused = !_chronoLocked && _chronoFocus == col;
+
+            using (var lblBrush = new SolidBrush(focused ? Color.FromArgb(134, 239, 172) : Color.FromArgb(118, 172, 140)))
+                g.DrawString(labels[col], fDrumLabel, lblBrush, new RectangleF(box.X, 248, box.Width, 14), centerFmt);
+
+            void DrawMiniBtn(Rectangle r, string caption)
+            {
+                if (r.IsEmpty) return;
+                bool hov = !_chronoLocked && r.Contains(_chronoMousePos);
+                using var bBg = new SolidBrush(hov ? Color.FromArgb(30, 62, 44) : Color.FromArgb(16, 30, 23));
+                using var bPen = new Pen(hov ? Color.FromArgb(74, 222, 128) : Color.FromArgb(42, 92, 64), 1f);
+                using var bTxt = new SolidBrush(_chronoLocked ? Color.FromArgb(70, 110, 86) : Color.FromArgb(167, 243, 208));
+                g.FillRoundedRectangleSafe(bBg, r.X, r.Y, r.Width, r.Height, 4f);
+                g.DrawRoundedRectangleSafe(bPen, r.X, r.Y, r.Width, r.Height, 4f);
+                g.DrawString(caption, fBadge, bTxt, r, centerFmt);
+            }
+
+            DrawMiniBtn(up, "▲");
+            DrawMiniBtn(down, "▼");
+            DrawMiniBtn(minus10, "-10");
+            DrawMiniBtn(plus10, "+10");
+
+            bool drumOk = _chronoAttempts > 0 && signs[col] == 0;
+            Color boxBorderColor = drumOk
+                ? Color.FromArgb(74, 222, 128)
+                : focused
+                    ? Color.FromArgb(110, 231, 183)
+                    : Color.FromArgb(46, 98, 68);
+            using (var boxBg = new SolidBrush(Color.FromArgb(12, 22, 17)))
+                g.FillRoundedRectangleSafe(boxBg, box.X, box.Y, box.Width, box.Height, 6f);
+            using (var boxPen = new Pen(boxBorderColor, focused || drumOk ? 1.8f : 1f))
+                g.DrawRoundedRectangleSafe(boxPen, box.X, box.Y, box.Width, box.Height, 6f);
+            using (var valBrush = new SolidBrush(drumOk ? Color.FromArgb(110, 250, 168) : Color.FromArgb(228, 252, 238)))
+                g.DrawString(values[col], fDrumVal, valBrush, box, centerFmt);
+
+            if (_chronoAttempts > 0)
+            {
+                string statusText = signs[col] switch
+                {
+                    > 0 => L.T("▲ ПОЗЖЕ", "▲ LATER", "▲ 偏晚"),
+                    < 0 => L.T("▼ РАНЬШЕ", "▼ EARLIER", "▼ 偏早"),
+                    _ => L.T("✓ ЗАХВАТ", "✓ LOCKED", "✓ 锁定")
+                };
+                Color statusColor = signs[col] switch
+                {
+                    > 0 => Color.FromArgb(251, 191, 36),
+                    < 0 => Color.FromArgb(56, 189, 248),
+                    _ => Color.FromArgb(74, 222, 128)
+                };
+                using var stBrush = new SolidBrush(statusColor);
+                g.DrawString(statusText, fBadge, stBrush, new RectangleF(box.X - 10, 362, box.Width + 20, 20), centerFmt);
+            }
+        }
+
+        // Нижняя кнопка проверки / входа в ретро-консоль.
+        var actRect = GetChronoActionButtonRect();
+        bool actHover = actRect.Contains(_chronoMousePos);
+        bool readyToOpen = _chronoLocked && _chronoLockTicks >= ChronoLockDelayTicks;
+
+        Color btnFill = readyToOpen
+            ? (actHover ? Color.FromArgb(34, 138, 82) : Color.FromArgb(22, 108, 62))
+            : _chronoLocked
+                ? Color.FromArgb(18, 44, 30)
+                : (actHover ? Color.FromArgb(28, 72, 48) : Color.FromArgb(18, 48, 32));
+        Color btnBorder = readyToOpen ? Color.FromArgb(110, 250, 168) : Color.FromArgb(62, 158, 104);
+
+        using (var bBrush = new SolidBrush(btnFill))
+            g.FillRoundedRectangleSafe(bBrush, actRect.X, actRect.Y, actRect.Width, actRect.Height, 7f);
+
+        if (_chronoLocked && !readyToOpen)
+        {
+            float progress = Math.Clamp(_chronoLockTicks / (float)ChronoLockDelayTicks, 0f, 1f);
+            float fillW = Math.Max(4f, (actRect.Width - 4) * progress);
+            using var progBrush = new SolidBrush(Color.FromArgb(110, 34, 197, 94));
+            g.FillRoundedRectangleSafe(progBrush, actRect.X + 2, actRect.Y + 2, fillW, actRect.Height - 4, 5f);
+        }
+
+        using (var bPen = new Pen(btnBorder, 1.6f))
+            g.DrawRoundedRectangleSafe(bPen, actRect.X, actRect.Y, actRect.Width, actRect.Height, 7f);
+
+        string btnLabel = !_chronoLocked
+            ? L.T("ПРОВЕРИТЬ СИГНАЛ  (Enter)", "CHECK SIGNAL  (Enter)", "校准信号  (Enter)")
+            : readyToOpen
+                ? L.T("ЗАПОМНИЛ — ОТКРЫТЬ КОНСОЛЬ (Enter)", "REMEMBERED — OPEN CONSOLE (Enter)", "已记住 — 启动复古主机 (Enter)")
+                : L.T("ЗАПОМИНАЕМ ДАТУ…", "LOCKING MEMORY…", "正在铭记日期…");
+
+        using (var txtBrush = new SolidBrush(_chronoLocked && !readyToOpen ? Color.FromArgb(180, 236, 200) : Color.White))
+            g.DrawString(btnLabel, fBtn, txtBrush, actRect, centerFmt);
     }
 
     // --- 1. «Ловец • ИМ-26» (винтажная ЖК-игра: лесной волк с корзинкой, куры и яйца) ---

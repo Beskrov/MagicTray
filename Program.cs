@@ -117,24 +117,109 @@ internal static class Program
         return RunTray();
     }
 
-    private static int RunTray()
+    internal const string SingleInstanceMutexName = "MagicTray.SingleInstance";
+
+    internal static bool ShouldTakeOverSingleInstance(bool currentIsAdmin, bool otherNonAdminRunning)
+        => currentIsAdmin && otherNonAdminRunning;
+
+    private static bool HasOtherNonAdminMagicTrayProcess()
     {
-        using var mutex = new Mutex(false, "MagicTray.SingleInstance", out var createdNew);
-        if (!createdNew)
+        try
         {
-            NativeMethods.BroadcastActivateRunningInstance();
-            return 0;
+            int currentPid = Environment.ProcessId;
+            using var currentProc = Process.GetCurrentProcess();
+            int currentSessionId = currentProc.SessionId;
+            string currentName = currentProc.ProcessName;
+
+            var names = string.Equals(currentName, "MagicTray", StringComparison.OrdinalIgnoreCase)
+                ? new[] { currentName }
+                : new[] { currentName, "MagicTray" };
+
+            var seen = new HashSet<int> { currentPid };
+            foreach (string name in names)
+            {
+                foreach (var proc in Process.GetProcessesByName(name))
+                {
+                    using (proc)
+                    {
+                        int pid = proc.Id;
+                        if (!seen.Add(pid) || proc.SessionId != currentSessionId)
+                            continue;
+
+                        if (NativeMethods.TryIsProcessElevated(pid, out bool elevated) && !elevated)
+                            return true;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("HasOtherNonAdminMagicTrayProcess check failed", ex);
         }
 
-        // Auto-update disabled
-        ApplicationConfiguration.Initialize();
-        Application.Run(new MagicTrayContext());
-        return 0;
+        return false;
+    }
+
+    private static Mutex? TryWaitForSingleInstanceTakeover(TimeSpan timeout, int pollIntervalMs = 100)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < timeout)
+        {
+            Thread.Sleep(pollIntervalMs);
+            var candidate = new Mutex(false, SingleInstanceMutexName, out bool createdNew);
+            if (createdNew)
+                return candidate;
+            candidate.Dispose();
+        }
+
+        return null;
+    }
+
+    private static int RunTray()
+    {
+        Mutex? mutex = new Mutex(false, SingleInstanceMutexName, out var createdNew);
+        try
+        {
+            if (!createdNew)
+            {
+                if (ShouldTakeOverSingleInstance(ExtendedTools.IsAdmin(), HasOtherNonAdminMagicTrayProcess()))
+                {
+                    // Освобождаем собственный дескриптор до ожидания: в Windows именованный
+                    // mutex существует, пока открыт хотя бы один его дескриптор.
+                    mutex.Dispose();
+                    mutex = null;
+
+                    AppLog.Info("Elevated MagicTray detected running standard instance; requesting handover.");
+                    NativeMethods.BroadcastExitForElevation();
+                    mutex = TryWaitForSingleInstanceTakeover(TimeSpan.FromMilliseconds(3500));
+                    if (mutex is not null)
+                    {
+                        createdNew = true;
+                        AppLog.Info("Elevated MagicTray took over single-instance mutex.");
+                    }
+                }
+
+                if (!createdNew)
+                {
+                    NativeMethods.BroadcastActivateRunningInstance();
+                    return 0;
+                }
+            }
+
+            // Auto-update disabled
+            ApplicationConfiguration.Initialize();
+            Application.Run(new MagicTrayContext());
+            return 0;
+        }
+        finally
+        {
+            mutex?.Dispose();
+        }
     }
 
     private static int RunCircleSearchCommand()
     {
-        using var mutex = new Mutex(false, "MagicTray.SingleInstance", out var createdNew);
+        using var mutex = new Mutex(false, SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {
             NativeMethods.BroadcastLaunchCircleSearch();

@@ -160,7 +160,9 @@ internal sealed class PowerModeEventService : IDisposable
         // т.к. старый драйвер multipinmft.dll не всегда гасит MJPG/Studio Effects на свежей Windows 11.
         if (IsStandaloneOsdHandledEvent(code) && _shouldYieldStandaloneOsdEvents?.Invoke() == true)
         {
-            if (code == CameraKeyCode && Accept(ref _lastCameraKeyTime))
+            // Для пассивной PnP-синхронизации не режем <400 мс повторы:
+            // обработчик сам сворачивает пачку кликов через _cameraOsdSyncPending и никогда не пропустит быстрый двойной клик.
+            if (code == CameraKeyCode)
                 _onStandaloneOsdCameraSync?.Invoke();
             return;
         }

@@ -2185,4 +2185,17 @@ public class Wave2Tests
         // Без PnP-камеры -> false
         Assert.False(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: false, hasMultipinMft: true, hasWindowsStudioEffects: true, hasCameraPnpDevice: false));
     }
+
+    [Fact]
+    public void Program_ShouldTakeOverSingleInstance_AndTokenElevationCheck_Work()
+    {
+        Assert.True(Program.ShouldTakeOverSingleInstance(currentIsAdmin: true, otherNonAdminRunning: true));
+        Assert.False(Program.ShouldTakeOverSingleInstance(currentIsAdmin: true, otherNonAdminRunning: false));
+        Assert.False(Program.ShouldTakeOverSingleInstance(currentIsAdmin: false, otherNonAdminRunning: true));
+        Assert.False(Program.ShouldTakeOverSingleInstance(currentIsAdmin: false, otherNonAdminRunning: false));
+
+        Assert.True(NativeMethods.TryIsProcessElevated(Environment.ProcessId, out bool currentElevated));
+        Assert.Equal(ExtendedTools.IsAdmin(), currentElevated);
+        Assert.False(NativeMethods.TryIsProcessElevated(0, out _));
+    }
 }
