@@ -898,6 +898,7 @@ internal sealed class DriverManagerForm : Form
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, S(8), S(2))
         };
+        _toolTip.SetToolTip(lblTitle, EasterEggForm.GetScatteredClue(2));
 
         var lblPurpose = new Label
         {

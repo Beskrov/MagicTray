@@ -11,6 +11,9 @@ public sealed partial class UiLayoutGuardTests
     [GeneratedRegex(@"[\u0400-\u04FF]")]
     private static partial Regex CyrillicRegex();
 
+    [GeneratedRegex(@"\bnew Form\b")]
+    private static partial Regex NewFormRegex();
+
     private static void ForAllLanguages(Action<AppLanguage> action)
     {
         foreach (AppLanguage lang in Enum.GetValues<AppLanguage>())
@@ -73,10 +76,12 @@ public sealed partial class UiLayoutGuardTests
 
             var configs = new (Rectangle WorkArea, float FontSizePt)[]
             {
-                (new Rectangle(0, 0, 1366, 728), 9.0f),   // 1366x768 @ 100%
-                (new Rectangle(0, 0, 1600, 900), 11.25f), // ~125%
-                (new Rectangle(0, 0, 1920, 1040), 13.5f), // 1080p @ 150%
-                (new Rectangle(0, 0, 2560, 1560), 15.75f) // 1600p @ 175%
+                (new Rectangle(0, 0, 1366, 728), 9.0f),   // 100%
+                (new Rectangle(0, 0, 1600, 900), 11.25f), // 125%
+                (new Rectangle(0, 0, 1920, 1040), 13.5f), // 150%
+                (new Rectangle(0, 0, 2560, 1560), 15.0f), // 167% (Honor 16" native)
+                (new Rectangle(0, 0, 2560, 1560), 15.75f),// 175%
+                (new Rectangle(0, 0, 3840, 2100), 18.0f)  // 200%
             };
 
             ForAllLanguages(lang =>
@@ -372,5 +377,148 @@ public sealed partial class UiLayoutGuardTests
         int barHeight = TrayCommandPopup.ComputeHorizontalTabBarHeight(48, maxPref);
         Assert.True(barHeight >= maxPref, $"Expected horizontal tab height {barHeight} >= preferred {maxPref}");
         Assert.True(barHeight >= 48);
+    }
+
+    [Fact]
+    public void AppChangelogDialog_NoClippedControlsAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float FontSizePt)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f),
+                (new Rectangle(0, 0, 1600, 900), 11.25f),
+                (new Rectangle(0, 0, 1920, 1040), 13.5f),
+                (new Rectangle(0, 0, 2560, 1560), 15.0f),
+                (new Rectangle(0, 0, 2560, 1560), 15.75f),
+                (new Rectangle(0, 0, 3840, 2100), 18.0f)
+            };
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, fontSize) in configs)
+                {
+                    using var form = AppChangelog.BuildDialog();
+                    form.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                    _ = form.Handle;
+                    ThemePalette.EnsureFormFitsContent(form, workingAreaOverride: wa);
+
+                    var issues = ThemePalette.InspectLayoutOverflow(form);
+                    Assert.True(
+                        issues.Count == 0,
+                        $"AppChangelog overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                        + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                    int maxW = (int)Math.Floor(wa.Width * 0.92) + 2;
+                    int maxH = (int)Math.Floor(wa.Height * 0.90) + 2;
+                    Assert.True(form.Width <= maxW, $"[{lang}] AppChangelog width {form.Width} exceeded {maxW}");
+                    Assert.True(form.Height <= maxH, $"[{lang}] AppChangelog height {form.Height} exceeded {maxH}");
+                }
+            });
+        });
+    }
+
+    [Fact]
+    public void ToastPopup_NoClippedTextAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float FontSizePt)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f),
+                (new Rectangle(0, 0, 1600, 900), 11.25f),
+                (new Rectangle(0, 0, 1920, 1040), 13.5f),
+                (new Rectangle(0, 0, 2560, 1560), 15.0f),
+                (new Rectangle(0, 0, 2560, 1560), 15.75f),
+                (new Rectangle(0, 0, 3840, 2100), 18.0f)
+            };
+
+            ForAllLanguages(lang =>
+            {
+                string longTitle = L.T(
+                    "Обновление BIOS и видеодрайвера NVIDIA",
+                    "NVIDIA GPU Driver & BIOS Package Update",
+                    "NVIDIA 显卡驱动与 BIOS 更新");
+                string longBody = L.T(
+                    "dGPU переведена в энергосберегающий сон D3cold; частота экрана снижена до 60 Гц.",
+                    "Discrete GPU entered D3cold power state; built-in display refresh rate lowered to 60 Hz.",
+                    "独立显卡已进入 D3cold 节能休眠状态；内置屏幕刷新率已切换至 60 Hz。");
+
+                foreach (var (wa, fontSize) in configs)
+                {
+                    foreach (bool progress in new[] { false, true })
+                    {
+                        using var toast = ToastPopup.CreateForLayoutTest(longTitle, longBody, isProgressMode: progress, progressPercent: progress ? 65 : null);
+                        toast.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = toast.Handle;
+                        toast.PerformLayout();
+
+                        var issues = ThemePalette.InspectLayoutOverflow(toast);
+                        Assert.True(
+                            issues.Count == 0,
+                            $"ToastPopup overflow [{lang}, progress={progress}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                        Assert.True(toast.Width <= wa.Width, $"[{lang}] Toast width {toast.Width} exceeded {wa.Width}");
+                        Assert.True(toast.Height <= wa.Height, $"[{lang}] Toast height {toast.Height} exceeded {wa.Height}");
+                    }
+                }
+            });
+        });
+    }
+
+    [Fact]
+    public void SourceAudit_CustomPaintFontsUsePixelAndDialogsUseClampGuard()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "MagicTray.csproj")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        string root = dir!.FullName;
+
+        foreach (string relPath in new[] { "EasterEggForm.cs", "ScreenTranslateService.cs" })
+        {
+            string fullPath = Path.Combine(root, relPath);
+            string[] lines = File.ReadAllLines(fullPath);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].Contains("new Font(", StringComparison.Ordinal))
+                {
+                    Assert.Contains("GraphicsUnit.Pixel", lines[i]);
+                }
+                if (relPath == "EasterEggForm.cs")
+                {
+                    Assert.DoesNotContain("Console.Beep", lines[i], StringComparison.Ordinal);
+                }
+            }
+        }
+
+        var customFormAllowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CircleToSearchService.cs",
+            "CustomHotkeyManager.cs",
+            "DriverManagerForm.cs",
+            "EasterEggForm.cs",
+            "LiveRegionTranslateService.cs",
+            "MagicTrayContext.cs",
+            "ToastPopup.cs",
+            "TrayCommandPopup.cs"
+        };
+
+        foreach (string csFile in Directory.EnumerateFiles(root, "*.cs", SearchOption.TopDirectoryOnly))
+        {
+            string name = Path.GetFileName(csFile);
+            if (customFormAllowlist.Contains(name))
+                continue;
+
+            string text = File.ReadAllText(csFile);
+            if (NewFormRegex().IsMatch(text))
+            {
+                Assert.True(
+                    text.Contains("ClampFormToWorkingArea(", StringComparison.Ordinal)
+                    || text.Contains("EnsureFormFitsContent(", StringComparison.Ordinal),
+                    $"{name} constructs a Form without calling ClampFormToWorkingArea or EnsureFormFitsContent");
+            }
+        }
     }
 }

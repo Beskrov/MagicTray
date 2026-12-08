@@ -788,14 +788,16 @@ internal sealed class TrayCommandPopup : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
         var leftHdr = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Left, Margin = new Padding(0) };
-        leftHdr.Controls.Add(new Label
+        var lblAppTitle = new Label
         {
             Text = "MagicTray",
             Font = ThemePalette.TitleFont,
             Tag = "accent",
             AutoSize = true,
             Margin = new Padding(0)
-        });
+        };
+        _tip.SetToolTip(lblAppTitle, EasterEggForm.GetScatteredClue(0));
+        leftHdr.Controls.Add(lblAppTitle);
         _lblTelemetry = new Label
         {
             Text = BuildCompactTelemetryText(),

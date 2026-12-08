@@ -366,7 +366,16 @@ internal static class AppChangelog
 
     internal static void ShowDialog(IWin32Window? owner = null)
     {
-        using var form = new Form
+        using var form = BuildDialog(owner);
+        if (owner is not null)
+            form.ShowDialog(owner);
+        else
+            form.ShowDialog();
+    }
+
+    internal static Form BuildDialog(IWin32Window? owner = null)
+    {
+        var form = new Form
         {
             Text = L.T("MagicTray — История версий", "MagicTray — Version History & Changelog", "MagicTray — 版本更新日志"),
             FormBorderStyle = FormBorderStyle.Sizable,
@@ -457,9 +466,6 @@ internal static class AppChangelog
 
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
-        if (owner is not null)
-            form.ShowDialog(owner);
-        else
-            form.ShowDialog();
+        return form;
     }
 }

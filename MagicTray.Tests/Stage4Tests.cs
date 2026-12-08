@@ -1,3 +1,5 @@
+using System.Drawing;
+using System.Runtime.ExceptionServices;
 using Xunit;
 
 namespace MagicTray.Tests;
@@ -20,97 +22,75 @@ public class Stage4Tests
     }
 
     [Fact]
-    public void EasterEggForm_RelayLightsOut_GeneratesExactMinMovePuzzlesAndSolvesCleanly()
+    public void EasterEggForm_UnifiedMatcher_RejectsInvalidAndRandomTriplesAndIsOrderSensitive()
     {
-        Assert.Equal(0xC0, EasterEggForm.GetRelayToggleMask(0));
-        Assert.Equal(0xE0, EasterEggForm.GetRelayToggleMask(1));
-        Assert.Equal(0x03, EasterEggForm.GetRelayToggleMask(7));
-        Assert.Equal(0, EasterEggForm.GetRelayToggleMask(-1));
-        Assert.Equal(0, EasterEggForm.GetRelayToggleMask(8));
+        Assert.Null(EasterEggForm.MatchUnifiedCode(-1, 0, 0));
+        Assert.Null(EasterEggForm.MatchUnifiedCode(0, 256, 0));
+        Assert.Null(EasterEggForm.MatchUnifiedCode(0, 0, 256));
+        Assert.Null(EasterEggForm.MatchUnifiedCode(0, 0, 0));
+        Assert.Null(EasterEggForm.MatchUnifiedCode(1, 2, 3));
+        Assert.Null(EasterEggForm.MatchUnifiedCode(255, 255, 255));
 
-        // Повторное нажатие того же тумблера полностью возвращает состояние назад.
-        for (int idx = 0; idx < 8; idx++)
+        string d1 = EasterEggForm.ComputeUnifiedDigest(10, 20, 30);
+        string d2 = EasterEggForm.ComputeUnifiedDigest(10, 20, 30);
+        Assert.Equal(64, d1.Length);
+        Assert.Equal(d1, d2);
+        Assert.NotEqual(d1, EasterEggForm.ComputeUnifiedDigest(20, 10, 30));
+        Assert.NotEqual(d1, EasterEggForm.ComputeUnifiedDigest(10, 20, 31));
+    }
+
+    [Fact]
+    public void EasterEggForm_ScatteredClues_AreSilentOnSwitchesAndDistinctAcross3Locations()
+    {
+        Assert.Equal("AUX-8", EasterEggForm.GetLockedSwitchHint());
+
+        string c0 = EasterEggForm.GetScatteredClue(0);
+        string c1 = EasterEggForm.GetScatteredClue(1);
+        string c2 = EasterEggForm.GetScatteredClue(2);
+
+        Assert.Contains("[I/III]", c0);
+        Assert.Contains("[II/III]", c1);
+        Assert.Contains("[III/III]", c2);
+        Assert.NotEqual(c0, c1);
+        Assert.NotEqual(c1, c2);
+        Assert.NotEqual(c0, c2);
+
+        foreach (string c in new[] { c0, c1, c2 })
         {
-            int state = 0b10110010;
-            int moved = EasterEggForm.ApplyRelayMove(state, idx);
-            Assert.NotEqual(state, moved);
-            Assert.Equal(state, EasterEggForm.ApplyRelayMove(moved, idx));
-        }
-
-        Assert.Equal(0, EasterEggForm.GetMinRelayMovesToSolve(EasterEggForm.RelaySolvedState));
-        Assert.Equal(-1, EasterEggForm.GetMinRelayMovesToSolve(-1));
-        Assert.Equal(-1, EasterEggForm.GetMinRelayMovesToSolve(256));
-
-        var rng = new Random(12345);
-        for (int stage = 0; stage < 3; stage++)
-        {
-            int expectedMoves = stage + 2;
-            Assert.Equal(expectedMoves, EasterEggForm.GetTargetRelayMovesForStage(stage));
-            for (int k = 0; k < 25; k++)
-            {
-                int generated = EasterEggForm.GenerateRelayStage(stage, rng);
-                Assert.NotEqual(EasterEggForm.RelaySolvedState, generated);
-                Assert.Equal(expectedMoves, EasterEggForm.GetMinRelayMovesToSolve(generated));
-            }
+            Assert.DoesNotContain("8 бит", c);
+            Assert.DoesNotContain("8-bit", c);
+            Assert.DoesNotContain("Поехали", c);
+            Assert.DoesNotContain("ДД", c);
+            Assert.DoesNotContain("ММ", c);
+            Assert.DoesNotContain("ГГ", c);
+            Assert.DoesNotContain("DD", c);
+            Assert.DoesNotContain("MM", c);
+            Assert.DoesNotContain("YY", c);
         }
     }
 
     [Fact]
-    public void EasterEggForm_ChronographMilestones_CoverAllLanguagesAndEvaluateProximity()
+    public void EasterEggForm_DeclassifiedArchives_AllFitAtPixelMetrics()
     {
-        foreach (var lang in new[] { AppLanguage.Russian, AppLanguage.English, AppLanguage.Chinese })
+        var archives = EasterEggForm.GetArchives();
+        Assert.Equal(3, archives.Count);
+        Assert.Equal(3, archives.Select(a => a.Language).Distinct().Count());
+        foreach (var a in archives)
         {
-            var list = EasterEggForm.GetMilestonesForLanguage(lang);
-            Assert.Equal(3, list.Count);
-            Assert.Equal(3, list.Select(m => (m.Year, m.Month, m.Day)).Distinct().Count());
-            foreach (var m in list)
-            {
-                _ = new DateOnly(m.Year, m.Month, m.Day);
-                Assert.False(string.IsNullOrWhiteSpace(m.Clue));
-                Assert.False(string.IsNullOrWhiteSpace(m.Title));
-                Assert.False(string.IsNullOrWhiteSpace(m.Fact));
-            }
+            Assert.False(string.IsNullOrWhiteSpace(a.Quote));
+            Assert.False(string.IsNullOrWhiteSpace(a.Title));
+            Assert.False(string.IsNullOrWhiteSpace(a.Fact));
+
+            var sampleMilestone = new EasterEggForm.ScienceMilestone(
+                a.Language,
+                31,
+                12,
+                a.Century + 99,
+                a.Quote,
+                a.Title,
+                a.Fact);
+            Assert.True(EasterEggForm.VerifyDossierTextFits(sampleMilestone), $"Dossier layout overflow for {a.Language}");
         }
-
-        var gagarin = EasterEggForm.GetMilestonesForLanguage(AppLanguage.Russian)[0];
-        var rng = new Random(42);
-        for (int i = 0; i < 15; i++)
-        {
-            var (d, m, y) = EasterEggForm.GenerateInitialChronographDate(gagarin, rng);
-            Assert.NotEqual(gagarin.Day, d);
-            Assert.NotEqual(gagarin.Month, m);
-            Assert.NotEqual(gagarin.Year, y);
-            Assert.InRange(y, 1880, 2030);
-        }
-
-        var exact = EasterEggForm.EvaluateChronographAttempt(gagarin, gagarin.Day, gagarin.Month, gagarin.Year);
-        Assert.Equal((0, 0, 0, 1.0), exact);
-
-        var earlier = EasterEggForm.EvaluateChronographAttempt(gagarin, gagarin.Day - 3, gagarin.Month - 1, gagarin.Year - 5);
-        Assert.Equal((1, 1, 1), (earlier.DaySign, earlier.MonthSign, earlier.YearSign));
-
-        var later = EasterEggForm.EvaluateChronographAttempt(gagarin, gagarin.Day + 5, gagarin.Month + 2, gagarin.Year + 10);
-        Assert.Equal((-1, -1, -1), (later.DaySign, later.MonthSign, later.YearSign));
-
-        var far = EasterEggForm.EvaluateChronographAttempt(gagarin, gagarin.Day + 12, gagarin.Month + 5, gagarin.Year + 35);
-        Assert.True(earlier.SignalQuality > far.SignalQuality);
-        Assert.True(later.SignalQuality > far.SignalQuality);
-        Assert.True(earlier.SignalQuality < 1.0);
-    }
-
-    [Fact]
-    public void EasterEggForm_StageHints_DifferAcrossAllThreeStages()
-    {
-        string idle = EasterEggForm.GetIdleHint();
-        string s0 = EasterEggForm.GetHintForCurrentLanguage(0);
-        string s1 = EasterEggForm.GetHintForCurrentLanguage(1);
-        string s2 = EasterEggForm.GetHintForCurrentLanguage(2);
-
-        Assert.False(string.IsNullOrWhiteSpace(idle));
-        Assert.False(string.IsNullOrWhiteSpace(s0));
-        Assert.NotEqual(s0, s1);
-        Assert.NotEqual(s1, s2);
-        Assert.NotEqual(s0, s2);
     }
 
     [Fact]
@@ -140,5 +120,89 @@ public class Stage4Tests
         var zh = EasterEggForm.GetOrderedGames(AppLanguage.Chinese);
         Assert.Equal(5, zh.Length);
         Assert.Equal(EasterEggGame.JadeSnake, zh[0]);
+    }
+
+    [Fact]
+    public void EasterEggForm_ConsoleLayoutAndAll5Games_FitAcrossLanguagesAndDpiScales()
+    {
+        var cases = new (float DpiScale, Size WorkingArea)[]
+        {
+            (1.00f, new Size(1920, 1080)),
+            (1.25f, new Size(1600, 900)),
+            (1.50f, new Size(2560, 1600)),
+            (1.67f, new Size(2560, 1600)),
+            (1.75f, new Size(2560, 1600)),
+            (2.00f, new Size(3840, 2160))
+        };
+
+        Exception? captured = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                foreach (var lang in new[] { AppLanguage.Russian, AppLanguage.English, AppLanguage.Chinese })
+                {
+                    foreach (var (dpiScale, wa) in cases)
+                    {
+                        var (allFit, failureDetails) = EasterEggForm.VerifyConsoleLayoutAtScale(lang, dpiScale, wa);
+                        Assert.True(allFit, failureDetails);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                captured = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (captured is not null)
+            ExceptionDispatchInfo.Capture(captured).Throw();
+    }
+
+    [Fact]
+    public void EasterEggForm_RetroSoundWav_IsValidPcmWithoutClicksOrClipping()
+    {
+        foreach (var (startHz, endHz, requestedMs) in new[]
+        {
+            (880, 1046, 30),
+            (1180, 480, 75),
+            (240, 110, 170)
+        })
+        {
+            byte[] wav = EasterEggForm.RetroSoundEngine.BuildRetroToneWav(startHz, endHz, requestedMs);
+            Assert.True(wav.Length >= 44 + 2 * (44100 * 65 / 1000));
+            Assert.Equal("RIFF", System.Text.Encoding.ASCII.GetString(wav, 0, 4));
+            Assert.Equal("WAVE", System.Text.Encoding.ASCII.GetString(wav, 8, 4));
+            Assert.Equal("fmt ", System.Text.Encoding.ASCII.GetString(wav, 12, 4));
+            Assert.Equal("data", System.Text.Encoding.ASCII.GetString(wav, 36, 4));
+
+            short format = BitConverter.ToInt16(wav, 20);
+            short channels = BitConverter.ToInt16(wav, 22);
+            int sampleRate = BitConverter.ToInt32(wav, 24);
+            short bitsPerSample = BitConverter.ToInt16(wav, 34);
+            int dataBytes = BitConverter.ToInt32(wav, 40);
+
+            Assert.Equal((short)1, format);
+            Assert.Equal((short)1, channels);
+            Assert.Equal(44100, sampleRate);
+            Assert.Equal((short)16, bitsPerSample);
+            Assert.Equal(wav.Length - 44, dataBytes);
+
+            int sampleCount = dataBytes / 2;
+            int maxAbs = 0;
+            for (int i = 0; i < sampleCount; i++)
+            {
+                short s = BitConverter.ToInt16(wav, 44 + i * 2);
+                int abs = Math.Abs((int)s);
+                if (abs > maxAbs) maxAbs = abs;
+                if (i < 4 || i >= sampleCount - 4)
+                    Assert.True(abs < 600, $"Edge sample {i}/{sampleCount} too loud ({abs}), may click");
+            }
+
+            Assert.InRange(maxAbs, 2000, 12000);
+        }
     }
 }

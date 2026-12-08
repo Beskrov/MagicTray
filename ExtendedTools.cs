@@ -2307,6 +2307,7 @@ internal static class ExtendedTools
             AutoSize = true,
             Margin = new Padding(0, 2, 0, 6)
         };
+        linkTip.SetToolTip(lblBrand, EasterEggForm.GetScatteredClue(1));
 
         var lnkGitHub = MakeLink("GitHub: github.com/Beskrov/MagicTray", "https://github.com/Beskrov/MagicTray", new Padding(0, 0, 0, 4));
         var lnkTg = MakeLink("Telegram: @beskrov", "https://t.me/beskrov", new Padding(0, 0, 0, 4));
@@ -2399,11 +2400,12 @@ internal static class ExtendedTools
         footerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         footerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        // Инженерная панель AUX-8: 8 связанных реле + кнопка ввода этапов ●.
+        // Инженерная панель AUX-8: 8-битный двоичный регистр + единая проверка на 3-м шаге.
         bool puzzleUnlocked = EasterEggForm.IsUnlockedForCurrentPuzzle();
-        bool relayActive = false;
+        bool[] leverStates = new bool[8];
         int currentStage = 0;
-        int relayMask = 0;
+        int stage1Value = 0;
+        int stage2Value = 0;
         bool latchBusy = false;
 
         var leverPanel = new FlowLayoutPanel
@@ -2422,32 +2424,23 @@ internal static class ExtendedTools
             Stage = puzzleUnlocked ? 3 : 0
         };
 
-        void ApplyRelayMaskToLevers(int mask)
+        void ResetLeversOnly()
         {
             for (int k = 0; k < 8; k++)
-                levers[k].IsUp = ((mask >> (7 - k)) & 1) != 0;
+            {
+                leverStates[k] = false;
+                levers[k].IsUp = false;
+            }
         }
 
-        void UpdateConsoleHints(int stage)
+        void UpdateConsoleHints()
         {
-            string hint = (puzzleUnlocked && !relayActive)
+            string hint = puzzleUnlocked
                 ? EasterEggForm.GetUnlockedHint()
-                : !relayActive
-                    ? EasterEggForm.GetIdleHint()
-                    : EasterEggForm.GetHintForCurrentLanguage(stage);
+                : EasterEggForm.GetLockedSwitchHint();
             for (int k = 0; k < 8; k++)
                 linkTip.SetToolTip(levers[k], hint);
             linkTip.SetToolTip(latchBtn, hint);
-        }
-
-        void StartRelayStage(int stage)
-        {
-            relayActive = true;
-            currentStage = stage;
-            relayMask = EasterEggForm.GenerateRelayStage(stage);
-            ApplyRelayMaskToLevers(relayMask);
-            latchBtn.Stage = stage;
-            UpdateConsoleHints(stage);
         }
 
         for (int i = 0; i < 8; i++)
@@ -2459,117 +2452,105 @@ internal static class ExtendedTools
             {
                 if (latchBusy)
                 {
-                    ApplyRelayMaskToLevers(relayActive ? relayMask : 0);
+                    levers[idx].IsUp = leverStates[idx];
                     return;
                 }
-
-                if (puzzleUnlocked && !relayActive)
-                    return;
-
-                if (!relayActive)
-                {
-                    StartRelayStage(0);
-                    return;
-                }
-
-                relayMask = EasterEggForm.ApplyRelayMove(relayMask, idx);
-                ApplyRelayMaskToLevers(relayMask);
+                leverStates[idx] = levers[idx].IsUp;
             };
             levers[i] = lever;
             leverPanel.Controls.Add(lever);
         }
 
-        UpdateConsoleHints(0);
+        UpdateConsoleHints();
 
-        // Контекстное меню на кнопке ●: позволяет снова закрыть пульт или перемешать сигнал.
+        // Контекстное меню на кнопке ●: позволяет снова закрыть замок (например, чтобы загадать другу).
         var latchMenu = new ContextMenuStrip();
         disposables.Add(latchMenu);
         var lockItem = new ToolStripMenuItem(
             L.T("Снова заблокировать пульт (пройти загадку заново)", "Re-lock console (replay puzzle)", "重新锁定控制台（重玩谜题）"));
         lockItem.Click += (_, _) =>
         {
+            if (latchBusy) return;
             EasterEggForm.ClearUnlock();
             puzzleUnlocked = false;
-            relayActive = false;
             currentStage = 0;
-            relayMask = 0;
-            ApplyRelayMaskToLevers(0);
+            stage1Value = 0;
+            stage2Value = 0;
+            ResetLeversOnly();
             latchBtn.Stage = 0;
-            UpdateConsoleHints(0);
-        };
-        var reshuffleItem = new ToolStripMenuItem(
-            L.T("Новый сигнал (перемешать текущий этап)", "New signal (reshuffle current stage)", "重新生成信号（刷新当前阶段）"));
-        reshuffleItem.Click += (_, _) =>
-        {
-            if (!latchBusy && relayActive && !puzzleUnlocked)
-                StartRelayStage(currentStage);
+            UpdateConsoleHints();
         };
         latchMenu.Opening += (_, e) =>
         {
-            lockItem.Visible = puzzleUnlocked;
-            reshuffleItem.Visible = !puzzleUnlocked && relayActive;
-            if (!lockItem.Visible && !reshuffleItem.Visible)
-                e.Cancel = true;
+            if (!puzzleUnlocked) e.Cancel = true;
         };
         latchMenu.Items.Add(lockItem);
-        latchMenu.Items.Add(reshuffleItem);
         latchBtn.ContextMenuStrip = latchMenu;
 
         latchBtn.Click += async (_, _) =>
         {
-            if (latchBusy)
-                return;
-
-            var defaultGame = EasterEggForm.GetDefaultGameForLanguage(
-                L.Detect(System.Globalization.CultureInfo.CurrentUICulture));
-
-            // Если загадка текущей версии уже решена и не идёт перепрохождение — запуск консоли в 1 клик.
-            if (puzzleUnlocked && !relayActive)
+            try
             {
-                ApplyRelayMaskToLevers(0);
-                EasterEggForm.ShowGame(defaultGame, form);
-                return;
-            }
+                if (latchBusy)
+                    return;
 
-            if (!relayActive)
-            {
-                StartRelayStage(0);
-                return;
-            }
+                int val = EasterEggForm.EncodeByte(leverStates);
+                ResetLeversOnly();
 
-            if (relayMask == EasterEggForm.RelaySolvedState)
-            {
-                if (currentStage < 2)
+                // Если замок текущей редакции уже открыт — запуск консоли в 1 клик.
+                if (puzzleUnlocked && currentStage == 0 && val == 0)
                 {
-                    StartRelayStage(currentStage + 1);
+                    var defaultGame = EasterEggForm.GetDefaultGameForLanguage(
+                        L.Detect(System.Globalization.CultureInfo.CurrentUICulture));
+                    EasterEggForm.ShowGame(defaultGame, form);
+                    return;
+                }
+
+                // Первые два этапа принимают любой байт вслепую — единая криптопроверка только на 3-м шаге.
+                if (currentStage == 0)
+                {
+                    stage1Value = val;
+                    currentStage = 1;
+                    latchBtn.Stage = 1;
+                    return;
+                }
+
+                if (currentStage == 1)
+                {
+                    stage2Value = val;
+                    currentStage = 2;
+                    latchBtn.Stage = 2;
                     return;
                 }
 
                 latchBusy = true;
-                latchBtn.Stage = 3; // Все 3 диода зелёные ● ● ● — переход к ЭЛТ-хронографу!
-                await Task.Delay(240);
-                latchBusy = false;
-                if (latchBtn.IsDisposed) return;
-
-                bool unlockedNow = EasterEggForm.ShowCalibrationAndGame(defaultGame, form);
-                relayActive = false;
+                int s1 = stage1Value;
+                int s2 = stage2Value;
+                var match = await Task.Run(() => EasterEggForm.MatchUnifiedCode(s1, s2, val));
                 currentStage = 0;
-                relayMask = 0;
-                ApplyRelayMaskToLevers(0);
-                if (unlockedNow)
-                    puzzleUnlocked = true;
-                latchBtn.Stage = puzzleUnlocked ? 3 : 0;
-                UpdateConsoleHints(0);
-                return;
-            }
+                stage1Value = 0;
+                stage2Value = 0;
 
-            // Не все 8 реле выровнены: короткая красная вспышка без потери этапа.
-            latchBusy = true;
-            latchBtn.Stage = -1;
-            await Task.Delay(300);
-            latchBusy = false;
-            if (!latchBtn.IsDisposed)
-                latchBtn.Stage = relayActive ? currentStage : (puzzleUnlocked ? 3 : 0);
+                if (match is { } unlocked)
+                {
+                    puzzleUnlocked = true;
+                    EasterEggForm.MarkUnlockedForCurrentPuzzle();
+                    latchBtn.Stage = 3;
+                    UpdateConsoleHints();
+                    await Task.Delay(240);
+                    latchBusy = false;
+                    if (latchBtn.IsDisposed) return;
+                    EasterEggForm.ShowDeclassifiedAndGame(unlocked.Milestone, unlocked.Game, form);
+                    return;
+                }
+
+                latchBtn.Stage = -1;
+                await Task.Delay(340);
+                latchBusy = false;
+                if (!latchBtn.IsDisposed)
+                    latchBtn.Stage = puzzleUnlocked ? 3 : 0;
+            }
+            catch { }
         };
         leverPanel.Controls.Add(latchBtn);
 

@@ -493,4 +493,7 @@ internal sealed class ToastPopup : Form
         else
             completeAction();
     }
+
+    internal static ToastPopup CreateForLayoutTest(string title, string text, bool isProgressMode = false, int? progressPercent = null)
+        => new(title, text, DefaultQuickDurationMs, isProgressMode, progressPercent);
 }
