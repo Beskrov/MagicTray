@@ -101,18 +101,14 @@ internal static class CameraMuteController
         bool hasWindowsStudioEffects,
         bool hasCameraPnpDevice)
     {
-        if (!hasCameraPnpDevice)
-            return false;
-
-        // На драйвере SonixDeviceMFT без Windows Studio Effects мягкий «чёрный кадр» (CameraStatus=0)
-        // работает без зависания активного видеозвонка.
-        if (hasSonixMft && !hasWindowsStudioEffects)
-            return false;
-
-        // На multipinmft.dll, при включённых Windows Studio Effects (hvcam://) или без HONOR MFT
-        // гарантированно работает аппаратное PnP-отключение устройства камеры.
+        // По умолчанию жёсткое PnP-отключение выключено на всех моделях, чтобы нажатие Fn+F8
+        // не приводило к зависанию или вылету программ, уже использующих камеру.
+        // Пользователь может включить его вручную галочкой во вкладке «Хоткеи».
+        _ = hasSonixMft;
         _ = hasMultipinMft;
-        return true;
+        _ = hasWindowsStudioEffects;
+        _ = hasCameraPnpDevice;
+        return false;
     }
 
     internal static bool ShouldUseHardPnpDisable()
@@ -514,7 +510,8 @@ internal static class CameraMuteController
     /// </summary>
     internal static bool TrySetCameraOff(bool off)
     {
-        if (ShouldUseHardPnpDisable() && TryGetCameraPnpDisabledState().HasValue)
+        bool recoveryPnpEnable = !off && TryGetCameraPnpDisabledState() == true;
+        if ((ShouldUseHardPnpDisable() && TryGetCameraPnpDisabledState().HasValue) || recoveryPnpEnable)
         {
             if (!ExtendedTools.IsAdmin())
                 return false;
@@ -567,7 +564,7 @@ internal static class CameraMuteController
     internal static void SetCameraOff(bool off)
     {
         bool hardPnp = ShouldUseHardPnpDisable();
-        bool pnpOk = hardPnp && SetCameraPnpDisabled(off);
+        bool pnpOk = (hardPnp || (!off && TryGetCameraPnpDisabledState() == true)) && SetCameraPnpDisabled(off);
         if (HasHonorCameraMftDriver())
         {
             try

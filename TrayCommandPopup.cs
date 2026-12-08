@@ -3051,12 +3051,12 @@ internal sealed class TrayCommandPopup : Form
                     Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
                 };
                 Tip(cbHardCameraPnp, L.T(
-                    "• Вкл (PnP): полностью отключает устройство камеры в Windows — гарантированно перекрывает видео в Telegram, браузерах, «Камере» и Windows Studio Effects (при активном звонке кадр замирает). Автоматически выбрано для multipinmft.dll и Windows 11 со Studio Effects.\n" +
-                    "• Выкл (мягкий режим): переключает только флаг драйвера HONOR CameraStatus (плавный чёрный кадр без зависания звонка; работает на SonixDeviceMFT без Studio Effects).",
-                    "• On (PnP): disables the camera device in Windows — guarantees privacy in Telegram, browsers, Camera app, and Windows Studio Effects (freezes active call video). Auto-selected for multipinmft.dll and Windows Studio Effects.\n" +
-                    "• Off (soft mode): toggles only HONOR's CameraStatus flag (smooth black frame without freezing active calls; works on SonixDeviceMFT without Studio Effects).",
-                    "• 开启 (PnP)：在 Windows 系统层直接禁用摄像头设备，确保在 Telegram、浏览器、相机与 Studio Effects 中彻底断流（通话中画面会定格）。自动适配 multipinmft.dll 与 Studio Effects。\n" +
-                    "• 关闭（柔和模式）：仅切换 HONOR 驱动 CameraStatus 标志（黑屏不中断通话，适用于无 Studio Effects 的 SonixDeviceMFT）。"));
+                    "• Выкл (по умолчанию, мягкий режим): переключает только флаг драйвера HONOR CameraStatus (или приватность Windows), без сброса устройства — активные звонки и приложения не зависают и не вылетают.\n" +
+                    "• Вкл (PnP): полностью отключает устройство камеры в Windows — включайте вручную, если в отдельных программах (например, со Studio Effects) мягкий режим не гасит изображение (при активном звонке видео замирает или приложение может закрыться).",
+                    "• Off (default, soft mode): toggles only HONOR's CameraStatus driver flag (or Windows camera privacy) without resetting the device, so active calls and apps never freeze or crash.\n" +
+                    "• On (PnP): disables the camera device in Windows — enable manually if soft mode doesn't blank video in specific apps such as Studio Effects (active call video freezes or an app may crash).",
+                    "• 关闭（默认，柔和模式）：仅切换 HONOR 驱动 CameraStatus 标志（或 Windows 隐私开关），不重置硬件设备，避免通话或软件崩溃。\n" +
+                    "• 开启 (PnP)：在 Windows 系统层硬件禁用摄像头 — 仅当部分应用（如 Studio Effects）中柔和模式无法黑屏时手动开启（通话中可能导致画面定格或软件闪退）。"));
                 cbHardCameraPnp.Click += async (_, _) =>
                 {
                     bool enableHard = cbHardCameraPnp.Checked;

@@ -2175,14 +2175,10 @@ public class Wave2Tests
         Assert.False(CameraMuteController.IsIrBiometricCameraName("Honor Camera"));
         Assert.False(CameraMuteController.IsIrBiometricCameraName("Integrated Webcam"));
 
-        // Умный автовыбор жёсткого PnP-отключения:
-        // Sonix без Studio Effects -> мягкий чёрный кадр (false)
+        // По умолчанию жёсткое PnP-отключение выключено на всех конфигурациях (включается только вручную).
         Assert.False(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: true, hasMultipinMft: false, hasWindowsStudioEffects: false, hasCameraPnpDevice: true));
-        // Sonix со Studio Effects -> жёсткий PnP (true)
-        Assert.True(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: true, hasMultipinMft: false, hasWindowsStudioEffects: true, hasCameraPnpDevice: true));
-        // multipinmft.dll -> жёсткий PnP (true)
-        Assert.True(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: false, hasMultipinMft: true, hasWindowsStudioEffects: false, hasCameraPnpDevice: true));
-        // Без PnP-камеры -> false
+        Assert.False(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: true, hasMultipinMft: false, hasWindowsStudioEffects: true, hasCameraPnpDevice: true));
+        Assert.False(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: false, hasMultipinMft: true, hasWindowsStudioEffects: false, hasCameraPnpDevice: true));
         Assert.False(CameraMuteController.ResolveDefaultHardPnpDisable(hasSonixMft: false, hasMultipinMft: true, hasWindowsStudioEffects: true, hasCameraPnpDevice: false));
     }
 
