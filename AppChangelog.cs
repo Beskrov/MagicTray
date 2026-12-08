@@ -13,6 +13,22 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.4.7",
+            "2026-12-08",
+            () => L.T(
+                "• Раскрытие и выделение текста в Истории буфера обмена (Win+V): клик по длинной записи или ссылке «Раскрыть ▾» теперь раскрывает полный текст прямо внутри карточки без закрытия окна; внутри доступно обычное выделение фрагмента (Ctrl+C, ПКМ и кнопка «Копировать выделенное»), а на коротких записях появилась кнопка ✂ для выделения части текста. Устранены дёргания и задержки открытия/раскрытия (перерисовка через WM_SETREDRAW, кэш уменьшенных миниатюр, компактная двухстрочная шапка для HiDPI), а также исправлена пустая лента на системах, где WinRT требует фокус окна перед чтением буфера (с автоповтором при AccessDenied и кнопкой «Обновить»).\r\n" +
+                "• Реальное разрешение и масштаб экрана в диагностике: «Скопировать диагностику» и --self-check теперь фиксируют физическое разрешение и системный масштаб каждого монитора (например, 3072×1920 @ 200% вместо виртуализированных 100%) через поточное PerMonitorV2, EnumDisplaySettingsW и GetDpiForMonitor.\r\n" +
+                "• Возвращена кнопка «Выкл (100%)» на главной вкладке Пульта: четвёртый режим лимита заряда батареи снова доступен прямо на вкладке «Пульт» рядом с «Дом 70%», «Офис 90%» и «Дорога 95%».\r\n" +
+                "• Усилена адаптация интерфейса под HiDPI (100%–200%): уточнены размеры кнопок и отступы в окнах для масштабов 100%, 125%, 150%, 167%, 175% и 200% на всех трёх языках.",
+                "• Expandable & selectable Windows Clipboard History (Win+V): clicking long text snippets or the \"Expand ▾\" link now expands the full text in place without closing the flyout, switching into a selectable read-only box (Ctrl+C, context menu, and \"Copy selected\"), while short snippets include a quick ✂ button for partial text selection. Eliminated open/expand flicker and lag (WM_SETREDRAW, cached downscaled image thumbnails, responsive 2-row HiDPI header) and fixed empty flyouts where WinRT requires foreground focus before reading history (with automatic AccessDenied retry and an inline Refresh button).\r\n" +
+                "• True physical display resolution & per-monitor DPI in Diagnostics: \"Copy diagnostics\" and --self-check now report real physical resolution, refresh rate, and Windows scaling for each monitor (e.g. 3072x1920@200% instead of virtualized 100%) via thread-scoped PerMonitorV2, EnumDisplaySettingsW, and GetDpiForMonitor.\r\n" +
+                "• Restored \"Off (100%)\" charge limit button on the main Control Deck tab: all four battery limit modes (Home 70%, Office 90%, Travel 95%, Off 100%) are once again available directly on the main Deck tab.\r\n" +
+                "• Hardened multi-DPI layout guards (100%-200%): improved button sizing and dialog fit across 100%, 125%, 150%, 167%, 175%, and 200% scales in all three languages.",
+                "• 可展开与局部选取的 Windows 剪贴板历史 (Win+V)：点击长文本卡片或“展开 ▾”链接现可在卡片内原地展开完整内容而不关闭浮窗，并支持自由框选片段（Ctrl+C、右键菜单与“复制选中”）；短文本卡片新增 ✂ 快捷选取按钮。通过 WM_SETREDRAW、缩略图缓存与双行 HiDPI 顶栏消除了打开/展开闪烁与卡顿，并修复因 WinRT 读取历史需前台焦点导致的空白列表问题（含 AccessDenied 自动重试与刷新按钮）。\r\n" +
+                "• 诊断报告准确记录物理分辨率与单屏 DPI 缩放：“复制诊断信息”与 --self-check 现通过线程级 PerMonitorV2、EnumDisplaySettingsW 与 GetDpiForMonitor 采集每台显示器的真实物理分辨率、刷新率与 Windows 缩放比例（如 3072x1920@200%，不再误报虚拟化 100%）。\r\n" +
+                "• 控制台首页恢复“关闭 (100%)”充电上限按钮：在控制台主页面重新补全与“电源”页一致的 4 档电池上限快捷切换（家用 70%、办公 90%、出行 95%、关闭 100%）。\r\n" +
+                "• 多档 HiDPI 布局加固 (100%-200%)：优化 100%、125%、150%、167%、175% 与 200% 缩放比例下的三语弹窗排版与按钮尺寸。")),
+        new(
             "1.4.6",
             "2026-12-08",
             () => L.T(
