@@ -110,6 +110,47 @@ public class Wave2Tests
     }
 
     [Fact]
+    public void DriverManagerForm_OptionalDrivers_ExcludedFromTopCountAndUpdateAll()
+    {
+        Assert.True(DriverManagerForm.IsOptionalComponent(38)); // OSD
+        Assert.True(DriverManagerForm.IsOptionalComponent(78)); // Windows Studio Effects
+        Assert.True(DriverManagerForm.IsOptionalComponent(56)); // Intel TXT
+        Assert.False(DriverManagerForm.IsOptionalComponent(23)); // BIOS
+        Assert.False(DriverManagerForm.IsOptionalComponent(3));  // Graphics
+        Assert.False(DriverManagerForm.IsOptionalComponent(76)); // Camera
+
+        var bios = new DriverComponent(23, "BIOS", "BIOS", "1.13", "DRA-XX");
+        var wifi = new DriverComponent(15, "WiFi", "Wi-Fi", "23.70.0.6", string.Empty);
+        var osd = new DriverComponent(38, "OSD", "HONOR OSD", "11.0.4.49", "APP");
+        var mep = new DriverComponent(78, "MEP", "Windows Studio Effects", "1.0.41.0", string.Empty);
+        DriverComponent[] components = [bios, wifi, osd, mep];
+
+        DriverUpdate[] onlyOptionalUpdates =
+        [
+            new(osd, "11.0.4.69", "1", "https://example.invalid/osd.zip", 1024, null, "2026-04-23", true),
+            new(mep, "3.0.6.0", "2", "https://example.invalid/mep.zip", 1024, null, "2026-05-26", true)
+        ];
+
+        var (req0, opt2) = DriverManagerForm.CountAvailableUpdates(components, onlyOptionalUpdates);
+        Assert.Equal(0, req0);
+        Assert.Equal(2, opt2);
+        Assert.Empty(DriverManagerForm.FilterRequiredPendingUpdates(components, onlyOptionalUpdates));
+
+        DriverUpdate[] mixedUpdates =
+        [
+            new(wifi, "23.90.0.1", "3", "https://example.invalid/wifi.zip", 1024, null, "2026-05-01", true),
+            .. onlyOptionalUpdates
+        ];
+
+        var (req1, optAlso2) = DriverManagerForm.CountAvailableUpdates(components, mixedUpdates);
+        Assert.Equal(1, req1);
+        Assert.Equal(2, optAlso2);
+        var batch = DriverManagerForm.FilterRequiredPendingUpdates(components, mixedUpdates);
+        var single = Assert.Single(batch);
+        Assert.Equal(15, single.Component.Id);
+    }
+
+    [Fact]
     public void FanNoiseDiagnostics_FlagsHighMinProcessorStateAndDisabledPcieAspm()
     {
         var snap = new FanNoiseDiagnosticsService.FanDiagnosticSnapshot(

@@ -64,14 +64,17 @@ public sealed partial class UiLayoutGuardTests
             var dptf = new DriverComponent(6, "DPTF", "Platform framework", "2.2.10000.20", string.Empty, "Intel Dynamic Tuning");
             var wifi = new DriverComponent(15, "WiFi", "Wi-Fi", "23.70.0.6", string.Empty, "Intel Wi-Fi 6E AX211");
             var audio = new DriverComponent(14, "Audio", "Audio", "6.0.9721.1", string.Empty, "Realtek Audio");
+            var osd = new DriverComponent(38, "OSD", "HONOR OSD", "11.0.4.49", "APP", "HONOR OSD");
+            var mep = new DriverComponent(78, "MEP", "Windows Studio Effects", "1.0.41.0", string.Empty, "Windows Camera Effects");
 
-            DriverComponent[] components = [bios, igpu, dgpu, chip, dptf, wifi, audio];
+            DriverComponent[] components = [bios, igpu, dgpu, chip, dptf, wifi, audio, osd, mep];
             DriverUpdate[] updates =
             [
                 new(bios, "1.15", "1", "https://example.invalid/bios.zip", 1024, null, "2025-11-25", true),
                 new(igpu, "32.0.101.6078", "2", "https://example.invalid/igpu.zip", 1024, null, "2026-11-03", true),
                 new(dgpu, "32.0.15.6590", "3", "https://example.invalid/dgpu.zip", 1024, null, "2025-11-26", true),
-                new(chip, "10.1.47.12", "4", "https://example.invalid/chip.zip", 1024, null, "2024-07-09", false)
+                new(chip, "10.1.47.12", "4", "https://example.invalid/chip.zip", 1024, null, "2024-07-09", false),
+                new(osd, "11.0.4.69", "5", "https://example.invalid/osd.zip", 1024, null, "2026-04-23", true)
             ];
 
             var configs = new (Rectangle WorkArea, float FontSizePt)[]
@@ -88,22 +91,25 @@ public sealed partial class UiLayoutGuardTests
             {
                 foreach (var (wa, fontSize) in configs)
                 {
-                    using var form = new DriverManagerForm();
-                    form.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
-                    _ = form.Handle;
-                    form.PopulateForLayoutTest(components, updates);
-                    ThemePalette.EnsureFormFitsContent(form, workingAreaOverride: wa);
+                    foreach (bool expanded in new[] { false, true })
+                    {
+                        using var form = new DriverManagerForm();
+                        form.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = form.Handle;
+                        form.PopulateForLayoutTest(components, updates, optionalExpanded: expanded);
+                        ThemePalette.EnsureFormFitsContent(form, workingAreaOverride: wa);
 
-                    var issues = ThemePalette.InspectLayoutOverflow(form);
-                    Assert.True(
-                        issues.Count == 0,
-                        $"Clipped controls [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
-                        + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        var issues = ThemePalette.InspectLayoutOverflow(form);
+                        Assert.True(
+                            issues.Count == 0,
+                            $"Clipped controls [{lang}, optional={expanded}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
 
-                    int maxW = (int)Math.Floor(wa.Width * 0.92) + 2;
-                    int maxH = (int)Math.Floor(wa.Height * 0.90) + 2;
-                    Assert.True(form.Width <= maxW, $"[{lang}] Form width {form.Width} exceeded {maxW}");
-                    Assert.True(form.Height <= maxH, $"[{lang}] Form height {form.Height} exceeded {maxH}");
+                        int maxW = (int)Math.Floor(wa.Width * 0.92) + 2;
+                        int maxH = (int)Math.Floor(wa.Height * 0.90) + 2;
+                        Assert.True(form.Width <= maxW, $"[{lang}] Form width {form.Width} exceeded {maxW}");
+                        Assert.True(form.Height <= maxH, $"[{lang}] Form height {form.Height} exceeded {maxH}");
+                    }
                 }
             });
         });

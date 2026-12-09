@@ -309,8 +309,10 @@ internal static class ThemePalette
                 if (extraW <= 0 && extraH <= 0)
                     break;
 
-                int nextClientW = Math.Clamp(form.ClientSize.Width + extraW, form.ClientSize.Width, maxClientW);
-                int nextClientH = Math.Clamp(form.ClientSize.Height + extraH, form.ClientSize.Height, maxClientH);
+                int minW = Math.Min(form.ClientSize.Width, maxClientW);
+                int minH = Math.Min(form.ClientSize.Height, maxClientH);
+                int nextClientW = Math.Clamp(form.ClientSize.Width + extraW, minW, maxClientW);
+                int nextClientH = Math.Clamp(form.ClientSize.Height + extraH, minH, maxClientH);
                 if (nextClientW == form.ClientSize.Width && nextClientH == form.ClientSize.Height)
                     break;
 

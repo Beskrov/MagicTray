@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Management;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace MagicTray;
@@ -45,8 +46,8 @@ internal sealed class DriverManagerForm : Form
     private readonly Button _exportButton = new();
     private readonly Button _importButton = new();
 
-    private readonly Panel _scrollHost = new();
-    private readonly TableLayoutPanel _cardsStack = new();
+    private readonly Panel _scrollHost = new BufferedScrollPanel();
+    private readonly VerticalStackPanel _cardsStack = new();
     private readonly ProgressBar _progress = new();
     private readonly TextBox _serialBox = new();
     private readonly Button _copySerialButton = new();
@@ -65,21 +66,12 @@ internal sealed class DriverManagerForm : Form
     private IReadOnlyList<DriverUpdate> _lastUpdates = [];
     private ApplicationUpdateCheck? _lastAppCheck;
     private bool _initialListRendered;
+    private bool _optionalExpanded;
     private readonly Dictionary<int, DriverRow> _driverRows = [];
     private readonly Dictionary<(int ComponentId, string Version), string> _downloadedPaths = [];
     private LinkLabel? _applicationVersion;
     private ApplicationUpdate? _requestedApplicationUpdate;
     private bool _isFormClosed;
-
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            var cp = base.CreateParams;
-            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
-            return cp;
-        }
-    }
 
     internal DriverManagerForm(Task<IReadOnlyList<DriverComponent>>? initialComponentsTask = null)
     {
@@ -294,27 +286,36 @@ internal sealed class DriverManagerForm : Form
 
     private Control BuildScrollListPanel()
     {
+        var frame = new BufferedPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = _colors.Border,
+            Padding = new Padding(1),
+            Margin = new Padding(0)
+        };
+
         _scrollHost.Dock = DockStyle.Fill;
         _scrollHost.AutoScroll = true;
         _scrollHost.BackColor = _colors.Surface;
-        _scrollHost.Padding = new Padding(1);
-        _scrollHost.Paint += (_, e) =>
-        {
-            using var pen = new Pen(_colors.Border, 1f);
-            e.Graphics.DrawRectangle(pen, 0, 0, _scrollHost.Width - 1, _scrollHost.Height - 1);
-        };
+        _scrollHost.Padding = Padding.Empty;
+        _scrollHost.VerticalScroll.SmallChange = S(20);
+        _scrollHost.VerticalScroll.LargeChange = S(140);
 
-        _cardsStack.ColumnCount = 1;
-        _cardsStack.RowCount = 0;
         _cardsStack.Dock = DockStyle.Top;
-        _cardsStack.AutoSize = true;
-        _cardsStack.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         _cardsStack.BackColor = _colors.Surface;
-        _cardsStack.Padding = new Padding(8, 6, 8, 8);
-        _cardsStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _cardsStack.Padding = new Padding(S(8), S(6), S(8), S(8));
 
+        _scrollHost.ClientSizeChanged += (_, _) => SyncCardsStackWidth();
         _scrollHost.Controls.Add(_cardsStack);
-        return _scrollHost;
+        frame.Controls.Add(_scrollHost);
+        return frame;
+    }
+
+    private void SyncCardsStackWidth()
+    {
+        int targetW = Math.Max(1, _scrollHost.ClientSize.Width);
+        if (_cardsStack.Width != targetW)
+            _cardsStack.Width = targetW;
     }
 
     private Control BuildFooterPanel()
@@ -557,9 +558,7 @@ internal sealed class DriverManagerForm : Form
             _lastAppCheck = applicationCheck;
             RenderRows(_components, _lastUpdates, _lastAppCheck);
 
-            var visibleIds = _components.Where(IsDisplayedComponent).Select(c => c.Id).ToHashSet();
-            var count = result.Updates.Count(u => u.IsUpdate && visibleIds.Contains(u.Component.Id))
-                + (applicationCheck?.Update is null ? 0 : 1);
+            var (count, optionalCount) = CountAvailableUpdates(_components, result.Updates, applicationCheck?.Update);
             if (!result.CatalogMatched)
             {
                 _statusLabel.Text = applicationCheck?.Update is not null
@@ -573,9 +572,7 @@ internal sealed class DriverManagerForm : Form
             }
             else
             {
-                _statusLabel.Text = count == 0
-                    ? L.T("Все драйверы и прошивка актуальны", "All drivers and firmware are up to date", "所有驱动与固件均为最新")
-                    : L.T($"Доступно обновлений: {count} (отсортировано по важности)", $"Updates available: {count} (sorted by importance)", $"有 {count} 个可用更新（按重要性排序）");
+                _statusLabel.Text = FormatScanStatusText(count, optionalCount);
                 _statusLabel.ForeColor = count == 0 ? _okColor : _updateColor;
                 if (!string.IsNullOrWhiteSpace(result.MatchedCatalogDescription))
                 {
@@ -607,31 +604,83 @@ internal sealed class DriverManagerForm : Form
         }
     }
 
-    internal void PopulateForLayoutTest(IReadOnlyList<DriverComponent> components, IReadOnlyList<DriverUpdate> updates)
+    internal void PopulateForLayoutTest(
+        IReadOnlyList<DriverComponent> components,
+        IReadOnlyList<DriverUpdate> updates,
+        bool optionalExpanded = false)
     {
         _components = components;
         _lastUpdates = updates;
+        _optionalExpanded = optionalExpanded;
         RenderRows(components, updates, null);
     }
 
     private static bool IsDisplayedComponent(DriverComponent c)
         => c.Id > 0 && c.Id is not 87 and not 88;
 
+    /// <summary>
+    /// Необязательные драйверы и ПО (например, HONOR OSD, который полностью заменяет MagicTray),
+    /// которые сворачиваются в отдельный блок и не попадают в «Обновить всё» и главный счётчик.
+    /// </summary>
+    internal static bool IsOptionalComponent(int componentId)
+        => componentId is 38 or 78 or 56;
+
+    private static bool IsRequiredDisplayedComponent(DriverComponent c)
+        => IsDisplayedComponent(c) && !IsOptionalComponent(c.Id);
+
+    internal static (int RequiredCount, int OptionalCount) CountAvailableUpdates(
+        IEnumerable<DriverComponent> components,
+        IEnumerable<DriverUpdate> updates,
+        ApplicationUpdate? applicationUpdate = null)
+    {
+        var displayed = components.Where(IsDisplayedComponent).ToList();
+        var requiredIds = displayed.Where(c => !IsOptionalComponent(c.Id)).Select(c => c.Id).ToHashSet();
+        var optionalIds = displayed.Where(c => IsOptionalComponent(c.Id)).Select(c => c.Id).ToHashSet();
+        var distinctUpdates = updates
+            .Where(u => u.IsUpdate)
+            .GroupBy(u => u.Component.Id)
+            .Select(g => g.First())
+            .ToList();
+
+        int requiredCount = distinctUpdates.Count(u => requiredIds.Contains(u.Component.Id))
+            + (applicationUpdate is null ? 0 : 1);
+        int optionalCount = distinctUpdates.Count(u => optionalIds.Contains(u.Component.Id));
+        return (requiredCount, optionalCount);
+    }
+
+    internal static string FormatScanStatusText(int requiredCount, int optionalCount)
+    {
+        if (requiredCount == 0)
+        {
+            return optionalCount > 0
+                ? L.T($"Обязательные драйверы и прошивка актуальны (необязательных обновлений: {optionalCount})",
+                      $"Required drivers and firmware are up to date (optional updates: {optionalCount})",
+                      $"必要驱动与固件均为最新（另有可选更新：{optionalCount}）")
+                : L.T("Все драйверы и прошивка актуальны",
+                      "All drivers and firmware are up to date",
+                      "所有驱动与固件均为最新");
+        }
+
+        return L.T($"Доступно обновлений: {requiredCount} (отсортировано по важности)",
+                   $"Updates available: {requiredCount} (sorted by importance)",
+                   $"有 {requiredCount} 个可用更新（按重要性排序）");
+    }
+
     private void RenderRows(
         IReadOnlyList<DriverComponent> components,
         IReadOnlyList<DriverUpdate> updates,
         ApplicationUpdateCheck? applicationCheck)
     {
+        SetRedraw(_scrollHost, false);
         _scrollHost.SuspendLayout();
         _cardsStack.SuspendLayout();
         try
         {
             while (_cardsStack.Controls.Count > 0)
                 _cardsStack.Controls[0].Dispose();
-            _cardsStack.RowCount = 0;
-            _cardsStack.RowStyles.Clear();
             _driverRows.Clear();
             _applicationVersion = null;
+            SyncCardsStackWidth();
 
             bool onlyUpdates = _onlyUpdatesCheck.Checked;
             var updatesById = updates
@@ -652,51 +701,70 @@ internal sealed class DriverManagerForm : Form
             {
                 AddGroupHeader(L.T("1. Прошивка платы и утилита", "1. System Firmware & App", "1. 系统固件与工具"));
                 if (showBios && bios is not null)
-                    AddDriverCard(bios, updatesById.GetValueOrDefault(23), isEven: false);
+                    AddDriverCard(_cardsStack, bios, updatesById.GetValueOrDefault(23), isEven: false);
                 if (showApp)
                     AddApplicationCard(applicationCheck, isEven: showBios);
             }
 
-            // 2. Все драйверы, отсортированные от наиболее важных к менее важным!
-            var sortedDrivers = components
-                .Where(c => c.Id > 0 && c.Id != 23 && c.Id is not 87 and not 88)
+            // 2. Основные драйверы, отсортированные от наиболее важных к дополнительным.
+            var sortedRequired = components
+                .Where(c => IsRequiredDisplayedComponent(c) && c.Id != 23)
                 .OrderBy(c => GetPriorityRank(c.Id))
                 .ThenBy(c => ComponentTitle(c), StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
 
-            var filteredDrivers = onlyUpdates
-                ? sortedDrivers.Where(c => updatesById.GetValueOrDefault(c.Id)?.IsUpdate == true).ToList()
-                : sortedDrivers;
+            var filteredRequired = onlyUpdates
+                ? sortedRequired.Where(c => updatesById.GetValueOrDefault(c.Id)?.IsUpdate == true).ToList()
+                : sortedRequired;
 
-            if (filteredDrivers.Count > 0)
+            if (filteredRequired.Count > 0)
             {
                 AddGroupHeader(L.T("2. Драйверы устройств (от наиболее важных к дополнительным)", "2. Device Drivers (most important to optional)", "2. 设备驱动程序（按重要程度排序）"));
-                for (int i = 0; i < filteredDrivers.Count; i++)
+                for (int i = 0; i < filteredRequired.Count; i++)
                 {
-                    var comp = filteredDrivers[i];
-                    AddDriverCard(comp, updatesById.GetValueOrDefault(comp.Id), isEven: i % 2 == 1);
+                    var comp = filteredRequired[i];
+                    AddDriverCard(_cardsStack, comp, updatesById.GetValueOrDefault(comp.Id), isEven: i % 2 == 1);
                 }
             }
-            else if (onlyUpdates && !showBios && !showApp)
+
+            // 3. Необязательные драйверы и ПО (например, HONOR OSD) в сворачиваемой группе.
+            var sortedOptional = components
+                .Where(c => IsDisplayedComponent(c) && IsOptionalComponent(c.Id))
+                .OrderBy(c => GetPriorityRank(c.Id))
+                .ThenBy(c => ComponentTitle(c), StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            var filteredOptional = onlyUpdates
+                ? sortedOptional.Where(c => updatesById.GetValueOrDefault(c.Id)?.IsUpdate == true).ToList()
+                : sortedOptional;
+
+            if (filteredOptional.Count > 0)
+            {
+                int optionalUpdateCount = filteredOptional.Count(c => updatesById.GetValueOrDefault(c.Id)?.IsUpdate == true);
+                AddOptionalSection(filteredOptional, updatesById, optionalUpdateCount);
+            }
+
+            if (onlyUpdates && !showBios && !showApp && filteredRequired.Count == 0 && filteredOptional.Count == 0)
             {
                 var emptyLbl = new Label
                 {
                     Text = L.T("Новых обновлений не найдено — снимите галочку «Только обновления», чтобы увидеть весь список.", "No updates available — uncheck \"Updates only\" to view all drivers.", "暂无可用更新 — 取消勾选“仅显示更新”可查看全部驱动。"),
                     ForeColor = _colors.MutedForeground,
                     AutoSize = true,
-                    Padding = new Padding(10, 24, 10, 24)
+                    Padding = new Padding(S(10), S(24), S(10), S(24))
                 };
-                int r = _cardsStack.RowCount++;
-                _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                _cardsStack.Controls.Add(emptyLbl, 0, r);
+                _cardsStack.Controls.Add(emptyLbl);
             }
 
             _initialListRendered = true;
         }
         finally
         {
-            _cardsStack.ResumeLayout(true);
+            _cardsStack.ResumeLayout(false);
+            _cardsStack.LayoutVerticalChildren();
             _scrollHost.ResumeLayout(true);
+            SetRedraw(_scrollHost, true);
+            _scrollHost.Invalidate(true);
         }
 
         SyncUpdateAllButton();
@@ -705,30 +773,140 @@ internal sealed class DriverManagerForm : Form
             BeginInvoke(StartRequestedApplicationUpdate);
     }
 
+    private void AddOptionalSection(
+        IReadOnlyList<DriverComponent> optionalDrivers,
+        IReadOnlyDictionary<int, DriverUpdate> updatesById,
+        int optionalUpdateCount)
+    {
+        var optionalContainer = new VerticalStackPanel
+        {
+            BackColor = _colors.Surface,
+            Padding = Padding.Empty,
+            Margin = Padding.Empty,
+            IsCollapsed = !_optionalExpanded,
+            Visible = _optionalExpanded
+        };
+
+        var headerBar = new BufferedTableLayoutPanel
+        {
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = _colors.IsDark ? Color.FromArgb(40, 44, 54) : Color.FromArgb(241, 244, 249),
+            Padding = new Padding(S(8), S(6), S(10), S(6)),
+            Margin = new Padding(0, _cardsStack.Controls.Count == 0 ? S(4) : S(12), 0, S(4)),
+            Cursor = Cursors.Hand
+        };
+        headerBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        headerBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        headerBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var lblHeader = new Label
+        {
+            Font = SectionFont,
+            ForeColor = _colors.MutedForeground,
+            AutoSize = true,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, S(8), 0),
+            Cursor = Cursors.Hand
+        };
+
+        var lblHint = new Label
+        {
+            Font = SmallFont,
+            ForeColor = _colors.MutedForeground,
+            AutoSize = true,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(0, S(1), 0, 0),
+            Cursor = Cursors.Hand
+        };
+
+        void SyncHeaderTexts()
+        {
+            string arrow = _optionalExpanded ? "▼" : "▶";
+            string updPart = optionalUpdateCount > 0
+                ? L.T($"  •  обновлений: {optionalUpdateCount}", $"  •  updates: {optionalUpdateCount}", $"  •  可用更新：{optionalUpdateCount}")
+                : string.Empty;
+            lblHeader.Text = $"{arrow}  {L.T("3. Необязательные драйверы", "3. Optional Drivers", "3. 可选驱动程序")} ({optionalDrivers.Count}){updPart}";
+            lblHint.Text = _optionalExpanded
+                ? L.T("не входят в «Обновить всё» • Скрыть", "excluded from \"Update all\" • Hide", "不计入“全部更新” • 收起")
+                : L.T("не входят в «Обновить всё» • Показать", "excluded from \"Update all\" • Show", "不计入“全部更新” • 展开");
+        }
+
+        SyncHeaderTexts();
+
+        string tip = L.T(
+            "Дополнительные компоненты (например, HONOR OSD, который полностью заменяет MagicTray). Они не учитываются в главном счётчике сверху и не устанавливаются кнопкой «Обновить всё» — при желании любой пункт можно скачать вручную.",
+            "Optional components (such as HONOR OSD, which MagicTray replaces completely). They are excluded from the top update counter and \"Update all\" — you can still download any item manually.",
+            "可选组件（例如可被 MagicTray 完全替代的 HONOR OSD）。它们不会计入顶部更新总数，也不会被“全部更新”下载 — 需要时可单独点击下载。");
+        _toolTip.SetToolTip(headerBar, tip);
+        _toolTip.SetToolTip(lblHeader, tip);
+        _toolTip.SetToolTip(lblHint, tip);
+
+        void ToggleOptional(object? sender, EventArgs e)
+        {
+            _optionalExpanded = !_optionalExpanded;
+            SyncHeaderTexts();
+            SetRedraw(_scrollHost, false);
+            _scrollHost.SuspendLayout();
+            _cardsStack.SuspendLayout();
+            try
+            {
+                optionalContainer.IsCollapsed = !_optionalExpanded;
+                optionalContainer.Visible = _optionalExpanded;
+            }
+            finally
+            {
+                _cardsStack.ResumeLayout(false);
+                _cardsStack.LayoutVerticalChildren();
+                _scrollHost.ResumeLayout(true);
+                SetRedraw(_scrollHost, true);
+                _scrollHost.Invalidate(true);
+            }
+        }
+
+        headerBar.Click += ToggleOptional;
+        lblHeader.Click += ToggleOptional;
+        lblHint.Click += ToggleOptional;
+
+        headerBar.Controls.Add(lblHeader, 0, 0);
+        headerBar.Controls.Add(lblHint, 1, 0);
+
+        for (int i = 0; i < optionalDrivers.Count; i++)
+        {
+            var comp = optionalDrivers[i];
+            AddDriverCard(optionalContainer, comp, updatesById.GetValueOrDefault(comp.Id), isEven: i % 2 == 1);
+        }
+
+        _cardsStack.Controls.Add(headerBar);
+        _cardsStack.Controls.Add(optionalContainer);
+    }
+
     private int S(int px) => LogicalToDeviceUnits(px);
 
     private void AddGroupHeader(string text)
     {
-        int r = _cardsStack.RowCount++;
-        _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        bool first = _cardsStack.Controls.Count == 0;
         var lbl = new Label
         {
             Text = text,
             Font = SectionFont,
             ForeColor = _colors.Accent,
             AutoSize = true,
-            Margin = new Padding(S(4), r == 0 ? S(4) : S(12), S(4), S(4))
+            Margin = new Padding(S(4), first ? S(4) : S(12), S(4), S(4))
         };
-        _cardsStack.Controls.Add(lbl, 0, r);
+        _cardsStack.Controls.Add(lbl);
     }
 
-    private void AddDriverCard(DriverComponent component, DriverUpdate? update, bool isEven)
+    private void AddDriverCard(Control targetContainer, DriverComponent component, DriverUpdate? update, bool isEven)
     {
         Color rowBg = isEven
             ? (_colors.IsDark ? Color.FromArgb(40, 44, 54) : Color.FromArgb(247, 249, 252))
             : _colors.Surface;
 
-        var row = new TableLayoutPanel
+        var row = new BufferedTableLayoutPanel
         {
             ColumnCount = 4,
             RowCount = 2,
@@ -859,9 +1037,7 @@ internal sealed class DriverManagerForm : Form
         row.Controls.Add(versionLink, 3, 0);
         row.SetRowSpan(versionLink, 2);
 
-        int stackRow = _cardsStack.RowCount++;
-        _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        _cardsStack.Controls.Add(row, 0, stackRow);
+        targetContainer.Controls.Add(row);
 
         _driverRows[component.Id] = new DriverRow(component, row, lblDate, versionLink, hasUpdate);
     }
@@ -875,7 +1051,7 @@ internal sealed class DriverManagerForm : Form
         var currentFlavor = ApplicationUpdateService.CurrentBuildFlavor;
         bool isLite = currentFlavor == AppBuildFlavor.Lite;
 
-        var row = new TableLayoutPanel
+        var row = new BufferedTableLayoutPanel
         {
             ColumnCount = 4,
             RowCount = 3,
@@ -1013,9 +1189,7 @@ internal sealed class DriverManagerForm : Form
         row.Controls.Add(link, 3, 0);
         row.SetRowSpan(link, 3);
 
-        int stackRow = _cardsStack.RowCount++;
-        _cardsStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        _cardsStack.Controls.Add(row, 0, stackRow);
+        _cardsStack.Controls.Add(row);
         _applicationVersion = link;
     }
 
@@ -1062,6 +1236,8 @@ internal sealed class DriverManagerForm : Form
 
     private (string Label, Color Bg, Color Fg) GetPriorityBadge(int componentId)
     {
+        if (IsOptionalComponent(componentId))
+            return (L.T("НЕОБЯЗ.", "OPTIONAL", "可选"), _lowPrioBg, _colors.MutedForeground);
         int rank = GetPriorityRank(componentId);
         if (componentId == 23)
             return ("BIOS", _highPrioBg, _updateColor);
@@ -1853,15 +2029,20 @@ internal sealed class DriverManagerForm : Form
             await HandleDownloadedFileActionAsync(update, downloadedFilePath);
     }
 
-    private IReadOnlyList<DriverUpdate> GetPendingDriverUpdates()
+    internal static IReadOnlyList<DriverUpdate> FilterRequiredPendingUpdates(
+        IEnumerable<DriverComponent> components,
+        IEnumerable<DriverUpdate> updates)
     {
-        var visibleIds = _components.Where(IsDisplayedComponent).Select(c => c.Id).ToHashSet();
-        return _lastUpdates
-            .Where(u => u.IsUpdate && visibleIds.Contains(u.Component.Id))
+        var requiredIds = components.Where(IsRequiredDisplayedComponent).Select(c => c.Id).ToHashSet();
+        return updates
+            .Where(u => u.IsUpdate && requiredIds.Contains(u.Component.Id))
             .OrderBy(u => u.Component.Id == 23 ? 1 : 0) // BIOS всегда последним шагом
             .ThenBy(u => GetPriorityRank(u.Component.Id))
             .ToList();
     }
+
+    private IReadOnlyList<DriverUpdate> GetPendingDriverUpdates()
+        => FilterRequiredPendingUpdates(_components, _lastUpdates);
 
     private void SyncUpdateAllButton()
     {
@@ -2209,5 +2390,111 @@ internal sealed class DriverManagerForm : Form
             return serial ?? "—";
         }
         catch { return "—"; }
+    }
+
+    private const int WmSetRedraw = 0x000B;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    private static void SetRedraw(Control control, bool enabled)
+    {
+        if (control.IsHandleCreated && !control.IsDisposed)
+            SendMessage(control.Handle, WmSetRedraw, enabled ? (IntPtr)1 : IntPtr.Zero, IntPtr.Zero);
+    }
+
+    private class BufferedPanel : Panel
+    {
+        internal BufferedPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        }
+    }
+
+    private sealed class BufferedScrollPanel : BufferedPanel
+    {
+        protected override Point ScrollToControl(Control activeControl)
+            => DisplayRectangle.Location;
+    }
+
+    private sealed class BufferedTableLayoutPanel : TableLayoutPanel
+    {
+        internal BufferedTableLayoutPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        }
+    }
+
+    private sealed class VerticalStackPanel : BufferedPanel
+    {
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool IsCollapsed { get; set; }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            int targetW = proposedSize.Width > 0 && proposedSize.Width < int.MaxValue ? proposedSize.Width : Math.Max(1, Width);
+            return new Size(targetW, IsCollapsed ? 0 : MeasureVerticalHeight(targetW));
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            if (!IsCollapsed)
+                LayoutVerticalChildren();
+        }
+
+        private static bool ShouldIncludeChild(Control c)
+            => c is not VerticalStackPanel { IsCollapsed: true };
+
+        private int MeasureVerticalHeight(int containerWidth)
+        {
+            int availW = Math.Max(1, containerWidth - Padding.Horizontal);
+            int y = Padding.Top;
+            foreach (Control c in Controls)
+            {
+                if (!ShouldIncludeChild(c))
+                    continue;
+
+                y += c.Margin.Top;
+                int childW = Math.Max(1, availW - c.Margin.Horizontal);
+                var pref = c.GetPreferredSize(new Size(childW, 0));
+                int childH = Math.Max(c.MinimumSize.Height, pref.Height);
+                y += childH + c.Margin.Bottom;
+            }
+            return Math.Max(1, y + Padding.Bottom);
+        }
+
+        internal void LayoutVerticalChildren()
+        {
+            if (IsCollapsed)
+            {
+                if (Height != 0)
+                    Height = 0;
+                return;
+            }
+
+            int availW = Math.Max(1, Width - Padding.Horizontal);
+            int y = Padding.Top;
+            foreach (Control c in Controls)
+            {
+                if (!ShouldIncludeChild(c))
+                    continue;
+
+                y += c.Margin.Top;
+                int childW = Math.Max(1, availW - c.Margin.Horizontal);
+                var pref = c.GetPreferredSize(new Size(childW, 0));
+                int childH = Math.Max(c.MinimumSize.Height, pref.Height);
+                c.SetBounds(Padding.Left + c.Margin.Left, y, childW, childH, BoundsSpecified.All);
+                if (c is VerticalStackPanel nested)
+                    nested.LayoutVerticalChildren();
+                y += childH + c.Margin.Bottom;
+            }
+
+            int targetH = Math.Max(1, y + Padding.Bottom);
+            if (Height != targetH)
+                Height = targetH;
+        }
     }
 }
