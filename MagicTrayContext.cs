@@ -586,7 +586,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                 "Choose which cards appear on the first Deck tab.",
                 "自定义首页控制台显示的卡片板块。"));
         menu.AddItem(
-            L.T("Экспериментальные функции...", "Experimental features...", "实验性功能..."),
+            L.T("Экспериментальное...", "Experimental...", "实验性功能..."),
             () =>
             {
                 TrayCommandPopup.CloseIfUnpinned();
@@ -599,9 +599,9 @@ internal sealed class MagicTrayContext : ApplicationContext
                         : null);
             },
             tooltip: L.T(
-                "KVM-станция, кривая вентиляторов, автоотключение тачпада, VBS, EcoQoS и другие экспериментальные модули.",
-                "KVM station, fan curve, touchpad auto-disable, VBS, EcoQoS and other experimental modules.",
-                "KVM 工作站、风扇曲线、触控板自动禁用、VBS 与 EcoQoS 等实验性功能。"));
+                "Системник/KVM, продувка и кривая кулеров, автоотключение тачпада, VBS, Office OEM и EcoQoS.",
+                "Desktop/KVM, dust clean & fan curve, touchpad auto-disable, VBS, Office OEM and EcoQoS.",
+                "桌面/KVM、风扇除尘与曲线、触控板自动禁用、VBS、Office OEM 与 EcoQoS。"));
         if (SafeModeService.IsSafeMode)
         {
             menu.AddItem(

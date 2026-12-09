@@ -4,32 +4,29 @@ using System.Windows.Forms;
 namespace MagicTray;
 
 /// <summary>
-/// Окно «Экспериментальные функции»:
-/// слева — список названий функций без рамки (стиль вкладок),
-/// справа — прокручиваемая панель настройки, статуса совместимости, подсказок и рисков.
+/// Окно «Экспериментальное»:
+/// слева — сгруппированные категории функций без рамки (стиль вкладок),
+/// справа — прокручиваемый список функций выбранной группы в карточках с подсказками, статусами и рисками.
 /// </summary>
 internal sealed class ExperimentalFeaturesForm : Form
 {
     private const int WsExComposited = 0x02000000;
 
-    internal sealed record FeatureTabDef(
+    internal sealed record FeatureGroupDef(
         string Id,
         string RuTitle,
         string EnTitle,
         string ZhTitle);
 
-    internal static readonly FeatureTabDef[] FeatureTabs =
+    internal static readonly FeatureGroupDef[] GroupTabs =
     [
-        new("kvm", "🖥 Системник / KVM-станция", "🖥 Desktop / KVM Station", "🖥 桌面 / KVM 工作站"),
-        new("fan_curve", "🌀 Кривая вентиляторов", "🌀 Fan Curve & Turbo", "🌀 风扇曲线与强冷"),
-        new("touchpad_auto", "🖱 Автоотключение тачпада", "🖱 Touchpad Auto-Disable", "🖱 触控板自动禁用"),
-        new("touchscreen", "👆 Сенсорный экран (HID)", "👆 Touchscreen (HID)", "👆 触摸屏开关 (HID)"),
-        new("ecoqos", "⚡ Ресурсы и EcoQoS", "⚡ Performance & EcoQoS", "⚡ 资源与 EcoQoS"),
-        new("legacy_backlight", "⌨ Подсветка и старые WMI", "⌨ Legacy Backlight & WMI", "⌨ 旧版背光与 WMI"),
-        new("bios_brightness", "☀ Яркость через BIOS", "☀ BIOS Brightness (0x35)", "☀ BIOS 亮度步进"),
-        new("office_oem", "🔑 Лицензия Office (OEM)", "🔑 Office License (OEM)", "🔑 Office 许可证 (OEM)"),
-        new("vbs_hvci", "🛡 Изоляция ядра (VBS)", "🛡 Core Isolation (VBS)", "🛡 内核隔离 (VBS)")
+        new("desktop_input", "🖥 Системник и ввод", "🖥 Desktop & Input", "🖥 桌面与输入"),
+        new("cooling_display", "🌀 Охлаждение и экран", "🌀 Cooling & Display", "🌀 散热与屏幕"),
+        new("perf_wmi", "⚡ Скорость и WMI", "⚡ Speed & WMI", "⚡ 性能与 WMI"),
+        new("system_office", "🛡 Система и Office", "🛡 System & Office", "🛡 系统与 Office")
     ];
+
+    internal static FeatureGroupDef[] FeatureTabs => GroupTabs;
 
     private readonly Action<string> _notify;
     private readonly Action? _onChanged;
@@ -62,8 +59,8 @@ internal sealed class ExperimentalFeaturesForm : Form
             form.ShowDialog();
     }
 
-    internal static ExperimentalFeaturesForm CreateForLayoutTest(int pageIndex = 0)
-        => new(_ => { }, null, null, Math.Clamp(pageIndex, 0, FeatureTabs.Length - 1));
+    internal static ExperimentalFeaturesForm CreateForLayoutTest(int groupIndex = 0)
+        => new(_ => { }, null, null, Math.Clamp(groupIndex, 0, GroupTabs.Length - 1));
 
     private ExperimentalFeaturesForm(
         Action<string> notify,
@@ -74,11 +71,11 @@ internal sealed class ExperimentalFeaturesForm : Form
         _notify = notify;
         _onChanged = onChanged;
         _restartNormalAction = restartNormalAction;
-        _selectedIndex = Math.Clamp(initialIndex, 0, FeatureTabs.Length - 1);
+        _selectedIndex = Math.Clamp(initialIndex, 0, GroupTabs.Length - 1);
 
         Text = L.T(
-            "MagicTray — Экспериментальные функции",
-            "MagicTray — Experimental Features",
+            "MagicTray — Экспериментальное",
+            "MagicTray — Experimental",
             "MagicTray — 实验性功能");
         DoubleBuffered = true;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -88,10 +85,10 @@ internal sealed class ExperimentalFeaturesForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterScreen;
 
-        int initW = ThemePalette.Scale(this, 780);
-        int initH = ThemePalette.Scale(this, 560);
+        int initW = ThemePalette.Scale(this, 800);
+        int initH = ThemePalette.Scale(this, 580);
         ClientSize = new Size(initW, initH);
-        MinimumSize = new Size(ThemePalette.Scale(this, 620), ThemePalette.Scale(this, 440));
+        MinimumSize = new Size(ThemePalette.Scale(this, 640), ThemePalette.Scale(this, 450));
         Padding = ThemePalette.ScalePadding(this, 12, 10, 12, 10);
 
         var root = new TableLayoutPanel
@@ -147,7 +144,7 @@ internal sealed class ExperimentalFeaturesForm : Form
             root.Controls.Add(safeBanner, 0, rowIdx++);
         }
 
-        // Основной сплит: слева вкладки без рамки, справа настройки
+        // Слева — группы (вкладки без рамки), справа — сгруппированные карточки функций
         var body = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -155,7 +152,7 @@ internal sealed class ExperimentalFeaturesForm : Form
             RowCount = 1,
             Margin = new Padding(0)
         };
-        int navColW = ThemePalette.Scale(this, 228);
+        int navColW = ThemePalette.Scale(this, 224);
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, navColW));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
@@ -172,25 +169,25 @@ internal sealed class ExperimentalFeaturesForm : Form
         };
 
         int navBtnW = navColW - ThemePalette.Scale(this, 18);
-        for (int i = 0; i < FeatureTabs.Length; i++)
+        for (int i = 0; i < GroupTabs.Length; i++)
         {
             int captured = i;
-            var tab = FeatureTabs[i];
+            var grp = GroupTabs[i];
             var btn = new Button
             {
-                Text = L.T(tab.RuTitle, tab.EnTitle, tab.ZhTitle),
+                Text = L.T(grp.RuTitle, grp.EnTitle, grp.ZhTitle),
                 TextAlign = ContentAlignment.MiddleLeft,
                 FlatStyle = FlatStyle.Flat,
                 Font = ThemePalette.SmallFont,
                 Width = navBtnW,
                 AutoSize = false,
-                Height = ThemePalette.Scale(this, 34),
+                Height = ThemePalette.Scale(this, 36),
                 Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
-                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4),
                 Cursor = Cursors.Hand
             };
             btn.FlatAppearance.BorderSize = 0;
-            btn.Click += (_, _) => SelectTab(captured);
+            btn.Click += (_, _) => SelectGroup(captured);
             _navButtons.Add(btn);
             navPanel.Controls.Add(btn);
         }
@@ -199,8 +196,7 @@ internal sealed class ExperimentalFeaturesForm : Form
         {
             Dock = DockStyle.Fill,
             AutoScroll = true,
-            Padding = ThemePalette.ScalePadding(this, 10, 8, 12, 8),
-            Tag = "card"
+            Padding = ThemePalette.ScalePadding(this, 6, 4, 8, 6)
         };
         _rightContent = new FlowLayoutPanel
         {
@@ -237,7 +233,7 @@ internal sealed class ExperimentalFeaturesForm : Form
         };
         var btnResetAll = new Button
         {
-            Text = L.T("Сбросить все экспериментальные", "Reset all experimental", "重置所有实验性设置"),
+            Text = L.T("Сбросить экспериментальное", "Reset experimental", "重置实验性设置"),
             Tag = "danger",
             AutoSize = true,
             Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4),
@@ -254,47 +250,64 @@ internal sealed class ExperimentalFeaturesForm : Form
         AcceptButton = btnClose;
         CancelButton = btnClose;
 
-        RenderCurrentTab();
+        RenderCurrentGroup();
         ThemePalette.Apply(this);
         ThemePalette.ClampFormToWorkingArea(this);
         Shown += (_, _) => ThemePalette.ClampFormToWorkingArea(this);
         DpiChanged += (_, _) =>
         {
-            RenderCurrentTab();
+            RenderCurrentGroup();
             ThemePalette.Apply(this);
             ThemePalette.ClampFormToWorkingArea(this);
         };
         SizeChanged += (_, _) =>
         {
             if (IsHandleCreated && !_rightContent.IsDisposed)
-                UpdateContentWrapWidth();
+                UpdateCardWidths();
         };
     }
 
-    private int GetRightWrapWidth()
+    private int GetCardOuterWidth()
     {
-        int raw = _rightHost.ClientSize.Width > 80
-            ? _rightHost.ClientSize.Width - ThemePalette.Scale(this, 40)
-            : ThemePalette.Scale(this, 470);
-        return Math.Max(ThemePalette.Scale(this, 260), raw);
+        int raw = _rightHost.ClientSize.Width > 120
+            ? _rightHost.ClientSize.Width - ThemePalette.Scale(this, 26)
+            : ThemePalette.Scale(this, 505);
+        return Math.Max(ThemePalette.Scale(this, 290), raw);
     }
 
-    private void UpdateContentWrapWidth()
+    private int GetCardInnerWidth()
+        => Math.Max(ThemePalette.Scale(this, 250), GetCardOuterWidth() - ThemePalette.Scale(this, 24));
+
+    private void UpdateCardWidths()
     {
-        int w = GetRightWrapWidth();
-        foreach (Control c in _rightContent.Controls)
+        int outerW = GetCardOuterWidth();
+        int innerW = GetCardInnerWidth();
+        foreach (Control card in _rightContent.Controls)
         {
-            if (c is Label lbl)
-                lbl.MaximumSize = new Size(w, 0);
-            else if (c is Panel p && p.Tag as string == "box")
-                p.MaximumSize = new Size(w, 0);
+            if (card is Panel p && p.Tag as string == "card")
+            {
+                p.Width = outerW;
+                p.MaximumSize = new Size(outerW, 0);
+                foreach (Control inner in p.Controls)
+                {
+                    if (inner is FlowLayoutPanel flp)
+                    {
+                        flp.MaximumSize = new Size(innerW, 0);
+                        foreach (Control child in flp.Controls)
+                        {
+                            if (child is Label lbl)
+                                lbl.MaximumSize = new Size(innerW, 0);
+                        }
+                    }
+                }
+            }
         }
     }
 
-    private void SelectTab(int index)
+    private void SelectGroup(int index)
     {
-        _selectedIndex = Math.Clamp(index, 0, FeatureTabs.Length - 1);
-        RenderCurrentTab();
+        _selectedIndex = Math.Clamp(index, 0, GroupTabs.Length - 1);
+        RenderCurrentGroup();
         ThemePalette.Apply(_rightHost);
         foreach (var b in _navButtons)
             ThemePalette.Apply(b);
@@ -314,7 +327,7 @@ internal sealed class ExperimentalFeaturesForm : Form
         HardwareSettings.WmiWorkerEcoQoSOptOut = false;
         HardwareSettings.ExperimentalLegacyBacklightWmi = false;
         HardwareSettings.ExperimentalBiosBrightnessFallback = false;
-        RenderCurrentTab();
+        RenderCurrentGroup();
         ThemePalette.Apply(_rightHost);
         _onChanged?.Invoke();
         _notify(L.T(
@@ -323,7 +336,7 @@ internal sealed class ExperimentalFeaturesForm : Form
             "已将所有实验性设置恢复为安全默认值。"));
     }
 
-    private void RenderCurrentTab()
+    private void RenderCurrentGroup()
     {
         for (int i = 0; i < _navButtons.Count; i++)
         {
@@ -343,18 +356,27 @@ internal sealed class ExperimentalFeaturesForm : Form
                 old.Dispose();
             }
 
-            string id = FeatureTabs[_selectedIndex].Id;
-            switch (id)
+            string groupId = GroupTabs[_selectedIndex].Id;
+            switch (groupId)
             {
-                case "kvm": BuildKvmPage(); break;
-                case "fan_curve": BuildFanCurvePage(); break;
-                case "touchpad_auto": BuildTouchpadAutoPage(); break;
-                case "touchscreen": BuildTouchscreenPage(); break;
-                case "ecoqos": BuildEcoQoSPage(); break;
-                case "legacy_backlight": BuildLegacyBacklightPage(); break;
-                case "bios_brightness": BuildBiosBrightnessPage(); break;
-                case "office_oem": BuildOfficePage(); break;
-                case "vbs_hvci": BuildVbsHvciPage(); break;
+                case "desktop_input":
+                    BuildKvmCard();
+                    BuildTouchpadAutoCard();
+                    BuildTouchscreenCard();
+                    break;
+                case "cooling_display":
+                    BuildDustCleanCard();
+                    BuildFanCurveCard();
+                    BuildBiosBrightnessCard();
+                    break;
+                case "perf_wmi":
+                    BuildEcoQoSCard();
+                    BuildLegacyBacklightCard();
+                    break;
+                case "system_office":
+                    BuildVbsHvciCard();
+                    BuildOfficeCard();
+                    break;
             }
         }
         finally
@@ -363,64 +385,75 @@ internal sealed class ExperimentalFeaturesForm : Form
         }
     }
 
-    private void AddPageHeader(string title, string statusText, string statusTag = "accent")
+    private FlowLayoutPanel CreateFeatureCard(
+        string title,
+        string statusText,
+        string statusTag,
+        string hintText,
+        string riskText)
     {
-        int wrapW = GetRightWrapWidth();
-        _rightContent.Controls.Add(new Label
+        int outerW = GetCardOuterWidth();
+        int innerW = GetCardInnerWidth();
+        var card = new Panel
+        {
+            Tag = "card",
+            BorderStyle = BorderStyle.FixedSingle,
+            Width = outerW,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(this, 10, 8, 10, 8),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 10)
+        };
+        var flow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MaximumSize = new Size(innerW, 0),
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+
+        flow.Controls.Add(new Label
         {
             Text = title,
             Font = ThemePalette.BoldFont,
             AutoSize = true,
-            MaximumSize = new Size(wrapW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
         });
-        _rightContent.Controls.Add(new Label
+        flow.Controls.Add(new Label
         {
             Text = statusText,
             Font = ThemePalette.SmallBoldFont,
             Tag = statusTag,
             AutoSize = true,
-            MaximumSize = new Size(wrapW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 8)
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
         });
-    }
-
-    private void AddHintAndRisks(string hintText, string riskText)
-    {
-        int wrapW = GetRightWrapWidth();
-        _rightContent.Controls.Add(new Label
+        flow.Controls.Add(new Label
         {
-            Text = L.T("Как это работает:", "How it works:", "工作原理："),
-            Font = ThemePalette.SmallBoldFont,
-            AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
-        });
-        _rightContent.Controls.Add(new Label
-        {
-            Text = hintText,
+            Text = L.T("Как это работает: ", "How it works: ", "工作原理：") + hintText,
             Font = ThemePalette.SmallFont,
             Tag = "muted",
             AutoSize = true,
-            MaximumSize = new Size(wrapW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 8)
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
         });
-        _rightContent.Controls.Add(new Label
+        flow.Controls.Add(new Label
         {
-            Text = L.T("Риски и ограничения:", "Risks & caveats:", "风险与限制："),
-            Font = ThemePalette.SmallBoldFont,
-            Tag = "warning",
-            AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
-        });
-        _rightContent.Controls.Add(new Label
-        {
-            Text = riskText,
+            Text = L.T("Риски: ", "Risks: ", "风险：") + riskText,
             Font = ThemePalette.SmallFont,
             Tag = "danger",
             AutoSize = true,
-            MaximumSize = new Size(wrapW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 10)
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 8)
         });
+
+        card.Controls.Add(flow);
+        _rightContent.Controls.Add(card);
+        return flow;
     }
 
     private Button MakeButton(string text, Action onClick, string? tag = null)
@@ -439,9 +472,9 @@ internal sealed class ExperimentalFeaturesForm : Form
     }
 
     // -------------------------------------------------------------------------
-    // 1. Системник / KVM-станция
+    // Группа 1: Системник и ввод
     // -------------------------------------------------------------------------
-    private void BuildKvmPage()
+    private void BuildKvmCard()
     {
         var diag = ExperimentalController.ProbeKvmCapabilities();
         string acStr = diag.CurrentAcHibernateSeconds switch
@@ -450,26 +483,25 @@ internal sealed class ExperimentalFeaturesForm : Form
             { } s => $"{s / 60} " + L.T("мин", "min", "分钟"),
             _ => "?"
         };
-        AddPageHeader(
-            L.T("Системник / KVM-станция", "Desktop / KVM Station Mode", "桌面 / KVM 工作站模式"),
-            L.T($"Режимы сна: S0={(diag.SupportsS0 ? "да" : "нет")}, S4={(diag.SupportsS4 ? "да" : "нет")}, S5 Wake-on-USB=нет (ограничение BIOS) • Гибернация от сети: {acStr}",
-                $"Sleep states: S0={(diag.SupportsS0 ? "yes" : "no")}, S4={(diag.SupportsS4 ? "yes" : "no")}, S5 Wake-on-USB=no (BIOS limit) • AC Hibernate: {acStr}",
-                $"睡眠模式：S0={(diag.SupportsS0 ? "支持" : "无")}，S4={(diag.SupportsS4 ? "支持" : "无")}，S5 USB唤醒=不支持 • 插电休眠：{acStr}"));
-
-        AddHintAndRisks(
-            L.T("Отдельный профиль для работы ноутбука с закрытой крышкой через KVM-переключатель: запрещает автоуход в гибернацию S4 от сети (оставляя быстрый сон S0), разрешает пробуждение по USB-мыши/клавиатуре и может будить ноутбук по утреннему расписанию RTC Wake из S0/S4.",
-                "Dedicated profile for closed-lid desktop KVM usage: prevents AC auto-hibernate into S4 (keeping instant S0 wake), enables USB HID wake, and supports optional scheduled RTC Wake from S0/S4.",
-                "专为合盖外接 KVM 设计的独立模式：插电时禁止自动进入 S4 休眠（保持 S0 秒唤醒），开启 USB 键鼠唤醒，并支持定时从 S0/S4 唤醒。"),
-            L.T("• Из полностью выключенного состояния (S5) включить ноутбук по USB нельзя — ACPI прошивка BIOS не поддерживает S5 Wake-on-USB.\n• В S0 при пропадании розетки аккумулятор медленно расходуется.",
-                "• Powering on from full S5 shutdown via USB is impossible — the laptop BIOS ACPI does not wire S5 Wake-on-USB.\n• Staying in S0 uses minor battery charge if AC power is cut.",
-                "• 彻底关机 (S5) 状态下无法通过 USB 唤醒（BIOS ACPI 硬件限制）。\n• 处于 S0 待机时若断电，电池会缓慢消耗。"));
+        var flow = CreateFeatureCard(
+            L.T("Системник / KVM-станция", "Desktop / KVM Station", "桌面 / KVM 工作站"),
+            L.T($"Сон: S0={(diag.SupportsS0 ? "да" : "нет")}, S4={(diag.SupportsS4 ? "да" : "нет")}, S5 Wake-on-USB=нет (BIOS) • Гибернация AC: {acStr}",
+                $"Sleep: S0={(diag.SupportsS0 ? "yes" : "no")}, S4={(diag.SupportsS4 ? "yes" : "no")}, S5 Wake-on-USB=no • AC Hibernate: {acStr}",
+                $"睡眠：S0={(diag.SupportsS0 ? "支持" : "无")}，S4={(diag.SupportsS4 ? "支持" : "无")}，S5 USB唤醒=无 • 插电休眠：{acStr}"),
+            "accent",
+            L.T("запрещает автоуход в гибернацию S4 от сети (оставляет S0 для мгновенного пробуждения от KVM), включает USB HID-пробуждение и будит ноутбук из S0/S4 по расписанию RTC.",
+                "prevents AC S4 hibernate (keeping instant S0 KVM wake), enables USB HID wake, and supports scheduled RTC wake from S0/S4.",
+                "插电时阻止进入 S4 休眠以维持 S0 快速唤醒，开启 USB 键鼠唤醒及 S0/S4 定时唤醒。"),
+            L.T("включить из полностью выключенного S5 по USB нельзя (ограничение ACPI/BIOS); в S0 без розетки расходует батарею.",
+                "cannot power on from full S5 shutdown over USB (BIOS limit); S0 uses minor battery if unplugged.",
+                "彻底关机 S5 时无法通过 USB 唤醒（BIOS 限制）；S0 断电后会消耗电池。"));
 
         var cbEnable = new CheckBox
         {
-            Text = L.T("Включить режим «Системник / KVM-станция» (не уходить в S4 от сети)", "Enable KVM Station mode (keep S0 on AC, disable S4 timeout)", "启用 KVM 工作站模式（插电保持 S0）"),
+            Text = L.T("Включить режим «Системник / KVM-станция» (без S4 от сети)", "Enable KVM Station (keep S0 on AC)", "开启 KVM 工作站（插电保持 S0）"),
             Checked = HardwareSettings.KvmStationEnabled,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 5)
         };
         cbEnable.Click += async (_, _) =>
         {
@@ -486,18 +518,17 @@ internal sealed class ExperimentalFeaturesForm : Form
                     HardwareSettings.KvmStationEnabled = target;
                     HardwareSettings.KvmPreventAcHibernate = target;
                 });
-            if (!ok)
-                cbEnable.Checked = !target;
-            RenderCurrentTab();
+            if (!ok) cbEnable.Checked = !target;
+            RenderCurrentGroup();
             ThemePalette.Apply(_rightHost);
             _onChanged?.Invoke();
         };
-        _rightContent.Controls.Add(cbEnable);
+        flow.Controls.Add(cbEnable);
 
-        var schedFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 6) };
+        var schedFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 5) };
         var cbWakeSched = new CheckBox
         {
-            Text = L.T("Пробуждать из сна (S0/S4) ежедневно в:", "Wake from S0/S4 daily at:", "每天从 S0/S4 唤醒时间："),
+            Text = L.T("Будить из S0/S4 ежедневно в:", "Wake S0/S4 daily at:", "每天 S0/S4 定时唤醒："),
             Checked = HardwareSettings.KvmWakeScheduleEnabled,
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0)
@@ -508,7 +539,7 @@ internal sealed class ExperimentalFeaturesForm : Form
             Width = ThemePalette.Scale(this, 68),
             Margin = ThemePalette.ScalePadding(this, 0, 2, 6, 0)
         };
-        var btnApplyWake = MakeButton(L.T("Сохранить таймер", "Save schedule", "保存定时"), () =>
+        var btnApplyWake = MakeButton(L.T("Сохранить", "Save", "保存"), () =>
         {
             if (cbWakeSched.Checked && !ExperimentalController.TryParseWakeTime(txtTime.Text, out _, out _))
             {
@@ -528,154 +559,48 @@ internal sealed class ExperimentalFeaturesForm : Form
             }
         });
         schedFlow.Controls.AddRange([cbWakeSched, txtTime, btnApplyWake]);
-        _rightContent.Controls.Add(schedFlow);
+        flow.Controls.Add(schedFlow);
 
-        var armedLbl = new Label
+        flow.Controls.Add(new Label
         {
-            Text = L.T("Пробуждающие устройства: ", "Wake-armed devices: ", "已启用唤醒的设备：") + diag.WakeArmedSummary,
+            Text = L.T("Пробуждающие устройства: ", "Wake-armed: ", "已启用唤醒的设备：") + diag.WakeArmedSummary,
             Font = ThemePalette.SmallFont,
             Tag = "muted",
             AutoSize = true,
-            MaximumSize = new Size(GetRightWrapWidth(), 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
-        };
-        _rightContent.Controls.Add(armedLbl);
-        _rightContent.Controls.Add(MakeButton(L.T("Разрешить пробуждение USB HID", "Arm USB HID wake", "允许 USB 键鼠唤醒"), () =>
+            MaximumSize = new Size(GetCardInnerWidth(), 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
+        });
+        flow.Controls.Add(MakeButton(L.T("Разрешить пробуждение USB HID", "Arm USB HID wake", "允许 USB 键鼠唤醒"), () =>
         {
             var (cnt, names) = ExperimentalController.TryArmUsbInputWakeDevices();
             _notify(cnt > 0
                 ? L.T($"Включено пробуждение для {cnt} устройств ({names}).", $"Armed wake for {cnt} device(s): {names}.", $"已为 {cnt} 个设备开启唤醒。")
-                : L.T("Новых доступных USB HID-устройств пробуждения не найдено (либо требуются права администратора).", "No additional wake-programmable USB HID devices found (or admin rights needed).", "未找到新的可唤醒 USB HID 设备（或需要管理员权限）。"));
-            RenderCurrentTab();
+                : L.T("Новых доступных USB HID-устройств пробуждения не найдено.", "No additional wake-programmable USB HID devices found.", "未找到新的可唤醒 USB HID 设备。"));
+            RenderCurrentGroup();
             ThemePalette.Apply(_rightHost);
         }));
     }
 
-    // -------------------------------------------------------------------------
-    // 2. Кривая вентиляторов и турбо-обдув (с предохранителями и скрытием неподдерживаемого)
-    // -------------------------------------------------------------------------
-    private void BuildFanCurvePage()
-    {
-        bool dustSupported = HardwareSettings.DustCleanSupported == true;
-        bool curveSupported = HardwareCapabilities.Current.HasHonorWmi && FanCoolingController.IsCustomCurveFeatureAvailable();
-
-        AddPageHeader(
-            L.T("Кривая вентиляторов и турбо-обдув (BIOS)", "Fan Curve & Full-Speed Turbo (BIOS)", "风扇曲线与强冷 (BIOS)"),
-            curveSupported
-                ? L.T("Статус BIOS: ручная кривая (0x02 0x19) ПОДДЕРЖИВАЕТСЯ.", "BIOS status: custom fan curve (0x02 0x19) SUPPORTED.", "BIOS 状态：支持手动风扇曲线 (0x02 0x19)。")
-                : L.T("Статус BIOS: ручная кривая (0x02 0x19) НЕ ПОДДЕРЖИВАЕТСЯ на этой модели — опасные команды скрыты.", "BIOS status: custom fan curve (0x02 0x19) NOT SUPPORTED on this laptop — unsupported writes hidden.", "BIOS 状态：此机型不支持手动风扇曲线 (0x02 0x19) — 已自动隐藏不支持的写入控制。"),
-            curveSupported ? "accent" : "warning");
-
-        AddHintAndRisks(
-            L.T("Позволяет применять проверенные профили кривой вентиляторов с жёстким температурным предохранителем и турбо-обдувом. Программа заранее проверяет поддержку BIOS и скрывает команды, не поддерживаемые вашим ноутбуком.",
-                "Applies monotonic fan curves with hard minimum duty floors at high temperatures and optional full-speed cooling. Probes BIOS support first and hides unsupported controls.",
-                "通过 BIOS 应用带高温安全下限的风扇曲线与强冷模式；若机型不支持则自动隐藏写入项。"),
-            L.T("• Жесткий предохранитель запрещает обороты ниже 30% от 65°C, ниже 50% от 75°C, ниже 75% от 85°C и требует 100% от 90°C.\n• Несовместимые BIOS могут игнорировать таблицу — всегда следите за температурами.",
-                "• Hard thermal safety floor blocks speeds below 30% @ 65°C, 50% @ 75°C, 75% @ 85°C, and forces 100% @ 90°C.\n• Unsupported EC revisions may ignore custom tables; always verify temps.",
-                "• 强制安全保护禁止在 65°C 以上低于 30%、75°C 低于 50%、85°C 低于 75%，90°C 强制 100%。"));
-
-        if (curveSupported)
-        {
-            var presetFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6) };
-            void ApplyPreset(string name, FanCoolingController.FanCurvePoint[] pts)
-            {
-                try
-                {
-                    FanCoolingController.SetCustomCurve(pts);
-                    _onChanged?.Invoke();
-                    _notify(L.T($"Применена безопасная кривая вентиляторов: {name}.", $"Applied safe fan curve: {name}.", $"已应用安全风扇曲线：{name}。"));
-                }
-                catch (Exception ex)
-                {
-                    _notify(ex.Message);
-                }
-            }
-            presetFlow.Controls.Add(MakeButton(L.T("Тихий пресет", "Quiet preset", "静音曲线"), () => ApplyPreset(L.T("Тихий", "Quiet", "静音"), FanCoolingController.QuietPreset)));
-            presetFlow.Controls.Add(MakeButton(L.T("Баланс пресет", "Balanced preset", "均衡曲线"), () => ApplyPreset(L.T("Баланс", "Balanced", "均衡"), FanCoolingController.BalancedPreset)));
-            presetFlow.Controls.Add(MakeButton(L.T("Игровой пресет", "Gaming preset", "游戏曲线"), () => ApplyPreset(L.T("Игровой", "Gaming", "游戏"), FanCoolingController.GamingPreset)));
-            _rightContent.Controls.Add(presetFlow);
-
-            var cbTurbo = new CheckBox
-            {
-                Text = L.T("Принудительный турбо-обдув 100% (0x02 0x1A)", "Full-speed fan override 100% (0x02 0x1A)", "强制全速强冷 100% (0x02 0x1A)"),
-                Checked = HardwareSettings.FanFullSpeedEnabled,
-                AutoSize = true,
-                Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
-            };
-            cbTurbo.Click += async (_, _) =>
-            {
-                bool target = cbTurbo.Checked;
-                bool ok = false;
-                await HardwareCommand.ApplyAsync(
-                    () => PrivilegedHardware.TryRunFanFullSpeedTaskAsync(target),
-                    "--set-fan-full-speed",
-                    target.ToString(),
-                    L.T("Не удалось переключить турбо-обдув.", "Failed to toggle full-speed fan.", "无法切换全速风扇。"),
-                    () => { ok = true; HardwareSettings.FanFullSpeedEnabled = target; });
-                if (!ok) cbTurbo.Checked = !target;
-            };
-            _rightContent.Controls.Add(cbTurbo);
-        }
-
-        if (HardwareCapabilities.Current.HasHonorWmi)
-        {
-            var actFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
-            actFlow.Controls.Add(MakeButton(L.T("Перепроверить поддержку BIOS", "Re-probe BIOS support", "重新检测 BIOS 支持"), () =>
-            {
-                HardwareSettings.CustomFanCurveSupported = null;
-                _ = FanCoolingController.IsCustomCurveFeatureAvailable();
-                RenderCurrentTab();
-                ThemePalette.Apply(_rightHost);
-            }));
-            if (dustSupported)
-            {
-                actFlow.Controls.Add(MakeButton(
-                    HardwareSettings.DustCleanActive
-                        ? L.T("Остановить продувку пыли", "Stop dust clean", "停止除尘")
-                        : L.T("Запустить продувку от пыли", "Start dust clean", "开启风扇除尘"),
-                    async () =>
-                    {
-                        bool target = !HardwareSettings.DustCleanActive;
-                        await HardwareCommand.ApplyAsync(
-                            () => PrivilegedHardware.TryRunDustCleanTaskAsync(target),
-                            "--set-dust-clean",
-                            target.ToString(),
-                            L.T("Продувка не поддерживается.", "Dust clean unsupported.", "不支持风扇除尘。"),
-                            () => HardwareSettings.DustCleanActive = target);
-                        RenderCurrentTab();
-                        ThemePalette.Apply(_rightHost);
-                    }));
-            }
-            _rightContent.Controls.Add(actFlow);
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 3. Автоотключение тачпада при внешней мыши
-    // -------------------------------------------------------------------------
-    private void BuildTouchpadAutoPage()
+    private void BuildTouchpadAutoCard()
     {
         int extMice = ExperimentalController.CountExternalPhysicalMice();
-        AddPageHeader(
+        var flow = CreateFeatureCard(
             L.T("Автоотключение тачпада при внешней мыши", "Auto-Disable Touchpad on External Mouse", "连接外接鼠标时自动禁用触控板"),
-            L.T($"Обнаружено внешних физических мышей (USB/BT): {extMice}",
-                $"External physical mice detected (USB/BT): {extMice}",
-                $"当前检测到外接物理鼠标 (USB/BT)：{extMice}"));
-
-        AddHintAndRisks(
-            L.T("Отслеживает подключение внешних физических мышей через Raw Input (исключая встроенные тачпады I2C/ACPI) и отключает тачпад через BIOS WMI (0x02 0x10) либо HID-драйвер Precision Touchpad (000D:0005).",
-                "Watches external physical mice via Raw Input (excluding built-in I2C/ACPI touchpads) and disables the touchpad via BIOS WMI or Precision Touchpad HID.",
-                "通过 Raw Input 检测外接鼠标（排除内置 I2C 触控板），并通过 BIOS WMI 或 HID 自动开关触控板。"),
-            L.T("• На некоторых моделях BIOS-команда тачпада может не срабатывать, тогда используется HID-отключение (требует прав администратора/задачи).\n• Резервное ручное включение всегда доступно кнопками ниже или штатной клавишей ноутбука.",
-                "• If firmware ignores the WMI command, HID-level disable is used (requires admin task).\n• You can always restore the touchpad below or via the laptop hotkey.",
-                "• 若固件忽略 WMI 命令则会调用 HID 禁用（需要管理员任务）。"));
+            L.T($"Внешних физических мышей (USB/BT): {extMice}", $"External mice detected (USB/BT): {extMice}", $"检测到外接鼠标：{extMice}"),
+            "accent",
+            L.T("отслеживает внешние мыши через Raw Input (исключая встроенный I2C/ACPI тачпад) и отключает тачпад через WMI 0x02 0x10 или HID (000D:0005).",
+                "detects external mice via Raw Input (ignoring built-in I2C/ACPI touchpads) and disables touchpad via WMI 0x02 0x10 or HID.",
+                "检测外接鼠标并通过 WMI 或 HID 自动关闭内置触控板。"),
+            L.T("при сбое команды BIOS используется HID-отключение (требует прав администратора/задачи); всегда можно вернуть кнопками ниже.",
+                "uses HID fallback if WMI ignores command (requires admin task); reversible below.",
+                "若固件不支持 WMI 将使用 HID 禁用（需要管理员任务）。"));
 
         var cbAutoTp = new CheckBox
         {
-            Text = L.T("Автоматически отключать тачпад при подключении внешней мыши", "Automatically disable touchpad when an external mouse is connected", "外接鼠标连接时自动关闭触控板"),
+            Text = L.T("Автоматически отключать тачпад при подключении внешней мыши", "Disable touchpad when an external mouse is connected", "外接鼠标连接时自动关闭触控板"),
             Checked = HardwareSettings.AutoDisableTouchpadOnMouse,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 5)
         };
         cbAutoTp.Click += async (_, _) =>
         {
@@ -690,10 +615,10 @@ internal sealed class ExperimentalFeaturesForm : Form
                 L.T("Не удалось переключить тачпад.", "Failed to toggle touchpad.", "无法切换触控板。"),
                 () => { });
         };
-        _rightContent.Controls.Add(cbAutoTp);
+        flow.Controls.Add(cbAutoTp);
 
         var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
-        row.Controls.Add(MakeButton(L.T("Включить тачпад принудительно", "Force enable touchpad", "强制开启触控板"), async () =>
+        row.Controls.Add(MakeButton(L.T("Включить тачпад", "Enable touchpad", "开启触控板"), async () =>
         {
             await HardwareCommand.ApplyAsync(
                 () => PrivilegedHardware.TryRunTouchpadEnabledTaskAsync(true),
@@ -711,33 +636,28 @@ internal sealed class ExperimentalFeaturesForm : Form
                 L.T("Не удалось отключить тачпад.", "Failed to disable touchpad.", "无法禁用触控板。"),
                 () => _notify(L.T("Тачпад отключён.", "Touchpad disabled.", "触控板已禁用。")));
         }));
-        _rightContent.Controls.Add(row);
+        flow.Controls.Add(row);
     }
 
-    // -------------------------------------------------------------------------
-    // 4. Сенсорный экран (HID)
-    // -------------------------------------------------------------------------
-    private void BuildTouchscreenPage()
+    private void BuildTouchscreenCard()
     {
         bool supported = ExperimentalController.IsTouchscreenSupported();
         bool? disabledNow = supported ? ExperimentalController.TryGetTouchscreenDisabledState() : null;
 
-        AddPageHeader(
-            L.T("Быстрое отключение сенсорного экрана", "Touchscreen Quick Toggle (HID)", "触摸屏快速开关 (HID)"),
+        var flow = CreateFeatureCard(
+            L.T("Сенсорный экран (HID)", "Touchscreen Toggle (HID)", "触摸屏开关 (HID)"),
             supported
                 ? (disabledNow == true
-                    ? L.T("Статус: сенсорный экран обнаружен (сейчас ОТКЛЮЧЁН).", "Status: touchscreen detected (currently DISABLED).", "状态：已检测到触摸屏（当前已禁用）。")
-                    : L.T("Статус: сенсорный экран обнаружен (сейчас ВКЛЮЧЁН).", "Status: touchscreen detected (currently ENABLED).", "状态：已检测到触摸屏（当前已启用）。"))
-                : L.T("Статус: сенсорный экран НЕ обнаружен на этом ноутбуке.", "Status: no HID touchscreen detected on this laptop.", "状态：当前机型未检测到触摸屏硬件。"),
-            supported ? "accent" : "warning");
-
-        AddHintAndRisks(
-            L.T("Точечно отключает в Windows только HID-устройство сенсорного экрана (HID_DEVICE_UP:000D_U:0004), не затрагивая тачпад (U:0005) и мышь. Удобно при протирке экрана или работе пером.",
-                "Disables only the HID touchscreen digitizer (000D:0004) via SetupAPI without affecting touchpads (000D:0005) or mice.",
-                "仅禁用触摸屏 HID 设备 (000D:0004)，不影响触控板或鼠标。"),
-            L.T("• Требует прав администратора / фоновой задачи MagicTray.\n• На моделях без сенсорного экрана управление скрыто.",
-                "• Requires administrator privileges / MagicTray background task.\n• Controls stay hidden on non-touch laptops.",
-                "• 需要管理员权限；无触摸屏机型将隐藏切换控件。"));
+                    ? L.T("Статус: сенсорный экран обнаружен (ОТКЛЮЧЁН).", "Status: touchscreen detected (DISABLED).", "状态：已检测到触摸屏（已禁用）。")
+                    : L.T("Статус: сенсорный экран обнаружен (ВКЛЮЧЁН).", "Status: touchscreen detected (ENABLED).", "状态：已检测到触摸屏（已启用）。"))
+                : L.T("Статус: сенсорный экран НЕ обнаружен на этой модели.", "Status: no HID touchscreen detected on this laptop.", "状态：当前机型无触摸屏硬件。"),
+            supported ? "accent" : "warning",
+            L.T("точечно отключает в Windows только HID-слой сенсорного экрана (000D:0004), не затрагивая тачпад и мышь.",
+                "disables only the HID touchscreen layer (000D:0004) without touching trackpad or mouse.",
+                "仅禁用触摸屏 HID 设备 (000D:0004)，不影响触控板。"),
+            L.T("требует прав администратора; на ноутбуках без сенсорного экрана управление скрыто.",
+                "requires admin privileges; hidden when no touchscreen is present.",
+                "需要管理员权限；无触摸屏机型隐藏控件。"));
 
         if (supported)
         {
@@ -759,49 +679,210 @@ internal sealed class ExperimentalFeaturesForm : Form
                     () => { ok = true; HardwareSettings.TouchscreenDisabled = target; });
                 if (!ok) cbTs.Checked = !target;
             };
-            _rightContent.Controls.Add(cbTs);
+            flow.Controls.Add(cbTs);
         }
     }
 
     // -------------------------------------------------------------------------
-    // 5. Ресурсы и EcoQoS
+    // Группа 2: Охлаждение и экран
     // -------------------------------------------------------------------------
-    private void BuildEcoQoSPage()
+    private void BuildDustCleanCard()
     {
-        AddPageHeader(
-            L.T("Производительность и режим EcoQoS", "UI & Background Thread EcoQoS Policy", "界面与后台线程 EcoQoS 策略"),
-            L.T("Замер v1.4.7 -> dev/1.4.9: +0.43 МБ приватной памяти (22.95 -> 23.38 МБ), -0.92 с CPU.",
-                "Measured v1.4.7 -> dev/1.4.9: +0.43 MB private RAM (22.95 -> 23.38 MB), -0.92 s CPU.",
-                "实测 v1.4.7 -> dev/1.4.9：私有内存 +0.43 MB（22.95 -> 23.38 MB），CPU 耗时 -0.92 秒。"));
+        bool hasWmi = HardwareCapabilities.Current.HasHonorWmi;
+        bool supported = hasWmi && HardwareSettings.DustCleanSupported == true;
+        string status = !hasWmi
+            ? L.T("Недоступно (нет HONOR WMI).", "Unavailable (no HONOR WMI).", "不可用（无 HONOR WMI）。")
+            : HardwareSettings.DustCleanSupported == false
+                ? L.T("Не поддерживается BIOS данной модели (0x02 0x08 0x05 вернул 0).", "Not supported by this laptop's BIOS (0x02 0x08 0x05 returned 0).", "当前机型 BIOS 不支持风扇除尘。")
+                : (HardwareSettings.DustCleanActive
+                    ? L.T("Активна: продувка вентиляторов работает.", "Active: fan dust cleaning running.", "运行中：正在全速除尘。")
+                    : L.T("Готово: поддерживается прошивкой (перенесено из Сервиса).", "Ready: supported by BIOS (moved from Tools).", "就绪：机型支持（已从工具页移入）。"));
 
-        AddHintAndRisks(
-            L.T("Позволяет выводить поток пользовательского интерфейса и потоки обработчика WMI-клавиш Fn из энергосберегающего ограничения EcoQoS, чтобы окна и клавиши откликались быстрее, а сам фоновый процесс оставался в EcoQoS. Также включает приоритет Планировщика задач = Normal (5 вместо 7).",
-                "Opts the UI thread and/or WMI hotkey listener threads out of Windows 11 EcoQoS throttling for snappier response while keeping idle threads throttled, and sets Task Scheduler priority to Normal (5).",
-                "将界面或 WMI 热键线程移出 Windows 11 EcoQoS 节流（其余后台线程维持节能），并将计划任务优先级设为标准 (5)。"),
-            L.T("• Вывод UI даёт минимальную разницу (+0.43 МБ ОЗУ в простое), так как поток спит в ожидании событий.\n• Вывод WMI-потоков стоит включать только если замечаете задержку на нажатия Fn+F8 / Fn+P.",
-                "• UI opt-out adds negligible overhead (+0.43 MB private RAM at idle).\n• WMI opt-out is only needed if you notice hotkey latency under load.",
-                "• 界面移出节流几乎不增负；仅在高负载感觉热键有延迟时建议开启 WMI 线程加速。"));
+        var flow = CreateFeatureCard(
+            L.T("Продувка вентиляторов от пыли (0x02 0x02 0x2D)", "Fan Dust Cleaning (0x02 0x02 0x2D)", "风扇除尘模式 (0x02 0x02 0x2D)"),
+            status,
+            supported ? "accent" : "warning",
+            L.T("кратковременно раскручивает кулеры на максимум штатной командой BIOS для выдувания пыли из радиатора.",
+                "briefly runs fans at maximum speed via BIOS firmware to blow dust out of vents.",
+                "通过 BIOS 命令短时间全速运行风扇辅助排灰。"),
+            L.T("сильный шум на время работы; на новых моделях часто отключено прошивкой.",
+                "loud fan noise while active; unsupported on some newer BIOS revisions.",
+                "运行时噪音较大；部分新机型固件未开放此指令。"));
+
+        if (supported)
+        {
+            flow.Controls.Add(MakeButton(
+                HardwareSettings.DustCleanActive
+                    ? L.T("⏹ Остановить продувку пыли", "⏹ Stop dust clean", "⏹ 停止除尘")
+                    : L.T("💨 Запустить продувку пыли", "💨 Start dust clean", "💨 开启风扇除尘"),
+                async () =>
+                {
+                    bool target = !HardwareSettings.DustCleanActive;
+                    await HardwareCommand.ApplyAsync(
+                        () => PrivilegedHardware.TryRunDustCleanTaskAsync(target),
+                        "--set-dust-clean",
+                        target.ToString(),
+                        L.T("Продувка не поддерживается.", "Dust clean unsupported.", "不支持风扇除尘。"),
+                        () => HardwareSettings.DustCleanActive = target);
+                    RenderCurrentGroup();
+                    ThemePalette.Apply(_rightHost);
+                },
+                tag: HardwareSettings.DustCleanActive ? "danger" : "primary"));
+        }
+    }
+
+    private void BuildFanCurveCard()
+    {
+        bool curveSupported = HardwareCapabilities.Current.HasHonorWmi && FanCoolingController.IsCustomCurveFeatureAvailable();
+
+        var flow = CreateFeatureCard(
+            L.T("Кривая вентиляторов и турбо-обдув (BIOS)", "Fan Curve & Full-Speed Turbo (BIOS)", "风扇曲线与强冷 (BIOS)"),
+            curveSupported
+                ? L.T("Статус BIOS: ручная кривая (0x02 0x19) ПОДДЕРЖИВАЕТСЯ.", "BIOS status: custom fan curve (0x02 0x19) SUPPORTED.", "BIOS 状态：支持自定义曲线 (0x02 0x19)。")
+                : L.T("Статус BIOS: ручная кривая (0x02 0x19) НЕ поддерживается — опасные кнопки скрыты.", "BIOS status: custom fan curve (0x02 0x19) NOT supported — writes hidden.", "BIOS 状态：不支持自定义曲线 (0x02 0x19) — 已隐藏写入。"),
+            curveSupported ? "accent" : "warning",
+            L.T("заранее проверяет поддержку BIOS и применяет монотонные профили оборотов с обязательным защитным порогом температуры.",
+                "probes BIOS support first and applies monotonic fan curves with hard minimum temperature floors.",
+                "检测 BIOS 支持后应用带高温安全下限的递增风扇曲线。"),
+            L.T("жёсткий предохранитель запрещает <30% от 65°C, <50% от 75°C, <75% от 85°C и 100% от 90°C; несовместимый EC может игнорировать таблицу.",
+                "safety floor prevents <30% @ 65°C, <50% @ 75°C, <75% @ 85°C, forces 100% @ 90°C; monitor temps after applying.",
+                "强制高温保护下限防止过热；应用后仍需关注实际温度。"));
+
+        if (curveSupported)
+        {
+            var presetFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4) };
+            void ApplyPreset(string name, FanCoolingController.FanCurvePoint[] pts)
+            {
+                try
+                {
+                    FanCoolingController.SetCustomCurve(pts);
+                    _onChanged?.Invoke();
+                    _notify(L.T($"Применена безопасная кривая: {name}.", $"Applied safe fan curve: {name}.", $"已应用风扇曲线：{name}。"));
+                }
+                catch (Exception ex) { _notify(ex.Message); }
+            }
+            presetFlow.Controls.Add(MakeButton(L.T("Тихий", "Quiet", "静音"), () => ApplyPreset(L.T("Тихий", "Quiet", "静音"), FanCoolingController.QuietPreset)));
+            presetFlow.Controls.Add(MakeButton(L.T("Баланс", "Balanced", "均衡"), () => ApplyPreset(L.T("Баланс", "Balanced", "均衡"), FanCoolingController.BalancedPreset)));
+            presetFlow.Controls.Add(MakeButton(L.T("Игровой", "Gaming", "游戏"), () => ApplyPreset(L.T("Игровой", "Gaming", "游戏"), FanCoolingController.GamingPreset)));
+            flow.Controls.Add(presetFlow);
+
+            var cbTurbo = new CheckBox
+            {
+                Text = L.T("Принудительный турбо-обдув 100% (0x02 0x1A)", "Full-speed fan override 100% (0x02 0x1A)", "强制全速强冷 100% (0x02 0x1A)"),
+                Checked = HardwareSettings.FanFullSpeedEnabled,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+            };
+            cbTurbo.Click += async (_, _) =>
+            {
+                bool target = cbTurbo.Checked;
+                bool ok = false;
+                await HardwareCommand.ApplyAsync(
+                    () => PrivilegedHardware.TryRunFanFullSpeedTaskAsync(target),
+                    "--set-fan-full-speed",
+                    target.ToString(),
+                    L.T("Не удалось переключить турбо-обдув.", "Failed to toggle full-speed fan.", "无法切换全速风扇。"),
+                    () => { ok = true; HardwareSettings.FanFullSpeedEnabled = target; });
+                if (!ok) cbTurbo.Checked = !target;
+            };
+            flow.Controls.Add(cbTurbo);
+        }
+
+        if (HardwareCapabilities.Current.HasHonorWmi)
+        {
+            flow.Controls.Add(MakeButton(L.T("Перепроверить поддержку BIOS", "Re-probe BIOS support", "重新检测 BIOS 支持"), () =>
+            {
+                HardwareSettings.CustomFanCurveSupported = null;
+                _ = FanCoolingController.IsCustomCurveFeatureAvailable();
+                RenderCurrentGroup();
+                ThemePalette.Apply(_rightHost);
+            }));
+        }
+    }
+
+    private void BuildBiosBrightnessCard()
+    {
+        var flow = CreateFeatureCard(
+            L.T("Яркость экрана через BIOS WMI (0x06 0x35)", "BIOS WMI Brightness Fallback (0x06 0x35)", "BIOS WMI 亮度备用控制 (0x06 0x35)"),
+            HardwareCapabilities.Current.HasHonorWmi
+                ? L.T("HONOR WMI доступен (встроенная матрица).", "HONOR WMI available (built-in panel).", "HONOR WMI 接口可用。")
+                : L.T("HONOR WMI не обнаружен.", "HONOR WMI not detected.", "未检测到 HONOR WMI。"),
+            HardwareCapabilities.Current.HasHonorWmi ? "accent" : "warning",
+            L.T("посылает прямой пошаговый сигнал яркости в BIOS 0x06 0x35 <0|1> как резерв при сбоях видеодрайвера.",
+                "sends direct BIOS brightness step commands (0x06 0x35 0/1) when OS brightness fails.",
+                "系统亮度控制失灵时尝试通过 BIOS 步进命令 0x06 0x35 调节内置屏幕亮度。"),
+            L.T("на внешних мониторах по HDMI / USB-C / KVM не работает; часть ревизий BIOS команду игнорирует.",
+                "does not control external HDMI/USB-C/KVM monitors; ignored on some BIOS versions.",
+                "对外接显示器无效，部分新版 BIOS 可能忽略此命令。"));
+
+        var cbEnable = new CheckBox
+        {
+            Text = L.T("Разрешить запасной шаг яркости BIOS (0x06 0x35)", "Enable BIOS brightness step fallback (0x06 0x35)", "启用 BIOS 亮度备用步进"),
+            Checked = HardwareSettings.ExperimentalBiosBrightnessFallback,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 4)
+        };
+        cbEnable.CheckedChanged += (_, _) =>
+        {
+            HardwareSettings.ExperimentalBiosBrightnessFallback = cbEnable.Checked;
+            _onChanged?.Invoke();
+        };
+        flow.Controls.Add(cbEnable);
+
+        if (HardwareCapabilities.Current.HasHonorWmi)
+        {
+            var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+            row.Controls.Add(MakeButton(L.T("Тест: − Яркость", "Test: Brightness −", "测试：亮度 −"), () =>
+            {
+                bool ok = ExperimentalController.TryStepBiosDisplayBrightness(false);
+                _notify(ok ? L.T("Команда 0x06 0x35 0 отправлена.", "Sent 0x06 0x35 0.", "已发送 0x06 0x35 0。") : L.T("BIOS отклонил команду.", "BIOS rejected command.", "BIOS 拒绝了命令。"));
+            }));
+            row.Controls.Add(MakeButton(L.T("Тест: + Яркость", "Test: Brightness +", "测试：亮度 +"), () =>
+            {
+                bool ok = ExperimentalController.TryStepBiosDisplayBrightness(true);
+                _notify(ok ? L.T("Команда 0x06 0x35 1 отправлена.", "Sent 0x06 0x35 1.", "已发送 0x06 0x35 1。") : L.T("BIOS отклонил команду.", "BIOS rejected command.", "BIOS 拒绝了命令。"));
+            }));
+            flow.Controls.Add(row);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Группа 3: Скорость и WMI
+    // -------------------------------------------------------------------------
+    private void BuildEcoQoSCard()
+    {
+        var flow = CreateFeatureCard(
+            L.T("Ресурсы, потоки и режим EcoQoS", "Resources, Threads & EcoQoS", "资源占用与 EcoQoS 策略"),
+            L.T("Замер (6с простоя): ОЗУ 24,9 МБ (против 22,95 МБ в 1.4.7), старт CPU 1,59 с (было 2,38 с).",
+                "Measured (6s idle): Private RAM 24.9 MB (vs 22.95 MB in 1.4.7), startup CPU 1.59s (was 2.38s).",
+                "实测（6秒待机）：私有内存 24.9 MB（1.4.7 为 22.95 MB），启动 CPU 1.59 秒（原 2.38 秒）。"),
+            "accent",
+            L.T("выводит поток окон интерфейса (UI) и/или обработчик WMI-клавиш Fn из энергоограничения Windows 11 EcoQoS и ставит приоритет Планировщика Normal (5).",
+                "opts the UI thread and/or WMI Fn-key worker out of Windows 11 EcoQoS throttling and sets Task Scheduler priority to Normal (5).",
+                "将界面或 WMI 热键线程移出 EcoQoS 节流并将计划任务优先级设为 Normal (5)。"),
+            L.T("повышает пиковую частоту при открытии окон/событиях Fn (~0,5–2 МБ ОЗУ разницы); при желании экономить максимум заряда оба тумблера можно отключить.",
+                "slightly higher memory footprint (~0.5–2 MB); disable both switches for strict background throttling.",
+                "略微增加约 0.5–2 MB 内存；如需极限省电可取消勾选。"));
 
         var cbUiFast = new CheckBox
         {
-            Text = L.T("Ускоренный интерфейс (выводить поток окон UI из EcoQoS)", "Fast UI responsiveness (opt UI thread out of EcoQoS)", "界面加速（UI 线程不进入 EcoQoS 节流）"),
+            Text = L.T("Ускоренный интерфейс (выводить окна UI из EcoQoS)", "Fast UI responsiveness (UI outside EcoQoS)", "界面加速（UI 线程不进入 EcoQoS）"),
             Checked = HardwareSettings.UiEcoQoSOptOut,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 4)
         };
         cbUiFast.CheckedChanged += (_, _) =>
         {
             HardwareSettings.UiEcoQoSOptOut = cbUiFast.Checked;
             _onChanged?.Invoke();
-            _notify(L.T("Изменение режима EcoQoS для UI вступит полностью после перезапуска.", "UI EcoQoS setting saved (full effect on restart).", "界面 EcoQoS 设置已保存（重启完全生效）。"));
+            _notify(L.T("Настройка EcoQoS для UI сохранена (вступит полностью после перезапуска).", "UI EcoQoS saved (takes full effect on restart).", "界面 EcoQoS 已保存（重启后完全生效）。"));
         };
 
         var cbWmiFast = new CheckBox
         {
-            Text = L.T("Вывести потоки WMI / горячих клавиш Fn из EcoQoS + приоритет задачи Normal", "Opt WMI hotkey threads out of EcoQoS + Normal task priority", "将 WMI 热键线程移出 EcoQoS 并提高任务优先级"),
+            Text = L.T("Вывести потоки WMI / клавиш Fn из EcoQoS + приоритет задачи Normal", "WMI hotkey threads outside EcoQoS + Normal task priority", "WMI 热键线程移出 EcoQoS + 标准任务优先级"),
             Checked = HardwareSettings.WmiWorkerEcoQoSOptOut,
-            AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+            AutoSize = true
         };
         cbWmiFast.CheckedChanged += (_, _) =>
         {
@@ -809,33 +890,28 @@ internal sealed class ExperimentalFeaturesForm : Form
             _onChanged?.Invoke();
         };
 
-        _rightContent.Controls.Add(cbUiFast);
-        _rightContent.Controls.Add(cbWmiFast);
+        flow.Controls.Add(cbUiFast);
+        flow.Controls.Add(cbWmiFast);
     }
 
-    // -------------------------------------------------------------------------
-    // 6. Расширенная подсветка и старые WMI-коды
-    // -------------------------------------------------------------------------
-    private void BuildLegacyBacklightPage()
+    private void BuildLegacyBacklightCard()
     {
-        AddPageHeader(
-            L.T("Расширенная подсветка и старые WMI-коды", "Extended Legacy Backlight & WMI Codes", "扩展旧款键盘背光与 WMI 事件"),
+        var flow = CreateFeatureCard(
+            L.T("Расширенная подсветка и старые WMI-коды", "Legacy Backlight & Extra WMI Codes", "旧款键盘背光与扩展 WMI"),
             HardwareSettings.ExperimentalLegacyBacklightWmi
                 ? L.T("Статус: ВКЛЮЧЕНО.", "Status: ENABLED.", "状态：已启用。")
                 : L.T("Статус: выключено (режим по умолчанию).", "Status: disabled (default).", "状态：已禁用（默认）。"),
-            HardwareSettings.ExperimentalLegacyBacklightWmi ? "accent" : "muted");
-
-        AddHintAndRisks(
-            L.T("1) После записи уровня подсветки (0x06 0x14) перепроверяет реальный ответ BIOS (0x06 0x13).\n2) Если современный протокол отклонён (ErrorCode=1), пробует старую команду 0x02 0x06/0x07.\n3) Добавляет обработку дополнительных событий прошивки: 0x2B4 (автоподсветка BIOS), 0x283/0x2A3 (тачпад), 0x2C0 (Fn+R на части ревизий).",
-                "1) Reads back actual state (0x06 0x13) after writing backlight (0x06 0x14).\n2) Falls back to legacy 0x02 0x06/0x07 on older firmware.\n3) Processes extra WMI event notifications (0x2B4, 0x283/0x2A3, 0x2C0).",
-                "1) 写入背光后通过 0x06 0x13 回读校准；\n2) 旧款 BIOS 回退 0x02 0x06/0x07；\n3) 额外响应 0x2B4/0x283/0x2C0 等固件事件。"),
-            L.T("• На новых моделях MagicBook дополнительные коды и опрос 0x06 0x13 могут вызывать лишние уведомления или ошибки BIOS.\n• Включайте только при проблемах подсветки на старых или нестандартных прошивках.",
-                "• On newer MagicBook laptops extra polling or unknown codes may emit stray toasts.\n• Enable only if stock backlight control misbehaves on an older BIOS.",
-                "• 在新款机型上可能产生多余提示或兼容性异常，仅建议老旧固件出现背光异常时开启。"));
+            HardwareSettings.ExperimentalLegacyBacklightWmi ? "accent" : "muted",
+            L.T("после записи подсветки (0x06 0x14) перепроверяет ответ BIOS (0x06 0x13), добавляет старую команду 0x02 0x06/07 и события 0x2B4, 0x283/0x2A3, 0x2C0.",
+                "verifies backlight write via 0x06 0x13 readback, tries legacy 0x02 0x06/07 fallback, and listens for 0x2B4/0x283/0x2C0 events.",
+                "写入后通过 0x06 0x13 校验、支持旧命令 0x02 0x06/07 并处理扩展 WMI 事件。"),
+            L.T("на современных прошивках лишние коды/опросы могут вызывать дубли уведомлений; включайте только при сбоях подсветки на старых BIOS.",
+                "may emit extra toasts on newer BIOS models; enable only for older laptop compatibility.",
+                "在新款机上可能引发多余通知，仅建议老旧机型异常时启用。"));
 
         var cbLegacy = new CheckBox
         {
-            Text = L.T("Включить обратную проверку подсветки и старые WMI-коды", "Enable legacy backlight readback & extra WMI events", "开启背光状态回读与扩展 WMI 事件"),
+            Text = L.T("Включить перепроверку подсветки и старые WMI-коды", "Enable legacy backlight readback & extra WMI", "启用旧版背光校验与扩展 WMI"),
             Checked = HardwareSettings.ExperimentalLegacyBacklightWmi,
             AutoSize = true
         };
@@ -843,119 +919,43 @@ internal sealed class ExperimentalFeaturesForm : Form
         {
             HardwareSettings.ExperimentalLegacyBacklightWmi = cbLegacy.Checked;
             _onChanged?.Invoke();
-            RenderCurrentTab();
+            RenderCurrentGroup();
             ThemePalette.Apply(_rightHost);
         };
-        _rightContent.Controls.Add(cbLegacy);
+        flow.Controls.Add(cbLegacy);
     }
 
     // -------------------------------------------------------------------------
-    // 7. Запасное управление яркостью через BIOS (0x06 0x35)
+    // Группа 4: Система и Office
     // -------------------------------------------------------------------------
-    private void BuildBiosBrightnessPage()
-    {
-        AddPageHeader(
-            L.T("Запасная яркость экрана через BIOS WMI (0x06 0x35)", "BIOS WMI Display Brightness Fallback (0x06 0x35)", "BIOS WMI 屏幕亮度备用控制 (0x06 0x35)"),
-            HardwareCapabilities.Current.HasHonorWmi
-                ? L.T("Интерфейс HONOR WMI доступен.", "HONOR WMI interface present.", "HONOR WMI 接口可用。")
-                : L.T("HONOR WMI не обнаружен на этой модели.", "HONOR WMI not detected on this laptop.", "当前机型未检测到 HONOR WMI。"),
-            HardwareCapabilities.Current.HasHonorWmi ? "accent" : "warning");
-
-        AddHintAndRisks(
-            L.T("Отправляет в BIOS WMI прямую пошаговую команду яркости 0x06 0x35 <0|1> как запасной вариант, если драйвер видеокарты не даёт менять яркость штатно.",
-                "Sends direct BIOS WMI step brightness commands (0x06 0x35 0/1) as a fallback when standard Windows display brightness fails.",
-                "当标准系统亮度调节失效时，通过 BIOS WMI 步进命令 0x06 0x35 <0|1> 调节亮度。"),
-            L.T("• На внешних мониторах по HDMI / USB-C / KVM не действует (управляет только встроенной матрицей через EC, если прошивка это разрешает).",
-                "• Has no effect on external KVM/HDMI monitors (only targets built-in laptop panel when allowed by firmware).",
-                "• 对外接 KVM/HDMI 显示器无效，部分新版 BIOS 可能直接忽略此命令。"));
-
-        var cbEnable = new CheckBox
-        {
-            Text = L.T("Разрешить запасной шаг яркости BIOS (0x06 0x35)", "Enable BIOS brightness step fallback (0x06 0x35)", "启用 BIOS 亮度备用步进"),
-            Checked = HardwareSettings.ExperimentalBiosBrightnessFallback,
-            AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
-        };
-        cbEnable.CheckedChanged += (_, _) =>
-        {
-            HardwareSettings.ExperimentalBiosBrightnessFallback = cbEnable.Checked;
-            _onChanged?.Invoke();
-        };
-        _rightContent.Controls.Add(cbEnable);
-
-        if (HardwareCapabilities.Current.HasHonorWmi)
-        {
-            var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
-            row.Controls.Add(MakeButton(L.T("Тест: − Яркость (0x35 0)", "Test: Brightness − (0x35 0)", "测试：亮度 −"), () =>
-            {
-                bool ok = ExperimentalController.TryStepBiosDisplayBrightness(false);
-                _notify(ok ? L.T("Команда 0x06 0x35 0 отправлена.", "Sent 0x06 0x35 0.", "已发送 0x06 0x35 0。") : L.T("BIOS отклонил команду.", "BIOS rejected command.", "BIOS 拒绝了命令。"));
-            }));
-            row.Controls.Add(MakeButton(L.T("Тест: + Яркость (0x35 1)", "Test: Brightness + (0x35 1)", "测试：亮度 +"), () =>
-            {
-                bool ok = ExperimentalController.TryStepBiosDisplayBrightness(true);
-                _notify(ok ? L.T("Команда 0x06 0x35 1 отправлена.", "Sent 0x06 0x35 1.", "已发送 0x06 0x35 1。") : L.T("BIOS отклонил команду.", "BIOS rejected command.", "BIOS 拒绝了命令。"));
-            }));
-            _rightContent.Controls.Add(row);
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 8. Лицензия Office (OEM) — перенесено из вкладки «Сервис»
-    // -------------------------------------------------------------------------
-    private void BuildOfficePage()
-    {
-        AddPageHeader(
-            L.T("Исправление лицензии Microsoft Office (OEM)", "Repair Microsoft Office OEM License", "修复预装 Microsoft Office OEM 许可证"),
-            L.T("Утилита обслуживания (перенесена из основного меню сервиса).", "Maintenance utility (moved out of main Service tab).", "维护工具（已从主服务页移至此处）。"),
-            "muted");
-
-        AddHintAndRisks(
-            L.T("Очищает кэш токенов Office и перезапускает системные службы лицензирования (sppsvc, ClipSVC), чтобы Word/Excel повторно считали заводскую OEM-лицензию из BIOS/Windows.",
-                "Clears cached Office licensing tokens and restarts Windows licensing services (sppsvc, ClipSVC) so Word/Excel re-read the built-in OEM license.",
-                "清理 Office 许可证缓存并重启系统许可服务 (sppsvc, ClipSVC)，促使 Office 重新读取出厂 OEM 授权。"),
-            L.T("• Все открытые окна Word / Excel / PowerPoint будут принудительно закрыты!\n• Требует прав администратора; сохраните документы перед запуском.",
-                "• Force-closes all open Word / Excel / PowerPoint windows!\n• Requires administrator rights; save documents before running.",
-                "• 将强制关闭所有已打开的 Word / Excel / PowerPoint 窗口，请提前保存文档！"));
-
-        _rightContent.Controls.Add(MakeButton(
-            L.T("Запустить восстановление лицензии Office...", "Run Office OEM repair...", "运行 Office OEM 修复..."),
-            () => ExtendedTools.OfficeLicenseFixer.RunInteractive(),
-            tag: "danger"));
-    }
-
-    // -------------------------------------------------------------------------
-    // 9. Изоляция ядра VBS / HVCI
-    // -------------------------------------------------------------------------
-    private void BuildVbsHvciPage()
+    private void BuildVbsHvciCard()
     {
         var st = ExperimentalController.ReadVbsHvciStatus();
-        AddPageHeader(
-            L.T("Изоляция ядра Windows (VBS / HVCI)", "Windows Core Isolation (VBS / HVCI)", "Windows 内核隔离 (VBS / HVCI)"),
-            L.T($"Текущее состояние: VBS={(st.VbsEnabled ? "ВКЛ" : "выкл")}, Целостность памяти HVCI={(st.HvciEnabled ? "ВКЛ" : "выкл")}",
-                $"Current state: VBS={(st.VbsEnabled ? "ON" : "off")}, HVCI Memory Integrity={(st.HvciEnabled ? "ON" : "off")}",
-                $"当前状态：VBS={(st.VbsEnabled ? "开启" : "关闭")}，内存完整性 HVCI={(st.HvciEnabled ? "开启" : "关闭")}"),
-            (st.VbsEnabled || st.HvciEnabled) ? "accent" : "warning");
-
-        AddHintAndRisks(
-            L.T("Переключает защиту ядра Windows на базе виртуализации (DeviceGuard / HVCI). Отключение может снизить накладные расходы гипервизора в играх и тестах производительности.",
-                "Toggles Windows Virtualization-Based Security (VBS) and Memory Integrity (HVCI). Disabling may slightly boost gaming/CPU benchmarks.",
-                "切换 Windows 基于虚拟化的安全性 (VBS) 与内存完整性 (HVCI)。"),
-            L.T("⚠ ВНИМАНИЕ: Отключение VBS / HVCI снижает аппаратную защиту ядра Windows от уязвимостей и вредоносного ПО! Не выключайте, если не понимаете последствий или используете античиты / корпоративные политики, требующие включённую изоляцию ядра.\n• Изменения вступают в силу только ПОСЛЕ перезагрузки Windows.",
-                "⚠ WARNING: Disabling VBS / HVCI lowers Windows kernel security protection! Do not disable unless you understand the risks (some games/anti-cheats or policies require it on).\n• Takes effect only AFTER rebooting Windows.",
-                "⚠ 警告：关闭 VBS/HVCI 会降低 Windows 内核安全防护，部分游戏反作弊可能要求其开启；更改需重启 Windows 后生效。"));
-
         bool currentlyActive = st.VbsEnabled || st.HvciEnabled;
-        _rightContent.Controls.Add(MakeButton(
+
+        var flow = CreateFeatureCard(
+            L.T("Изоляция ядра Windows (VBS / HVCI)", "Windows Core Isolation (VBS / HVCI)", "Windows 内核隔离 (VBS / HVCI)"),
+            L.T($"Состояние: VBS={(st.VbsEnabled ? "ВКЛ" : "выкл")}, Целостность памяти HVCI={(st.HvciEnabled ? "ВКЛ" : "выкл")}",
+                $"State: VBS={(st.VbsEnabled ? "ON" : "off")}, HVCI Memory Integrity={(st.HvciEnabled ? "ON" : "off")}",
+                $"状态：VBS={(st.VbsEnabled ? "开启" : "关闭")}，内存完整性 HVCI={(st.HvciEnabled ? "开启" : "关闭")}"),
+            currentlyActive ? "accent" : "warning",
+            L.T("переключает защиту ядра DeviceGuard / HVCI. Отключение иногда ускоряет игры, но ослабляет защиту.",
+                "toggles Windows virtualization-based kernel protection (VBS/HVCI).",
+                "切换 Windows 虚拟化安全与内存完整性设置。"),
+            L.T("⚠ Отключение VBS/HVCI снижает защиту ядра Windows от вредоносного ПО и может конфликтовать с античитами; требует перезагрузки.",
+                "⚠ Disabling VBS/HVCI lowers kernel security and may break anti-cheats; requires reboot.",
+                "⚠ 关闭会降低内核防护并可能影响反作弊系统，需重启生效。"));
+
+        flow.Controls.Add(MakeButton(
             currentlyActive
-                ? L.T("Отключить VBS / HVCI (снизить защиту ядра)...", "Disable VBS / HVCI (lower kernel security)...", "关闭 VBS / HVCI...")
-                : L.T("Включить защиту ядра VBS / HVCI...", "Enable VBS / HVCI protection...", "开启 VBS / HVCI 防护..."),
+                ? L.T("Отключить VBS / HVCI...", "Disable VBS / HVCI...", "关闭 VBS / HVCI...")
+                : L.T("Включить VBS / HVCI...", "Enable VBS / HVCI...", "开启 VBS / HVCI..."),
             async () =>
             {
                 bool target = !currentlyActive;
                 string confirmMsg = target
                     ? L.T("Включить VBS и целостность памяти HVCI? Потребуется перезагрузка Windows.", "Enable VBS & HVCI Memory Integrity? Requires a Windows reboot.", "确定开启 VBS 与 HVCI 内存完整性吗？需要重启生效。")
-                    : L.T("⚠ Вы уверены, что хотите ОТКЛЮЧИТЬ изоляцию ядра VBS / HVCI?\n\nЭто снижает уровень защиты Windows от вредоносного кода и требует перезагрузки.", "⚠ Are you sure you want to DISABLE Core Isolation (VBS / HVCI)?\n\nThis reduces Windows kernel security and requires a reboot.", "⚠ 确定要关闭核心隔离 (VBS / HVCI) 吗？这会降低系统内核安全防护且需重启。");
+                    : L.T("⚠ Вы уверены, что хотите ОТКЛЮЧИТЬ изоляцию ядра VBS / HVCI?\n\nЭто снижает уровень защиты Windows и требует перезагрузки.", "⚠ Are you sure you want to DISABLE Core Isolation (VBS / HVCI)?\n\nThis reduces Windows kernel security and requires a reboot.", "⚠ 确定要关闭核心隔离 (VBS / HVCI) 吗？这会降低内核安全且需重启。");
                 if (MessageBox.Show(this, confirmMsg, "MagicTray", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                     return;
 
@@ -966,11 +966,30 @@ internal sealed class ExperimentalFeaturesForm : Form
                     L.T("Не удалось изменить параметры VBS/HVCI.", "Failed to update VBS/HVCI settings.", "无法更改 VBS/HVCI 设置。"),
                     () =>
                     {
-                        _notify(L.T("Настройки VBS/HVCI сохранены. Перезагрузите Windows для применения.", "VBS/HVCI updated. Reboot Windows to apply.", "VBS/HVCI 已修改，请重启 Windows 生效。"));
-                        RenderCurrentTab();
+                        _notify(L.T("Настройки VBS/HVCI сохранены. Перезагрузите Windows.", "VBS/HVCI saved. Reboot Windows to apply.", "VBS/HVCI 已保存，请重启生效。"));
+                        RenderCurrentGroup();
                         ThemePalette.Apply(_rightHost);
                     });
             },
             tag: currentlyActive ? "danger" : "primary"));
+    }
+
+    private void BuildOfficeCard()
+    {
+        var flow = CreateFeatureCard(
+            L.T("Лицензия Microsoft Office (OEM)", "Microsoft Office OEM License", "Microsoft Office OEM 许可证修复"),
+            L.T("Перенесено из «Сервиса» как редкая сервисная операция.", "Moved from Tools as a specialized recovery action.", "已从工具页移入此分组。"),
+            "muted",
+            L.T("очищает кэш токенов Office и перезапускает службы sppsvc и ClipSVC для повторного считывания заводской OEM-лицензии.",
+                "clears Office license caches and restarts sppsvc/ClipSVC to re-read built-in OEM licensing.",
+                "清理 Office 授权缓存并重启系统许可服务以重新激活预装 OEM 版。"),
+            L.T("принудительно закроет все открытые окна Word / Excel / PowerPoint и требует прав администратора.",
+                "force-closes all open Word / Excel / PowerPoint windows and requires admin privileges.",
+                "会强制关闭所有已打开的 Word / Excel / PowerPoint 窗口。"));
+
+        flow.Controls.Add(MakeButton(
+            L.T("Восстановить OEM-лицензию Office...", "Repair Office OEM license...", "修复 Office OEM 许可证..."),
+            () => ExtendedTools.OfficeLicenseFixer.RunInteractive(),
+            tag: "danger"));
     }
 }

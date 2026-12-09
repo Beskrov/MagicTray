@@ -3625,7 +3625,7 @@ internal sealed class TrayCommandPopup : Form
         AddTool($"🎛 {L.T("Конструктор пульта...", "Deck constructor...", "控制台布局...")}", () => RunModalChild(() => DeckLayoutSettings.ShowConstructorDialog(this, RebuildDeckTab), hideWhileOpen: false), tip: L.T("Настроить, какие карточки видны на первой вкладке «Пульт».", "Choose which cards are shown on the first Deck tab.", "自定义首页控制台显示哪些卡片。"));
         AddTool($"☰ {L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局...")}", () => RunStandaloneModal(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
         AddTool($"🌀 {L.T("Анализатор шума вентиляторов...", "Fan noise analyzer...", "风扇噪音分析器...")}", () => RunStandaloneModal(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Находит причины нагрева и шума в простое: фоновую нагрузку CPU, опросы видеокарты (D0/D3), быструю зарядку и агрессивный Turbo Boost.", "Diagnoses idle fan noise and heat: hidden CPU load, dGPU polling loops (D0/D3), fast charging heat, and Turbo Boost spikes.", "诊断空闲风扇噪音与发热原因：后台 CPU 占用、独显唤醒循环 (D0/D3)、快充发热与睿频峰值。"));
-        AddTool($"🧪 {L.T("Экспериментальные функции...", "Experimental features...", "实验性功能...")}",
+        AddTool($"🧪 {L.T("Экспериментальное...", "Experimental...", "实验性功能...")}",
             () => RunModalChild(() => ExperimentalFeaturesForm.ShowModal(
                 this,
                 _notify,
@@ -3633,20 +3633,8 @@ internal sealed class TrayCommandPopup : Form
                 restartNormalAction: SafeModeService.IsSafeMode
                     ? () => SafeModeService.RestartWithMode(safeMode: false, Application.ExitThread)
                     : null), hideWhileOpen: false),
-            tip: L.T("Новые и нестандартные функции (KVM-станция, кулеры, автоотключение тачпада, VBS, Office OEM, приоритеты) с подробными рисками.", "Experimental and advanced modules (KVM station, fan curve, touchpad auto-disable, VBS, Office OEM, EcoQoS) with risks.", "包含 KVM 工作站、风扇曲线、触控板自动禁用、VBS、Office OEM 修复与优先级等实验功能。"));
+            tip: L.T("Системник/KVM, продувка и кривая кулеров, автоотключение тачпада, VBS, Office OEM, EcoQoS и запасные WMI-режимы.", "Desktop/KVM, dust clean & fan curve, touchpad auto-disable, VBS, Office OEM, EcoQoS and fallback WMI modes.", "包含桌面/KVM、风扇除尘与曲线、触控板自动禁用、VBS、Office OEM 与 EcoQoS 等实验功能。"));
         AddTool($"ℹ {L.T("Справка и контакты...", "Help & Contacts...", "帮助与联系...")}", () => { if (!_pinned) Close(); _openHelp(); }, tag: "info", tip: L.T("Износ батареи, количество циклов, переключение темы, экспорт/импорт настроек, диагностика и контакты автора.", "Battery health/cycles, theme toggle, settings backup/restore, diagnostics, and contacts.", "电池健康与循环次数、主题切换、配置备份与联系方式。"));
-
-        if (hw.HasHonorWmi && HardwareSettings.DustCleanSupported != false)
-        {
-            AddTool(
-                HardwareSettings.DustCleanActive ? $"⏹ {L.T("Остановить продувку пыли", "Stop dust cleaning", "停止风扇除尘")}" : $"💨 {L.T("Продувка вентиляторов", "Fan dust clean", "风扇除尘")}",
-                async () =>
-                {
-                    bool target = !HardwareSettings.DustCleanActive;
-                    await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunDustCleanTaskAsync(target), "--set-dust-clean", target.ToString(), L.T("Продувка не поддерживается.", "Dust clean unsupported.", "不支持风扇除尘。"), () => HardwareSettings.DustCleanActive = target);
-                },
-                tip: L.T("Кратковременно раскручивает кулеры на максимум (функция BIOS) для выдувания пыли из решётки.", "Spins fans at maximum speed via BIOS to help clear dust from vents.", "通过 BIOS 全速运转风扇以辅助清灰。"));
-        }
 
         if (hw.HasHonorWmi)
         {

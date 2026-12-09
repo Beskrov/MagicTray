@@ -49,11 +49,11 @@ internal static class SafeModeService
                     : $"\n\n({detail})";
                 string prompt = L.T(
                     $"Предыдущий запуск MagicTray завершился аварийно{detailBlock}\n\n" +
-                    "Запустить сейчас в безопасном режиме (отключив все экспериментальные функции)?\n" +
-                    "Вы сможете позже проверить и отключить проблемную настройку в разделе «Сервис → Экспериментальные функции».",
+                    "Запустить сейчас в безопасном режиме (отключив раздел «Экспериментальное»)?\n" +
+                    "Вы сможете позже проверить и отключить проблемную настройку в разделе «Сервис → Экспериментальное».",
                     $"The previous MagicTray session ended unexpectedly{detailBlock}\n\n" +
-                    "Start in Safe Mode now (all experimental features disabled)?\n" +
-                    "You can adjust experimental toggles later in Tools → Experimental features.",
+                    "Start in Safe Mode now (Experimental features suspended)?\n" +
+                    "You can adjust toggles later in Tools → Experimental.",
                     $"上次 MagicTray 异常退出{detailBlock}\n\n" +
                     "是否立即以安全模式启动（暂时禁用所有实验性功能）？\n" +
                     "之后可在“工具与维护 → 实验性功能”中调整设置。");
