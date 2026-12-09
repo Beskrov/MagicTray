@@ -178,6 +178,9 @@ internal static class PrivilegedHardware
     internal static Task<bool> TryRunRestoreCameraBiosModelTaskAsync(Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, "--apply-camera-bios-restore", "1"));
 
+    internal static Task<bool> TryRunSyncCameraBiosSpoofTaskAsync(bool wantOff, Elevation elevation = Elevation.UnlessDeclined)
+        => Task.Run(() => TryRunTask(elevation, "--apply-camera-bios-sync", wantOff.ToString()));
+
     internal static Task<bool> TryRunBacklightTaskAsync(
         KeyboardBacklightLevel level, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, "--apply-keyboard-backlight", level.ToString()));
@@ -347,6 +350,7 @@ internal static class PrivilegedHardware
         or "--apply-camera-off"
         or "--apply-camera-pnp"
         or "--apply-camera-bios-restore"
+        or "--apply-camera-bios-sync"
         or "--apply-touchpad-enabled"
         or "--apply-touchscreen-disabled"
         or "--apply-vbs-hvci"
@@ -408,6 +412,8 @@ internal static class PrivilegedHardware
                 return CameraMuteController.SetCameraPnpOnly(cameraPnpOff);
             case "--apply-camera-bios-restore":
                 return CameraMuteController.TryRestoreSavedCameraBiosModel();
+            case "--apply-camera-bios-sync" when bool.TryParse(value, out var cameraSpoofOff):
+                return CameraMuteController.TrySyncBiosSpoofForOsdState(cameraSpoofOff);
             case "--apply-touchpad-enabled" when bool.TryParse(value, out var tpEn):
                 return ExperimentalController.SetTouchpadEnabledDirect(tpEn);
             case "--apply-touchscreen-disabled" when bool.TryParse(value, out var tsDis):

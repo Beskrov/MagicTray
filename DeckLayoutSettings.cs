@@ -88,11 +88,26 @@ internal static class DeckLayoutSettings
         return list.Count == 0 ? null : string.Join(';', list);
     }
 
+    internal static bool IsExperimentalAction(string? actionId)
+        => !string.IsNullOrWhiteSpace(actionId)
+           && (actionId.StartsWith("exp_", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(actionId, "fan_dust_clean", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(actionId, "office_license_fix", StringComparison.OrdinalIgnoreCase));
+
+    internal static string FormatDeckActionLabel(CustomHotkeyManager.ActionDef action)
+    {
+        if (!IsExperimentalAction(action.Id) || action.Label.Contains("⚠", StringComparison.Ordinal))
+            return action.Label;
+
+        return L.T($"[⚠ Эксперим.] {action.Label}", $"[⚠ Exp.] {action.Label}", $"[⚠ 实验性] {action.Label}");
+    }
+
     internal static IReadOnlyList<CustomHotkeyManager.ActionDef> GetAvailableDeckActions()
         => CustomHotkeyManager.BuildLocalizedActions()
             .Where(a => !string.Equals(a.Id, "open_dashboard", StringComparison.OrdinalIgnoreCase)
                      && !string.Equals(a.Id, "open_url", StringComparison.OrdinalIgnoreCase)
                      && !string.Equals(a.Id, "run_exe", StringComparison.OrdinalIgnoreCase))
+            .Select(a => a with { Label = FormatDeckActionLabel(a) })
             .ToArray();
 
     internal static IReadOnlyList<string> GetPinnedActionIds()
@@ -266,6 +281,20 @@ internal static class DeckLayoutSettings
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
         };
         bodyFlow.Controls.Add(clbActions);
+
+        var lblExpWarning = new Label
+        {
+            Text = L.T(
+                "⚠ Пункты с пометкой [⚠ Эксперим.] изменяют экспериментальные настройки с повышенным риском — используйте с осторожностью.",
+                "⚠ Items marked [⚠ Exp.] trigger experimental settings with hardware/OS caveats — pin and use with caution.",
+                "⚠ 带有 [⚠ 实验性] 标记的选项涉及实验性功能与软硬件风险，添加至控制台后请谨慎使用。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "warning",
+            AutoSize = true,
+            MaximumSize = new Size(listWidth, 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+        };
+        bodyFlow.Controls.Add(lblExpWarning);
 
         var availableActions = GetAvailableDeckActions();
         var pinnedOrder = GetPinnedActionIds().ToList();

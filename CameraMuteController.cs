@@ -1074,6 +1074,34 @@ internal static class CameraMuteController
         }
     }
 
+    internal static bool DoesBiosSpoofNeedSync(bool wantOff)
+    {
+        if (!ShouldUseCameraBiosSpoof())
+            return false;
+
+        string current = ReadCurrentBiosProductName();
+        if (wantOff)
+        {
+            string? target = ResolveTargetBiosSpoofModel();
+            if (string.IsNullOrWhiteSpace(target))
+                return false;
+            return !string.Equals(current, target, StringComparison.OrdinalIgnoreCase);
+        }
+
+        string? saved = HardwareSettings.ExperimentalCameraBiosSavedModel;
+        return !string.IsNullOrWhiteSpace(saved)
+               && !string.Equals(current, saved, StringComparison.OrdinalIgnoreCase)
+               && IsMultipinModelAllowlisted(current);
+    }
+
+    internal static bool TrySyncBiosSpoofForOsdState(bool wantOff)
+    {
+        if (!ShouldUseCameraBiosSpoof())
+            return true;
+
+        return TryPrepareOrRestoreBiosSpoof(wantOff, allowDirectWrite: true);
+    }
+
     private static RegistryKey? OpenForWrite(string settingsPath)
     {
         try

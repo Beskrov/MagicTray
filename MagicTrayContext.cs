@@ -2130,11 +2130,13 @@ internal sealed class MagicTrayContext : ApplicationContext
     private int _cameraOsdSyncPending;
 
     // Пассивная синхронизация аппаратного PnP-состояния камеры (SetupAPI DICS_DISABLE/ENABLE)
-    // после того, как автономный HONOR OSD обработал F8 и обновил CameraStatus.
+    // и временной подмены модели BIOS после того, как автономный HONOR OSD обработал F8 и обновил CameraStatus.
     // Не меняет CameraStatus и не дублирует иконку OSD; при быстрых повторных кликах сворачивает очередь к финальному состоянию.
     private void HandleStandaloneOsdCameraSync()
     {
-        if (_disposed || !CameraMuteController.ShouldUseHardPnpDisable())
+        bool hardPnp = CameraMuteController.ShouldUseHardPnpDisable();
+        bool biosSpoof = CameraMuteController.ShouldUseCameraBiosSpoof();
+        if (_disposed || (!hardPnp && !biosSpoof))
             return;
 
         Interlocked.Exchange(ref _cameraOsdSyncPending, 1);
@@ -2163,14 +2165,24 @@ internal sealed class MagicTrayContext : ApplicationContext
                         continue;
 
                     bool wantOff = after.Value == 0;
-                    bool? currentPnpOff = CameraMuteController.TryGetCameraPnpDisabledState();
-                    if (currentPnpOff.HasValue && currentPnpOff.Value == wantOff)
-                        continue;
+                    if (hardPnp)
+                    {
+                        bool? currentPnpOff = CameraMuteController.TryGetCameraPnpDisabledState();
+                        if (currentPnpOff.HasValue && currentPnpOff.Value == wantOff)
+                            continue;
 
-                    bool ok = await PrivilegedHardware.TryRunCameraPnpTaskAsync(wantOff, Elevation.UnlessDeclined).ConfigureAwait(false);
-                    AppLog.Info($"Synced Camera PnP with HONOR OSD (CameraStatus={after.Value}, disable={wantOff}, ok={ok})");
+                        bool ok = await PrivilegedHardware.TryRunCameraPnpTaskAsync(wantOff, Elevation.UnlessDeclined).ConfigureAwait(false);
+                        AppLog.Info($"Synced Camera PnP with HONOR OSD (CameraStatus={after.Value}, disable={wantOff}, ok={ok})");
+                    }
+                    else if (CameraMuteController.ShouldUseCameraBiosSpoof() && CameraMuteController.DoesBiosSpoofNeedSync(wantOff))
+                    {
+                        bool ok = CameraMuteController.TrySyncBiosSpoofForOsdState(wantOff);
+                        if (!ok)
+                            ok = await PrivilegedHardware.TryRunSyncCameraBiosSpoofTaskAsync(wantOff, Elevation.UnlessDeclined).ConfigureAwait(false);
+                        AppLog.Info($"Synced Camera BIOS model spoof with HONOR OSD (CameraStatus={after.Value}, off={wantOff}, ok={ok})");
+                    }
 
-                    // Если за время PnP (~1 сек) HONOR OSD успел переключить CameraStatus обратно,
+                    // Если за время переключения HONOR OSD успел сменить CameraStatus обратно,
                     // сразу делаем финальную досинхронизацию к актуальному состоянию.
                     int? postStatus = CameraMuteController.ReadHonorCameraStatusRaw();
                     if (postStatus.HasValue && postStatus.Value != after.Value)
@@ -3607,6 +3619,18 @@ private void HideNativeTooltip()
                         ? () => SafeModeService.RestartWithMode(safeMode: false, ExitThread)
                         : null);
                 break;
+            case "exp_kvm_toggle":
+            case "exp_touchpad_auto_toggle":
+            case "exp_touchscreen_toggle":
+            case "exp_fan_full_speed_toggle":
+            case "exp_fan_curve_balanced":
+            case "exp_fan_curve_gaming":
+            case "exp_camera_bios_spoof_toggle":
+            case "exp_bios_brightness_down":
+            case "exp_bios_brightness_up":
+            case "exp_legacy_backlight_toggle":
+                ExecuteExperimentalQuickAction(actionId);
+                break;
             case "toggle_builtin_display":
                 InternalDisplayController.ToggleBuiltInDisplay(ShowGpuBalloon);
                 break;
@@ -3758,6 +3782,177 @@ private void HideNativeTooltip()
                 TrayCommandPopup.CloseIfUnpinned();
                 PcManagerCompatService.ShowConflictDialog(null, ShowGpuBalloon, triggeredByStartup: false);
                 break;
+        }
+    }
+
+    private void ExecuteExperimentalQuickAction(string actionId)
+    {
+        if (SafeModeService.IsSafeMode)
+        {
+            ShowGpuBalloon(L.T(
+                "Безопасный режим: экспериментальные функции отключены.",
+                "Safe mode: experimental features are disabled.",
+                "安全模式：实验性功能已禁用。"));
+            return;
+        }
+
+        switch (actionId)
+        {
+            case "exp_kvm_toggle":
+            {
+                bool target = !HardwareSettings.KvmStationEnabled;
+                RunExperimentalTaskAsync(
+                    () => PrivilegedHardware.TryRunKvmHibernateTaskAsync(target),
+                    () =>
+                    {
+                        HardwareSettings.KvmStationEnabled = target;
+                        HardwareSettings.KvmPreventAcHibernate = target;
+                    },
+                    target
+                        ? L.T("Системник / KVM-станция: ВКЛ (без S4 от сети).", "KVM Station: ON (no AC hibernate).", "KVM 工作站：已开启（插电不休眠）。")
+                        : L.T("Системник / KVM-станция: выкл.", "KVM Station: off.", "KVM 工作站：已关闭。"),
+                    L.T("Не удалось изменить политику гибернации S4 от сети.", "Failed to update AC hibernate policy.", "无法修改插电休眠策略。"));
+                break;
+            }
+            case "exp_touchpad_auto_toggle":
+            {
+                bool target = !HardwareSettings.AutoDisableTouchpadOnMouse;
+                HardwareSettings.AutoDisableTouchpadOnMouse = target;
+                bool shouldBeEnabled = !target || ExperimentalController.CountExternalPhysicalMice() == 0;
+                RunExperimentalTaskAsync(
+                    () => PrivilegedHardware.TryRunTouchpadEnabledTaskAsync(shouldBeEnabled),
+                    null,
+                    target
+                        ? L.T("Автоотключение тачпада при внешней мыши: ВКЛ.", "Auto-disable touchpad on mouse: ON.", "外接鼠标自动禁用触控板：已开启。")
+                        : L.T("Автоотключение тачпада при внешней мыши: выкл.", "Auto-disable touchpad on mouse: off.", "外接鼠标自动禁用触控板：已关闭。"),
+                    L.T("Настройка сохранена, но не удалось переключить тачпад.", "Setting saved, but could not toggle touchpad.", "设置已保存，但未能切换触控板状态。"));
+                break;
+            }
+            case "exp_touchscreen_toggle":
+            {
+                if (!ExperimentalController.IsTouchscreenSupported())
+                {
+                    ShowGpuBalloon(L.T("Сенсорный экран HID не обнаружен.", "No HID touchscreen detected.", "未检测到 HID 触摸屏。"));
+                    break;
+                }
+                bool target = !(ExperimentalController.TryGetTouchscreenDisabledState() == true);
+                RunExperimentalTaskAsync(
+                    () => PrivilegedHardware.TryRunTouchscreenDisabledTaskAsync(target),
+                    () => HardwareSettings.TouchscreenDisabled = target,
+                    target
+                        ? L.T("Сенсорный экран (HID): отключён.", "Touchscreen (HID): disabled.", "触摸屏 (HID)：已禁用。")
+                        : L.T("Сенсорный экран (HID): включён.", "Touchscreen (HID): enabled.", "触摸屏 (HID)：已启用。"),
+                    L.T("Не удалось переключить сенсорный экран.", "Failed to toggle touchscreen.", "无法切换触摸屏状态。"));
+                break;
+            }
+            case "exp_fan_full_speed_toggle":
+            {
+                if (!HardwareCapabilities.Current.HasHonorWmi || !FanCoolingController.IsCustomCurveFeatureAvailable())
+                {
+                    ShowGpuBalloon(L.T("Ручное управление вентиляторами BIOS не поддерживается.", "BIOS custom fan control unsupported.", "当前机型不支持 BIOS 自定义风扇控制。"));
+                    break;
+                }
+                bool target = !HardwareSettings.FanFullSpeedEnabled;
+                RunExperimentalTaskAsync(
+                    () => PrivilegedHardware.TryRunFanFullSpeedTaskAsync(target),
+                    () => HardwareSettings.FanFullSpeedEnabled = target,
+                    target
+                        ? L.T("Турбо-обдув вентиляторов 100%: ВКЛ.", "Fan 100% turbo override: ON.", "风扇 100% 全速强冷：已开启。")
+                        : L.T("Турбо-обдув вентиляторов 100%: выкл.", "Fan 100% turbo override: off.", "风扇 100% 全速强冷：已关闭。"),
+                    L.T("Не удалось переключить турбо-обдув вентиляторов.", "Failed to toggle full-speed fan.", "无法切换全速强冷。"));
+                break;
+            }
+            case "exp_fan_curve_balanced":
+            case "exp_fan_curve_gaming":
+            {
+                if (!HardwareCapabilities.Current.HasHonorWmi || !FanCoolingController.IsCustomCurveFeatureAvailable())
+                {
+                    ShowGpuBalloon(L.T("Ручная кривая вентиляторов (0x02 0x19) не поддерживается.", "BIOS custom fan curve (0x02 0x19) unsupported.", "当前机型不支持 BIOS 风扇曲线 (0x02 0x19)。"));
+                    break;
+                }
+                try
+                {
+                    bool gaming = actionId == "exp_fan_curve_gaming";
+                    FanCoolingController.SetCustomCurve(gaming ? FanCoolingController.GamingPreset : FanCoolingController.BalancedPreset);
+                    ShowGpuBalloon(gaming
+                        ? L.T("Применена кривая вентиляторов: Игровой.", "Applied fan curve: Gaming.", "已应用风扇曲线：游戏。")
+                        : L.T("Применена кривая вентиляторов: Баланс.", "Applied fan curve: Balanced.", "已应用风扇曲线：均衡。"));
+                }
+                catch (Exception ex) { ShowGpuBalloon(ex.Message); }
+                break;
+            }
+            case "exp_camera_bios_spoof_toggle":
+            {
+                bool target = !HardwareSettings.ExperimentalCameraBiosSpoofEnabled;
+                HardwareSettings.ExperimentalCameraBiosSpoofEnabled = target;
+                RunExperimentalTaskAsync(
+                    async () =>
+                    {
+                        if (target)
+                        {
+                            _ = await Task.Run(() => PrivilegedHardware.TryRunGrantCameraAccessTask(Elevation.Interactive));
+                            if (CameraMuteController.ReadHonorCameraStatusRaw() == 0
+                                && CameraMuteController.ShouldUseCameraBiosSpoof()
+                                && CameraMuteController.DoesBiosSpoofNeedSync(true))
+                            {
+                                return CameraMuteController.TrySyncBiosSpoofForOsdState(true)
+                                    || await PrivilegedHardware.TryRunSyncCameraBiosSpoofTaskAsync(true, Elevation.Interactive);
+                            }
+                            return true;
+                        }
+                        if (!string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel)
+                            && !CameraMuteController.TryRestoreSavedCameraBiosModel())
+                        {
+                            return await PrivilegedHardware.TryRunRestoreCameraBiosModelTaskAsync(Elevation.Interactive);
+                        }
+                        return true;
+                    },
+                    null,
+                    target
+                        ? L.T("Подмена модели BIOS для камеры при Fn+F8: ВКЛ.", "Temporary camera BIOS spoof on Fn+F8: ON.", "关闭摄像头时临时 BIOS 改名：已开启。")
+                        : L.T("Подмена модели BIOS для камеры: выкл.", "Temporary camera BIOS spoof: off.", "临时 BIOS 改名：已关闭。"),
+                    L.T("Настройка сохранена, но задача прав доступа не выполнена.", "Setting saved, but permission task failed.", "设置已保存，但权限任务未完成。"));
+                break;
+            }
+            case "exp_bios_brightness_down":
+            case "exp_bios_brightness_up":
+            {
+                bool up = actionId == "exp_bios_brightness_up";
+                bool ok = ExperimentalController.TryStepBiosDisplayBrightness(up);
+                if (!ok)
+                    ShowGpuBalloon(L.T("BIOS отклонил команду яркости (0x06 0x35).", "BIOS rejected brightness step (0x06 0x35).", "BIOS 拒绝了亮度步进命令 (0x06 0x35)。"));
+                break;
+            }
+            case "exp_legacy_backlight_toggle":
+            {
+                bool target = !HardwareSettings.ExperimentalLegacyBacklightWmi;
+                HardwareSettings.ExperimentalLegacyBacklightWmi = target;
+                ShowGpuBalloon(target
+                    ? L.T("Старые WMI-коды подсветки: ВКЛ.", "Legacy backlight WMI codes: ON.", "旧版键盘背光 WMI：已开启。")
+                    : L.T("Старые WMI-коды подсветки: выкл.", "Legacy backlight WMI codes: off.", "旧版键盘背光 WMI：已关闭。"));
+                break;
+            }
+        }
+    }
+
+    private async void RunExperimentalTaskAsync(Func<Task<bool>> taskCall, Action? onSuccess, string successMsg, string failMsg)
+    {
+        try
+        {
+            if (await taskCall())
+            {
+                onSuccess?.Invoke();
+                ShowGpuBalloon(successMsg);
+            }
+            else
+            {
+                ShowGpuBalloon(failMsg);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Experimental quick action failed", ex);
+            ShowGpuBalloon(failMsg);
         }
     }
 

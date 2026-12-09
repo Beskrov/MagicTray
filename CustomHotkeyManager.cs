@@ -131,6 +131,16 @@ internal static class CustomHotkeyManager
         new("driver_backup", L.T("Инструмент: Бэкап драйверов и калибровки (.zip)", "Tool: Backup drivers & calibration (.zip)", "工具：备份驱动与校色文件 (.zip)")),
         new("office_license_fix", L.T("Инструмент: Исправить лицензию Office (OEM)", "Tool: Repair Office license (OEM)", "工具：修复 Office (OEM) 许可证")),
         new("experimental_dialog", L.T("Открыть: Экспериментальное", "Open: Experimental", "打开：实验性功能")),
+        new("exp_kvm_toggle", L.T("[⚠ Эксперим.] Системник / KVM-станция (без S4 от сети, вкл/выкл)", "[⚠ Exp.] Desktop / KVM Station (keep S0 on AC, toggle)", "[⚠ 实验性] 桌面 / KVM 工作站（开关）")),
+        new("exp_touchpad_auto_toggle", L.T("[⚠ Эксперим.] Автоотключение тачпада при внешней мыши (вкл/выкл)", "[⚠ Exp.] Auto-disable touchpad on external mouse (toggle)", "[⚠ 实验性] 外接鼠标时自动禁用触控板（开关）")),
+        new("exp_touchscreen_toggle", L.T("[⚠ Эксперим.] Сенсорный экран HID (вкл/выкл)", "[⚠ Exp.] Touchscreen HID toggle", "[⚠ 实验性] 触摸屏 HID（开关）")),
+        new("exp_fan_full_speed_toggle", L.T("[⚠ Эксперим.] Турбо-обдув вентиляторов 100% (вкл/выкл)", "[⚠ Exp.] Full-speed 100% fan override (toggle)", "[⚠ 实验性] 强制全速风扇 100%（开关）")),
+        new("exp_fan_curve_balanced", L.T("[⚠ Эксперим.] Кривая вентиляторов BIOS: Баланс", "[⚠ Exp.] BIOS fan curve: Balanced", "[⚠ 实验性] BIOS 风扇曲线：均衡")),
+        new("exp_fan_curve_gaming", L.T("[⚠ Эксперим.] Кривая вентиляторов BIOS: Игровой", "[⚠ Exp.] BIOS fan curve: Gaming", "[⚠ 实验性] BIOS 风扇曲线：游戏")),
+        new("exp_camera_bios_spoof_toggle", L.T("[⚠ Эксперим.] Подмена модели BIOS для камеры при Fn+F8 (вкл/выкл)", "[⚠ Exp.] Temporary camera BIOS model spoof on Fn+F8 (toggle)", "[⚠ 实验性] 关闭摄像头时临时切换 BIOS 机型名（开关）")),
+        new("exp_bios_brightness_down", L.T("[⚠ Эксперим.] Яркость экрана BIOS WMI (0x06 0x35): − шаг", "[⚠ Exp.] BIOS WMI brightness step − (0x06 0x35)", "[⚠ 实验性] BIOS WMI 亮度减一格 (0x06 0x35)")),
+        new("exp_bios_brightness_up", L.T("[⚠ Эксперим.] Яркость экрана BIOS WMI (0x06 0x35): + шаг", "[⚠ Exp.] BIOS WMI brightness step + (0x06 0x35)", "[⚠ 实验性] BIOS WMI 亮度加一格 (0x06 0x35)")),
+        new("exp_legacy_backlight_toggle", L.T("[⚠ Эксперим.] Старые WMI-коды подсветки клавиатуры (вкл/выкл)", "[⚠ Exp.] Legacy keyboard backlight WMI codes (toggle)", "[⚠ 实验性] 旧版键盘背光扩展 WMI（开关）")),
 
         // --- Быстрые действия Windows и запуск ---
         new("win_volume_mixer", L.T("Windows: Микшер громкости", "Windows: Volume mixer", "Windows：音量合成器")),

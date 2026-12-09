@@ -608,11 +608,23 @@ internal sealed class ExperimentalFeaturesForm : Form
         }
         else if (diag.CurrentBiosSupportedByMultipin)
         {
-            statusText = L.T(
-                $"Автопроверка: замена не нужна — «{curBios}» уже поддерживается драйвером камеры.",
-                $"Auto-check: not needed — \"{curBios}\" is already accepted by the camera driver.",
-                $"自动检测：无需替换 — 摄像头驱动已原生识别“{curBios}”。");
-            statusTag = "accent";
+            string? savedBios = HardwareSettings.ExperimentalCameraBiosSavedModel;
+            if (!string.IsNullOrWhiteSpace(savedBios))
+            {
+                statusText = L.T(
+                    $"Временно активно: {curBios} (камера выключена; исходное имя: {savedBios}).",
+                    $"Temporarily active: {curBios} (camera muted; original: {savedBios}).",
+                    $"临时替换已激活：{curBios}（摄像头已关闭；原名称：{savedBios}）。");
+                statusTag = "accent";
+            }
+            else
+            {
+                statusText = L.T(
+                    $"Автопроверка: замена не нужна — «{curBios}» уже поддерживается драйвером камеры.",
+                    $"Auto-check: not needed — \"{curBios}\" is already accepted by the camera driver.",
+                    $"自动检测：无需替换 — 摄像头驱动已原生识别“{curBios}”。");
+                statusTag = "accent";
+            }
         }
         else
         {
@@ -689,11 +701,20 @@ internal sealed class ExperimentalFeaturesForm : Form
         cmbModel.SelectedIndex = selectedIdx;
         cmbModel.Width = ThemePalette.MeasureComboWidth(cmbModel, this, 190);
 
-        cmbModel.SelectedIndexChanged += (_, _) =>
+        cmbModel.SelectedIndexChanged += async (_, _) =>
         {
             int idx = cmbModel.SelectedIndex;
             string? val = idx >= 0 && idx < modelValues.Count ? modelValues[idx] : null;
             HardwareSettings.ExperimentalCameraBiosTargetModel = val;
+            if (CameraMuteController.ShouldUseCameraBiosSpoof()
+                && CameraMuteController.ReadHonorCameraStatusRaw() == 0
+                && CameraMuteController.DoesBiosSpoofNeedSync(true))
+            {
+                if (!CameraMuteController.TrySyncBiosSpoofForOsdState(true))
+                    _ = await PrivilegedHardware.TryRunSyncCameraBiosSpoofTaskAsync(true, Elevation.Interactive);
+                RenderCurrentGroup();
+                ThemePalette.Apply(_rightHost);
+            }
             _onChanged?.Invoke();
         };
 
@@ -717,6 +738,13 @@ internal sealed class ExperimentalFeaturesForm : Form
             if (target)
             {
                 _ = await Task.Run(() => PrivilegedHardware.TryRunGrantCameraAccessTask(Elevation.Interactive));
+                if (CameraMuteController.ReadHonorCameraStatusRaw() == 0
+                    && CameraMuteController.ShouldUseCameraBiosSpoof()
+                    && CameraMuteController.DoesBiosSpoofNeedSync(true))
+                {
+                    if (!CameraMuteController.TrySyncBiosSpoofForOsdState(true))
+                        _ = await PrivilegedHardware.TryRunSyncCameraBiosSpoofTaskAsync(true, Elevation.Interactive);
+                }
             }
             else if (!string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel)
                      && !CameraMuteController.TryRestoreSavedCameraBiosModel())

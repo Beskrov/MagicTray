@@ -64,9 +64,9 @@ internal static class KeyboardBacklightMenu
             },
             @checked: alsEnabled,
             tooltip: L.T(
-                "Включает подсветку в темноте (< 20 лк) и гасит на ярком свету (> 45 лк) без мерцания.",
-                "Turns backlight on in the dark (< 20 lux) and off in bright light (> 45 lux) without flickering.",
-                "暗处（< 20 lx）自动开启背光，亮处（> 45 lx）自动关闭。"));
+                "Включает выбранный уровень («Слабая»/«Сильная») в темноте и гасит на ярком свету; выбор «Выключена» снимает этот режим.",
+                "Turns on your chosen level (Weak/Strong) in the dark and off in bright light; picking Off disables Auto ALS.",
+                "在暗处自动开启所选亮度（弱光/强光），在亮处自动关闭；选择“关闭”会同时关闭自动背光。"));
 
         bool mouseWake = HardwareSettings.SmartBacklightMouseWake;
         smartSub.AddItem(
@@ -209,8 +209,14 @@ internal static class KeyboardBacklightMenu
             () =>
             {
                 HardwareSettings.KeyboardBacklight = level;
+                if (level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+                    HardwareSettings.SmartBacklightAlsLevel = level;
+                else if (level == KeyboardBacklightLevel.Off)
+                    HardwareSettings.SmartBacklightAlsEnabled = false;
                 scheduleService.SetManualOverride();
                 smartService.NotifyManualOverride(level);
+                if (level == KeyboardBacklightLevel.Off)
+                    smartService.NotifyAlsSettingsChanged();
             });
     }
 

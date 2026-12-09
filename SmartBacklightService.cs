@@ -71,7 +71,7 @@ internal sealed class SmartBacklightService : IDisposable
     /// <summary>Гистерезис датчика освещённости (ALS): исключает моргание на границе яркости.</summary>
     internal static bool EvaluateAmbientLight(float lux, bool currentlyOn, float turnOnBelowLux = 20f, float turnOffAboveLux = 45f)
     {
-        if (lux < turnOnBelowLux) return true;
+        if (lux <= turnOnBelowLux) return true;
         if (lux > turnOffAboveLux) return false;
         return currentlyOn;
     }
@@ -264,7 +264,10 @@ internal sealed class SmartBacklightService : IDisposable
         _loggedManualPauseBlock = false;
         _manualOffPaused = level == KeyboardBacklightLevel.Off;
         if (level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+        {
             _lastActiveLevel = level;
+            HardwareSettings.SmartBacklightAlsLevel = level;
+        }
         _lastActivityTick = Environment.TickCount64;
     }
 
@@ -395,7 +398,7 @@ internal sealed class SmartBacklightService : IDisposable
         {
             _turnedOffByAls = false;
             var target = PreferredActiveLevel();
-            AppLog.Info($"SmartBacklight ALS: dark ({reading.Lux:F1} lx < {onBelow:F0} lx) -> turning backlight on ({target})");
+            AppLog.Info($"SmartBacklight ALS: dark ({reading.Lux:F1} lx <= {onBelow:F0} lx) -> turning backlight on ({target})");
             _ = ApplyLevelSilentlyAsync(target);
         }
         else if (!wantOn && currentlyOn)
@@ -408,21 +411,34 @@ internal sealed class SmartBacklightService : IDisposable
         {
             _turnedOffByAls = false;
             var target = PreferredActiveLevel();
-            AppLog.Info($"SmartBacklight ALS: dark resume ({reading.Lux:F1} lx < {onBelow:F0} lx) -> turning backlight on ({target})");
+            AppLog.Info($"SmartBacklight ALS: dark resume ({reading.Lux:F1} lx <= {onBelow:F0} lx) -> turning backlight on ({target})");
             _ = ApplyLevelSilentlyAsync(target);
         }
     }
 
-    private KeyboardBacklightLevel PreferredActiveLevel()
+    internal static KeyboardBacklightLevel ResolveAlsTargetLevel(
+        bool alsEnabled,
+        KeyboardBacklightLevel alsLevel,
+        KeyboardBacklightLevel? startupLevel,
+        KeyboardBacklightLevel? lastActiveLevel,
+        KeyboardBacklightLevel? currentLevel)
     {
-        var start = HardwareSettings.SmartBacklightStartupLevel;
-        if (start is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
-            return start.Value;
-        if (_lastActiveLevel is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
-            return _lastActiveLevel.Value;
-        var cur = HardwareSettings.KeyboardBacklight;
-        return cur is KeyboardBacklightLevel.High ? KeyboardBacklightLevel.High : KeyboardBacklightLevel.Low;
+        if (alsEnabled && alsLevel is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+            return alsLevel;
+        if (startupLevel is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+            return startupLevel.Value;
+        if (lastActiveLevel is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+            return lastActiveLevel.Value;
+        return currentLevel is KeyboardBacklightLevel.High ? KeyboardBacklightLevel.High : KeyboardBacklightLevel.Low;
     }
+
+    private KeyboardBacklightLevel PreferredActiveLevel()
+        => ResolveAlsTargetLevel(
+            HardwareSettings.SmartBacklightAlsEnabled,
+            HardwareSettings.SmartBacklightAlsLevel,
+            HardwareSettings.SmartBacklightStartupLevel,
+            _lastActiveLevel,
+            HardwareSettings.KeyboardBacklight);
 
     internal static KeyboardBacklightLevel ResolveEffectiveRequestedLevel(KeyboardBacklightLevel requested, bool isLidClosed)
         => isLidClosed ? KeyboardBacklightLevel.Off : requested;

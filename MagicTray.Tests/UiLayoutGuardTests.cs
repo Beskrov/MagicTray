@@ -671,6 +671,18 @@ public sealed partial class UiLayoutGuardTests
                             $"PcManagerCompat overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", compatIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
+
+                    using (var kbHub = HubDialogs.BuildKeyboardHubFormForTest())
+                    {
+                        kbHub.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = kbHub.Handle;
+                        ThemePalette.EnsureFormFitsContent(kbHub, workingAreaOverride: wa);
+                        var kbIssues = ThemePalette.InspectLayoutOverflow(kbHub);
+                        Assert.True(
+                            kbIssues.Count == 0,
+                            $"KeyboardHub overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", kbIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
                 }
             });
         });

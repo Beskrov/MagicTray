@@ -92,6 +92,7 @@ internal static class HubDialogs
             };
             _btnCompact = new Button
             {
+                Font = ThemePalette.SmallFont,
                 AutoSize = true,
                 Padding = ThemePalette.ScalePadding(Form, 8, 2, 8, 2),
                 Margin = new Padding(0)
@@ -168,7 +169,7 @@ internal static class HubDialogs
             return card;
         }
 
-        internal void ShowAndCleanup()
+        internal Form PrepareFormForDisplay()
         {
             var footer = new FlowLayoutPanel
             {
@@ -217,7 +218,12 @@ internal static class HubDialogs
                     Math.Min(maxH, targetH));
             }
             ThemePalette.ClampFormToWorkingArea(Form);
+            return Form;
+        }
 
+        internal void ShowAndCleanup()
+        {
+            PrepareFormForDisplay();
             Form.ShowDialog();
             Form.Dispose();
         }
@@ -230,6 +236,12 @@ internal static class HubDialogs
             _btnCompact.Text = _compact
                 ? L.T("▾ Показать описания", "▾ Show details", "▾ 展开说明")
                 : L.T("▴ Компактный вид", "▴ Compact view", "▴ 紧凑视图");
+            var compactSize = TextRenderer.MeasureText(
+                _btnCompact.Text,
+                _btnCompact.Font ?? ThemePalette.SmallFont,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine);
+            _btnCompact.MinimumSize = new Size(compactSize.Width + _btnCompact.Padding.Horizontal + ThemePalette.Scale(Form, 8), 0);
             Form.ResumeLayout(true);
         }
     }
@@ -884,6 +896,23 @@ internal static class HubDialogs
         BacklightScheduleService schedule,
         Action<string> notify)
     {
+        var hub = CreateKeyboardHubCore(smartBacklight, schedule, notify, forLayoutTest: false);
+        hub.ShowAndCleanup();
+    }
+
+    internal static Form BuildKeyboardHubFormForTest()
+    {
+        using var smart = new SmartBacklightService();
+        using var sched = new BacklightScheduleService();
+        return CreateKeyboardHubCore(smart, sched, _ => { }, forLayoutTest: true).PrepareFormForDisplay();
+    }
+
+    private static HubBuilder CreateKeyboardHubCore(
+        SmartBacklightService smartBacklight,
+        BacklightScheduleService schedule,
+        Action<string> notify,
+        bool forLayoutTest)
+    {
         var hub = new HubBuilder(
             L.T("MagicTray — Центр подсветки клавиатуры", "MagicTray — Keyboard Backlight Hub", "MagicTray — 键盘背光中心"),
             L.T("Подсветка клавиатуры и умный таймер", "Keyboard Backlight & Smart Timer", "键盘背光与智能定时"));
@@ -891,6 +920,28 @@ internal static class HubDialogs
         var lvlFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true };
         var lvlButtons = new List<Button>();
         var cur = HardwareSettings.KeyboardBacklight;
+        CheckBox? cbAlsRef = null;
+        Label? lblAlsTargetNote = null;
+        bool syncingAlsUi = false;
+        void SyncAlsTargetNote()
+        {
+            if (cbAlsRef is not null)
+            {
+                syncingAlsUi = true;
+                cbAlsRef.Checked = HardwareSettings.SmartBacklightAlsEnabled;
+                syncingAlsUi = false;
+            }
+            if (lblAlsTargetNote is not null)
+            {
+                string levelName = HardwareSettings.SmartBacklightAlsLevel == KeyboardBacklightLevel.High
+                    ? L.T("Сильная", "Strong", "强光")
+                    : L.T("Слабая", "Weak", "弱光");
+                lblAlsTargetNote.Text = L.T(
+                    $"Уровень при автоподсветке (ALS): {levelName} (задаётся кнопками «Слабая»/«Сильная» выше; нажатие «Выключена» снимает галочку Авто ALS).",
+                    $"Auto ALS brightness level: {levelName} (pick Weak/Strong above; clicking Off immediately unchecks Auto ALS).",
+                    $"自动 ALS 亮起亮度：{levelName}（在上方选择“弱光/强光”即可设定；点击“关闭”会立即取消勾选自动 ALS）。");
+            }
+        }
         void AddLvlBtn(string text, KeyboardBacklightLevel level)
         {
             var b = new Button
@@ -905,6 +956,7 @@ internal static class HubDialogs
             {
                 await KeyboardBacklightMenu.ApplyLevelAsync(level, schedule, smartBacklight);
                 HubBuilder.RefreshGroupHighlight(lvlButtons, b);
+                SyncAlsTargetNote();
             };
             lvlButtons.Add(b);
             lvlFlow.Controls.Add(b);
@@ -1027,8 +1079,10 @@ internal static class HubDialogs
         startupRow.Controls.Add(cmbStartup);
 
         // --- Датчик освещённости (ALS) ---
-        var initialAls = AmbientLightSensor.TryReadLux();
-        if (!initialAls.SensorFound && HardwareSettings.SmartBacklightAlsEnabled)
+        var initialAls = forLayoutTest
+            ? new AmbientLightReading(true, true, 12f, null)
+            : AmbientLightSensor.TryReadLux();
+        if (!forLayoutTest && !initialAls.SensorFound && HardwareSettings.SmartBacklightAlsEnabled)
         {
             HardwareSettings.SmartBacklightAlsEnabled = false;
             smartBacklight.SyncTimerState();
@@ -1059,7 +1113,7 @@ internal static class HubDialogs
             else
             {
                 var (onBelow, offAbove) = SmartBacklightService.GetAlsHysteresisThresholds(HardwareSettings.SmartBacklightAlsThresholdLux);
-                string cond = r.Lux < onBelow
+                string cond = r.Lux <= onBelow
                     ? L.T("темно → вкл", "dark → on", "较暗 → 开")
                     : r.Lux > offAbove
                         ? L.T("светло → выкл", "bright → off", "明亮 → 关")
@@ -1180,44 +1234,63 @@ internal static class HubDialogs
                 AutoSize = true,
                 Margin = ThemePalette.ScalePadding(hub.Form, 0, 4, 0, 2)
             };
+            cbAlsRef = cbAls;
             cbAls.CheckedChanged += (_, _) =>
             {
+                if (syncingAlsUi)
+                    return;
                 HardwareSettings.SmartBacklightAlsEnabled = cbAls.Checked;
                 smartBacklight.NotifyAlsSettingsChanged();
+                SyncAlsTargetNote();
             };
 
+            lblAlsTargetNote = new Label
+            {
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(ThemePalette.Scale(hub.Form, 440), 0),
+                Margin = ThemePalette.ScalePadding(hub.Form, 18, 0, 0, 4)
+            };
+            SyncAlsTargetNote();
+
             var alsRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 4) };
-            int[] luxPresets = [10, 20, 40];
+            int[] luxPresets = [5, 10, 20, 40];
             var cmbAlsThreshold = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             cmbAlsThreshold.Items.AddRange(new object[]
             {
-                L.T("Темно (< 10 лк)", "Dark (< 10 lux)", "较暗 (< 10 lx)"),
-                L.T("Сумерки (< 20 лк)", "Dim (< 20 lux)", "微暗 (< 20 lx)"),
-                L.T("Комната (< 40 лк)", "Indoor (< 40 lux)", "室内 (< 40 lx)")
+                L.T("Очень темно (≤ 5 лк)", "Very dark (≤ 5 lux)", "极暗 (≤ 5 lx)"),
+                L.T("Темно (≤ 10 лк)", "Dark (≤ 10 lux)", "较暗 (≤ 10 lx)"),
+                L.T("Сумерки (≤ 20 лк)", "Dim (≤ 20 lux)", "微暗 (≤ 20 lx)"),
+                L.T("Комната (≤ 40 лк)", "Indoor (≤ 40 lux)", "室内 (≤ 40 lx)")
             });
-            cmbAlsThreshold.Width = ThemePalette.MeasureComboWidth(cmbAlsThreshold, hub.Form, 165);
+            cmbAlsThreshold.Width = ThemePalette.MeasureComboWidth(cmbAlsThreshold, hub.Form, 185);
             int curLuxIdx = Array.IndexOf(luxPresets, HardwareSettings.SmartBacklightAlsThresholdLux);
-            cmbAlsThreshold.SelectedIndex = curLuxIdx >= 0 ? curLuxIdx : 1;
+            cmbAlsThreshold.SelectedIndex = curLuxIdx >= 0 ? curLuxIdx : 2;
             cmbAlsThreshold.SelectedIndexChanged += (_, _) =>
             {
                 if (cmbAlsThreshold.SelectedIndex >= 0 && cmbAlsThreshold.SelectedIndex < luxPresets.Length)
                 {
                     HardwareSettings.SmartBacklightAlsThresholdLux = luxPresets[cmbAlsThreshold.SelectedIndex];
                     smartBacklight.NotifyAlsSettingsChanged();
+                    RefreshAlsStatus();
                 }
             };
 
             lblAlsStatus.Margin = ThemePalette.ScalePadding(hub.Form, 10, 5, 0, 0);
-            var alsPreviewTimer = new System.Windows.Forms.Timer { Interval = 2000 };
-            alsPreviewTimer.Tick += (_, _) => RefreshAlsStatus();
-            alsPreviewTimer.Start();
-            hub.Form.Disposed += (_, _) =>
+            if (!forLayoutTest)
             {
-                alsPreviewTimer.Stop();
-                alsPreviewTimer.Dispose();
-                if (!HardwareSettings.SmartBacklightAlsEnabled)
-                    AmbientLightSensor.ReleaseSubscription();
-            };
+                var alsPreviewTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+                alsPreviewTimer.Tick += (_, _) => RefreshAlsStatus();
+                alsPreviewTimer.Start();
+                hub.Form.Disposed += (_, _) =>
+                {
+                    alsPreviewTimer.Stop();
+                    alsPreviewTimer.Dispose();
+                    if (!HardwareSettings.SmartBacklightAlsEnabled)
+                        AmbientLightSensor.ReleaseSubscription();
+                };
+            }
 
             alsRow.Controls.AddRange([
                 new Label { Text = L.T("Порог датчика:", "Sensor threshold:", "光感阈值："), AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 6, 0) },
@@ -1227,7 +1300,7 @@ internal static class HubDialogs
 
             hub.AddSection(
                 L.T("Умная подсветка (требует работы в фоне)", "Smart Backlight (requires background app)", "智能背光（需后台运行）"),
-                cbMouse, cbLock, cbLowBat, idleRow, startupRow, cbAls, alsRow, cbSched, schedRow,
+                cbMouse, cbLock, cbLowBat, idleRow, startupRow, cbAls, lblAlsTargetNote, alsRow, cbSched, schedRow,
                 hub.MakeHint(L.T(
                     "Если «Пробуждение от мыши» и датчик освещённости выключены, фоновый таймер не тикает. Стартовая яркость применяется автоматически при входе в Windows (если включён автозапуск и расписание не перехватывает управление).",
                     "When \"Wake on mouse\" and ALS auto-backlight are disabled, the background timer stops. Startup brightness applies automatically at Windows logon when Startup is enabled (unless Schedule overrides it).",
@@ -1244,7 +1317,7 @@ internal static class HubDialogs
                     "关闭“鼠标唤醒”后后台定时器会停止。开启开机自启且未启用定时背光时，开机预设亮度会在登录 Windows 时自动应用。")));
         }
 
-        hub.ShowAndCleanup();
+        return hub;
     }
 
     // =========================================================================

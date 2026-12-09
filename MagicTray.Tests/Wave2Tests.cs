@@ -2479,4 +2479,70 @@ public class Wave2Tests
         Assert.True(PcManagerCompatService.IsOsdDisplayName("Huawei OSD", null));
         Assert.False(PcManagerCompatService.IsOsdDisplayName("OSD", "Unknown Vendor", hasOsdFolderOrService: false));
     }
+
+    [Fact]
+    public void DeckLayoutSettings_ExperimentalActions_MarkedWithCautionAndPinAllowed()
+    {
+        var available = DeckLayoutSettings.GetAvailableDeckActions();
+        var byId = available.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
+
+        string[] expectedExperimentalIds =
+        [
+            "exp_kvm_toggle",
+            "exp_touchpad_auto_toggle",
+            "exp_touchscreen_toggle",
+            "exp_fan_full_speed_toggle",
+            "exp_fan_curve_balanced",
+            "exp_fan_curve_gaming",
+            "exp_camera_bios_spoof_toggle",
+            "exp_bios_brightness_down",
+            "exp_bios_brightness_up",
+            "exp_legacy_backlight_toggle",
+            "fan_dust_clean",
+            "office_license_fix"
+        ];
+
+        foreach (string id in expectedExperimentalIds)
+        {
+            Assert.True(DeckLayoutSettings.IsExperimentalAction(id), $"Expected {id} to be marked experimental");
+            Assert.True(byId.TryGetValue(id, out var act), $"Expected {id} in GetAvailableDeckActions()");
+            Assert.Contains("⚠", act.Label);
+        }
+
+        Assert.False(DeckLayoutSettings.IsExperimentalAction("camera_mute_toggle"));
+        Assert.False(DeckLayoutSettings.IsExperimentalAction("win_devmgmt"));
+        Assert.Equal(92, CustomHotkeyManager.BuildLocalizedActions().Length);
+    }
+
+    [Fact]
+    public void SmartBacklightService_AlsFiveLuxThreshold_AndTargetBrightnessResolution_WorkCleanly()
+    {
+        var (on5, off5) = SmartBacklightService.GetAlsHysteresisThresholds(5);
+        Assert.Equal(5f, on5);
+        Assert.Equal(25f, off5);
+        Assert.True(SmartBacklightService.EvaluateAmbientLight(5.0f, currentlyOn: false, on5, off5));
+        Assert.True(SmartBacklightService.EvaluateAmbientLight(0.0f, currentlyOn: false, on5, off5));
+        Assert.True(SmartBacklightService.EvaluateAmbientLight(15.0f, currentlyOn: true, on5, off5));
+        Assert.False(SmartBacklightService.EvaluateAmbientLight(15.0f, currentlyOn: false, on5, off5));
+        Assert.False(SmartBacklightService.EvaluateAmbientLight(26.0f, currentlyOn: true, on5, off5));
+
+        // When Auto ALS is active, chosen SmartBacklightAlsLevel (Weak/Strong) wins over Startup/LastActive fallback.
+        Assert.Equal(
+            KeyboardBacklightLevel.High,
+            SmartBacklightService.ResolveAlsTargetLevel(
+                alsEnabled: true,
+                alsLevel: KeyboardBacklightLevel.High,
+                startupLevel: KeyboardBacklightLevel.Low,
+                lastActiveLevel: KeyboardBacklightLevel.Low,
+                currentLevel: KeyboardBacklightLevel.Off));
+
+        Assert.Equal(
+            KeyboardBacklightLevel.Low,
+            SmartBacklightService.ResolveAlsTargetLevel(
+                alsEnabled: true,
+                alsLevel: KeyboardBacklightLevel.Low,
+                startupLevel: KeyboardBacklightLevel.High,
+                lastActiveLevel: KeyboardBacklightLevel.High,
+                currentLevel: KeyboardBacklightLevel.Off));
+    }
 }

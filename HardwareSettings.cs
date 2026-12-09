@@ -61,6 +61,7 @@ internal static class HardwareSettings
     private const string SmartBacklightOffLowBatteryValue = "SmartBacklightOffLowBattery";
     private const string SmartBacklightStartupLevelValue = "SmartBacklightStartupLevel";
     private const string SmartBacklightAlsEnabledValue = "SmartBacklightAlsEnabled";
+    private const string SmartBacklightAlsLevelValue = "SmartBacklightAlsLevel";
     private const string SmartBacklightAlsThresholdLuxValue = "SmartBacklightAlsThresholdLux";
     private const string ClipboardHistoryEnabledValue = "ClipboardHistoryEnabled";
     private const string ClipboardHotkeyModifiersValue = "ClipboardHotkeyModifiers";
@@ -391,6 +392,24 @@ internal static class HardwareSettings
     {
         get => ReadInt(SmartBacklightAlsEnabledValue) is { } value && value != 0;
         set => WriteInt(SmartBacklightAlsEnabledValue, value ? 1 : 0);
+    }
+
+    internal static KeyboardBacklightLevel SmartBacklightAlsLevel
+    {
+        get
+        {
+            if (ReadEnum<KeyboardBacklightLevel>(SmartBacklightAlsLevelValue) is { } saved
+                and (KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High))
+                return saved;
+            if (KeyboardBacklight is { } cur and (KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High))
+                return cur;
+            if (SmartBacklightStartupLevel is { } start and (KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High))
+                return start;
+            return KeyboardBacklightLevel.Low;
+        }
+        set => WriteEnum<KeyboardBacklightLevel>(
+            SmartBacklightAlsLevelValue,
+            value == KeyboardBacklightLevel.High ? KeyboardBacklightLevel.High : KeyboardBacklightLevel.Low);
     }
 
     internal static int SmartBacklightAlsThresholdLux

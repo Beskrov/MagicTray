@@ -1627,6 +1627,8 @@ internal sealed class TrayCommandPopup : Form
             kbFlow.Controls.Add(new Label { Text = L.T("Клавиатура:", "Keyboard:", "键盘："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) });
             var curKb = HardwareSettings.KeyboardBacklight;
             var kbBtns = new List<Button>();
+            CheckBox? cbQuickAls = null;
+            bool syncingQuickAls = false;
             void AddKb(string text, KeyboardBacklightLevel lvl, string tip)
             {
                 var b = new Button { Text = text, Tag = curKb == lvl ? "primary" : null, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2) };
@@ -1635,17 +1637,23 @@ internal sealed class TrayCommandPopup : Form
                 {
                     await KeyboardBacklightMenu.ApplyLevelAsync(lvl, _schedule, _smartBacklight);
                     RefreshButtonGroup(kbBtns, b);
+                    if (cbQuickAls is not null)
+                    {
+                        syncingQuickAls = true;
+                        cbQuickAls.Checked = HardwareSettings.SmartBacklightAlsEnabled;
+                        syncingQuickAls = false;
+                    }
                 };
                 kbBtns.Add(b);
                 kbFlow.Controls.Add(b);
             }
-            AddKb(L.T("Выкл", "Off", "关"), KeyboardBacklightLevel.Off, L.T("Полностью отключить подсветку клавиш.", "Turn keyboard backlight off.", "关闭键盘背光。"));
-            AddKb(L.T("Слаб.", "Weak", "弱"), KeyboardBacklightLevel.Low, L.T("Мягкая подсветка клавиш для темноты.", "Low keyboard backlight level for dim rooms.", "低亮度键盘背光。"));
-            AddKb(L.T("Сильн.", "Strong", "强"), KeyboardBacklightLevel.High, L.T("Максимальная яркость подсветки клавиш.", "Maximum keyboard backlight brightness.", "最高亮度键盘背光。"));
+            AddKb(L.T("Выкл", "Off", "关"), KeyboardBacklightLevel.Off, L.T("Выключить подсветку клавиш и сразу отключить Авто ALS.", "Turn keyboard backlight off and uncheck Auto ALS.", "关闭键盘背光并取消勾选自动 ALS。"));
+            AddKb(L.T("Слаб.", "Weak", "弱"), KeyboardBacklightLevel.Low, L.T("Мягкая подсветка клавиш (также задаёт яркость для Авто ALS).", "Weak keyboard backlight (also sets Auto ALS level).", "弱键盘背光（同时作为自动 ALS 亮度）。"));
+            AddKb(L.T("Сильн.", "Strong", "强"), KeyboardBacklightLevel.High, L.T("Максимальная яркость подсветки (также задаёт яркость для Авто ALS).", "Strong keyboard backlight (also sets Auto ALS level).", "强键盘背光（同时作为自动 ALS 亮度）。"));
 
             if (AmbientLightSensor.IsSensorAvailable())
             {
-                var cbQuickAls = new CheckBox
+                cbQuickAls = new CheckBox
                 {
                     Text = L.T("Авто ALS", "Auto ALS", "光感"),
                     Checked = HardwareSettings.SmartBacklightAlsEnabled,
@@ -1654,11 +1662,13 @@ internal sealed class TrayCommandPopup : Form
                     Margin = ThemePalette.ScalePadding(this, 6, 4, 0, 0)
                 };
                 Tip(cbQuickAls, L.T(
-                    "Автоматически включает подсветку клавиатуры в темноте по встроенному датчику света (ALS) и гасит при ярком освещении.",
-                    "Automatically turns keyboard backlight on in the dark via the ambient light sensor (ALS) and off in bright light.",
-                    "根据环境光传感器 (ALS) 自动开关键盘背光：暗处亮起、亮处熄灭。"));
+                    "Автоматически включает выбранный уровень («Слаб.» или «Сильн.») в темноте по датчику света (ALS) и гасит на свету. Нажатие «Выкл» сразу снимает эту галочку.",
+                    "Automatically turns on your chosen level (Weak or Strong) in the dark via the ALS sensor and off in bright light. Clicking Off immediately unchecks Auto ALS.",
+                    "根据环境光传感器 (ALS) 在暗处自动开启所选亮度（弱/强），在亮处自动关闭；点击“关”会立即取消此勾选。"));
                 cbQuickAls.CheckedChanged += (_, _) =>
                 {
+                    if (syncingQuickAls)
+                        return;
                     HardwareSettings.SmartBacklightAlsEnabled = cbQuickAls.Checked;
                     _smartBacklight.NotifyAlsSettingsChanged();
                 };
@@ -1705,15 +1715,19 @@ internal sealed class TrayCommandPopup : Form
             foreach (var act in pinnedActions)
             {
                 string capturedId = act.Id;
+                bool isExp = DeckLayoutSettings.IsExperimentalAction(act.Id);
                 var btn = new Button
                 {
                     Text = act.Label,
+                    Tag = isExp ? "warning" : null,
                     Font = ThemePalette.SmallFont,
                     AutoSize = true,
                     Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
                     Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 4)
                 };
-                Tip(btn, act.Label);
+                Tip(btn, isExp
+                    ? act.Label + "\n" + L.T("⚠ Экспериментальная функция — используйте с осторожностью.", "⚠ Experimental feature — use with caution.", "⚠ 实验性功能 — 请谨慎使用。")
+                    : act.Label);
                 btn.Click += (_, _) => ExecutePinnedDeckAction(capturedId);
                 pinnedFlow.Controls.Add(btn);
             }
