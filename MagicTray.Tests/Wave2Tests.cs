@@ -2733,4 +2733,85 @@ public class Wave2Tests
         });
         Assert.Equal(["refresh_rate_cycle", "color_cycle", @"run_exe:C:\Games\game.exe"], executed);
     }
+
+    [Fact]
+    public void AppProfileService_GpuOc_EvaluatesActiveDgpuAndClampsPerSeries()
+    {
+        Assert.False(AppProfileService.ShouldApplyGpuOc(hasDiscreteGpu: false, dgpuEnabled: true, gpuCoreMhz: 100, gpuMemMhz: 300));
+        Assert.False(AppProfileService.ShouldApplyGpuOc(hasDiscreteGpu: true, dgpuEnabled: false, gpuCoreMhz: 100, gpuMemMhz: 300));
+        Assert.False(AppProfileService.ShouldApplyGpuOc(hasDiscreteGpu: true, dgpuEnabled: true, gpuCoreMhz: null, gpuMemMhz: null));
+        Assert.True(AppProfileService.ShouldApplyGpuOc(hasDiscreteGpu: true, dgpuEnabled: true, gpuCoreMhz: 90, gpuMemMhz: null));
+        Assert.True(AppProfileService.ShouldApplyGpuOc(hasDiscreteGpu: true, dgpuEnabled: true, gpuCoreMhz: 0, gpuMemMhz: 0));
+
+        // RTX 4060 Laptop standard caps: +150 / +300; extended caps: +255 / +800 (RTX 50: +300 / +1000)
+        Assert.Equal((150, 300), AppProfileService.ClampProfileGpuOcTarget(999, 5000, "NVIDIA GeForce RTX 4060 Laptop GPU", extendedOverride: false));
+        Assert.Equal((255, 800), AppProfileService.ClampProfileGpuOcTarget(999, 5000, "NVIDIA GeForce RTX 4060 Laptop GPU", extendedOverride: true));
+        Assert.Equal((300, 1000), AppProfileService.ClampProfileGpuOcTarget(999, 5000, "NVIDIA GeForce RTX 5060 Laptop GPU", extendedOverride: true));
+        // Negative values clamp cleanly to 0 for now
+        Assert.Equal((0, 0), AppProfileService.ClampProfileGpuOcTarget(-120, -200, "NVIDIA GeForce RTX 4060 Laptop GPU", extendedOverride: false));
+
+        var profile = new AppProfileService.AppProfile
+        {
+            ExeName = "Cyberpunk2077.exe",
+            TurboMode = GpuController.CpuTurboMode.Enabled,
+            EnableHunterOnAc = true,
+            GpuCoreMhz = 90,
+            GpuMemMhz = 400
+        };
+        string json = System.Text.Json.JsonSerializer.Serialize(profile);
+        var restored = System.Text.Json.JsonSerializer.Deserialize<AppProfileService.AppProfile>(json);
+        Assert.NotNull(restored);
+        Assert.Equal("Cyberpunk2077.exe", restored!.ExeName);
+        Assert.Equal(90, restored.GpuCoreMhz);
+        Assert.Equal(400, restored.GpuMemMhz);
+        Assert.True(restored.EnableHunterOnAc);
+    }
+
+    [Fact]
+    public void CustomHotkeyManager_SortedSearchableActions_SortsAlphabeticallyAndFiltersTokens()
+    {
+        Assert.True(CustomHotkeyManager.MatchesActionFilter("NVIDIA dGPU Overclock: Cycling", ""));
+        Assert.True(CustomHotkeyManager.MatchesActionFilter("NVIDIA dGPU Overclock: Cycling", "nvidia cycling"));
+        Assert.False(CustomHotkeyManager.MatchesActionFilter("NVIDIA dGPU Overclock: Cycling", "nvidia audio"));
+        Assert.False(CustomHotkeyManager.MatchesActionFilter(null, "gpu"));
+
+        var allWithNone = CustomHotkeyManager.GetSortedActionChoices(includeNone: true);
+        Assert.NotEmpty(allWithNone);
+        Assert.Null(allWithNone[0].Id);
+
+        int runExeIdx = -1;
+        int openUrlIdx = -1;
+        for (int i = 0; i < allWithNone.Count; i++)
+        {
+            if (allWithNone[i].Id == "run_exe") runExeIdx = i;
+            if (allWithNone[i].Id == "open_url") openUrlIdx = i;
+        }
+        int firstPinned = Math.Min(openUrlIdx, runExeIdx);
+        Assert.True(openUrlIdx > 0 && runExeIdx > 0 && firstPinned > 1);
+        Assert.Equal(allWithNone.Count - 2, firstPinned);
+
+        // Regular items (between index 1 and firstPinned - 1) must be sorted alphabetically
+        for (int i = 2; i < firstPinned; i++)
+        {
+            Assert.True(
+                string.Compare(allWithNone[i - 1].Label, allWithNone[i].Label, StringComparison.CurrentCultureIgnoreCase) <= 0,
+                $"Action order mismatch at {i}: '{allWithNone[i - 1].Label}' before '{allWithNone[i].Label}'");
+        }
+
+        // Token filtering keeps matching actions and preserves special pinned items when matched
+        var gpuFiltered = CustomHotkeyManager.GetSortedActionChoices(includeNone: true, filter: "GPU");
+        Assert.NotEmpty(gpuFiltered);
+        Assert.All(gpuFiltered, item => Assert.Contains("gpu", item.Label, StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(gpuFiltered, item => item.Id is null);
+    }
+
+    [Fact]
+    public void HardwareSettings_DefaultOnEcoQoSAndHideUnsupported_FollowsSafeSemantics()
+    {
+        // UiEcoQoSOptOut, WmiWorkerEcoQoSOptOut, ExperimentalHideUnsupported default true (null/absent or 1 in registry);
+        // only explicit 0 disables them.
+        Assert.True(HardwareSettings.ResolveDefaultTrueFlag(null));
+        Assert.True(HardwareSettings.ResolveDefaultTrueFlag(1));
+        Assert.False(HardwareSettings.ResolveDefaultTrueFlag(0));
+    }
 }

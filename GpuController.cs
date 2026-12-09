@@ -1223,6 +1223,9 @@ internal static class GpuController
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetShellWindow();
+
     internal static int GetDefaultFnKeyAction(string keyTag) => keyTag?.ToUpperInvariant() switch
     {
         "F10" => 11, // Открыть Пульт MagicTray
@@ -1424,8 +1427,13 @@ internal static class GpuController
                     case 5:
                         _ = System.Threading.Tasks.Task.Run(async () =>
                         {
-                            await System.Threading.Tasks.Task.Delay(400);
-                            SendMessage((IntPtr)0xFFFF, 0x0112, (IntPtr)0xF170, (IntPtr)2);
+                            // Даём пользователю полностью отпустить клавишу Fn+F11, чтобы key-up не разбудил экран сразу обратно,
+                            // и отправляем команду в ShellWindow вместо HWND_BROADCAST (без мигания всех окон).
+                            await System.Threading.Tasks.Task.Delay(900);
+                            IntPtr target = GetShellWindow();
+                            if (target == IntPtr.Zero)
+                                target = (IntPtr)0xFFFF;
+                            SendMessage(target, 0x0112, (IntPtr)0xF170, (IntPtr)2);
                         });
                         break;
                     case 6:
@@ -1457,9 +1465,23 @@ internal static class GpuController
         else Run();
     }
 
+    internal static Form BuildFnKeyActionDialogForTest(string keyTag = "F11")
+        => CreateFnKeyActionDialog(keyTag, out _, out _);
+
     public static bool ShowFnKeyActionDialog(string keyTag)
     {
-        using var form = new Form
+        using var form = CreateFnKeyActionDialog(keyTag, out var getSelectedId, out var txtExe);
+        if (form.ShowDialog() == DialogResult.OK)
+        {
+            SetFnKeyCustomAction(keyTag, getSelectedId(), txtExe.Text.Trim());
+            return true;
+        }
+        return false;
+    }
+
+    private static Form CreateFnKeyActionDialog(string keyTag, out Func<string?> getSelectedActionId, out TextBox txtExeOut)
+    {
+        var form = new Form
         {
             Text = L.T($"Настройка клавиши Fn + {keyTag}", $"Configure Fn + {keyTag}", $"设置快捷键 Fn + {keyTag}"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -1468,9 +1490,9 @@ internal static class GpuController
             MinimizeBox = false,
             TopMost = true,
             AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(12)
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
+        form.Padding = ThemePalette.ScalePadding(form, 12);
 
         var root = new TableLayoutPanel
         {
@@ -1486,69 +1508,51 @@ internal static class GpuController
         {
             Text = L.T("Действие при нажатии:", "Action on press:", "按下时的操作："),
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 6)
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
         };
-
-        var combo = new ComboBox
-        {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Anchor = AnchorStyles.Left | AnchorStyles.Right,
-            Margin = new Padding(0, 0, 0, 10)
-        };
-        var choices = new List<(string? Id, string Label)>
-        {
-            (null, L.T("Выкл (не назначено)", "Off (unassigned)", "关闭（未分配）"))
-        };
-        foreach (var act in CustomHotkeyManager.Actions)
-            choices.Add((act.Id, act.Label));
-        foreach (var ch in choices)
-            combo.Items.Add(ch.Label);
-
-        int maxTextWidth = 0;
-        foreach (var item in combo.Items)
-            maxTextWidth = Math.Max(maxTextWidth, TextRenderer.MeasureText(item.ToString() ?? "", combo.Font).Width);
-        int extraPad = (int)Math.Ceiling(56 * (form.DeviceDpi / 96.0));
-        int maxComboW = ThemePalette.Scale(form, 460);
-        int targetW = Math.Min(maxComboW, maxTextWidth + extraPad);
-        combo.MinimumSize = new Size(targetW, 0);
-        combo.DropDownWidth = Math.Min(ThemePalette.Scale(form, 560), maxTextWidth + extraPad);
 
         int curAction = GetFnKeyAction(keyTag);
         string? curActionId = curAction == FnCustomActionSentinel
             ? GetFnKeyCustomActionId(keyTag)
             : MapLegacyFnActionToCustomId(curAction);
-        int initialIndex = string.IsNullOrWhiteSpace(curActionId)
-            ? 0
-            : choices.FindIndex(c => string.Equals(c.Id, curActionId, StringComparison.OrdinalIgnoreCase));
-        combo.SelectedIndex = initialIndex >= 0 ? initialIndex : 0;
 
-        string? SelectedActionId() => combo.SelectedIndex >= 0 && combo.SelectedIndex < choices.Count
-            ? choices[combo.SelectedIndex].Id
-            : null;
+        var (txtFilter, combo, selectedActionId, _) = CustomHotkeyManager.CreateSearchableActionPicker(
+            form,
+            includeNone: true,
+            initialActionId: curActionId,
+            preferredWidthLogicalPx: 440);
+        getSelectedActionId = selectedActionId;
+
+        txtFilter.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        txtFilter.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6);
+        combo.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        combo.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10);
+        int targetW = combo.MinimumSize.Width;
 
         var txtExe = new TextBox
         {
             Anchor = AnchorStyles.Left | AnchorStyles.Right,
             Text = GetFnKeyExePath(keyTag),
             PlaceholderText = L.T("Путь к .exe или URL...", "Path to .exe or URL...", ".exe 路径或网址..."),
-            Enabled = SelectedActionId() is "run_exe" or "open_url",
-            Margin = new Padding(0, 0, 0, 12)
+            Enabled = selectedActionId() is "run_exe" or "open_url",
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 12)
         };
+        txtExeOut = txtExe;
 
         var btnBrowse = new Button
         {
             Text = L.T("Обзор...", "Browse...", "浏览..."),
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(10, 3, 10, 3),
+            Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3),
             Anchor = AnchorStyles.Right,
-            Enabled = SelectedActionId() == "run_exe",
-            Margin = new Padding(8, 0, 0, 12)
+            Enabled = selectedActionId() == "run_exe",
+            Margin = ThemePalette.ScalePadding(form, 8, 0, 0, 12)
         };
 
         combo.SelectedIndexChanged += (_, _) =>
         {
-            string? id = SelectedActionId();
+            string? id = selectedActionId();
             bool isExe = id == "run_exe";
             bool isUrl = id == "open_url";
             txtExe.Enabled = isExe || isUrl;
@@ -1584,8 +1588,8 @@ internal static class GpuController
             Text = L.T("Отмена", "Cancel", "取消"),
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(14, 4, 14, 4),
-            Margin = new Padding(8, 0, 0, 0),
+            Padding = ThemePalette.ScalePadding(form, 14, 4, 14, 4),
+            Margin = ThemePalette.ScalePadding(form, 8, 0, 0, 0),
             DialogResult = DialogResult.Cancel
         };
 
@@ -1595,7 +1599,7 @@ internal static class GpuController
             Tag = "primary",
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(14, 4, 14, 4),
+            Padding = ThemePalette.ScalePadding(form, 14, 4, 14, 4),
             Margin = new Padding(0),
             DialogResult = DialogResult.OK
         };
@@ -1606,13 +1610,16 @@ internal static class GpuController
         root.Controls.Add(lbl, 0, 0);
         root.SetColumnSpan(lbl, 2);
 
-        root.Controls.Add(combo, 0, 1);
+        root.Controls.Add(txtFilter, 0, 1);
+        root.SetColumnSpan(txtFilter, 2);
+
+        root.Controls.Add(combo, 0, 2);
         root.SetColumnSpan(combo, 2);
 
-        root.Controls.Add(txtExe, 0, 2);
-        root.Controls.Add(btnBrowse, 1, 2);
+        root.Controls.Add(txtExe, 0, 3);
+        root.Controls.Add(btnBrowse, 1, 3);
 
-        int btnRow = 3;
+        int btnRow = 4;
         bool compatYield = PcManagerCompatService.ShouldYieldFirmwareHotkeys();
         var compatLive = PcManagerCompatService.DetectLive();
         if (compatYield || compatLive.Detected)
@@ -1633,7 +1640,7 @@ internal static class GpuController
                 Tag = "warning",
                 AutoSize = true,
                 MaximumSize = new Size(targetW, 0),
-                Margin = new Padding(0, 0, 0, 10)
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
             };
             root.Controls.Add(lblCompatWarn, 0, btnRow);
             root.SetColumnSpan(lblCompatWarn, 2);
@@ -1648,13 +1655,9 @@ internal static class GpuController
         form.CancelButton = btnCancel;
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
-
-        if (form.ShowDialog() == DialogResult.OK)
-        {
-            SetFnKeyCustomAction(keyTag, SelectedActionId(), txtExe.Text.Trim());
-            return true;
-        }
-        return false;
+        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        return form;
     }
 
     // --- Управление Turbo Boost процессора (powrprof.dll / powercfg) ---

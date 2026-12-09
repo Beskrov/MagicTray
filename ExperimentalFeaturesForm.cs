@@ -34,6 +34,7 @@ internal sealed class ExperimentalFeaturesForm : Form
     private readonly List<Button> _navButtons = [];
     private readonly Panel _rightHost;
     private readonly FlowLayoutPanel _rightContent;
+    private readonly bool? _hideUnsupportedOverride;
     private int _selectedIndex;
 
     protected override CreateParams CreateParams
@@ -59,18 +60,20 @@ internal sealed class ExperimentalFeaturesForm : Form
             form.ShowDialog();
     }
 
-    internal static ExperimentalFeaturesForm CreateForLayoutTest(int groupIndex = 0)
-        => new(_ => { }, null, null, Math.Clamp(groupIndex, 0, GroupTabs.Length - 1));
+    internal static ExperimentalFeaturesForm CreateForLayoutTest(int groupIndex = 0, bool? hideUnsupportedOverride = null)
+        => new(_ => { }, null, null, Math.Clamp(groupIndex, 0, GroupTabs.Length - 1), hideUnsupportedOverride);
 
     private ExperimentalFeaturesForm(
         Action<string> notify,
         Action? onChanged,
         Action? restartNormalAction,
-        int initialIndex)
+        int initialIndex,
+        bool? hideUnsupportedOverride = null)
     {
         _notify = notify;
         _onChanged = onChanged;
         _restartNormalAction = restartNormalAction;
+        _hideUnsupportedOverride = hideUnsupportedOverride;
         _selectedIndex = Math.Clamp(initialIndex, 0, GroupTabs.Length - 1);
 
         Text = L.T(
@@ -215,13 +218,42 @@ internal sealed class ExperimentalFeaturesForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         root.Controls.Add(body, 0, rowIdx++);
 
-        var footer = new FlowLayoutPanel
+        var footer = new TableLayoutPanel
         {
-            FlowDirection = FlowDirection.RightToLeft,
+            ColumnCount = 2,
+            RowCount = 1,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Fill,
             Margin = ThemePalette.ScalePadding(this, 0, 8, 0, 0)
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var cbHideUnsupported = new CheckBox
+        {
+            Text = L.T("Скрывать неподдерживаемые на этом ноутбуке", "Hide unsupported on this laptop", "隐藏本机不支持的功能"),
+            Checked = _hideUnsupportedOverride ?? HardwareSettings.ExperimentalHideUnsupported,
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = ThemePalette.ScalePadding(this, 2, 5, 10, 0)
+        };
+        cbHideUnsupported.CheckedChanged += (_, _) =>
+        {
+            HardwareSettings.ExperimentalHideUnsupported = cbHideUnsupported.Checked;
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+
+        var rightBtns = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(0)
         };
         var btnClose = new Button
         {
@@ -240,8 +272,11 @@ internal sealed class ExperimentalFeaturesForm : Form
             Margin = ThemePalette.ScalePadding(this, 0, 0, 8, 0)
         };
         btnResetAll.Click += (_, _) => ResetAllExperimental();
-        footer.Controls.Add(btnClose);
-        footer.Controls.Add(btnResetAll);
+        rightBtns.Controls.Add(btnClose);
+        rightBtns.Controls.Add(btnResetAll);
+
+        footer.Controls.Add(cbHideUnsupported, 0, 0);
+        footer.Controls.Add(rightBtns, 1, 0);
 
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(footer, 0, rowIdx);
@@ -324,7 +359,7 @@ internal sealed class ExperimentalFeaturesForm : Form
         HardwareSettings.FanFullSpeedEnabled = false;
         HardwareSettings.AutoDisableTouchpadOnMouse = false;
         HardwareSettings.UiEcoQoSOptOut = true;
-        HardwareSettings.WmiWorkerEcoQoSOptOut = false;
+        HardwareSettings.WmiWorkerEcoQoSOptOut = true;
         HardwareSettings.ExperimentalLegacyBacklightWmi = false;
         HardwareSettings.ExperimentalBiosBrightnessFallback = false;
         HardwareSettings.ExperimentalCameraBiosSpoofEnabled = false;
@@ -369,30 +404,55 @@ internal sealed class ExperimentalFeaturesForm : Form
                 old.Dispose();
             }
 
+            bool hideUnsupported = _hideUnsupportedOverride ?? HardwareSettings.ExperimentalHideUnsupported;
+            bool hasWmi = HardwareCapabilities.Current.HasHonorWmi;
             string groupId = GroupTabs[_selectedIndex].Id;
             switch (groupId)
             {
                 case "desktop_input":
                     BuildKvmCard();
                     BuildExperimentalFnTriggersCard();
-                    BuildCameraBiosSpoofCard();
+                    if (!hideUnsupported || CameraMuteController.ProbeCameraBiosSpoofDiagnostics().HasMultipinMft)
+                        BuildCameraBiosSpoofCard();
                     BuildTouchpadAutoCard();
-                    BuildTouchscreenCard();
+                    if (!hideUnsupported || ExperimentalController.IsTouchscreenSupported())
+                        BuildTouchscreenCard();
                     break;
                 case "cooling_display":
-                    BuildDustCleanCard();
-                    BuildFanCurveCard();
-                    BuildBiosBrightnessCard();
+                    if (!hideUnsupported || (hasWmi && HardwareSettings.DustCleanSupported == true))
+                        BuildDustCleanCard();
+                    if (!hideUnsupported || (hasWmi && FanCoolingController.IsCustomCurveFeatureAvailable()))
+                        BuildFanCurveCard();
+                    if (!hideUnsupported || hasWmi)
+                        BuildBiosBrightnessCard();
                     break;
                 case "perf_wmi":
-                    BuildExtendedGpuOcCard();
+                    if (!hideUnsupported || HardwareCapabilities.Current.HasDiscreteNvidiaGpu)
+                        BuildExtendedGpuOcCard();
                     BuildEcoQoSCard();
-                    BuildLegacyBacklightCard();
+                    if (!hideUnsupported || hasWmi)
+                        BuildLegacyBacklightCard();
                     break;
                 case "system_office":
                     BuildVbsHvciCard();
                     BuildOfficeCard();
                     break;
+            }
+
+            if (_rightContent.Controls.Count == 0 && hideUnsupported)
+            {
+                CreateFeatureCard(
+                    L.T("Нет поддерживаемых опций в этой группе", "No supported options in this category", "当前类别无可在本机使用的选项"),
+                    L.T("Все функции данной вкладки не поддерживаются оборудованием или прошивкой этого ноутбука.",
+                        "All options in this group are unsupported by this laptop's hardware or BIOS.",
+                        "本页面内所有选项均不被当前笔记本的硬件或 BIOS 支持。"),
+                    "muted",
+                    L.T("снимите галочку «Скрывать неподдерживаемые» внизу окна, чтобы увидеть скрытые карточки и их статус.",
+                        "uncheck \"Hide unsupported on this laptop\" at the bottom to view hidden cards and diagnostics.",
+                        "取消勾选底部的“隐藏本机不支持的功能”即可查看所有条目与诊断状态。"),
+                    L.T("скрытые пункты здесь недоступны аппаратно или не требуются вашей модели.",
+                        "hidden items are hardware-unsupported or unnecessary on your model.",
+                        "隐藏项在当前机型上不受支持或无需使用。"));
             }
         }
         finally
@@ -1371,47 +1431,59 @@ internal sealed class ExperimentalFeaturesForm : Form
 
     private void BuildEcoQoSCard()
     {
-        var flow = CreateFeatureCard(
-            L.T("Ресурсы, потоки и режим EcoQoS", "Resources, Threads & EcoQoS", "资源占用与 EcoQoS 策略"),
-            L.T("Замер (6с простоя): ОЗУ 24,9 МБ (против 22,95 МБ в 1.4.7), старт CPU 1,59 с (было 2,38 с).",
-                "Measured (6s idle): Private RAM 24.9 MB (vs 22.95 MB in 1.4.7), startup CPU 1.59s (was 2.38s).",
-                "实测（6秒待机）：私有内存 24.9 MB（1.4.7 为 22.95 MB），启动 CPU 1.59 秒（原 2.38 秒）。"),
-            "accent",
-            L.T("выводит поток окон интерфейса (UI) и/или обработчик WMI-клавиш Fn из энергоограничения Windows 11 EcoQoS и ставит приоритет Планировщика Normal (5).",
-                "opts the UI thread and/or WMI Fn-key worker out of Windows 11 EcoQoS throttling and sets Task Scheduler priority to Normal (5).",
-                "将界面或 WMI 热键线程移出 EcoQoS 节流并将计划任务优先级设为 Normal (5)。"),
-            L.T("повышает пиковую частоту при открытии окон/событиях Fn (~0,5–2 МБ ОЗУ разницы); при желании экономить максимум заряда оба тумблера можно отключить.",
-                "slightly higher memory footprint (~0.5–2 MB); disable both switches for strict background throttling.",
-                "略微增加约 0.5–2 MB 内存；如需极限省电可取消勾选。"));
+        bool throttleUi = !HardwareSettings.UiEcoQoSOptOut;
+        bool throttleWmi = !HardwareSettings.WmiWorkerEcoQoSOptOut;
+        string status = (!throttleUi && !throttleWmi)
+            ? L.T("По умолчанию: оба вывода из EcoQoS ВКЛЮЧЕНЫ (быстрые окна и потоки WMI/Fn; ~0,5–2 МБ ОЗУ).",
+                "Default: both EcoQoS opt-outs ENABLED (fast UI & WMI/Fn threads; ~0.5–2 MB RAM).",
+                "默认：已同时取消界面与 WMI 线程的 EcoQoS 限制（响应更快，约多 0.5–2 MB 内存）。")
+            : L.T($"Ограничение EcoQoS активно: UI={(throttleUi ? "да" : "нет")}, WMI/Fn={(throttleWmi ? "да" : "нет")}.",
+                $"Strict EcoQoS active: UI={(throttleUi ? "yes" : "no")}, WMI/Fn={(throttleWmi ? "yes" : "no")}.",
+                $"强制 EcoQoS 已开启：界面={(throttleUi ? "是" : "否")}，WMI/Fn={(throttleWmi ? "是" : "否")}。");
 
-        var cbUiFast = new CheckBox
+        var flow = CreateFeatureCard(
+            L.T("Ресурсы, потоки и принудительный EcoQoS", "Resources, Threads & Forced EcoQoS", "资源占用与强制 EcoQoS 节流"),
+            status,
+            (throttleUi || throttleWmi) ? "warning" : "accent",
+            L.T("по умолчанию MagicTray выводит поток интерфейса (UI) и обработчик WMI-клавиш Fn из энергоограничения Windows 11 EcoQoS и ставит приоритет задачи Normal (5). Здесь можно принудительно включить троттлинг EcoQoS обратно ради максимальной экономии заряда.",
+                "by default MagicTray opts both the UI thread and WMI/Fn worker threads out of Windows 11 EcoQoS throttling with Normal (5) task priority. Enable these checkboxes to force EcoQoS throttling back on for maximum battery saving.",
+                "默认已将界面与 WMI/Fn 线程移出 Windows 11 EcoQoS 节流并将任务优先级设为 Normal (5)。如需极限省电，可在此重新强制启用节流。"),
+            L.T("включение EcoQoS экономит ~0,5–2 МБ ОЗУ и крохи CPU, но окна и горячие клавиши Fn могут открываться чуть медленнее и с небольшими рывками.",
+                "forcing EcoQoS saves ~0.5–2 MB RAM and tiny CPU ticks, but windows and Fn hotkeys may feel noticeably more sluggish.",
+                "开启节流仅节省约 0.5–2 MB 内存与微量 CPU，但窗口与 Fn 热键响应可能变慢或出现卡顿。"));
+
+        var cbThrottleUi = new CheckBox
         {
-            Text = L.T("Ускоренный интерфейс (выводить окна UI из EcoQoS)", "Fast UI responsiveness (UI outside EcoQoS)", "界面加速（UI 线程不进入 EcoQoS）"),
-            Checked = HardwareSettings.UiEcoQoSOptOut,
+            Text = L.T("Принудительно включить EcoQoS для окон UI (отключить ускоренный интерфейс)", "Force EcoQoS throttling on UI windows (disable fast UI)", "对 UI 窗口强制开启 EcoQoS（关闭界面加速）"),
+            Checked = throttleUi,
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 4)
         };
-        cbUiFast.CheckedChanged += (_, _) =>
+        cbThrottleUi.CheckedChanged += (_, _) =>
         {
-            HardwareSettings.UiEcoQoSOptOut = cbUiFast.Checked;
+            HardwareSettings.UiEcoQoSOptOut = !cbThrottleUi.Checked;
             _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
             _notify(L.T("Настройка EcoQoS для UI сохранена (вступит полностью после перезапуска).", "UI EcoQoS saved (takes full effect on restart).", "界面 EcoQoS 已保存（重启后完全生效）。"));
         };
 
-        var cbWmiFast = new CheckBox
+        var cbThrottleWmi = new CheckBox
         {
-            Text = L.T("Вывести потоки WMI / клавиш Fn из EcoQoS + приоритет задачи Normal", "WMI hotkey threads outside EcoQoS + Normal task priority", "WMI 热键线程移出 EcoQoS + 标准任务优先级"),
-            Checked = HardwareSettings.WmiWorkerEcoQoSOptOut,
+            Text = L.T("Принудительно включить EcoQoS для потоков WMI / Fn и понизить приоритет задачи", "Force EcoQoS throttling on WMI / Fn threads & lower task priority", "对 WMI / Fn 线程强制开启 EcoQoS 并降低任务优先级"),
+            Checked = throttleWmi,
             AutoSize = true
         };
-        cbWmiFast.CheckedChanged += (_, _) =>
+        cbThrottleWmi.CheckedChanged += (_, _) =>
         {
-            HardwareSettings.WmiWorkerEcoQoSOptOut = cbWmiFast.Checked;
+            HardwareSettings.WmiWorkerEcoQoSOptOut = !cbThrottleWmi.Checked;
             _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
         };
 
-        flow.Controls.Add(cbUiFast);
-        flow.Controls.Add(cbWmiFast);
+        flow.Controls.Add(cbThrottleUi);
+        flow.Controls.Add(cbThrottleWmi);
     }
 
     private void BuildLegacyBacklightCard()

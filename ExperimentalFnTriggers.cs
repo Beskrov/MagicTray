@@ -542,8 +542,8 @@ internal static class ExperimentalFnTriggers
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.CenterParent
         };
-        form.ClientSize = ThemePalette.ScaleSize(form, 820, 600);
-        form.MinimumSize = ThemePalette.ScaleSize(form, 660, 480);
+        form.ClientSize = ThemePalette.ScaleSize(form, 820, 640);
+        form.MinimumSize = ThemePalette.ScaleSize(form, 660, 520);
         form.Padding = ThemePalette.ScalePadding(form, 12);
 
         var root = new TableLayoutPanel
@@ -553,8 +553,8 @@ internal static class ExperimentalFnTriggers
             Dock = DockStyle.Fill
         };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 46f));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 54f));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var lblIntro = new Label
@@ -581,6 +581,7 @@ internal static class ExperimentalFnTriggers
             GridLines = true,
             MultiSelect = false,
             Dock = DockStyle.Fill,
+            MinimumSize = ThemePalette.ScaleSize(form, 0, 110),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
         };
         list.Columns.Add(L.T("Сочетание / Код", "Trigger / Code", "触发键 / 代码"), ThemePalette.Scale(form, 280));
@@ -592,7 +593,9 @@ internal static class ExperimentalFnTriggers
         {
             Tag = "card",
             BorderStyle = BorderStyle.FixedSingle,
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Padding = ThemePalette.ScalePadding(form, 10),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
         };
@@ -601,14 +604,16 @@ internal static class ExperimentalFnTriggers
         {
             ColumnCount = 2,
             RowCount = 4,
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Tag = "card"
         };
         edGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
         edGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
         edGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         edGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        edGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        edGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         edGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var triggerBar = new FlowLayoutPanel
@@ -676,6 +681,8 @@ internal static class ExperimentalFnTriggers
             ColumnCount = 1,
             RowCount = 2,
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Tag = "card",
             Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 0)
         };
@@ -688,7 +695,12 @@ internal static class ExperimentalFnTriggers
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
         }, 0, 0);
-        var lstSteps = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
+        var lstSteps = new ListBox
+        {
+            Dock = DockStyle.Fill,
+            IntegralHeight = false,
+            MinimumSize = ThemePalette.ScaleSize(form, 0, 110)
+        };
         stepsBoxPanel.Controls.Add(lstSteps, 0, 1);
         edGrid.Controls.Add(stepsBoxPanel, 0, 2);
 
@@ -698,7 +710,8 @@ internal static class ExperimentalFnTriggers
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             AutoSize = true,
-            Dock = DockStyle.Fill,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Top,
             Tag = "card",
             Margin = new Padding(0)
         };
@@ -709,11 +722,15 @@ internal static class ExperimentalFnTriggers
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
         });
-        var cmbActions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = ThemePalette.Scale(form, 310), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4) };
-        foreach (var act in CustomHotkeyManager.Actions)
-            cmbActions.Items.Add(act.Label);
-        if (cmbActions.Items.Count > 0)
-            cmbActions.SelectedIndex = 0;
+        var (txtActFilter, cmbActions, getSelectedActionId, _) = CustomHotkeyManager.CreateSearchableActionPicker(
+            form,
+            includeNone: false,
+            initialActionId: null,
+            preferredWidthLogicalPx: 310);
+        txtActFilter.Width = ThemePalette.Scale(form, 310);
+        txtActFilter.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4);
+        cmbActions.Width = ThemePalette.Scale(form, 310);
+        cmbActions.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4);
 
         var txtExe = new TextBox
         {
@@ -735,7 +752,7 @@ internal static class ExperimentalFnTriggers
 
         cmbActions.SelectedIndexChanged += (_, _) =>
         {
-            string? id = cmbActions.SelectedIndex >= 0 ? CustomHotkeyManager.Actions[cmbActions.SelectedIndex].Id : null;
+            string? id = getSelectedActionId();
             bool isExe = id == "run_exe";
             bool isUrl = id == "open_url";
             txtExe.Visible = isExe || isUrl;
@@ -758,7 +775,7 @@ internal static class ExperimentalFnTriggers
         var btnDelStep = new Button { Text = L.T("✕ Убрать", "✕ Remove", "✕ 移除"), Tag = "danger", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4) };
         stepBtns.Controls.AddRange([btnAddStep, btnUp, btnDown, btnDelStep]);
 
-        addStepPanel.Controls.AddRange([cmbActions, exeRow, stepBtns]);
+        addStepPanel.Controls.AddRange([txtActFilter, cmbActions, exeRow, stepBtns]);
         edGrid.Controls.Add(addStepPanel, 1, 2);
 
         var ruleActionBar = new FlowLayoutPanel
@@ -871,18 +888,18 @@ internal static class ExperimentalFnTriggers
 
         btnAddStep.Click += (_, _) =>
         {
-            if (cmbActions.SelectedIndex < 0)
+            string? actId = getSelectedActionId();
+            if (string.IsNullOrWhiteSpace(actId))
                 return;
-            var act = CustomHotkeyManager.Actions[cmbActions.SelectedIndex];
-            string? exe = (act.Id == "run_exe" || act.Id == "open_url") ? txtExe.Text.Trim() : null;
-            if ((act.Id == "run_exe" || act.Id == "open_url") && string.IsNullOrWhiteSpace(exe))
+            string? exe = (actId == "run_exe" || actId == "open_url") ? txtExe.Text.Trim() : null;
+            if ((actId == "run_exe" || actId == "open_url") && string.IsNullOrWhiteSpace(exe))
             {
                 MessageBox.Show(form,
                     L.T("Укажите путь к программе или адрес URL.", "Enter an executable path or URL.", "请输入程序路径或网址。"),
                     "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            pendingSteps.Add(new FnTriggerActionStep { ActionId = act.Id, ExePath = exe });
+            pendingSteps.Add(new FnTriggerActionStep { ActionId = actId, ExePath = exe });
             RefreshStepsUi(pendingSteps.Count - 1);
         };
 

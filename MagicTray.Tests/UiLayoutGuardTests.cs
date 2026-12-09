@@ -644,15 +644,18 @@ public sealed partial class UiLayoutGuardTests
 
                     for (int pageIdx = 0; pageIdx < ExperimentalFeaturesForm.FeatureTabs.Length; pageIdx++)
                     {
-                        using var expForm = ExperimentalFeaturesForm.CreateForLayoutTest(pageIdx);
-                        expForm.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
-                        _ = expForm.Handle;
-                        ThemePalette.EnsureFormFitsContent(expForm, workingAreaOverride: wa);
-                        var expIssues = ThemePalette.InspectLayoutOverflow(expForm);
-                        Assert.True(
-                            expIssues.Count == 0,
-                            $"ExperimentalFeatures[{pageIdx}] overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
-                            + string.Join("\n", expIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        foreach (bool hideUnsupported in new[] { false, true })
+                        {
+                            using var expForm = ExperimentalFeaturesForm.CreateForLayoutTest(pageIdx, hideUnsupportedOverride: hideUnsupported);
+                            expForm.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                            _ = expForm.Handle;
+                            ThemePalette.EnsureFormFitsContent(expForm, workingAreaOverride: wa);
+                            var expIssues = ThemePalette.InspectLayoutOverflow(expForm);
+                            Assert.True(
+                                expIssues.Count == 0,
+                                $"ExperimentalFeatures[{pageIdx}, hide={hideUnsupported}] overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                                + string.Join("\n", expIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        }
                     }
 
                     ConflictingSoftwareItem[] mockConflicts =
@@ -882,6 +885,59 @@ public sealed partial class UiLayoutGuardTests
                             fnIssues.Count == 0,
                             $"FnTriggersEditor overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", fnIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var hkDlg = CustomHotkeyManager.BuildHotkeysDialogForTest())
+                    {
+                        hkDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = hkDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(hkDlg, workingAreaOverride: wa);
+
+                        var hkIssues = ThemePalette.InspectLayoutOverflow(hkDlg);
+                        Assert.True(
+                            hkIssues.Count == 0,
+                            $"HotkeysDialog overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", hkIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var fnKeyDlg = GpuController.BuildFnKeyActionDialogForTest("F11"))
+                    {
+                        fnKeyDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = fnKeyDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(fnKeyDlg, workingAreaOverride: wa);
+
+                        var fnKeyIssues = ThemePalette.InspectLayoutOverflow(fnKeyDlg);
+                        Assert.True(
+                            fnKeyIssues.Count == 0,
+                            $"FnKeyActionDialog overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", fnKeyIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var apEditor = AppProfileService.BuildProfileEditorFormForTest())
+                    {
+                        apEditor.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = apEditor.Handle;
+                        ThemePalette.EnsureFormFitsContent(apEditor, workingAreaOverride: wa);
+
+                        var apEditorIssues = ThemePalette.InspectLayoutOverflow(apEditor);
+                        Assert.True(
+                            apEditorIssues.Count == 0,
+                            $"AppProfileEditor overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", apEditorIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var apSvc = new AppProfileService(_ => { }, () => { }))
+                    using (var apMgr = apSvc.BuildManagerFormForTest())
+                    {
+                        apMgr.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = apMgr.Handle;
+                        ThemePalette.EnsureFormFitsContent(apMgr, workingAreaOverride: wa);
+
+                        var apMgrIssues = ThemePalette.InspectLayoutOverflow(apMgr);
+                        Assert.True(
+                            apMgrIssues.Count == 0,
+                            $"AppProfileManager overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", apMgrIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
                 }
             });

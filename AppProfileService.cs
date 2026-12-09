@@ -21,6 +21,8 @@ internal sealed class AppProfileService : IDisposable
         public GpuController.CpuTurboMode? TurboMode { get; set; } = GpuController.CpuTurboMode.GamingCap;
         public ExtendedTools.DisplayColorPreset? ColorPreset { get; set; }
         public bool EnableHunterOnAc { get; set; }
+        public int? GpuCoreMhz { get; set; }
+        public int? GpuMemMhz { get; set; }
     }
 
     private static string ConfigPath => Path.Combine(
@@ -31,11 +33,15 @@ internal sealed class AppProfileService : IDisposable
     private readonly Action _updateTrayIcon;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly object _gate = new();
+    private readonly object _gpuOcGate = new();
     private List<AppProfile> _profiles = [];
     private string? _activeProfileExe;
     private GpuController.CpuTurboMode? _savedTurboMode;
     private ExtendedTools.DisplayColorPreset? _savedColorPreset;
     private bool? _savedHunterActive;
+    private int? _savedGpuCoreMhz;
+    private int? _savedGpuMemMhz;
+    private bool _savedGpuOcApplied;
     private bool _disposed;
 
     internal AppProfileService(Action<string> notify, Action updateTrayIcon)
@@ -208,6 +214,45 @@ internal sealed class AppProfileService : IDisposable
         }
     }
 
+    internal static bool ShouldApplyGpuOc(bool hasDiscreteGpu, bool dgpuEnabled, int? gpuCoreMhz, int? gpuMemMhz)
+        => hasDiscreteGpu && dgpuEnabled && (gpuCoreMhz.HasValue || gpuMemMhz.HasValue);
+
+    internal static (int CoreMhz, int MemMhz) ClampProfileGpuOcTarget(
+        int? gpuCoreMhz,
+        int? gpuMemMhz,
+        string? gpuName,
+        bool? extendedOverride = null)
+    {
+        int maxCore = GpuOverclockController.GetEffectiveMaxCoreMhz(gpuName, extendedOverride);
+        int maxMem = GpuOverclockController.GetEffectiveMaxMemMhz(gpuName, extendedOverride);
+        return (Math.Clamp(gpuCoreMhz ?? 0, 0, maxCore), Math.Clamp(gpuMemMhz ?? 0, 0, maxMem));
+    }
+
+    private void ApplyGpuOcInBackground(int coreMhz, int memMhz)
+    {
+        _ = Task.Run(() =>
+        {
+            lock (_gpuOcGate)
+            {
+                try
+                {
+                    bool ok = PrivilegedHardware.TryRunGpuOcTaskSync(coreMhz, memMhz, Elevation.Never);
+                    if (!ok && ExtendedTools.IsAdmin())
+                        ok = GpuOverclockController.TrySetOffsetsDirect(coreMhz, memMhz, out _);
+                    if (ok)
+                    {
+                        GpuOverclockController.ClearPendingOcResetOnWake();
+                        GpuOverclockController.UpdateCachedOffsets(coreMhz, memMhz);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error($"AppProfileService GPU OC ({coreMhz}/{memMhz}) failed", ex);
+                }
+            }
+        });
+    }
+
     private void ActivateProfile(AppProfile profile, string key)
     {
         if (_activeProfileExe is null)
@@ -215,6 +260,9 @@ internal sealed class AppProfileService : IDisposable
             _savedTurboMode = GpuController.TurboBoostMode;
             _savedColorPreset = ExtendedTools.DisplayColorManager.CurrentPreset;
             _savedHunterActive = HardwareSettings.HunterModeActive;
+            _savedGpuCoreMhz = GpuOverclockController.LastKnownCoreMhz;
+            _savedGpuMemMhz = GpuOverclockController.LastKnownMemMhz;
+            _savedGpuOcApplied = false;
         }
 
         _activeProfileExe = key;
@@ -241,6 +289,18 @@ internal sealed class AppProfileService : IDisposable
         {
             appliedParts.Add("HUNTER");
             _ = ApplyHunterPrivilegedAsync(enable: true);
+        }
+
+        if (ShouldApplyGpuOc(
+                HardwareCapabilities.Current.HasDiscreteNvidiaGpu,
+                GpuController.IsDgpuEnabled(),
+                profile.GpuCoreMhz,
+                profile.GpuMemMhz))
+        {
+            var (c, m) = ClampProfileGpuOcTarget(profile.GpuCoreMhz, profile.GpuMemMhz, GpuOverclockController.GetEffectiveGpuName());
+            _savedGpuOcApplied = true;
+            appliedParts.Add($"dGPU OC: +{c}/+{m}");
+            ApplyGpuOcInBackground(c, m);
         }
 
         string details = appliedParts.Count > 0 ? $" ({string.Join(", ", appliedParts)})" : "";
@@ -293,6 +353,39 @@ internal sealed class AppProfileService : IDisposable
                 _ = ApplyHunterPrivilegedAsync(targetHunter);
         }
 
+        if (_savedGpuOcApplied)
+        {
+            int restoreCore = _savedGpuCoreMhz ?? 0;
+            int restoreMem = _savedGpuMemMhz ?? 0;
+            _savedGpuOcApplied = false;
+            _savedGpuCoreMhz = null;
+            _savedGpuMemMhz = null;
+
+            if (!GpuController.IsDgpuEnabled())
+            {
+                GpuOverclockController.ClearPendingOcResetOnWake();
+                GpuOverclockController.UpdateCachedOffsets(0, 0);
+            }
+            else if (GpuController.IsDgpuCurrentlySleeping())
+            {
+                // Не будим спящую видеокарту в D3cold ради обнуления: сбросим при следующем выходе в D0.
+                if (restoreCore == 0 && restoreMem == 0)
+                {
+                    GpuOverclockController.MarkPendingOcResetOnWake();
+                    GpuOverclockController.UpdateCachedOffsets(0, 0);
+                }
+            }
+            else
+            {
+                ApplyGpuOcInBackground(restoreCore, restoreMem);
+            }
+        }
+        else
+        {
+            _savedGpuCoreMhz = null;
+            _savedGpuMemMhz = null;
+        }
+
         _notify(L.T(
             $"Автопрофиль завершён ({prevExe}): прежние настройки восстановлены.",
             $"App profile ended ({prevExe}): previous settings restored.",
@@ -300,9 +393,25 @@ internal sealed class AppProfileService : IDisposable
         SyncTimerState();
     }
 
+    internal Form BuildManagerFormForTest() => CreateManagerDialogForm();
+
+    internal static Form BuildProfileEditorFormForTest()
+        => CreateProfileEditorDialogForm(
+            "GameExample.exe",
+            new AppProfile { ExeName = "GameExample.exe", GpuCoreMhz = 90, GpuMemMhz = 300 },
+            forceShowGpuControls: true,
+            out _);
+
     internal void ShowDialog()
     {
-        using var form = new Form
+        using var form = CreateManagerDialogForm();
+        form.ShowDialog();
+        ProcessEfficiency.TrimWorkingSet();
+    }
+
+    private Form CreateManagerDialogForm()
+    {
+        var form = new Form
         {
             Text = L.T("MagicTray — Автопрофили игр и программ", "MagicTray — Game & App Auto-Profiles", "MagicTray — 游戏与应用自动配置"),
             FormBorderStyle = FormBorderStyle.Sizable,
@@ -311,8 +420,8 @@ internal sealed class AppProfileService : IDisposable
             MinimizeBox = false,
             TopMost = true
         };
-        form.ClientSize = ThemePalette.ScaleSize(form, 600, 420);
-        form.MinimumSize = ThemePalette.ScaleSize(form, 480, 340);
+        form.ClientSize = ThemePalette.ScaleSize(form, 640, 430);
+        form.MinimumSize = ThemePalette.ScaleSize(form, 500, 340);
         form.Padding = ThemePalette.ScalePadding(form, 12);
 
         var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 3, Dock = DockStyle.Fill };
@@ -323,12 +432,12 @@ internal sealed class AppProfileService : IDisposable
         var lblHint = new Label
         {
             Text = L.T(
-                "При запуске указанного .exe MagicTray автоматически применит профиль, а после закрытия вернёт настройки назад.",
-                "When a listed .exe starts, MagicTray applies the profile automatically and restores settings when it closes.",
-                "启动指定 .exe 时自动应用配置，关闭后自动恢复原设置。"),
+                "При запуске указанного .exe MagicTray автоматически применит Turbo Boost, цвет, HUNTER и разгон dGPU, а после закрытия вернёт прежние настройки (или 0 / 0 МГц).",
+                "When a listed .exe starts, MagicTray applies Turbo Boost, color, HUNTER, and dGPU OC automatically, then restores previous settings (or 0 / 0 MHz) when it exits.",
+                "启动指定 .exe 时自动应用睿频、色彩、HUNTER 与显卡超频，退出后自动恢复原设置（或归零至 0 / 0 MHz）。"),
             AutoSize = true,
             Tag = "muted",
-            MaximumSize = new Size(ThemePalette.Scale(form, 560), 0),
+            MaximumSize = new Size(ThemePalette.Scale(form, 600), 0),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
         };
 
@@ -349,7 +458,10 @@ internal sealed class AppProfileService : IDisposable
                     string tb = p.TurboMode.HasValue ? GpuController.GetTurboBoostModeShortLabel(p.TurboMode.Value) : "—";
                     string col = p.ColorPreset.HasValue ? p.ColorPreset.Value.ToString() : "—";
                     string h = p.EnableHunterOnAc ? ", HUNTER" : "";
-                    list.Items.Add($"{st}  •  {p.ExeName}  |  Turbo: {tb}, Color: {col}{h}");
+                    string oc = (p.GpuCoreMhz.HasValue || p.GpuMemMhz.HasValue)
+                        ? $", dGPU +{p.GpuCoreMhz ?? 0}/+{p.GpuMemMhz ?? 0}"
+                        : "";
+                    list.Items.Add($"{st}  •  {p.ExeName}  |  Turbo: {tb}, Color: {col}{h}{oc}");
                 }
             }
         }
@@ -364,10 +476,34 @@ internal sealed class AppProfileService : IDisposable
             Margin = ThemePalette.ScalePadding(form, 0, 8, 0, 0)
         };
 
-        var btnAdd = new Button { Text = L.T("+ Добавить .exe...", "+ Add .exe...", "+ 添加 .exe..."), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 0) };
-        var btnToggle = new Button { Text = L.T("Вкл / Выкл", "Enable / Disable", "启用 / 禁用"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 0) };
-        var btnDelete = new Button { Text = L.T("Удалить", "Remove", "删除"), Tag = "danger", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 0) };
-        var btnClose = new Button { Text = L.T("Закрыть", "Close", "关闭"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3), DialogResult = DialogResult.OK };
+        var btnAdd = new Button { Text = L.T("+ Добавить .exe...", "+ Add .exe...", "+ 添加 .exe..."), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 2) };
+        var btnEdit = new Button { Text = L.T("Изменить...", "Edit...", "编辑..."), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 2) };
+        var btnToggle = new Button { Text = L.T("Вкл / Выкл", "Enable / Disable", "启用 / 禁用"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 2) };
+        var btnDelete = new Button { Text = L.T("Удалить", "Remove", "删除"), Tag = "danger", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 2) };
+        var btnClose = new Button { Text = L.T("Закрыть", "Close", "关闭"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 2), DialogResult = DialogResult.OK };
+
+        void EditSelected()
+        {
+            int idx = list.SelectedIndex;
+            if (idx < 0) return;
+            AppProfile? existing;
+            lock (_gate)
+                existing = idx < _profiles.Count ? _profiles[idx] : null;
+            if (existing is null) return;
+
+            if (ShowProfileEditorDialog(form, existing.ExeName, existing) is { } updated)
+            {
+                lock (_gate)
+                {
+                    if (idx < _profiles.Count)
+                        _profiles[idx] = updated;
+                }
+                SaveToDisk();
+                SyncTimerState();
+                RefreshList();
+                if (idx < list.Items.Count) list.SelectedIndex = idx;
+            }
+        }
 
         btnAdd.Click += (_, _) =>
         {
@@ -379,6 +515,8 @@ internal sealed class AppProfileService : IDisposable
                 RefreshList();
             }
         };
+        btnEdit.Click += (_, _) => EditSelected();
+        list.DoubleClick += (_, _) => EditSelected();
 
         btnToggle.Click += (_, _) =>
         {
@@ -409,7 +547,7 @@ internal sealed class AppProfileService : IDisposable
             RefreshList();
         };
 
-        btnPanel.Controls.AddRange([btnAdd, btnToggle, btnDelete, btnClose]);
+        btnPanel.Controls.AddRange([btnAdd, btnEdit, btnToggle, btnDelete, btnClose]);
         root.Controls.Add(lblHint, 0, 0);
         root.Controls.Add(list, 0, 1);
         root.Controls.Add(btnPanel, 0, 2);
@@ -418,9 +556,10 @@ internal sealed class AppProfileService : IDisposable
         form.CancelButton = btnClose;
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
+        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
         form.Resize += (_, _) => lblHint.MaximumSize = new Size(Math.Max(ThemePalette.Scale(form, 260), root.ClientSize.Width - ThemePalette.Scale(form, 8)), 0);
-        form.ShowDialog();
-        ProcessEfficiency.TrimWorkingSet();
+        return form;
     }
 
     private static AppProfile? ShowAddProfileDialog(IWin32Window owner)
@@ -434,8 +573,23 @@ internal sealed class AppProfileService : IDisposable
             return null;
 
         string exeName = Path.GetFileName(ofd.FileName);
+        return ShowProfileEditorDialog(owner, exeName, existing: null);
+    }
 
-        using var dlg = new Form
+    private static AppProfile? ShowProfileEditorDialog(IWin32Window? owner, string exeName, AppProfile? existing)
+    {
+        using var dlg = CreateProfileEditorDialogForm(exeName, existing, forceShowGpuControls: false, out var buildResult);
+        var dialogRes = owner is not null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+        return dialogRes == DialogResult.OK ? buildResult() : null;
+    }
+
+    private static Form CreateProfileEditorDialogForm(
+        string exeName,
+        AppProfile? existing,
+        bool forceShowGpuControls,
+        out Func<AppProfile> buildResult)
+    {
+        var dlg = new Form
         {
             Text = L.T($"Профиль для {exeName}", $"Profile for {exeName}", $"{exeName} 的配置"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -465,27 +619,118 @@ internal sealed class AppProfileService : IDisposable
             L.T("Отключён полностью", "Disabled", "完全关闭")
         ]);
         cmbTurbo.Width = ThemePalette.MeasureComboWidth(cmbTurbo, dlg, 280);
-        cmbTurbo.SelectedIndex = 1; // По умолчанию — игровой режим без фризов!
+        cmbTurbo.SelectedIndex = existing?.TurboMode switch
+        {
+            GpuController.CpuTurboMode.GamingCap => 1,
+            GpuController.CpuTurboMode.Enabled => 2,
+            GpuController.CpuTurboMode.Efficient => 3,
+            GpuController.CpuTurboMode.Disabled => 4,
+            null => existing is null ? 1 : 0,
+            _ => 1
+        };
         flow.Controls.Add(cmbTurbo);
 
         flow.Controls.Add(new Label { Text = L.T("Цветовой профиль экрана:", "Display color profile:", "屏幕色彩配置："), AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 8, 0, 0) });
         var cmbColor = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         cmbColor.Items.AddRange([L.T("Не менять", "Do not change", "不更改"), "Native", "sRGB", "DCI-P3"]);
         cmbColor.Width = ThemePalette.MeasureComboWidth(cmbColor, dlg, 280);
-        cmbColor.SelectedIndex = 0;
+        cmbColor.SelectedIndex = existing?.ColorPreset switch
+        {
+            ExtendedTools.DisplayColorPreset.Native => 1,
+            ExtendedTools.DisplayColorPreset.Srgb => 2,
+            ExtendedTools.DisplayColorPreset.DciP3 => 3,
+            _ => 0
+        };
         flow.Controls.Add(cmbColor);
 
+        bool hasNvidia = forceShowGpuControls || HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
         var cbHunter = new CheckBox
         {
             Text = L.T("Включать режим HUNTER (только от сети)", "Enable HUNTER mode (when on AC)", "插电时自动开启 HUNTER 模式"),
+            Checked = existing?.EnableHunterOnAc ?? false,
             AutoSize = true,
-            Visible = GpuController.HasDiscreteGpu(),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 8, 0, 10)
+            Visible = forceShowGpuControls || GpuController.HasDiscreteGpu(),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 8, 0, 4)
         };
         flow.Controls.Add(cbHunter);
 
-        var btns = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true };
-        var btnOk = new Button { Text = L.T("Сохранить", "Save", "保存"), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 10, 3, 10, 3), DialogResult = DialogResult.OK };
+        var cbGpuOc = new CheckBox
+        {
+            Text = L.T("Разгон dGPU NVIDIA при запуске (сброс в 0/0 после выхода)", "Apply NVIDIA dGPU OC on launch (resets on exit)", "启动时应用 NVIDIA 显卡超频（退出后归零）"),
+            Checked = existing is { } ex && (ex.GpuCoreMhz.HasValue || ex.GpuMemMhz.HasValue),
+            AutoSize = true,
+            Visible = hasNvidia,
+            Margin = ThemePalette.ScalePadding(dlg, 0, 6, 0, 4)
+        };
+
+        string gpuName = GpuOverclockController.GetEffectiveGpuName();
+        int maxCore = GpuOverclockController.GetEffectiveMaxCoreMhz(gpuName);
+        int maxMem = GpuOverclockController.GetEffectiveMaxMemMhz(gpuName);
+        var (recCore, recMem) = GpuOverclockController.GetRecommendedGamingOffsets(gpuName);
+
+        var ocPanel = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            Visible = hasNvidia,
+            Margin = ThemePalette.ScalePadding(dlg, 14, 0, 0, 8)
+        };
+
+        var ocPresetFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 4) };
+        var btnOcStock = new Button { Text = L.T("Сток (0/0)", "Stock (0/0)", "默认 (0/0)"), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 6, 2, 6, 2), Margin = ThemePalette.ScalePadding(dlg, 0, 0, 4, 2) };
+        var btnOcGame = new Button { Text = L.T($"Игровой (+{recCore}/+{recMem})", $"Gaming (+{recCore}/+{recMem})", $"游戏 (+{recCore}/+{recMem})"), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 6, 2, 6, 2), Margin = ThemePalette.ScalePadding(dlg, 0, 0, 4, 2) };
+        var btnOcMax = new Button { Text = L.T($"Макс (+{maxCore}/+{maxMem})", $"Max (+{maxCore}/+{maxMem})", $"最大 (+{maxCore}/+{maxMem})"), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 6, 2, 6, 2), Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 2) };
+        ocPresetFlow.Controls.AddRange([btnOcStock, btnOcGame, btnOcMax]);
+
+        var ocNumsFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = new Padding(0) };
+        var numCore = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = maxCore,
+            Increment = 15,
+            Value = Math.Clamp(existing?.GpuCoreMhz ?? recCore, 0, maxCore),
+            Width = ThemePalette.Scale(dlg, 72),
+            Margin = ThemePalette.ScalePadding(dlg, 4, 0, 10, 0)
+        };
+        var numMem = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = maxMem,
+            Increment = 25,
+            Value = Math.Clamp(existing?.GpuMemMhz ?? recMem, 0, maxMem),
+            Width = ThemePalette.Scale(dlg, 78),
+            Margin = ThemePalette.ScalePadding(dlg, 4, 0, 0, 0)
+        };
+        ocNumsFlow.Controls.AddRange([
+            new Label { Text = L.T("Ядро (+МГц):", "Core (+MHz):", "核心 (+MHz)："), AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 3, 0, 0) },
+            numCore,
+            new Label { Text = L.T("Память (+МГц):", "Mem (+MHz):", "显存 (+MHz)："), AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 3, 0, 0) },
+            numMem
+        ]);
+
+        void SyncOcEnabled()
+        {
+            bool on = cbGpuOc.Checked;
+            btnOcStock.Enabled = on;
+            btnOcGame.Enabled = on;
+            btnOcMax.Enabled = on;
+            numCore.Enabled = on;
+            numMem.Enabled = on;
+        }
+        SyncOcEnabled();
+        cbGpuOc.CheckedChanged += (_, _) => SyncOcEnabled();
+        btnOcStock.Click += (_, _) => { numCore.Value = 0; numMem.Value = 0; };
+        btnOcGame.Click += (_, _) => { numCore.Value = Math.Clamp(recCore, 0, maxCore); numMem.Value = Math.Clamp(recMem, 0, maxMem); };
+        btnOcMax.Click += (_, _) => { numCore.Value = maxCore; numMem.Value = maxMem; };
+
+        ocPanel.Controls.Add(ocPresetFlow);
+        ocPanel.Controls.Add(ocNumsFlow);
+        flow.Controls.Add(cbGpuOc);
+        flow.Controls.Add(ocPanel);
+
+        var btns = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Anchor = AnchorStyles.Right, Margin = ThemePalette.ScalePadding(dlg, 0, 4, 0, 0) };
+        var btnOk = new Button { Text = L.T("Сохранить", "Save", "保存"), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 10, 3, 10, 3), Margin = ThemePalette.ScalePadding(dlg, 8, 0, 0, 0), DialogResult = DialogResult.OK };
         var btnCancel = new Button { Text = L.T("Отмена", "Cancel", "取消"), AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 10, 3, 10, 3), DialogResult = DialogResult.Cancel };
         btns.Controls.AddRange([btnCancel, btnOk]);
         flow.Controls.Add(btns);
@@ -495,34 +740,39 @@ internal sealed class AppProfileService : IDisposable
         dlg.CancelButton = btnCancel;
         ThemePalette.Apply(dlg);
         ThemePalette.ClampFormToWorkingArea(dlg);
+        dlg.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(dlg);
+        dlg.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(dlg);
 
-        if (dlg.ShowDialog(owner) != DialogResult.OK)
-            return null;
+        buildResult = () =>
+        {
+            GpuController.CpuTurboMode? turbo = cmbTurbo.SelectedIndex switch
+            {
+                1 => GpuController.CpuTurboMode.GamingCap,
+                2 => GpuController.CpuTurboMode.Enabled,
+                3 => GpuController.CpuTurboMode.Efficient,
+                4 => GpuController.CpuTurboMode.Disabled,
+                _ => null
+            };
+            ExtendedTools.DisplayColorPreset? color = cmbColor.SelectedIndex switch
+            {
+                1 => ExtendedTools.DisplayColorPreset.Native,
+                2 => ExtendedTools.DisplayColorPreset.Srgb,
+                3 => ExtendedTools.DisplayColorPreset.DciP3,
+                _ => null
+            };
+            return new AppProfile
+            {
+                ExeName = exeName,
+                Enabled = existing?.Enabled ?? true,
+                TurboMode = turbo,
+                ColorPreset = color,
+                EnableHunterOnAc = cbHunter.Checked,
+                GpuCoreMhz = cbGpuOc.Checked ? (int)numCore.Value : null,
+                GpuMemMhz = cbGpuOc.Checked ? (int)numMem.Value : null
+            };
+        };
 
-        GpuController.CpuTurboMode? turbo = cmbTurbo.SelectedIndex switch
-        {
-            1 => GpuController.CpuTurboMode.GamingCap,
-            2 => GpuController.CpuTurboMode.Enabled,
-            3 => GpuController.CpuTurboMode.Efficient,
-            4 => GpuController.CpuTurboMode.Disabled,
-            _ => null
-        };
-        ExtendedTools.DisplayColorPreset? color = cmbColor.SelectedIndex switch
-        {
-            1 => ExtendedTools.DisplayColorPreset.Native,
-            2 => ExtendedTools.DisplayColorPreset.Srgb,
-            3 => ExtendedTools.DisplayColorPreset.DciP3,
-            _ => null
-        };
-
-        return new AppProfile
-        {
-            ExeName = exeName,
-            Enabled = true,
-            TurboMode = turbo,
-            ColorPreset = color,
-            EnableHunterOnAc = cbHunter.Checked
-        };
+        return dlg;
     }
 
     public void Dispose()

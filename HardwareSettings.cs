@@ -117,6 +117,7 @@ internal static class HardwareSettings
     private const string ExperimentalFnTriggersEnabledValue = "ExperimentalFnTriggersEnabled";
     private const string ExperimentalFnMultimediaHookEnabledValue = "ExperimentalFnMultimediaHookEnabled";
     private const string ExperimentalFnSuppressMultimediaDefaultValue = "ExperimentalFnSuppressMultimediaDefault";
+    private const string ExperimentalHideUnsupportedValue = "ExperimentalHideUnsupported";
     private const string ExperimentalBiosBrightnessFallbackValue = "ExperimentalBiosBrightnessFallback";
     private const string ExperimentalCameraBiosSpoofEnabledValue = "ExperimentalCameraBiosSpoofEnabled";
     private const string ExperimentalCameraBiosTargetModelValue = "ExperimentalCameraBiosTargetModel";
@@ -908,16 +909,24 @@ internal static class HardwareSettings
         set => WriteString(LastCrashSummaryValue, value);
     }
 
+    internal static bool ResolveDefaultTrueFlag(int? rawValue) => rawValue is not 0;
+
     internal static bool UiEcoQoSOptOut
     {
-        get => ReadInt(UiEcoQoSOptOutValue) is not 0;
+        get => ResolveDefaultTrueFlag(ReadInt(UiEcoQoSOptOutValue));
         set => WriteInt(UiEcoQoSOptOutValue, value ? 1 : 0);
     }
 
     internal static bool WmiWorkerEcoQoSOptOut
     {
-        get => ReadInt(WmiWorkerEcoQoSOptOutValue) is { } v && v != 0;
+        get => ResolveDefaultTrueFlag(ReadInt(WmiWorkerEcoQoSOptOutValue));
         set => WriteInt(WmiWorkerEcoQoSOptOutValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalHideUnsupported
+    {
+        get => ResolveDefaultTrueFlag(ReadInt(ExperimentalHideUnsupportedValue));
+        set => WriteInt(ExperimentalHideUnsupportedValue, value ? 1 : 0);
     }
 
     internal static bool KvmStationEnabled
@@ -1059,7 +1068,7 @@ internal static class HardwareSettings
            || FanFullSpeedEnabled
            || AutoDisableTouchpadOnMouse
            || TouchscreenDisabled
-           || WmiWorkerEcoQoSOptOut
+           || !WmiWorkerEcoQoSOptOut
            || !UiEcoQoSOptOut
            || ExperimentalLegacyBacklightWmi
            || ExperimentalBiosBrightnessFallback

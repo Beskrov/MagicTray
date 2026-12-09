@@ -259,7 +259,181 @@ internal static class CustomHotkeyManager
         catch { }
     }
 
-    private static Form? _screenOverlay;
+    private sealed class BlackoutCurtainForm : Form
+    {
+        private const int WmEraseBkgnd = 0x0014;
+
+        internal BlackoutCurtainForm(Rectangle bounds)
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            BackColor = Color.Black;
+            TopMost = true;
+            ShowInTaskbar = false;
+            KeyPreview = true;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = bounds;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
+            UpdateStyles();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+            => e.Graphics.FillRectangle(Brushes.Black, ClientRectangle);
+
+        protected override void OnPaint(PaintEventArgs e)
+            => e.Graphics.FillRectangle(Brushes.Black, ClientRectangle);
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmEraseBkgnd)
+            {
+                m.Result = (IntPtr)1;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+    }
+
+    private static readonly List<BlackoutCurtainForm> _screenOverlays = [];
+    private static bool _curtainCursorHidden;
+    private static byte? _curtainSavedBrightness;
+
+    internal static bool MatchesActionFilter(string? label, string? filter)
+    {
+        if (string.IsNullOrWhiteSpace(filter))
+            return true;
+        if (string.IsNullOrWhiteSpace(label))
+            return false;
+
+        foreach (string token in filter.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (label.IndexOf(token, StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+        }
+        return true;
+    }
+
+    internal static IReadOnlyList<(string? Id, string Label)> GetSortedActionChoices(bool includeNone, string? filter = null)
+    {
+        var list = new List<(string? Id, string Label)>(Actions.Length + 1);
+        if (includeNone)
+        {
+            string noneLabel = L.T("Выкл (не назначено)", "Off (unassigned)", "关闭（未分配）");
+            if (MatchesActionFilter(noneLabel, filter))
+                list.Add((null, noneLabel));
+        }
+
+        var pinnedTop = new List<(string? Id, string Label)>();
+        var regular = new List<(string? Id, string Label)>();
+        foreach (var act in Actions)
+        {
+            if (!MatchesActionFilter(act.Label, filter))
+                continue;
+            if (act.Id is "run_exe" or "open_url")
+                pinnedTop.Add((act.Id, act.Label));
+            else
+                regular.Add((act.Id, act.Label));
+        }
+
+        regular.Sort((a, b) => string.Compare(a.Label, b.Label, StringComparison.CurrentCultureIgnoreCase));
+        list.AddRange(regular);
+        list.AddRange(pinnedTop);
+        return list;
+    }
+
+    internal static (TextBox FilterBox, ComboBox ActionCombo, Func<string?> GetSelectedId, Action<string?> SelectId)
+        CreateSearchableActionPicker(
+            Control dpiHost,
+            bool includeNone,
+            string? initialActionId,
+            int preferredWidthLogicalPx = 360)
+    {
+        var txtFilter = new TextBox
+        {
+            PlaceholderText = L.T("🔍 Поиск действия (например: экран, GPU, звук)…", "🔍 Filter actions (e.g. display, GPU, sound)...", "🔍 搜索操作（例如：屏幕、显卡、音量）..."),
+            Margin = ThemePalette.ScalePadding(dpiHost, 0, 0, 0, 4)
+        };
+        var cmb = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Margin = new Padding(0)
+        };
+
+        var currentChoices = new List<(string? Id, string Label)>();
+        bool updating = false;
+
+        int maxMeasuredW = 0;
+        var allInitial = GetSortedActionChoices(includeNone);
+        foreach (var ch in allInitial)
+            maxMeasuredW = Math.Max(maxMeasuredW, TextRenderer.MeasureText(ch.Label, cmb.Font).Width);
+        int extraPad = (int)Math.Ceiling(56 * (dpiHost.DeviceDpi / 96.0));
+        int minComboW = Math.Min(ThemePalette.Scale(dpiHost, preferredWidthLogicalPx), maxMeasuredW + extraPad);
+        cmb.MinimumSize = new Size(Math.Max(ThemePalette.Scale(dpiHost, 200), minComboW), 0);
+        cmb.DropDownWidth = Math.Min(ThemePalette.Scale(dpiHost, 540), maxMeasuredW + extraPad);
+        txtFilter.MinimumSize = new Size(cmb.MinimumSize.Width, 0);
+
+        string? selectedId = initialActionId;
+
+        void Populate(string? preferredId)
+        {
+            updating = true;
+            try
+            {
+                currentChoices.Clear();
+                currentChoices.AddRange(GetSortedActionChoices(includeNone, txtFilter.Text));
+                cmb.BeginUpdate();
+                cmb.Items.Clear();
+                foreach (var ch in currentChoices)
+                    cmb.Items.Add(ch.Label);
+
+                if (currentChoices.Count > 0)
+                {
+                    int idx = string.IsNullOrWhiteSpace(preferredId)
+                        ? 0
+                        : currentChoices.FindIndex(c => string.Equals(c.Id, preferredId, StringComparison.OrdinalIgnoreCase));
+                    if (idx < 0)
+                        idx = 0;
+                    cmb.SelectedIndex = idx;
+                    selectedId = currentChoices[idx].Id;
+                }
+                else
+                {
+                    selectedId = null;
+                }
+                cmb.EndUpdate();
+            }
+            finally
+            {
+                updating = false;
+            }
+        }
+
+        cmb.SelectedIndexChanged += (_, _) =>
+        {
+            if (updating)
+                return;
+            selectedId = cmb.SelectedIndex >= 0 && cmb.SelectedIndex < currentChoices.Count
+                ? currentChoices[cmb.SelectedIndex].Id
+                : null;
+        };
+
+        txtFilter.TextChanged += (_, _) => Populate(selectedId);
+        Populate(initialActionId);
+
+        string? GetId() => cmb.SelectedIndex >= 0 && cmb.SelectedIndex < currentChoices.Count
+            ? currentChoices[cmb.SelectedIndex].Id
+            : selectedId;
+
+        void SetId(string? id)
+        {
+            selectedId = id;
+            if (!string.IsNullOrEmpty(txtFilter.Text))
+                txtFilter.Text = "";
+            else
+                Populate(id);
+        }
+
+        return (txtFilter, cmb, GetId, SetId);
+    }
 
     private static byte? TryGetScreenBrightness()
     {
@@ -303,6 +477,27 @@ internal static class CustomHotkeyManager
     }
     internal static void TriggerBuiltInScreenOff()
         => ExecuteBuiltInWindowsAction(new HotkeyEntry { ActionId = "screen_off" });
+
+    private static void CloseAllScreenCurtains()
+    {
+        var existing = _screenOverlays.ToList();
+        _screenOverlays.Clear();
+        foreach (var overlay in existing)
+        {
+            if (!overlay.IsDisposed)
+                overlay.Close();
+        }
+        if (_curtainCursorHidden)
+        {
+            _curtainCursorHidden = false;
+            try { Cursor.Show(); } catch { }
+        }
+        if (_curtainSavedBrightness is { } saved)
+        {
+            _curtainSavedBrightness = null;
+            _ = Task.Run(() => TrySetScreenBrightness(saved));
+        }
+    }
 
     internal static bool TriggerActionById(string actionId, string? exePath = null)
     {
@@ -363,55 +558,63 @@ internal static class CustomHotkeyManager
             switch (entry.ActionId)
             {
                 case "screen_off":
-                    if (_screenOverlay is { IsDisposed: false })
+                    if (_screenOverlays.Any(o => !o.IsDisposed))
                     {
-                        _screenOverlay.Close();
+                        CloseAllScreenCurtains();
                         return true;
                     }
 
-                    byte? savedBrightness = TryGetScreenBrightness();
-                    if (savedBrightness.HasValue && savedBrightness.Value > 0)
-                        TrySetScreenBrightness(0);
-
                     long openedAt = Environment.TickCount64;
-                    bool cursorHidden = false;
-
-                    var overlay = new Form
+                    bool closing = false;
+                    void CloseCurtainsIfReady()
                     {
-                        FormBorderStyle = FormBorderStyle.None,
-                        BackColor = Color.Black,
-                        TopMost = true,
-                        ShowInTaskbar = false,
-                        KeyPreview = true,
-                        StartPosition = FormStartPosition.Manual,
-                        Bounds = SystemInformation.VirtualScreen
-                    };
-
-                    void CloseIfReady()
-                    {
-                        if (Environment.TickCount64 - openedAt > 400)
-                            overlay.Close();
+                        if (closing || Environment.TickCount64 - openedAt <= 480)
+                            return;
+                        closing = true;
+                        CloseAllScreenCurtains();
                     }
 
-                    overlay.KeyDown += (_, _) => CloseIfReady();
-                    overlay.MouseDown += (_, _) => CloseIfReady();
-                    overlay.Shown += (_, _) =>
-                    {
-                        Cursor.Hide();
-                        cursorHidden = true;
-                    };
-                    overlay.FormClosed += (_, _) =>
-                    {
-                        if (cursorHidden) Cursor.Show();
-                        if (savedBrightness.HasValue)
-                            TrySetScreenBrightness(savedBrightness.Value);
-                        if (ReferenceEquals(_screenOverlay, overlay))
-                            _screenOverlay = null;
-                    };
+                    var screens = Screen.AllScreens;
+                    if (screens.Length == 0)
+                        screens = [Screen.PrimaryScreen!];
 
-                    _screenOverlay = overlay;
-                    overlay.Show();
-                    overlay.Activate();
+                    foreach (var scr in screens)
+                    {
+                        var overlay = new BlackoutCurtainForm(scr.Bounds);
+                        overlay.KeyDown += (_, _) => CloseCurtainsIfReady();
+                        overlay.MouseDown += (_, _) => CloseCurtainsIfReady();
+                        overlay.FormClosed += (_, _) =>
+                        {
+                            _screenOverlays.Remove(overlay);
+                            if (!closing && _screenOverlays.Count == 0)
+                            {
+                                closing = true;
+                                CloseAllScreenCurtains();
+                            }
+                        };
+                        _screenOverlays.Add(overlay);
+                    }
+
+                    if (!_curtainCursorHidden)
+                    {
+                        _curtainCursorHidden = true;
+                        try { Cursor.Hide(); } catch { }
+                    }
+
+                    foreach (var overlay in _screenOverlays)
+                        overlay.Show();
+                    if (_screenOverlays.Count > 0)
+                        _screenOverlays[0].Activate();
+
+                    // Убираем яркость встроенного экрана асинхронно уже ПОСЛЕ отрисовки чёрной шторки,
+                    // чтобы избежать вспышки/дёргания перед скрытием рабочего стола.
+                    _ = Task.Run(() =>
+                    {
+                        byte? saved = TryGetScreenBrightness();
+                        _curtainSavedBrightness = saved;
+                        if (saved.HasValue && saved.Value > 0)
+                            TrySetScreenBrightness(0);
+                    });
                     return true;
                 case "open_url":
                     if (!string.IsNullOrWhiteSpace(entry.ExePath))
@@ -546,11 +749,21 @@ internal static class CustomHotkeyManager
     internal static IReadOnlyList<(string Combo, string Action, bool Active)> GetConfiguredSummary()
         => _entries.Select(e => (FormatHotkey(e.Modifiers, e.Key), GetActionLabel(e), _registered.Values.Contains(e))).ToList();
 
+    internal static Form BuildHotkeysDialogForTest() => CreateHotkeysDialogForm();
+
     internal static void ShowDialog()
     {
-        using var form = new Form
+        using var form = CreateHotkeysDialogForm();
+        form.ShowDialog();
+        ProcessEfficiency.TrimWorkingSet();
+    }
+
+    private static Form CreateHotkeysDialogForm()
+    {
+        var form = new Form
         {
             Text = L.T("Пользовательские хоткеи", "Custom hotkeys", "自定义快捷键"),
+            AutoScaleMode = AutoScaleMode.Dpi,
             StartPosition = FormStartPosition.CenterScreen,
             FormBorderStyle = FormBorderStyle.Sizable,
             MaximizeBox = true,
@@ -575,6 +788,7 @@ internal static class CustomHotkeyManager
         var list = new ListView
         {
             Dock = DockStyle.Fill,
+            MinimumSize = ThemePalette.ScaleSize(form, 0, 110),
             View = View.Details,
             FullRowSelect = true,
             GridLines = true,
@@ -603,16 +817,20 @@ internal static class CustomHotkeyManager
         {
             ColumnCount = 2,
             RowCount = 3,
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = ThemePalette.ScalePadding(form, 0, 10, 0, 8)
         };
         inputGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ThemePalette.Scale(form, 250)));
         inputGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        inputGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        inputGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        inputGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var lblKey = new Label { Text = L.T("Сочетание (нажмите клавиши):", "Shortcut (press keys):", "组合键（请按下按键）："), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4) };
         var lblAct = new Label { Text = L.T("Действие:", "Action:", "操作："), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 8, 0, 0, 4) };
-        var txtKey = new TextBox { Dock = DockStyle.Fill, ReadOnly = true, PlaceholderText = L.T("Например: Ctrl + Alt + H", "e.g. Ctrl + Alt + H", "例如：Ctrl + Alt + H"), Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 6) };
+        var txtKey = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top, ReadOnly = true, PlaceholderText = L.T("Например: Ctrl + Alt + H", "e.g. Ctrl + Alt + H", "例如：Ctrl + Alt + H"), Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 6) };
         uint capturedMods = 0;
         uint capturedKey = 0;
 
@@ -639,14 +857,51 @@ internal static class CustomHotkeyManager
             txtKey.Text = FormatHotkey(capturedMods, capturedKey);
         };
 
-        var cmbAct = new ComboBox
+        var (txtActFilter, cmbAct, getActionId, _) = CreateSearchableActionPicker(form, includeNone: false, initialActionId: null, preferredWidthLogicalPx: 410);
+        txtActFilter.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4);
+        cmbAct.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 2);
+        var actPickerPanel = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill,
-            DropDownStyle = ComboBoxStyle.DropDownList,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(form, 0, 0, 0, 5),
             Margin = ThemePalette.ScalePadding(form, 8, 0, 0, 6)
         };
-        foreach (var a in Actions) cmbAct.Items.Add(a.Label);
-        cmbAct.SelectedIndex = 0;
+        bool syncingPicker = false;
+        void SyncPickerLayout()
+        {
+            if (syncingPicker)
+                return;
+            syncingPicker = true;
+            try
+            {
+                int w = Math.Max(cmbAct.MinimumSize.Width, actPickerPanel.ClientSize.Width);
+                if (w > 0)
+                {
+                    if (txtActFilter.Width != w) txtActFilter.Width = w;
+                    if (cmbAct.Width != w) cmbAct.Width = w;
+                }
+                actPickerPanel.PerformLayout();
+                int minParentH = cmbAct.Bottom + actPickerPanel.Padding.Bottom;
+                if (minParentH > 0 && actPickerPanel.MinimumSize.Height != minParentH)
+                    actPickerPanel.MinimumSize = new Size(0, minParentH);
+                inputGrid.PerformLayout();
+            }
+            finally
+            {
+                syncingPicker = false;
+            }
+        }
+        actPickerPanel.SizeChanged += (_, _) => SyncPickerLayout();
+        cmbAct.HandleCreated += (_, _) => SyncPickerLayout();
+        cmbAct.FontChanged += (_, _) => { actPickerPanel.MinimumSize = Size.Empty; SyncPickerLayout(); };
+        cmbAct.Resize += (_, _) => SyncPickerLayout();
+        cmbAct.LocationChanged += (_, _) => SyncPickerLayout();
+        actPickerPanel.Controls.Add(txtActFilter);
+        actPickerPanel.Controls.Add(cmbAct);
 
         var exePanel = new TableLayoutPanel
         {
@@ -672,7 +927,7 @@ internal static class CustomHotkeyManager
 
         cmbAct.SelectedIndexChanged += (_, _) =>
         {
-            var selId = Actions[cmbAct.SelectedIndex].Id;
+            var selId = getActionId();
             bool isExe = selId == "run_exe";
             bool isUrl = selId == "open_url";
             exePanel.Visible = isExe || isUrl;
@@ -685,7 +940,7 @@ internal static class CustomHotkeyManager
         inputGrid.Controls.Add(lblKey, 0, 0);
         inputGrid.Controls.Add(lblAct, 1, 0);
         inputGrid.Controls.Add(txtKey, 0, 1);
-        inputGrid.Controls.Add(cmbAct, 1, 1);
+        inputGrid.Controls.Add(actPickerPanel, 1, 1);
         inputGrid.Controls.Add(exePanel, 0, 2);
         inputGrid.SetColumnSpan(exePanel, 2);
 
@@ -714,20 +969,22 @@ internal static class CustomHotkeyManager
                 MessageBox.Show(form, L.T("Нажмите сочетание клавиш (с Ctrl, Alt или Shift) в поле слева.", "Press a shortcut (with Ctrl, Alt or Shift) in the left field.", "请在左侧框中按下组合键（含 Ctrl、Alt 或 Shift）。"), L.T("Хоткей", "Hotkey", "快捷键"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            var act = Actions[cmbAct.SelectedIndex];
-            string? exe = (act.Id == "run_exe" || act.Id == "open_url") ? txtExe.Text.Trim() : null;
-            if (act.Id == "run_exe" && string.IsNullOrWhiteSpace(exe))
+            string? actId = getActionId();
+            if (string.IsNullOrWhiteSpace(actId))
+                return;
+            string? exe = (actId == "run_exe" || actId == "open_url") ? txtExe.Text.Trim() : null;
+            if (actId == "run_exe" && string.IsNullOrWhiteSpace(exe))
             {
                 MessageBox.Show(form, L.T("Выберите программу через кнопку «Обзор...».", "Select a program using the Browse button.", "请通过“浏览...”按钮选择程序。"), L.T("Хоткей", "Hotkey", "快捷键"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            if (act.Id == "open_url" && string.IsNullOrWhiteSpace(exe))
+            if (actId == "open_url" && string.IsNullOrWhiteSpace(exe))
             {
                 MessageBox.Show(form, L.T("Введите адрес веб-сайта (URL).", "Enter a website URL.", "请输入网址 (URL)。"), L.T("Хоткей", "Hotkey", "快捷键"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             _entries.RemoveAll(x => x.Modifiers == capturedMods && x.Key == capturedKey);
-            _entries.Add(new HotkeyEntry { Modifiers = capturedMods, Key = capturedKey, ActionId = act.Id, ExePath = exe });
+            _entries.Add(new HotkeyEntry { Modifiers = capturedMods, Key = capturedKey, ActionId = actId, ExePath = exe });
             Save();
             RegisterAll();
             RefreshList();
@@ -766,7 +1023,8 @@ internal static class CustomHotkeyManager
         ThemePalette.Apply(form);
         RefreshList();
         ThemePalette.ClampFormToWorkingArea(form);
-        form.ShowDialog();
-        ProcessEfficiency.TrimWorkingSet();
+        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        return form;
     }
 }
