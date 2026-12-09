@@ -41,6 +41,7 @@ internal sealed class SmartBacklightService : IDisposable
     private bool _turnedOffByAls;
     private bool _manualOffPaused;
     private bool _loggedManualPauseBlock;
+    private bool _pendingStrictAlsCheck;
     private bool _turnedOffByLid;
     private KeyboardBacklightLevel? _levelBeforeLidClose;
     private KeyboardBacklightLevel? _lastActiveLevel;
@@ -65,14 +66,21 @@ internal sealed class SmartBacklightService : IDisposable
     internal static (float TurnOnBelowLux, float TurnOffAboveLux) GetAlsHysteresisThresholds(int darkThresholdLux)
     {
         int clamped = Math.Clamp(darkThresholdLux, 5, 200);
+        if (clamped < 10)
+            return (clamped, Math.Max(clamped + 7, (int)Math.Round(clamped * 2.4)));
         return (clamped, Math.Max(clamped + 20, (int)Math.Round(clamped * 2.2)));
     }
 
     /// <summary>Гистерезис датчика освещённости (ALS): исключает моргание на границе яркости.</summary>
-    internal static bool EvaluateAmbientLight(float lux, bool currentlyOn, float turnOnBelowLux = 20f, float turnOffAboveLux = 45f)
+    internal static bool EvaluateAmbientLight(
+        float lux,
+        bool currentlyOn,
+        float turnOnBelowLux = 20f,
+        float turnOffAboveLux = 45f,
+        bool forceStrictThreshold = false)
     {
         if (lux <= turnOnBelowLux) return true;
-        if (lux > turnOffAboveLux) return false;
+        if (forceStrictThreshold || lux > turnOffAboveLux) return false;
         return currentlyOn;
     }
 
@@ -149,6 +157,7 @@ internal sealed class SmartBacklightService : IDisposable
             _loggedManualPauseBlock = false;
         }
 
+        _pendingStrictAlsCheck = HardwareSettings.SmartBacklightAlsEnabled;
         _lastAlsCheckTick = 0;
         SyncTimerState();
 
@@ -261,6 +270,7 @@ internal sealed class SmartBacklightService : IDisposable
     {
         _turnedOffByIdle = false;
         _turnedOffByAls = false;
+        _pendingStrictAlsCheck = false;
         _loggedManualPauseBlock = false;
         _manualOffPaused = level == KeyboardBacklightLevel.Off;
         if (level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
@@ -363,10 +373,13 @@ internal sealed class SmartBacklightService : IDisposable
         if (!bypassInterval && _lastAlsCheckTick != 0 && now - _lastAlsCheckTick < 5_000L)
             return;
 
-        _lastAlsCheckTick = now;
         var reading = AmbientLightSensor.TryReadLux();
         if (!reading.HasReading)
             return;
+
+        _lastAlsCheckTick = now;
+        bool strictThreshold = _pendingStrictAlsCheck;
+        _pendingStrictAlsCheck = false;
 
         var (onBelow, offAbove) = GetAlsHysteresisThresholds(HardwareSettings.SmartBacklightAlsThresholdLux);
         if (_manualOffPaused)
@@ -393,7 +406,7 @@ internal sealed class SmartBacklightService : IDisposable
             return;
 
         bool currentlyOn = HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off;
-        bool wantOn = EvaluateAmbientLight(reading.Lux, currentlyOn, onBelow, offAbove);
+        bool wantOn = EvaluateAmbientLight(reading.Lux, currentlyOn, onBelow, offAbove, forceStrictThreshold: strictThreshold);
         if (wantOn && !currentlyOn)
         {
             _turnedOffByAls = false;
@@ -404,7 +417,9 @@ internal sealed class SmartBacklightService : IDisposable
         else if (!wantOn && currentlyOn)
         {
             _turnedOffByAls = true;
-            AppLog.Info($"SmartBacklight ALS: bright ({reading.Lux:F1} lx > {offAbove:F0} lx) -> turning backlight off");
+            AppLog.Info(strictThreshold
+                ? $"SmartBacklight ALS: above threshold on enable ({reading.Lux:F1} lx > {onBelow:F0} lx) -> turning backlight off"
+                : $"SmartBacklight ALS: bright ({reading.Lux:F1} lx > {offAbove:F0} lx) -> turning backlight off");
             _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
         }
         else if (wantOn && _turnedOffByAls)

@@ -2606,12 +2606,13 @@ public class Wave2Tests
     {
         var (on5, off5) = SmartBacklightService.GetAlsHysteresisThresholds(5);
         Assert.Equal(5f, on5);
-        Assert.Equal(25f, off5);
+        Assert.Equal(12f, off5);
         Assert.True(SmartBacklightService.EvaluateAmbientLight(5.0f, currentlyOn: false, on5, off5));
         Assert.True(SmartBacklightService.EvaluateAmbientLight(0.0f, currentlyOn: false, on5, off5));
-        Assert.True(SmartBacklightService.EvaluateAmbientLight(15.0f, currentlyOn: true, on5, off5));
-        Assert.False(SmartBacklightService.EvaluateAmbientLight(15.0f, currentlyOn: false, on5, off5));
-        Assert.False(SmartBacklightService.EvaluateAmbientLight(26.0f, currentlyOn: true, on5, off5));
+        Assert.True(SmartBacklightService.EvaluateAmbientLight(9.4f, currentlyOn: true, on5, off5));
+        Assert.False(SmartBacklightService.EvaluateAmbientLight(9.4f, currentlyOn: true, on5, off5, forceStrictThreshold: true));
+        Assert.False(SmartBacklightService.EvaluateAmbientLight(9.4f, currentlyOn: false, on5, off5));
+        Assert.False(SmartBacklightService.EvaluateAmbientLight(13.0f, currentlyOn: true, on5, off5));
 
         // When Auto ALS is active, chosen SmartBacklightAlsLevel (Weak/Strong) wins over Startup/LastActive fallback.
         Assert.Equal(
