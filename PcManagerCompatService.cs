@@ -14,6 +14,16 @@ internal readonly record struct CompetingSoftwareInfo(
     string PrimaryAppName,
     IReadOnlyList<string> MatchedProcesses);
 
+internal sealed record ConflictingSoftwareItem(
+    string Id,
+    string Name,
+    string? Version,
+    string ConflictImpact,
+    bool IsRunning,
+    string StatusText,
+    string? UninstallCommand,
+    string? ServiceName);
+
 /// <summary>
 /// Пассивное обнаружение параллельно запущенной фирменной программы управления ноутбуком
 /// (HONOR PC Manager) и безопасный режим совместимости без остановки чужих процессов или служб.
@@ -72,6 +82,34 @@ internal static class PcManagerCompatService
     private static long _cachedTick = -CacheTtlMilliseconds;
     private static bool _dialogOpen;
 
+    private const uint ScManagerConnect = 0x0001;
+    private const uint ServiceQueryStatus = 0x0004;
+    private const uint ServiceRunningState = 0x00000004;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ServiceStatusWin32
+    {
+        public uint dwServiceType;
+        public uint dwCurrentState;
+        public uint dwControlsAccepted;
+        public uint dwWin32ExitCode;
+        public uint dwServiceSpecificExitCode;
+        public uint dwCheckPoint;
+        public uint dwWaitHint;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManagerW(string? lpMachineName, string? lpDatabaseName, uint dwDesiredAccess);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenServiceW(IntPtr hSCManager, string lpServiceName, uint dwDesiredAccess);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatus(IntPtr hService, out ServiceStatusWin32 lpServiceStatus);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CloseServiceHandle(IntPtr hSCObject);
+
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
@@ -93,7 +131,209 @@ internal static class PcManagerCompatService
             || trimmed.Contains("Honor PCManager", StringComparison.OrdinalIgnoreCase)
             || trimmed.Contains("HUAWEI PC Manager", StringComparison.OrdinalIgnoreCase)
             || trimmed.Contains("荣耀电脑管家", StringComparison.Ordinal)
+            || trimmed.Contains("华为电脑管家", StringComparison.Ordinal)
             || trimmed.Contains("电脑管家", StringComparison.Ordinal);
+    }
+
+    internal static bool IsOsdDisplayName(string? displayName, string? publisher, bool hasOsdFolderOrService = false)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+            return false;
+
+        string trimmed = displayName.Trim();
+        string pub = publisher?.Trim() ?? string.Empty;
+        if (trimmed.StartsWith("HONOR OSD", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("Huawei OSD", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return trimmed.Equals("OSD", StringComparison.OrdinalIgnoreCase)
+            && (pub.Contains("Honor", StringComparison.OrdinalIgnoreCase)
+                || pub.Contains("Huawei", StringComparison.OrdinalIgnoreCase)
+                || hasOsdFolderOrService);
+    }
+
+    internal static (string FileName, string Arguments)? ParseUninstallCommand(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        string s = raw.Trim();
+        string file;
+        string args = string.Empty;
+
+        if (s.StartsWith('"'))
+        {
+            int endQuote = s.IndexOf('"', 1);
+            if (endQuote <= 1)
+                return null;
+            file = s[1..endQuote].Trim();
+            args = s[(endQuote + 1)..].Trim();
+        }
+        else
+        {
+            int exeIdx = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            if (exeIdx >= 0)
+            {
+                int splitAt = exeIdx + 4;
+                if (splitAt == s.Length || char.IsWhiteSpace(s[splitAt]))
+                {
+                    file = s[..splitAt].Trim();
+                    args = splitAt < s.Length ? s[splitAt..].Trim() : string.Empty;
+                }
+                else
+                {
+                    int space = s.IndexOf(' ');
+                    file = space > 0 ? s[..space] : s;
+                    args = space > 0 ? s[(space + 1)..].Trim() : string.Empty;
+                }
+            }
+            else
+            {
+                int space = s.IndexOf(' ');
+                file = space > 0 ? s[..space] : s;
+                args = space > 0 ? s[(space + 1)..].Trim() : string.Empty;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(file))
+            return null;
+
+        // Для MSI-установок UninstallString нередко содержит /I{GUID} вместо /X{GUID}.
+        if (Path.GetFileName(file).Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileName(file).Equals("msiexec", StringComparison.OrdinalIgnoreCase))
+        {
+            args = System.Text.RegularExpressions.Regex.Replace(
+                args, @"(^|\s)/I(\{[0-9A-Fa-f\-]+\})", "$1/X$2",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        }
+
+        return (file, args);
+    }
+
+    private static bool? TryIsServiceRunning(string serviceName)
+    {
+        IntPtr scm = OpenSCManagerW(null, null, ScManagerConnect);
+        if (scm == IntPtr.Zero)
+            return null;
+        try
+        {
+            IntPtr svc = OpenServiceW(scm, serviceName, ServiceQueryStatus);
+            if (svc == IntPtr.Zero)
+                return null;
+            try
+            {
+                if (QueryServiceStatus(svc, out var st))
+                    return st.dwCurrentState == ServiceRunningState;
+                return null;
+            }
+            finally
+            {
+                _ = CloseServiceHandle(svc);
+            }
+        }
+        finally
+        {
+            _ = CloseServiceHandle(scm);
+        }
+    }
+
+    internal static IReadOnlyList<ConflictingSoftwareItem> DetectConflictingSoftwareItems()
+    {
+        var items = new List<ConflictingSoftwareItem>();
+        var live = DetectLive(bypassCache: true);
+        bool osdRunning = IsBackgroundOsdRunning(bypassCache: false);
+        bool? osdServiceRunning = TryIsServiceRunning("OSDServer");
+        bool hasOsdServiceOrDir = osdServiceRunning.HasValue
+            || Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "HONOR", "OSD"))
+            || Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Huawei", "OSD"));
+
+        (string Name, string? Version, string? Uninstall)? pcManagerEntry = null;
+        (string Name, string? Version, string? Uninstall)? osdEntry = null;
+
+        string[] uninstallRoots =
+        [
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        ];
+
+        void ScanRegistryHive(RegistryKey baseKey)
+        {
+            foreach (string path in uninstallRoots)
+            {
+                try
+                {
+                    using var root = baseKey.OpenSubKey(path);
+                    if (root is null) continue;
+                    foreach (string subName in root.GetSubKeyNames())
+                    {
+                        using var sub = root.OpenSubKey(subName);
+                        if (sub is null) continue;
+                        string? dn = sub.GetValue("DisplayName") as string;
+                        string? ver = sub.GetValue("DisplayVersion") as string;
+                        string? pub = sub.GetValue("Publisher") as string;
+                        string? uninst = sub.GetValue("UninstallString") as string;
+
+                        if (pcManagerEntry is null && IsPcManagerDisplayName(dn))
+                            pcManagerEntry = (dn!.Trim(), ver?.Trim(), uninst?.Trim());
+                        else if (osdEntry is null && IsOsdDisplayName(dn, pub, hasOsdServiceOrDir))
+                            osdEntry = (dn!.Trim(), ver?.Trim(), uninst?.Trim());
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        ScanRegistryHive(Registry.LocalMachine);
+        ScanRegistryHive(Registry.CurrentUser);
+
+        bool pcMgrProcActive = live.MatchedProcesses.Any(p =>
+            !BackgroundOsdProcesses.Contains(p));
+        if (pcManagerEntry is not null || pcMgrProcActive || IsOfficialManagerInstalled())
+        {
+            string name = pcManagerEntry?.Name ?? (string.IsNullOrWhiteSpace(live.PrimaryAppName) ? "HONOR / HUAWEI PC Manager" : live.PrimaryAppName);
+            string status = pcMgrProcActive
+                ? L.T("Активен в фоне", "Running in background", "正在后台运行")
+                : L.T("Установлен в системе", "Installed", "已安装");
+            items.Add(new ConflictingSoftwareItem(
+                "pc_manager",
+                name,
+                pcManagerEntry?.Version,
+                L.T("Перехватывает Fn+F10–F12, перезаписывает лимиты батареи, режимы питания, подсветку и тачпад.",
+                    "Intercepts Fn+F10–F12, overwrites battery charge limits, power modes, backlight, and touchpad.",
+                    "拦截 Fn+F10–F12，并可能覆盖电池上限、性能模式、背光与触控板设置。"),
+                pcMgrProcActive,
+                status,
+                pcManagerEntry?.Uninstall,
+                null));
+        }
+
+        bool anyOsdRunning = osdRunning || osdServiceRunning == true;
+        if (osdEntry is not null || anyOsdRunning || osdServiceRunning.HasValue)
+        {
+            string name = osdEntry?.Name is { Length: > 0 } rawOsd
+                ? (rawOsd.Equals("OSD", StringComparison.OrdinalIgnoreCase) ? "HONOR OSD (OSD Service)" : rawOsd)
+                : "HONOR OSD (OSDServer)";
+            string status = anyOsdRunning
+                ? L.T("Служба и демон запущены (OSDServer / OSD_Daemon)", "Service & daemon running (OSDServer / OSD_Daemon)", "服务与驻留进程正在运行")
+                : L.T("Установлен (служба сейчас остановлена)", "Installed (service stopped)", "已安装（服务已停止）");
+            items.Add(new ConflictingSoftwareItem(
+                "honor_osd",
+                name,
+                osdEntry?.Version,
+                L.T("Перехватывает Fn+F7 (мик.), F8 (камера), F9 (Wi-Fi), Fn+R и рисует свои значки; без него MagicTray заменяет всё сам.",
+                    "Handles Fn+F7 (mic), F8 (camera), F9 (Wi-Fi), Fn+R and draws vendor OSD icons; MagicTray replaces all of it natively.",
+                    "接管 Fn+F7/F8/F9/Fn+R 并显示官方图标；卸载后可由 MagicTray 完全替代。"),
+                anyOsdRunning,
+                status,
+                osdEntry?.Uninstall,
+                "OSDServer"));
+        }
+
+        return items;
     }
 
     internal static bool IsOfficialManagerInstalled()
@@ -313,6 +553,9 @@ internal static class PcManagerCompatService
         _ => mode.ToString()
     };
 
+    internal static Form BuildConflictDialogForTest(IReadOnlyList<ConflictingSoftwareItem>? mockItems = null)
+        => CreateConflictDialogCore(notify: null, triggeredByStartup: false, mockItems: mockItems);
+
     internal static void ShowConflictDialog(IWin32Window? owner, Action<string>? notify, bool triggeredByStartup = false)
     {
         if (_dialogOpen)
@@ -321,252 +564,7 @@ internal static class PcManagerCompatService
         _dialogOpen = true;
         try
         {
-            var info = DetectLive(bypassCache: true);
-            var mode = HardwareSettings.PcManagerCompatMode;
-
-            // Показываем диалог как самостоятельное модальное окно поверх всех без привязки
-            // к transient-владельцу (например, всплывающему Пульту), чтобы случайный клик мимо
-            // или автозакрытие владельца не закрыли окно настройки совместимости.
-            using var dlg = new Form
-            {
-                Text = L.T(
-                    "MagicTray — Совместимость с фирменной программой менеджера",
-                    "MagicTray — Official PC Manager Compatibility",
-                    "MagicTray — 与官方电脑管家兼容"),
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterScreen,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                ShowInTaskbar = true,
-                TopMost = true,
-                KeyPreview = true,
-                AcceptButton = null,
-                CancelButton = null,
-                ClientSize = new Size(540, 465)
-            };
-            dlg.ClientSize = ThemePalette.ScaleSize(dlg, 540, 465);
-            long shownTick = 0;
-
-            int pad = ThemePalette.Scale(dlg, 14);
-            var root = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.TopDown,
-                WrapContents = false,
-                AutoScroll = true,
-                Padding = new Padding(pad)
-            };
-
-            int contentW = dlg.ClientSize.Width - pad * 2 - ThemePalette.Scale(dlg, 8);
-
-            var lblTitle = new Label
-            {
-                Text = info.Detected
-                    ? L.T(
-                        $"Обнаружена фирменная программа менеджера: {info.PrimaryAppName}",
-                        $"Official manager software detected: {info.PrimaryAppName}",
-                        $"检测到官方电脑管家：{info.PrimaryAppName}")
-                    : L.T(
-                        "Совместимость с фирменной программой менеджера",
-                        "Official PC Manager Compatibility",
-                        "与官方电脑管家兼容"),
-                Font = ThemePalette.TitleFont,
-                Tag = "accent",
-                AutoSize = true,
-                MaximumSize = new Size(contentW, 0),
-                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
-            };
-
-            string procList = info.Detected ? string.Join(", ", info.MatchedProcesses) : "—";
-            string descriptionText = info.Detected
-                ? L.T(
-                    $"Активные процессы/службы: {procList}.\n" +
-                    "Прошивка отправляет нажатия Fn+F7…F12 сразу всем программам. MagicTray НЕ отключает штатные команды PC Manager: даже когда его окно закрыто, фоновая служба OSD (OSD_Daemon / osdservice) всё равно открывает PC Manager по Fn+F10.\n" +
-                    "Чтобы избежать двойных срабатываний (например, одновременного открытия PC Manager и выключения экрана), в режиме совместимости Fn+F7…F12 уступаются фирменному ПО — для управления только через MagicTray удалите PC Manager или используйте свои хоткеи (Ctrl+Alt+…).",
-                    $"Active processes/services: {procList}.\n" +
-                    "Firmware broadcasts Fn+F7…F12 to both apps at once. MagicTray does NOT block PC Manager's own commands: even when its window is closed, its background OSD service (OSD_Daemon / osdservice) still opens PC Manager on Fn+F10.\n" +
-                    "To prevent double triggers (e.g. opening PC Manager and turning off the display together), Compatibility Mode disables MagicTray's Fn+F7…F12 handling — uninstall PC Manager to use Fn+F10–F12 exclusively in MagicTray, or use Custom Hotkeys (Ctrl+Alt+…).",
-                    $"活动进程/服务：{procList}。\n" +
-                    "固件会同时向所有程序广播 Fn+F7…F12 按键。MagicTray 不会拦截 PC Manager 自身命令：即使关闭其窗口，后台 OSD 服务（OSD_Daemon / osdservice）仍会响应 Fn+F10 启动管家。\n" +
-                    "为避免同时打开管家与熄屏等双重触发，兼容模式会关闭 MagicTray 对 Fn+F7…F12 的响应；若需仅由 MagicTray 接管 Fn+F10–F12，请卸载 PC Manager 或改用自定义快捷键（Ctrl+Alt+…）。")
-                : L.T(
-                    $"Сейчас фирменная программа менеджера не обнаружена.\nТекущий режим: {FormatModeLabel(mode)}.\n" +
-                    "Примечание: режим совместимости отключает обработку Fn+F7…F12 внутри MagicTray, но не блокирует сам PC Manager, если он установлен.\n" +
-                    "Вы можете заранее задать правило поведения на случай запуска HONOR PC Manager:",
-                    $"Official PC Manager is not currently detected.\nCurrent mode: {FormatModeLabel(mode)}.\n" +
-                    "Note: Compatibility mode yields Fn+F7…F12 inside MagicTray, but cannot block PC Manager itself while it is installed.\n" +
-                    "You can pre-configure how MagicTray behaves if HONOR PC Manager is launched later:",
-                    $"当前未检测到官方电脑管家。\n当前模式：{FormatModeLabel(mode)}。\n" +
-                    "注意：兼容模式会让出 MagicTray 对 Fn+F7…F12 的处理，但无法屏蔽已安装的 PC Manager 本身。\n" +
-                    "您可以预先设置当 HONOR 电脑管家运行时的处理方式：");
-
-            var lblDesc = new Label
-            {
-                Text = descriptionText,
-                AutoSize = true,
-                MaximumSize = new Size(contentW, 0),
-                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 12)
-            };
-
-            Button MakeChoiceButton(string text, PcManagerCompatMode targetMode, string notifyText, string? tag = null)
-            {
-                var btn = new Button
-                {
-                    Text = (mode == targetMode ? "✓ " : "") + text,
-                    Tag = tag ?? (mode == targetMode ? "primary" : null),
-                    Width = contentW,
-                    Height = ThemePalette.Scale(dlg, 34),
-                    TextAlign = ContentAlignment.MiddleLeft,
-                    Padding = ThemePalette.ScalePadding(dlg, 10, 0, 10, 0),
-                    Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 7)
-                };
-                btn.Click += (_, _) =>
-                {
-                    if (IsStartupInputGuardActive(triggeredByStartup, shownTick, Environment.TickCount64)
-                        && Control.MouseButtons == MouseButtons.None)
-                        return;
-
-                    HardwareSettings.PcManagerCompatMode = targetMode;
-                    HardwareSettings.PcManagerNoticeDismissed = true;
-                    notify?.Invoke(notifyText);
-                    dlg.DialogResult = DialogResult.OK;
-                    dlg.Close();
-                };
-                return btn;
-            }
-
-            var btnCompat = MakeChoiceButton(
-                L.T("Включить режим совместимости (всегда уступать Fn — рекомендуется при PC Manager)",
-                    "Enable compatibility mode (always yield Fn — recommended with PC Manager)",
-                    "启用兼容模式（始终让出 Fn 键 — 搭配 PC Manager 推荐）"),
-                PcManagerCompatMode.CompatAlways,
-                L.T("Режим совместимости включён: Fn+F7…F12 и тачпад уступаются фирменному ПО.",
-                    "Compatibility mode enabled: Fn+F7…F12 and touchpad reapply yielded to vendor software.",
-                    "已启用兼容模式：Fn+F7…F12 与触控板恢复已让出给官方软件。"),
-                tag: "primary");
-
-            var btnAuto = MakeChoiceButton(
-                L.T("Авто-режим (уступать Fn только пока запущен HONOR PC Manager)",
-                    "Auto mode (yield Fn only while HONOR PC Manager is running)",
-                    "自动模式（仅在 HONOR 电脑管家运行时让出 Fn 键）"),
-                PcManagerCompatMode.Auto,
-                L.T("Авто-режим совместимости включён.",
-                    "Auto compatibility mode enabled.",
-                    "已启用自动兼容模式。"));
-
-            var btnFull = MakeChoiceButton(
-                L.T("Полный контроль MagicTray (не уступать — риск двойного срабатывания с PC Manager)",
-                    "Full MagicTray control (never yield — may double-trigger alongside PC Manager)",
-                    "MagicTray 完全控制（不让出 — 若装有 PC Manager 可能双重触发）"),
-                PcManagerCompatMode.FullControl,
-                L.T("Включён полный контроль MagicTray над клавишами и профилями.",
-                    "Full MagicTray control enabled for hotkeys and profiles.",
-                    "已启用 MagicTray 完全控制。"));
-
-            var settingsRow = new FlowLayoutPanel
-            {
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = true,
-                Width = contentW,
-                AutoSize = true,
-                Margin = ThemePalette.ScalePadding(dlg, 0, 4, 0, 10)
-            };
-
-            var btnStartupApps = new Button
-            {
-                Text = L.T("Автозапуск Windows…", "Windows Startup Apps…", "Windows 启动项…"),
-                Font = ThemePalette.SmallFont,
-                AutoSize = true,
-                Padding = ThemePalette.ScalePadding(dlg, 10, 4, 10, 4),
-                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 8, 2)
-            };
-            btnStartupApps.Click += (_, _) => OpenWindowsSettings("ms-settings:startupapps", notify);
-
-            var btnInstalledApps = new Button
-            {
-                Text = L.T("Приложения Windows…", "Windows Installed Apps…", "Windows 已安装应用…"),
-                Font = ThemePalette.SmallFont,
-                AutoSize = true,
-                Padding = ThemePalette.ScalePadding(dlg, 10, 4, 10, 4),
-                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 2)
-            };
-            btnInstalledApps.Click += (_, _) => OpenWindowsSettings("ms-settings:appsfeatures", notify);
-
-            settingsRow.Controls.AddRange([btnStartupApps, btnInstalledApps]);
-
-            var bottomRow = new TableLayoutPanel
-            {
-                ColumnCount = 2,
-                Width = contentW,
-                AutoSize = true,
-                Margin = ThemePalette.ScalePadding(dlg, 0, 2, 0, 0)
-            };
-            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-
-            var cbDontAsk = new CheckBox
-            {
-                Text = L.T(
-                    "Больше не показывать автоматически при запуске",
-                    "Do not show automatically on startup again",
-                    "启动时不再自动提示"),
-                Checked = HardwareSettings.PcManagerNoticeDismissed,
-                Font = ThemePalette.SmallFont,
-                AutoSize = true,
-                Anchor = AnchorStyles.Left
-            };
-
-            var btnClose = new Button
-            {
-                Text = L.T("Закрыть", "Close", "关闭"),
-                AutoSize = true,
-                Padding = ThemePalette.ScalePadding(dlg, 14, 4, 14, 4),
-                Anchor = AnchorStyles.Right
-            };
-            btnClose.Click += (_, _) =>
-            {
-                if (IsStartupInputGuardActive(triggeredByStartup, shownTick, Environment.TickCount64)
-                    && Control.MouseButtons == MouseButtons.None)
-                    return;
-
-                HardwareSettings.PcManagerNoticeDismissed = cbDontAsk.Checked;
-                dlg.Close();
-            };
-
-            bottomRow.Controls.Add(cbDontAsk, 0, 0);
-            bottomRow.Controls.Add(btnClose, 1, 0);
-
-            root.Controls.AddRange([lblTitle, lblDesc, btnCompat, btnAuto, btnFull, settingsRow, bottomRow]);
-            dlg.Controls.Add(root);
-
-            dlg.Shown += (_, _) =>
-            {
-                shownTick = Environment.TickCount64;
-                // Фокус на заголовок, чтобы случайное нажатие пробела или Enter не выбрало первую кнопку.
-                dlg.ActiveControl = lblTitle;
-                dlg.BringToFront();
-                dlg.Activate();
-                _ = SetForegroundWindow(dlg.Handle);
-            };
-            dlg.KeyDown += (_, e) =>
-            {
-                if (e.KeyCode == Keys.Escape && triggeredByStartup && info.Detected)
-                {
-                    e.Handled = true;
-                    e.SuppressKeyPress = true;
-                    return;
-                }
-
-                if (e.KeyCode is Keys.Space or Keys.Enter
-                    && IsStartupInputGuardActive(triggeredByStartup, shownTick, Environment.TickCount64))
-                {
-                    e.Handled = true;
-                    e.SuppressKeyPress = true;
-                }
-            };
-
-            ThemePalette.Apply(dlg);
-            ThemePalette.ClampFormToWorkingArea(dlg);
+            using var dlg = CreateConflictDialogCore(notify, triggeredByStartup, mockItems: null);
             dlg.ShowDialog();
         }
         catch (Exception ex)
@@ -577,6 +575,495 @@ internal static class PcManagerCompatService
         {
             _dialogOpen = false;
         }
+    }
+
+    private static Form CreateConflictDialogCore(
+        Action<string>? notify,
+        bool triggeredByStartup,
+        IReadOnlyList<ConflictingSoftwareItem>? mockItems)
+    {
+        var info = mockItems is null ? DetectLive(bypassCache: true) : new CompetingSoftwareInfo(mockItems.Any(i => i.IsRunning), mockItems.FirstOrDefault()?.Name ?? string.Empty, []);
+        var conflicts = (mockItems ?? DetectConflictingSoftwareItems()).ToList();
+        var mode = HardwareSettings.PcManagerCompatMode;
+
+        // Показываем диалог как самостоятельное модальное окно поверх всех без привязки
+        // к transient-владельцу (например, всплывающему Пульту), чтобы случайный клик мимо
+        // или автозакрытие владельца не закрыли окно настройки совместимости.
+        var dlg = new Form
+        {
+            Text = L.T(
+                "MagicTray — Совместимость с фирменным ПО",
+                "MagicTray — Vendor Software Compatibility",
+                "MagicTray — 与官方软件兼容"),
+            FormBorderStyle = FormBorderStyle.Sizable,
+            StartPosition = FormStartPosition.CenterScreen,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = true,
+            TopMost = mockItems is null,
+            KeyPreview = true,
+            AutoScaleMode = AutoScaleMode.Dpi
+        };
+        dlg.ClientSize = ThemePalette.ScaleSize(dlg, 590, 560);
+        dlg.MinimumSize = ThemePalette.ScaleSize(dlg, 460, 420);
+        dlg.Padding = ThemePalette.ScalePadding(dlg, 14, 12, 14, 12);
+        long shownTick = 0;
+
+        var layout = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 3,
+            Dock = DockStyle.Fill
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        int contentW = ThemePalette.Scale(dlg, 534);
+
+        var headerFlow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+
+        var lblTitle = new Label
+        {
+            Text = info.Detected
+                ? L.T(
+                    $"Обнаружена фирменная программа: {info.PrimaryAppName}",
+                    $"Official manager software detected: {info.PrimaryAppName}",
+                    $"检测到官方电脑管家：{info.PrimaryAppName}")
+                : L.T(
+                    "Совместимость с фирменными утилитами и службами",
+                    "Vendor Software & Services Compatibility",
+                    "官方工具与服务兼容设置"),
+            Font = ThemePalette.TitleFont,
+            Tag = "accent",
+            AutoSize = true,
+            MaximumSize = new Size(contentW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
+        };
+
+        string procList = info.Detected ? string.Join(", ", info.MatchedProcesses) : "—";
+        var lblDesc = new Label
+        {
+            Text = info.Detected
+                ? L.T(
+                    $"Активные процессы: {procList}.\n" +
+                    "Прошивка отправляет нажатия Fn+F7…F12 сразу всем программам. Чтобы избежать двойных срабатываний, уступайте Fn в режиме совместимости либо штатно удалите мешающие компоненты из списка ниже.",
+                    $"Active processes: {procList}.\n" +
+                    "Firmware broadcasts Fn+F7…F12 to all listeners. Either yield Fn keys in Compatibility Mode or cleanly uninstall conflicting packages from the list below.",
+                    $"活动进程：{procList}。\n" +
+                    "固件会同时向所有监听程序发送 Fn+F7…F12。为避免双重触发，请在兼容模式让出 Fn 键，或在下方列表中卸载冲突组件。")
+                : L.T(
+                    $"Текущий режим: {FormatModeLabel(mode)}.\n" +
+                    "Ниже показаны обнаруженные фирменные компоненты и службы HONOR / HUAWEI, которые могут перехватывать клавиши Fn или перезаписывать настройки, а также их штатное удаление.",
+                    $"Current mode: {FormatModeLabel(mode)}.\n" +
+                    "Detected HONOR / HUAWEI utilities and services that may intercept Fn keys or settings are listed below with clean uninstall options.",
+                    $"当前模式：{FormatModeLabel(mode)}。\n" +
+                    "下方列出已检测到的可能拦截快捷键或覆盖设置的 HONOR / HUAWEI 官方组件，支持一键调用官方卸载程序。"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            MaximumSize = new Size(contentW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+        };
+        headerFlow.Controls.AddRange([lblTitle, lblDesc]);
+
+        var scrollBody = new Panel
+        {
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            Margin = new Padding(0)
+        };
+        var bodyFlow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0)
+        };
+
+        var conflictsHost = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+        };
+
+        void RebuildConflictsList(bool rescan)
+        {
+            if (rescan)
+                conflicts = DetectConflictingSoftwareItems().ToList();
+
+            var old = conflictsHost.Controls.Cast<Control>().ToArray();
+            conflictsHost.Controls.Clear();
+            foreach (var c in old) c.Dispose();
+
+            conflictsHost.Controls.Add(new Label
+            {
+                Text = L.T("Что может мешать (найдено в системе):", "Potentially conflicting components (found on system):", "可能冲突的组件（系统检测结果）："),
+                Font = ThemePalette.SmallBoldFont,
+                AutoSize = true,
+                MaximumSize = new Size(contentW, 0),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 4)
+            });
+
+            if (conflicts.Count == 0)
+            {
+                conflictsHost.Controls.Add(new Label
+                {
+                    Text = L.T(
+                        "✓ Конфликтующих фирменных утилит (PC Manager / HONOR OSD) не обнаружено — MagicTray работает единолично без помех.",
+                        "✓ No conflicting vendor utilities (PC Manager / HONOR OSD) detected — MagicTray has clean exclusive control.",
+                        "✓ 未检测到冲突的官方组件（PC Manager / HONOR OSD）— MagicTray 可独立稳定接管全部控制。"),
+                    Font = ThemePalette.SmallFont,
+                    Tag = "accent",
+                    AutoSize = true,
+                    MaximumSize = new Size(contentW, 0),
+                    Margin = ThemePalette.ScalePadding(dlg, 2, 2, 2, 6)
+                });
+                return;
+            }
+
+            foreach (var item in conflicts)
+            {
+                var card = new Panel
+                {
+                    Tag = "card",
+                    BorderStyle = BorderStyle.FixedSingle,
+                    Width = contentW - ThemePalette.Scale(dlg, 10),
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Padding = ThemePalette.ScalePadding(dlg, 8, 6, 8, 6),
+                    Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
+                };
+                int cardInnerW = card.Width - ThemePalette.Scale(dlg, 20);
+                var rowGrid = new TableLayoutPanel
+                {
+                    ColumnCount = 2,
+                    RowCount = 3,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Dock = DockStyle.Fill
+                };
+                rowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                rowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                rowGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                rowGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                rowGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                string titleLine = string.IsNullOrWhiteSpace(item.Version) ? item.Name : $"{item.Name}  •  v{item.Version}";
+                rowGrid.Controls.Add(new Label
+                {
+                    Text = titleLine,
+                    Font = ThemePalette.SmallBoldFont,
+                    AutoSize = true,
+                    MaximumSize = new Size(cardInnerW - ThemePalette.Scale(dlg, 110), 0),
+                    Margin = new Padding(0, 0, 6, 2)
+                }, 0, 0);
+
+                rowGrid.Controls.Add(new Label
+                {
+                    Text = item.StatusText,
+                    Font = ThemePalette.SmallFont,
+                    Tag = item.IsRunning ? "danger" : "muted",
+                    AutoSize = true,
+                    MaximumSize = new Size(cardInnerW - ThemePalette.Scale(dlg, 110), 0),
+                    Margin = new Padding(0, 0, 6, 2)
+                }, 0, 1);
+
+                rowGrid.Controls.Add(new Label
+                {
+                    Text = item.ConflictImpact,
+                    Font = ThemePalette.SmallFont,
+                    Tag = "muted",
+                    AutoSize = true,
+                    MaximumSize = new Size(cardInnerW - ThemePalette.Scale(dlg, 110), 0),
+                    Margin = new Padding(0)
+                }, 0, 2);
+
+                var btnRemove = new Button
+                {
+                    Text = string.IsNullOrWhiteSpace(item.UninstallCommand)
+                        ? L.T("Приложения…", "Apps…", "应用设置…")
+                        : L.T("Удалить…", "Uninstall…", "卸载…"),
+                    Tag = "danger",
+                    Font = ThemePalette.SmallFont,
+                    AutoSize = true,
+                    Padding = ThemePalette.ScalePadding(dlg, 10, 4, 10, 4),
+                    Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                    Margin = ThemePalette.ScalePadding(dlg, 6, 2, 0, 0)
+                };
+                var captured = item;
+                btnRemove.Click += async (_, _) =>
+                {
+                    if (string.IsNullOrWhiteSpace(captured.UninstallCommand))
+                    {
+                        OpenWindowsSettings("ms-settings:appsfeatures", notify);
+                        return;
+                    }
+
+                    var parsed = ParseUninstallCommand(captured.UninstallCommand);
+                    if (parsed is null)
+                    {
+                        OpenWindowsSettings("ms-settings:appsfeatures", notify);
+                        return;
+                    }
+
+                    var confirm = MessageBox.Show(
+                        dlg,
+                        L.T($"Запустить официальный деинсталлятор «{captured.Name}»?\n\nКомпонент будет удалён штатным средством Windows, после чего список обновится. При необходимости его всегда можно установить снова.",
+                            $"Launch the official uninstaller for \"{captured.Name}\"?\n\nIt will be removed through its standard Windows uninstaller, and the list will refresh afterwards.",
+                            $"确认启动“{captured.Name}”官方卸载程序吗？\n\n将通过 Windows 标准卸载方式移除该组件并在完成后刷新列表。"),
+                        "MagicTray",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning);
+                    if (confirm != DialogResult.Yes)
+                        return;
+
+                    try
+                    {
+                        btnRemove.Enabled = false;
+                        using var proc = Process.Start(new ProcessStartInfo(parsed.Value.FileName, parsed.Value.Arguments)
+                        {
+                            UseShellExecute = true
+                        });
+                        if (proc is not null)
+                            await proc.WaitForExitAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Error($"Failed to launch uninstaller for '{captured.Name}'", ex);
+                        notify?.Invoke(L.T("Не удалось запустить деинсталлятор — откройте «Приложения Windows».", "Could not launch uninstaller — use Windows Installed Apps.", "无法启动卸载程序，请改用 Windows 已安装应用。"));
+                    }
+                    finally
+                    {
+                        if (!dlg.IsDisposed)
+                        {
+                            InvalidateCache();
+                            RebuildConflictsList(rescan: true);
+                            ThemePalette.Apply(conflictsHost);
+                        }
+                    }
+                };
+                rowGrid.Controls.Add(btnRemove, 1, 0);
+                rowGrid.SetRowSpan(btnRemove, 3);
+
+                card.Controls.Add(rowGrid);
+                conflictsHost.Controls.Add(card);
+            }
+        }
+
+        RebuildConflictsList(rescan: false);
+        bodyFlow.Controls.Add(conflictsHost);
+
+        int btnW = contentW - ThemePalette.Scale(dlg, 10);
+        Button MakeChoiceButton(string text, PcManagerCompatMode targetMode, string notifyText, string? tag = null)
+        {
+            var btn = new Button
+            {
+                Text = (mode == targetMode ? "✓ " : "") + text,
+                Tag = tag ?? (mode == targetMode ? "primary" : null),
+                Width = btnW,
+                AutoSize = true,
+                MinimumSize = new Size(btnW, ThemePalette.Scale(dlg, 32)),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = ThemePalette.ScalePadding(dlg, 10, 5, 10, 5),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
+            };
+            btn.Click += (_, _) =>
+            {
+                if (IsStartupInputGuardActive(triggeredByStartup, shownTick, Environment.TickCount64)
+                    && Control.MouseButtons == MouseButtons.None)
+                    return;
+
+                HardwareSettings.PcManagerCompatMode = targetMode;
+                HardwareSettings.PcManagerNoticeDismissed = true;
+                notify?.Invoke(notifyText);
+                dlg.DialogResult = DialogResult.OK;
+                dlg.Close();
+            };
+            return btn;
+        }
+
+        bodyFlow.Controls.Add(new Label
+        {
+            Text = L.T("Режим работы клавиш Fn и профилей:", "Fn key & profile priority mode:", "快捷键与配置控制模式："),
+            Font = ThemePalette.SmallBoldFont,
+            AutoSize = true,
+            MaximumSize = new Size(contentW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 2, 0, 4)
+        });
+
+        var btnCompat = MakeChoiceButton(
+            L.T("Режим совместимости (всегда уступать Fn фирменному ПО)",
+                "Compatibility mode (always yield Fn to vendor software)",
+                "兼容模式（始终将 Fn 让给官方软件）"),
+            PcManagerCompatMode.CompatAlways,
+            L.T("Режим совместимости включён: Fn+F7…F12 и тачпад уступаются фирменному ПО.",
+                "Compatibility mode enabled: Fn+F7…F12 and touchpad reapply yielded to vendor software.",
+                "已启用兼容模式：Fn+F7…F12 与触控板恢复已让出给官方软件。"),
+            tag: "primary");
+
+        var btnAuto = MakeChoiceButton(
+            L.T("Авто-режим (уступать Fn только пока запущен PC Manager)",
+                "Auto mode (yield Fn only while PC Manager is running)",
+                "自动模式（仅在 PC Manager 运行时让出 Fn 键）"),
+            PcManagerCompatMode.Auto,
+            L.T("Авто-режим совместимости включён.",
+                "Auto compatibility mode enabled.",
+                "已启用自动兼容模式。"));
+
+        var btnFull = MakeChoiceButton(
+            L.T("Полный контроль MagicTray (не уступать — лучше удалить/отключить лишнее выше)",
+                "Full MagicTray control (never yield — uninstall/disable conflicting tools above)",
+                "MagicTray 完全控制（不让出 — 建议卸载上方冲突组件）"),
+            PcManagerCompatMode.FullControl,
+            L.T("Включён полный контроль MagicTray над клавишами и профилями.",
+                "Full MagicTray control enabled for hotkeys and profiles.",
+                "已启用 MagicTray 完全控制。"));
+
+        bodyFlow.Controls.AddRange([btnCompat, btnAuto, btnFull]);
+        scrollBody.Controls.Add(bodyFlow);
+
+        var footerFlow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            Margin = ThemePalette.ScalePadding(dlg, 0, 8, 0, 0)
+        };
+
+        var settingsRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            Width = contentW,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+        };
+
+        var btnStartupApps = new Button
+        {
+            Text = L.T("Автозапуск Windows…", "Windows Startup Apps…", "Windows 启动项…"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(dlg, 8, 4, 8, 4),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 6, 2)
+        };
+        btnStartupApps.Click += (_, _) => OpenWindowsSettings("ms-settings:startupapps", notify);
+
+        var btnInstalledApps = new Button
+        {
+            Text = L.T("Приложения Windows…", "Windows Installed Apps…", "Windows 已安装应用…"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(dlg, 8, 4, 8, 4),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 6, 2)
+        };
+        btnInstalledApps.Click += (_, _) => OpenWindowsSettings("ms-settings:appsfeatures", notify);
+
+        var btnServices = new Button
+        {
+            Text = L.T("Службы Windows…", "Windows Services…", "Windows 服务…"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(dlg, 8, 4, 8, 4),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 2)
+        };
+        btnServices.Click += (_, _) => OpenWindowsSettings("services.msc", notify);
+
+        settingsRow.Controls.AddRange([btnStartupApps, btnInstalledApps, btnServices]);
+
+        var bottomRow = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            Width = contentW,
+            AutoSize = true,
+            Margin = new Padding(0)
+        };
+        bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var cbDontAsk = new CheckBox
+        {
+            Text = L.T(
+                "Больше не показывать автоматически при запуске",
+                "Do not show automatically on startup again",
+                "启动时不再自动提示"),
+            Checked = HardwareSettings.PcManagerNoticeDismissed,
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left
+        };
+
+        var btnClose = new Button
+        {
+            Text = L.T("Закрыть", "Close", "关闭"),
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(dlg, 14, 4, 14, 4),
+            Anchor = AnchorStyles.Right
+        };
+        btnClose.Click += (_, _) =>
+        {
+            if (IsStartupInputGuardActive(triggeredByStartup, shownTick, Environment.TickCount64)
+                && Control.MouseButtons == MouseButtons.None)
+                return;
+
+            HardwareSettings.PcManagerNoticeDismissed = cbDontAsk.Checked;
+            dlg.Close();
+        };
+
+        bottomRow.Controls.Add(cbDontAsk, 0, 0);
+        bottomRow.Controls.Add(btnClose, 1, 0);
+
+        footerFlow.Controls.AddRange([settingsRow, bottomRow]);
+
+        layout.Controls.Add(headerFlow, 0, 0);
+        layout.Controls.Add(scrollBody, 0, 1);
+        layout.Controls.Add(footerFlow, 0, 2);
+        dlg.Controls.Add(layout);
+
+        dlg.Shown += (_, _) =>
+        {
+            shownTick = Environment.TickCount64;
+            dlg.ActiveControl = lblTitle;
+            dlg.BringToFront();
+            dlg.Activate();
+            _ = SetForegroundWindow(dlg.Handle);
+        };
+        dlg.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape && triggeredByStartup && info.Detected)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
+
+            if (e.KeyCode is Keys.Space or Keys.Enter
+                && IsStartupInputGuardActive(triggeredByStartup, shownTick, Environment.TickCount64))
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+        };
+
+        ThemePalette.Apply(dlg);
+        ThemePalette.ClampFormToWorkingArea(dlg);
+        return dlg;
     }
 
     private static void OpenWindowsSettings(string uri, Action<string>? notify)

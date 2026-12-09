@@ -2453,4 +2453,30 @@ public class Wave2Tests
         var targetWa = ToastPopup.ResolveTargetWorkingArea(null, Cursor.Position);
         Assert.True(targetWa.Width > 0 && targetWa.Height > 0);
     }
+
+    [Fact]
+    public void PcManagerCompatService_ParseUninstallCommand_AndIsOsdDisplayName_WorkCleanly()
+    {
+        var unquoted = PcManagerCompatService.ParseUninstallCommand(@"C:\Program Files\HONOR\OSD\uninst.exe");
+        Assert.NotNull(unquoted);
+        Assert.Equal(@"C:\Program Files\HONOR\OSD\uninst.exe", unquoted!.Value.FileName);
+        Assert.Equal(string.Empty, unquoted.Value.Arguments);
+
+        var quotedWithArgs = PcManagerCompatService.ParseUninstallCommand("\"C:\\Program Files\\HONOR\\PCManager\\uninst.exe\" /S");
+        Assert.NotNull(quotedWithArgs);
+        Assert.Equal(@"C:\Program Files\HONOR\PCManager\uninst.exe", quotedWithArgs!.Value.FileName);
+        Assert.Equal("/S", quotedWithArgs.Value.Arguments);
+
+        var msi = PcManagerCompatService.ParseUninstallCommand("MsiExec.exe /I{12345678-1234-1234-1234-1234567890AB}");
+        Assert.NotNull(msi);
+        Assert.Equal("MsiExec.exe", msi!.Value.FileName);
+        Assert.Equal("/X{12345678-1234-1234-1234-1234567890AB}", msi.Value.Arguments);
+
+        Assert.Null(PcManagerCompatService.ParseUninstallCommand("   "));
+
+        Assert.True(PcManagerCompatService.IsOsdDisplayName("OSD", "Honor Device Co., Ltd."));
+        Assert.True(PcManagerCompatService.IsOsdDisplayName("HONOR OSD", null));
+        Assert.True(PcManagerCompatService.IsOsdDisplayName("Huawei OSD", null));
+        Assert.False(PcManagerCompatService.IsOsdDisplayName("OSD", "Unknown Vendor", hasOsdFolderOrService: false));
+    }
 }

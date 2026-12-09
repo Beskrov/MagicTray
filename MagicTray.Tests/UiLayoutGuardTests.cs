@@ -654,6 +654,23 @@ public sealed partial class UiLayoutGuardTests
                             $"ExperimentalFeatures[{pageIdx}] overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", expIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
+
+                    ConflictingSoftwareItem[] mockConflicts =
+                    [
+                        new("pc_manager", "HONOR PC Manager", "17.0.0.1", "Intercepts Fn+F10–F12 and power/battery modes.", true, "Running", @"C:\Program Files\HONOR\PCManager\uninst.exe", null),
+                        new("honor_osd", "HONOR OSD (OSD Service)", "11.0.4.49", "Handles Fn+F7/F8/F9 and corner OSD icons.", true, "Running", @"C:\Program Files\HONOR\OSD\uninst.exe", "OSDServer")
+                    ];
+                    using (var compatDlg = PcManagerCompatService.BuildConflictDialogForTest(mockConflicts))
+                    {
+                        compatDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = compatDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(compatDlg, workingAreaOverride: wa);
+                        var compatIssues = ThemePalette.InspectLayoutOverflow(compatDlg);
+                        Assert.True(
+                            compatIssues.Count == 0,
+                            $"PcManagerCompat overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", compatIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
                 }
             });
         });
