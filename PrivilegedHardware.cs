@@ -175,6 +175,9 @@ internal static class PrivilegedHardware
     internal static bool TryRunGrantCameraAccessTask(Elevation elevation)
         => TryRunTask(elevation, "--grant-camera-access", "1");
 
+    internal static Task<bool> TryRunRestoreCameraBiosModelTaskAsync(Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-camera-bios-restore", "1"));
+
     internal static Task<bool> TryRunBacklightTaskAsync(
         KeyboardBacklightLevel level, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, "--apply-keyboard-backlight", level.ToString()));
@@ -343,6 +346,7 @@ internal static class PrivilegedHardware
         or "--apply-idle-services"
         or "--apply-camera-off"
         or "--apply-camera-pnp"
+        or "--apply-camera-bios-restore"
         or "--apply-touchpad-enabled"
         or "--apply-touchscreen-disabled"
         or "--apply-vbs-hvci"
@@ -402,6 +406,8 @@ internal static class PrivilegedHardware
                 return true;
             case "--apply-camera-pnp" when bool.TryParse(value, out var cameraPnpOff):
                 return CameraMuteController.SetCameraPnpOnly(cameraPnpOff);
+            case "--apply-camera-bios-restore":
+                return CameraMuteController.TryRestoreSavedCameraBiosModel();
             case "--apply-touchpad-enabled" when bool.TryParse(value, out var tpEn):
                 return ExperimentalController.SetTouchpadEnabledDirect(tpEn);
             case "--apply-touchscreen-disabled" when bool.TryParse(value, out var tsDis):

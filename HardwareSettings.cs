@@ -113,7 +113,11 @@ internal static class HardwareSettings
     private const string TouchscreenDisabledValue = "TouchscreenDisabled";
     private const string ExperimentalLegacyBacklightWmiValue = "ExperimentalLegacyBacklightWmi";
     private const string ExperimentalBiosBrightnessFallbackValue = "ExperimentalBiosBrightnessFallback";
+    private const string ExperimentalCameraBiosSpoofEnabledValue = "ExperimentalCameraBiosSpoofEnabled";
+    private const string ExperimentalCameraBiosTargetModelValue = "ExperimentalCameraBiosTargetModel";
+    private const string ExperimentalCameraBiosSavedModelValue = "ExperimentalCameraBiosSavedModel";
     private const string DeckHiddenSectionsValue = "DeckHiddenSections";
+    private const string DeckPinnedActionsValue = "DeckPinnedActions";
 
     internal readonly record struct AutoBatteryRestoreSnapshot(
         bool DisabledDgpu,
@@ -964,10 +968,34 @@ internal static class HardwareSettings
         set => WriteInt(ExperimentalBiosBrightnessFallbackValue, value ? 1 : 0);
     }
 
+    internal static bool ExperimentalCameraBiosSpoofEnabled
+    {
+        get => ReadInt(ExperimentalCameraBiosSpoofEnabledValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalCameraBiosSpoofEnabledValue, value ? 1 : 0);
+    }
+
+    internal static string? ExperimentalCameraBiosTargetModel
+    {
+        get => ReadString(ExperimentalCameraBiosTargetModelValue);
+        set => WriteString(ExperimentalCameraBiosTargetModelValue, value);
+    }
+
+    internal static string? ExperimentalCameraBiosSavedModel
+    {
+        get => ReadString(ExperimentalCameraBiosSavedModelValue);
+        set => WriteString(ExperimentalCameraBiosSavedModelValue, value);
+    }
+
     internal static string? DeckHiddenSectionsRaw
     {
         get => ReadString(DeckHiddenSectionsValue);
         set => WriteString(DeckHiddenSectionsValue, value);
+    }
+
+    internal static string? DeckPinnedActionsRaw
+    {
+        get => ReadString(DeckPinnedActionsValue);
+        set => WriteString(DeckPinnedActionsValue, value);
     }
 
     internal static bool HasAnyExperimentalFeatureEnabled()
@@ -980,7 +1008,8 @@ internal static class HardwareSettings
            || WmiWorkerEcoQoSOptOut
            || !UiEcoQoSOptOut
            || ExperimentalLegacyBacklightWmi
-           || ExperimentalBiosBrightnessFallback;
+           || ExperimentalBiosBrightnessFallback
+           || ExperimentalCameraBiosSpoofEnabled;
 
     private static string? ReadString(string name)
     {

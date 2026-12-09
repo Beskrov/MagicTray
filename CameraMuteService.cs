@@ -79,6 +79,11 @@ internal sealed class CameraMuteService
             if (CameraMuteController.ShouldUseHardPnpDisable() && CameraMuteController.TryGetCameraPnpDisabledState().HasValue)
                 return PrivilegedHardware.TryRunCameraTask(off);
 
+            // Если пользователь включил подмену BIOS уже после старта или перезагрузился (ветка BIOS пересоздаётся Windows),
+            // разрешаем один новый запрос прав доступа вместо блокировки флагом _accessRequested.
+            if (_accessRequested && CameraMuteController.ShouldUseCameraBiosSpoof() && !CameraMuteController.CanWriteBiosProductName())
+                _accessRequested = false;
+
             // Права на ветку реестра ещё не выданы: выдаём один раз и пишем напрямую.
             if (GrantAccessOnce(Elevation.Interactive) && CameraMuteController.TrySetCameraOff(off))
                 return true;

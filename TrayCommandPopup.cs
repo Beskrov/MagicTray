@@ -1691,6 +1691,35 @@ internal sealed class TrayCommandPopup : Form
         if (quickControls.Count > 0)
             stack.Controls.Add(MakeCard(L.T("Батарея и подсветка", "Battery & Backlight", "电池与背光"), [.. quickControls]));
 
+        var pinnedActions = DeckLayoutSettings.GetPinnedActions();
+        if (pinnedActions.Count > 0)
+        {
+            var pinnedFlow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                AutoSize = true,
+                MaximumSize = new Size(GetCardInnerWidth(), 0),
+                Margin = new Padding(0)
+            };
+            foreach (var act in pinnedActions)
+            {
+                string capturedId = act.Id;
+                var btn = new Button
+                {
+                    Text = act.Label,
+                    Font = ThemePalette.SmallFont,
+                    AutoSize = true,
+                    Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 4)
+                };
+                Tip(btn, act.Label);
+                btn.Click += (_, _) => ExecutePinnedDeckAction(capturedId);
+                pinnedFlow.Controls.Add(btn);
+            }
+            stack.Controls.Add(MakeCard(L.T("Быстрые функции", "Pinned Actions", "快捷功能"), pinnedFlow));
+        }
+
         if (stack.Controls.Count == 0)
         {
             var btnOpenDeckCfg = new Button
@@ -1716,6 +1745,36 @@ internal sealed class TrayCommandPopup : Form
                     Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
                 },
                 btnOpenDeckCfg));
+        }
+    }
+
+    private void ExecutePinnedDeckAction(string actionId)
+    {
+        bool opensModalOrWindow = actionId.EndsWith("_dialog", StringComparison.Ordinal)
+            || actionId is "reboot_bios" or "clipboard_history" or "circle_search"
+                or "win_snip" or "win_screenshot_clip" or "screen_off"
+                or "create_color_profiles" or "driver_backup" or "office_license_fix"
+                or "open_nvidia_panel" or "fan_noise_tester";
+
+        if (opensModalOrWindow)
+        {
+            CustomHotkeyManager.ExecuteAction(actionId);
+            return;
+        }
+
+        using (SuppressAutoCloseScope(postGraceMs: 900, restoreFocusOnExit: false))
+        {
+            CustomHotkeyManager.ExecuteAction(actionId);
+            if (!IsDisposed)
+                BeginInvoke(() =>
+                {
+                    if (IsDisposed) return;
+                    _syncBiosModeUi?.Invoke();
+                    _syncDeckBatteryUi?.Invoke();
+                    _syncDeckRefreshUi?.Invoke();
+                    if (actionId.StartsWith("profile_", StringComparison.Ordinal))
+                        RebuildDeckTab();
+                });
         }
     }
 

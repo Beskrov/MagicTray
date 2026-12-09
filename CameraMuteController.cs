@@ -1,7 +1,9 @@
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace MagicTray;
@@ -29,6 +31,8 @@ internal static class CameraMuteController
     private const string SettingsPath = @"SOFTWARE\HONOR\ASvidDMFT\Settings";
     private const string RootAsVidPath = @"SOFTWARE\HONOR\ASvidDMFT";
     private const string CameraStatusValue = "CameraStatus";
+    private const string BiosRegistryPath = @"HARDWARE\DESCRIPTION\System\BIOS";
+    private const string BiosProductNameValue = "SystemProductName";
     private const string WindowsWebcamConsentPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
     private const string WindowsWebcamNonPackagedPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged";
 
@@ -45,17 +49,234 @@ internal static class CameraMuteController
         "MRA-XXX-PCB"
     ];
 
+    private static IReadOnlyList<string>? _cachedDiscoveredModels;
+    private static string? _cachedRealSmbiosProduct;
+    private static bool _realSmbiosProbed;
+
+    internal sealed record CameraBiosSpoofDiagnostics(
+        bool HasMultipinMft,
+        bool HasSonixMft,
+        bool StudioEffectsActive,
+        string CurrentBiosProductName,
+        string? RealSmbiosProductName,
+        bool CurrentBiosSupportedByMultipin,
+        IReadOnlyList<string> AvailableModels,
+        string? RecommendedModel,
+        bool AutoCheckRecommendsEnable);
+
+    internal static IReadOnlyList<string> DiscoverMultipinAllowlistedModels()
+    {
+        if (_cachedDiscoveredModels is not null)
+            return _cachedDiscoveredModels;
+
+        var result = new List<string>();
+        try
+        {
+            string dllPath = Path.Combine(Environment.SystemDirectory, "multipinmft.dll");
+            if (File.Exists(dllPath))
+            {
+                byte[] bytes = File.ReadAllBytes(dllPath);
+                byte[] anchor = Encoding.Unicode.GetBytes("Sample_CameraExtensionMft");
+                int idx = bytes.AsSpan().IndexOf(anchor);
+                if (idx >= 0)
+                {
+                    int start = idx + anchor.Length;
+                    int len = Math.Min(2048, bytes.Length - start);
+                    string window = Encoding.Unicode.GetString(bytes, start, len);
+                    foreach (Match m in Regex.Matches(window, @"\b[A-Z]{2,5}-[A-Z0-9\-]{2,12}\b"))
+                    {
+                        if (!result.Contains(m.Value, StringComparer.OrdinalIgnoreCase))
+                            result.Add(m.Value);
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        foreach (string baseline in MultipinAllowlistedModels)
+        {
+            if (!result.Contains(baseline, StringComparer.OrdinalIgnoreCase))
+                result.Add(baseline);
+        }
+
+        _cachedDiscoveredModels = result;
+        return result;
+    }
+
     internal static bool IsMultipinModelAllowlisted(string? systemProductName)
+        => IsMultipinModelAllowlisted(systemProductName, DiscoverMultipinAllowlistedModels());
+
+    internal static bool IsMultipinModelAllowlisted(string? systemProductName, IReadOnlyList<string> availableModels)
     {
         if (string.IsNullOrWhiteSpace(systemProductName))
             return false;
         string trimmed = systemProductName.Trim();
-        foreach (string model in MultipinAllowlistedModels)
+        foreach (string model in availableModels)
         {
             if (string.Equals(trimmed, model, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
+    }
+
+    internal static string? ResolveRecommendedMultipinModel(string? realSmbiosModel, IReadOnlyList<string> availableModels)
+    {
+        if (string.IsNullOrWhiteSpace(realSmbiosModel) || availableModels.Count == 0)
+            return null;
+
+        string trimmed = realSmbiosModel.Trim();
+        foreach (string candidate in availableModels)
+        {
+            if (string.Equals(trimmed, candidate, StringComparison.OrdinalIgnoreCase))
+                return candidate;
+        }
+
+        int dash = trimmed.IndexOf('-');
+        string familyPrefix = dash > 0 ? trimmed[..(dash + 1)] : trimmed[..Math.Min(3, trimmed.Length)] + "-";
+
+        // Если после дефиса есть уточняющая буква (например BRN-F... vs BRN-G...), сначала ищем более точное совпадение.
+        if (dash > 0 && dash + 1 < trimmed.Length)
+        {
+            string extendedPrefix = trimmed[..(dash + 2)];
+            var exactSub = availableModels.FirstOrDefault(m =>
+                m.StartsWith(extendedPrefix, StringComparison.OrdinalIgnoreCase));
+            if (exactSub is not null)
+                return exactSub;
+        }
+
+        var familyMatch = availableModels.FirstOrDefault(m =>
+            m.StartsWith(familyPrefix, StringComparison.OrdinalIgnoreCase));
+        if (familyMatch is not null)
+            return familyMatch;
+
+        // Пример: DRA72 -> DRA-XX.
+        if (trimmed.Length >= 3)
+        {
+            string head3 = trimmed[..3] + "-";
+            return availableModels.FirstOrDefault(m => m.StartsWith(head3, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return null;
+    }
+
+    internal static string ReadCurrentBiosProductName()
+    {
+        try
+        {
+            return (Convert.ToString(Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\" + BiosRegistryPath,
+                BiosProductNameValue,
+                string.Empty)) ?? string.Empty).Trim();
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    internal static string? ReadRealSmbiosProductName()
+    {
+        if (_realSmbiosProbed)
+            return _cachedRealSmbiosProduct;
+
+        string? found = null;
+        try
+        {
+            var scope = new ManagementScope(@"\\.\root\wmi");
+            using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT SystemProductName FROM MS_SystemInformation"));
+            using var results = searcher.Get();
+            foreach (ManagementBaseObject item in results)
+            {
+                using (item)
+                {
+                    if (found is not null) continue;
+                    string? v = Convert.ToString(item["SystemProductName"])?.Trim();
+                    if (!string.IsNullOrWhiteSpace(v)
+                        && !v.Equals("To be filled by O.E.M.", StringComparison.OrdinalIgnoreCase)
+                        && !v.Equals("Default string", StringComparison.OrdinalIgnoreCase))
+                    {
+                        found = v;
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        if (string.IsNullOrWhiteSpace(found))
+        {
+            try
+            {
+                using var cs = new ManagementObjectSearcher("SELECT Model FROM Win32_ComputerSystem");
+                using var results = cs.Get();
+                foreach (ManagementBaseObject item in results)
+                {
+                    using (item)
+                    {
+                        if (found is not null) continue;
+                        string? v = Convert.ToString(item["Model"])?.Trim();
+                        if (!string.IsNullOrWhiteSpace(v)
+                            && !v.Equals("To be filled by O.E.M.", StringComparison.OrdinalIgnoreCase)
+                            && !v.Equals("Default string", StringComparison.OrdinalIgnoreCase))
+                        {
+                            found = v;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        _cachedRealSmbiosProduct = found;
+        _realSmbiosProbed = true;
+        return found;
+    }
+
+    internal static CameraBiosSpoofDiagnostics ProbeCameraBiosSpoofDiagnostics()
+    {
+        bool hasMultipin = HasMultipinCameraMftDriver();
+        bool hasSonix = HasSonixCameraMftDriver();
+        bool studio = HasWindowsStudioEffectsActive();
+        IReadOnlyList<string> models = DiscoverMultipinAllowlistedModels();
+        string currentBios = ReadCurrentBiosProductName();
+        string? realSmbios = ReadRealSmbiosProductName();
+        bool currentOk = IsMultipinModelAllowlisted(currentBios, models);
+        string? recommended = ResolveRecommendedMultipinModel(realSmbios, models);
+        bool recommendEnable = hasMultipin && !currentOk;
+        return new CameraBiosSpoofDiagnostics(
+            hasMultipin,
+            hasSonix,
+            studio,
+            currentBios,
+            realSmbios,
+            currentOk,
+            models,
+            recommended,
+            recommendEnable);
+    }
+
+    internal static bool ShouldUseCameraBiosSpoof()
+        => !SafeModeService.IsSafeMode
+           && HardwareSettings.ExperimentalCameraBiosSpoofEnabled
+           && !ShouldUseHardPnpDisable()
+           && HasMultipinCameraMftDriver();
+
+    internal static string? ResolveTargetBiosSpoofModel()
+    {
+        string? explicitModel = HardwareSettings.ExperimentalCameraBiosTargetModel?.Trim();
+        if (!string.IsNullOrWhiteSpace(explicitModel)
+            && !string.Equals(explicitModel, "AUTO", StringComparison.OrdinalIgnoreCase))
+        {
+            return explicitModel;
+        }
+
+        var models = DiscoverMultipinAllowlistedModels();
+        return ResolveRecommendedMultipinModel(ReadRealSmbiosProductName(), models);
     }
 
     internal static string DescribeCameraDiagnosticStatus(
@@ -569,13 +790,27 @@ internal static class CameraMuteController
         if (!HasHonorCameraMftDriver())
             return true;
 
+        if (ShouldUseCameraBiosSpoof())
+        {
+            using var biosKey = OpenBiosProductNameForWrite();
+            if (biosKey is null)
+                return false;
+        }
+
         using var key = OpenForWrite();
         return key is not null;
     }
 
+    internal static bool CanWriteBiosProductName()
+    {
+        using var biosKey = OpenBiosProductNameForWrite();
+        return biosKey is not null;
+    }
+
     /// <summary>
     /// Прямая запись из текущего процесса: в жёстком PnP-режиме требует прав администратора (иначе уходит
-    /// в фоновую задачу); в мягком режиме пишет CameraStatus напрямую после однократной выдачи прав.
+    /// в фоновую задачу); в мягком режиме пишет CameraStatus (и при включённой опции — временное имя модели BIOS)
+    /// напрямую после однократной выдачи прав.
     /// </summary>
     internal static bool TrySetCameraOff(bool off)
     {
@@ -595,6 +830,12 @@ internal static class CameraMuteController
         if (key is null)
             return false;
 
+        if (ShouldUseCameraBiosSpoof())
+        {
+            if (!TryPrepareOrRestoreBiosSpoof(off, allowDirectWrite: true))
+                return false;
+        }
+
         try
         {
             key.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
@@ -603,6 +844,99 @@ internal static class CameraMuteController
         catch (Exception exception)
         {
             AppLog.Error("Could not write the camera switch", exception);
+            return false;
+        }
+    }
+
+    private static RegistryKey? OpenBiosProductNameForWrite()
+    {
+        try
+        {
+            return Registry.LocalMachine.OpenSubKey(
+                BiosRegistryPath,
+                RegistryKeyPermissionCheck.ReadWriteSubTree,
+                RegistryRights.QueryValues | RegistryRights.SetValue);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool TryPrepareOrRestoreBiosSpoof(bool off, bool allowDirectWrite)
+    {
+        _ = allowDirectWrite;
+        if (off)
+        {
+            string? target = ResolveTargetBiosSpoofModel();
+            if (string.IsNullOrWhiteSpace(target))
+                return true;
+
+            string current = ReadCurrentBiosProductName();
+            if (string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            using var biosKey = OpenBiosProductNameForWrite();
+            if (biosKey is null)
+                return false;
+
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(current)
+                    && string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel))
+                {
+                    HardwareSettings.ExperimentalCameraBiosSavedModel = current;
+                }
+                biosKey.SetValue(BiosProductNameValue, target, RegistryValueKind.String);
+                AppLog.Info($"Camera mute temporary BIOS SystemProductName set: '{current}' -> '{target}'");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Could not write temporary BIOS SystemProductName for camera mute", ex);
+                return false;
+            }
+        }
+        else
+        {
+            return TryRestoreSavedCameraBiosModel();
+        }
+    }
+
+    internal static bool TryRestoreSavedCameraBiosModel()
+    {
+        string? saved = HardwareSettings.ExperimentalCameraBiosSavedModel;
+        if (string.IsNullOrWhiteSpace(saved))
+            return true;
+
+        string current = ReadCurrentBiosProductName();
+        if (string.Equals(current, saved, StringComparison.OrdinalIgnoreCase))
+        {
+            HardwareSettings.ExperimentalCameraBiosSavedModel = null;
+            return true;
+        }
+
+        // Восстанавливаем только если в BIOS всё ещё стоит временное допустимое имя драйвера.
+        if (!IsMultipinModelAllowlisted(current))
+        {
+            HardwareSettings.ExperimentalCameraBiosSavedModel = null;
+            return true;
+        }
+
+        using var biosKey = OpenBiosProductNameForWrite();
+        if (biosKey is null)
+            return false;
+
+        try
+        {
+            biosKey.SetValue(BiosProductNameValue, saved, RegistryValueKind.String);
+            HardwareSettings.ExperimentalCameraBiosSavedModel = null;
+            AppLog.Info($"Camera unmute restored BIOS SystemProductName: '{current}' -> '{saved}'");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Could not restore BIOS SystemProductName after camera unmute", ex);
             return false;
         }
     }
@@ -629,13 +963,16 @@ internal static class CameraMuteController
 
     // Выполняется в привилегированном экземпляре приложения:
     // при активном жёстком PnP-режиме отключает устройство камеры (и синхронизирует CameraStatus);
-    // при мягком режиме меняет только HONOR CameraStatus.
+    // при мягком режиме меняет HONOR CameraStatus (и при включённой опции — временное имя модели BIOS).
     internal static void SetCameraOff(bool off)
     {
         bool hardPnp = ShouldUseHardPnpDisable();
         bool pnpOk = (hardPnp || (!off && TryGetCameraPnpDisabledState() == true)) && SetCameraPnpDisabled(off);
         if (HasHonorCameraMftDriver())
         {
+            if (!hardPnp && ShouldUseCameraBiosSpoof())
+                _ = TryPrepareOrRestoreBiosSpoof(off, allowDirectWrite: true);
+
             try
             {
                 using var key = Registry.LocalMachine.CreateSubKey(SettingsPath, true);
@@ -689,5 +1026,24 @@ internal static class CameraMuteController
             PropagationFlags.None,
             AccessControlType.Allow));
         key.SetAccessControl(security);
+
+        if (HardwareSettings.ExperimentalCameraBiosSpoofEnabled)
+        {
+            using var biosKey = Registry.LocalMachine.OpenSubKey(
+                BiosRegistryPath,
+                RegistryKeyPermissionCheck.ReadWriteSubTree,
+                RegistryRights.ReadPermissions | RegistryRights.ChangePermissions);
+            if (biosKey is not null)
+            {
+                var biosSec = biosKey.GetAccessControl(AccessControlSections.Access);
+                biosSec.AddAccessRule(new RegistryAccessRule(
+                    sid,
+                    RegistryRights.QueryValues | RegistryRights.SetValue,
+                    InheritanceFlags.None,
+                    PropagationFlags.None,
+                    AccessControlType.Allow));
+                biosKey.SetAccessControl(biosSec);
+            }
+        }
     }
 }

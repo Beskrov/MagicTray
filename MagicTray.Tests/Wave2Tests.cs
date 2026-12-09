@@ -2330,6 +2330,38 @@ public class Wave2Tests
     }
 
     [Fact]
+    public void DeckLayoutSettings_PinnedActions_PreservesOrderFiltersSpecialActionsAndRoundTrips()
+    {
+        var list = DeckLayoutSettings.ParseActionList(" camera_mute_toggle ; win_devmgmt ; CAMERA_MUTE_TOGGLE ; ");
+        Assert.Equal(2, list.Count);
+        Assert.Equal("camera_mute_toggle", list[0]);
+        Assert.Equal("win_devmgmt", list[1]);
+        Assert.Equal("camera_mute_toggle;win_devmgmt", DeckLayoutSettings.SerializeActionList(list));
+        Assert.Null(DeckLayoutSettings.SerializeActionList([]));
+
+        var available = DeckLayoutSettings.GetAvailableDeckActions();
+        var ids = available.Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("camera_mute_toggle", ids);
+        Assert.Contains("experimental_dialog", ids);
+        Assert.Contains("win_devmgmt", ids);
+        Assert.DoesNotContain("open_dashboard", ids);
+        Assert.DoesNotContain("open_url", ids);
+        Assert.DoesNotContain("run_exe", ids);
+    }
+
+    [Fact]
+    public void CameraMuteController_ResolveRecommendedMultipinModel_MatchesExactAndFamilyPrefixes()
+    {
+        string[] models = ["FMI-XX", "BRI-XX", "FRI-GXXXA", "BRN-FXXC", "BRN-GXXXA", "DRA-XX", "MRA-XXX-PCB"];
+        Assert.Equal("DRA-XX", CameraMuteController.ResolveRecommendedMultipinModel("DRA-XX", models));
+        Assert.Equal("DRA-XX", CameraMuteController.ResolveRecommendedMultipinModel("DRA-72", models));
+        Assert.Equal("MRA-XXX-PCB", CameraMuteController.ResolveRecommendedMultipinModel("MRA-721", models));
+        Assert.Equal("BRN-FXXC", CameraMuteController.ResolveRecommendedMultipinModel("BRN-F56", models));
+        Assert.Equal("BRN-GXXXA", CameraMuteController.ResolveRecommendedMultipinModel("BRN-G56", models));
+        Assert.Null(CameraMuteController.ResolveRecommendedMultipinModel("940XHA", models));
+    }
+
+    [Fact]
     public void FanCoolingController_SafetyFloor_EnforcesMinimumSpeedsUnderHighTemperature()
     {
         Assert.Equal(0, FanCoolingController.GetMinimumSafeSpeedPercent(50));

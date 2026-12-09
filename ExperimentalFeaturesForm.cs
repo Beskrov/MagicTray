@@ -327,6 +327,13 @@ internal sealed class ExperimentalFeaturesForm : Form
         HardwareSettings.WmiWorkerEcoQoSOptOut = false;
         HardwareSettings.ExperimentalLegacyBacklightWmi = false;
         HardwareSettings.ExperimentalBiosBrightnessFallback = false;
+        HardwareSettings.ExperimentalCameraBiosSpoofEnabled = false;
+        HardwareSettings.ExperimentalCameraBiosTargetModel = null;
+        if (!string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel)
+            && !CameraMuteController.TryRestoreSavedCameraBiosModel())
+        {
+            _ = PrivilegedHardware.TryRunRestoreCameraBiosModelTaskAsync(Elevation.UnlessDeclined);
+        }
         RenderCurrentGroup();
         ThemePalette.Apply(_rightHost);
         _onChanged?.Invoke();
@@ -361,6 +368,7 @@ internal sealed class ExperimentalFeaturesForm : Form
             {
                 case "desktop_input":
                     BuildKvmCard();
+                    BuildCameraBiosSpoofCard();
                     BuildTouchpadAutoCard();
                     BuildTouchscreenCard();
                     break;
@@ -579,6 +587,152 @@ internal sealed class ExperimentalFeaturesForm : Form
             RenderCurrentGroup();
             ThemePalette.Apply(_rightHost);
         }));
+    }
+
+    private void BuildCameraBiosSpoofCard()
+    {
+        var diag = CameraMuteController.ProbeCameraBiosSpoofDiagnostics();
+        string curBios = string.IsNullOrWhiteSpace(diag.CurrentBiosProductName) ? "?" : diag.CurrentBiosProductName;
+        string realSmbios = string.IsNullOrWhiteSpace(diag.RealSmbiosProductName) ? "?" : diag.RealSmbiosProductName;
+        string recText = string.IsNullOrWhiteSpace(diag.RecommendedModel) ? "—" : diag.RecommendedModel;
+
+        string statusText;
+        string statusTag;
+        if (!diag.HasMultipinMft)
+        {
+            statusText = L.T(
+                $"Автопроверка: драйвер multipinmft.dll не обнаружен (BIOS: {curBios}). Функция не требуется.",
+                $"Auto-check: multipinmft.dll driver not detected (BIOS: {curBios}). Not needed.",
+                $"自动检测：未检测到 multipinmft.dll 驱动（BIOS：{curBios}），无需开启。");
+            statusTag = "muted";
+        }
+        else if (diag.CurrentBiosSupportedByMultipin)
+        {
+            statusText = L.T(
+                $"Автопроверка: замена не нужна — «{curBios}» уже поддерживается драйвером камеры.",
+                $"Auto-check: not needed — \"{curBios}\" is already accepted by the camera driver.",
+                $"自动检测：无需替换 — 摄像头驱动已原生识别“{curBios}”。");
+            statusTag = "accent";
+        }
+        else
+        {
+            statusText = L.T(
+                $"Автопроверка: в BIOS указано «{curBios}», драйвер не глушит камеру • Рекомендуемое имя: {recText} (реальное: {realSmbios}).",
+                $"Auto-check: BIOS reports \"{curBios}\", soft mute skipped by driver • Recommended: {recText} (hardware: {realSmbios}).",
+                $"自动检测：BIOS 显示为“{curBios}”，驱动将跳过黑屏遮罩 • 推荐名称：{recText}（实际机型：{realSmbios}）。");
+            statusTag = "warning";
+        }
+
+        var flow = CreateFeatureCard(
+            L.T("Временное имя модели BIOS для мягкого отключения камеры", "Temporary BIOS Model Name for Soft Camera Mute", "用于柔和关闭摄像头的临时 BIOS 机型名"),
+            statusText,
+            statusTag,
+            L.T("при выключении камеры (Fn+F8) временно записывает выбранное имя в HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS → SystemProductName, чтобы драйвер HONOR корректно гасил кадр, а при включении камеры сразу возвращает прежнее имя (например, при маскировке под Samsung).",
+                "when muting the camera (Fn+F8), temporarily writes the selected model name to HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS → SystemProductName so HONOR's camera MFT blanks frames, and restores your previous value (e.g. Samsung spoof) on unmute.",
+                "在通过 Fn+F8 关闭摄像头时，临时将所选机型名写入 HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS → SystemProductName，使驱动正常黑屏；重新开启时自动恢复原机型名。"),
+            L.T("нужно ТОЛЬКО если модель в BIOS подменена (обычным пользователям HONOR оставлять выключенным). Пока камера выключена, сторонние утилиты увидят временное имя вместо подменённого; остальные поля (производитель, плата, SystemInformation) не меняются.",
+                "ONLY needed if your BIOS model name is spoofed (regular HONOR users should leave it off). While muted, apps reading HARDWARE\\DESCRIPTION\\System\\BIOS see the temporary model; other fields stay untouched.",
+                "仅在修改过 BIOS 机型名时需要（普通 HONOR 用户保持关闭即可）。摄像头关闭期间该项显示为所选机型名，其余字段不受影响。"));
+
+        var cbEnable = new CheckBox
+        {
+            Text = L.T("Временно подставлять имя модели на время выключенной камеры", "Temporarily apply model name while camera is muted", "关闭摄像头期间临时切换 BIOS 机型名"),
+            Checked = HardwareSettings.ExperimentalCameraBiosSpoofEnabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
+        };
+
+        var modelFlow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
+        };
+        var lblModel = new Label
+        {
+            Text = L.T("Имя для multipinmft.dll:", "Model for multipinmft.dll:", "multipinmft.dll 目标名称："),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 5, 6, 0)
+        };
+        var cmbModel = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Font = ThemePalette.SmallFont,
+            Margin = ThemePalette.ScalePadding(this, 0, 1, 6, 0)
+        };
+
+        string autoLabel = string.IsNullOrWhiteSpace(diag.RecommendedModel)
+            ? L.T("Авто (не определено)", "Auto (not detected)", "自动（未识别）")
+            : L.T($"Авто ({diag.RecommendedModel})", $"Auto ({diag.RecommendedModel})", $"自动（{diag.RecommendedModel}）");
+        var modelValues = new List<string?> { null };
+        cmbModel.Items.Add(autoLabel);
+        foreach (string m in diag.AvailableModels)
+        {
+            modelValues.Add(m);
+            cmbModel.Items.Add(m);
+        }
+
+        string? savedTarget = HardwareSettings.ExperimentalCameraBiosTargetModel?.Trim();
+        int selectedIdx = 0;
+        if (!string.IsNullOrWhiteSpace(savedTarget) && !string.Equals(savedTarget, "AUTO", StringComparison.OrdinalIgnoreCase))
+        {
+            int idx = modelValues.FindIndex(v => string.Equals(v, savedTarget, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0)
+            {
+                modelValues.Add(savedTarget);
+                cmbModel.Items.Add(savedTarget);
+                idx = modelValues.Count - 1;
+            }
+            selectedIdx = idx;
+        }
+        cmbModel.SelectedIndex = selectedIdx;
+        cmbModel.Width = ThemePalette.MeasureComboWidth(cmbModel, this, 190);
+
+        cmbModel.SelectedIndexChanged += (_, _) =>
+        {
+            int idx = cmbModel.SelectedIndex;
+            string? val = idx >= 0 && idx < modelValues.Count ? modelValues[idx] : null;
+            HardwareSettings.ExperimentalCameraBiosTargetModel = val;
+            _onChanged?.Invoke();
+        };
+
+        cbEnable.Click += async (_, _) =>
+        {
+            bool target = cbEnable.Checked;
+            if (target && string.IsNullOrWhiteSpace(CameraMuteController.ResolveTargetBiosSpoofModel())
+                && string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosTargetModel))
+            {
+                MessageBox.Show(
+                    this,
+                    L.T("Автопроверка не смогла автоматически определить модель для вашей платы. Выберите нужное имя в списке ниже.",
+                        "Auto-check could not match your motherboard automatically. Please pick the target model from the list below.",
+                        "自动检测未能匹配您的主板，请在下方列表中手动选择机型名。"),
+                    "MagicTray",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+
+            HardwareSettings.ExperimentalCameraBiosSpoofEnabled = target;
+            if (target)
+            {
+                _ = await Task.Run(() => PrivilegedHardware.TryRunGrantCameraAccessTask(Elevation.Interactive));
+            }
+            else if (!string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel)
+                     && !CameraMuteController.TryRestoreSavedCameraBiosModel())
+            {
+                _ = await PrivilegedHardware.TryRunRestoreCameraBiosModelTaskAsync(Elevation.Interactive);
+            }
+
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+            _onChanged?.Invoke();
+        };
+
+        modelFlow.Controls.Add(lblModel);
+        modelFlow.Controls.Add(cmbModel);
+        flow.Controls.Add(cbEnable);
+        flow.Controls.Add(modelFlow);
     }
 
     private void BuildTouchpadAutoCard()

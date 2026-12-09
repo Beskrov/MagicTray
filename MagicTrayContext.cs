@@ -3597,6 +3597,16 @@ private void HideNativeTooltip()
                 TrayCommandPopup.CloseIfUnpinned();
                 ExtendedTools.OfficeLicenseFixer.RunInteractive();
                 break;
+            case "experimental_dialog":
+                TrayCommandPopup.CloseIfUnpinned();
+                ExperimentalFeaturesForm.ShowModal(
+                    null,
+                    ShowGpuBalloon,
+                    onChanged: null,
+                    restartNormalAction: SafeModeService.IsSafeMode
+                        ? () => SafeModeService.RestartWithMode(safeMode: false, ExitThread)
+                        : null);
+                break;
             case "toggle_builtin_display":
                 InternalDisplayController.ToggleBuiltInDisplay(ShowGpuBalloon);
                 break;

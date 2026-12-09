@@ -57,7 +57,9 @@ internal static class CustomHotkeyManager
 
     internal readonly record struct ActionDef(string Id, string Label);
 
-    internal static readonly ActionDef[] Actions =
+    internal static readonly ActionDef[] Actions = BuildLocalizedActions();
+
+    internal static ActionDef[] BuildLocalizedActions() =>
     [
         // --- Профили настроек (5 слотов + сброс) ---
         new("profile_1", L.T("Профиль 1 (применить до перезагрузки)", "Profile 1 (apply for session)", "配置 1（本次会话生效）")),
@@ -128,6 +130,7 @@ internal static class CustomHotkeyManager
         new("create_color_profiles", L.T("Инструмент: Создать базовые профили экрана (EDID/sRGB/P3)", "Tool: Create base display profiles (EDID/sRGB/P3)", "工具：创建基础屏幕色彩配置")),
         new("driver_backup", L.T("Инструмент: Бэкап драйверов и калибровки (.zip)", "Tool: Backup drivers & calibration (.zip)", "工具：备份驱动与校色文件 (.zip)")),
         new("office_license_fix", L.T("Инструмент: Исправить лицензию Office (OEM)", "Tool: Repair Office license (OEM)", "工具：修复 Office (OEM) 许可证")),
+        new("experimental_dialog", L.T("Открыть: Экспериментальное", "Open: Experimental", "打开：实验性功能")),
 
         // --- Быстрые действия Windows и запуск ---
         new("win_volume_mixer", L.T("Windows: Микшер громкости", "Windows: Volume mixer", "Windows：音量合成器")),
@@ -177,6 +180,22 @@ internal static class CustomHotkeyManager
             return;
 
         _dispatcher?.Invoke(entry.ActionId, entry.ExePath);
+    }
+
+    internal static bool ExecuteAction(string actionId, string? exePath = null)
+    {
+        if (string.IsNullOrWhiteSpace(actionId))
+            return false;
+
+        var entry = new HotkeyEntry { ActionId = actionId, ExePath = exePath };
+        if (ExecuteBuiltInWindowsAction(entry))
+            return true;
+
+        if (_dispatcher is null)
+            return false;
+
+        _dispatcher.Invoke(actionId, exePath);
+        return true;
     }
 
     internal static void UnregisterAll()

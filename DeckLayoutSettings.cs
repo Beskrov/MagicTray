@@ -58,6 +58,65 @@ internal static class DeckLayoutSettings
         HardwareSettings.DeckHiddenSectionsRaw = SerializeHiddenSet(hidden);
     }
 
+    internal static IReadOnlyList<string> ParseActionList(string? raw)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(raw))
+            return list;
+
+        foreach (string part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (seen.Add(part))
+                list.Add(part);
+        }
+        return list;
+    }
+
+    internal static string? SerializeActionList(IEnumerable<string> actionIds)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string id in actionIds)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+                continue;
+            string trimmed = id.Trim();
+            if (seen.Add(trimmed))
+                list.Add(trimmed);
+        }
+        return list.Count == 0 ? null : string.Join(';', list);
+    }
+
+    internal static IReadOnlyList<CustomHotkeyManager.ActionDef> GetAvailableDeckActions()
+        => CustomHotkeyManager.BuildLocalizedActions()
+            .Where(a => !string.Equals(a.Id, "open_dashboard", StringComparison.OrdinalIgnoreCase)
+                     && !string.Equals(a.Id, "open_url", StringComparison.OrdinalIgnoreCase)
+                     && !string.Equals(a.Id, "run_exe", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+    internal static IReadOnlyList<string> GetPinnedActionIds()
+        => ParseActionList(HardwareSettings.DeckPinnedActionsRaw);
+
+    internal static void SetPinnedActions(IEnumerable<string> actionIds)
+        => HardwareSettings.DeckPinnedActionsRaw = SerializeActionList(actionIds);
+
+    internal static IReadOnlyList<CustomHotkeyManager.ActionDef> GetPinnedActions()
+    {
+        var ids = GetPinnedActionIds();
+        if (ids.Count == 0)
+            return [];
+
+        var byId = GetAvailableDeckActions().ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
+        var result = new List<CustomHotkeyManager.ActionDef>();
+        foreach (string id in ids)
+        {
+            if (byId.TryGetValue(id, out var def))
+                result.Add(def);
+        }
+        return result;
+    }
+
     internal static Form BuildConstructorFormForTest()
         => CreateConstructorDialogCore(onSaved: null);
 
@@ -70,41 +129,77 @@ internal static class DeckLayoutSettings
             form.ShowDialog();
     }
 
+    private sealed class ActionListEntry(string id, string label)
+    {
+        public string Id { get; } = id;
+        public override string ToString() => label;
+    }
+
     private static Form CreateConstructorDialogCore(Action? onSaved)
     {
         var form = new Form
         {
             Text = L.T("MagicTray — Конструктор пульта", "MagicTray — Control Deck Constructor", "MagicTray — 控制台布局设置"),
-            FormBorderStyle = FormBorderStyle.FixedDialog,
+            FormBorderStyle = FormBorderStyle.Sizable,
             MaximizeBox = false,
             MinimizeBox = false,
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.CenterScreen,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink
+            AutoScaleMode = AutoScaleMode.Dpi
         };
         form.Padding = ThemePalette.ScalePadding(form, 14, 12, 14, 12);
+        form.ClientSize = ThemePalette.ScaleSize(form, 520, 560);
+        form.MinimumSize = ThemePalette.ScaleSize(form, 440, 420);
 
         var root = new TableLayoutPanel
         {
             ColumnCount = 1,
             RowCount = 3,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink
+            Dock = DockStyle.Fill
         };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var lblDesc = new Label
         {
             Text = L.T(
-                "Выберите, какие блоки отображать на первой вкладке «Пульт».\nИзменения сохраняются автоматически — скрытые функции остаются доступны в остальных вкладках и в трее.",
-                "Choose which cards appear on the first \"Deck\" tab.\nHidden items stay available in the other tabs and tray menu.",
-                "选择要在“控制台”首页显示的板块，隐藏后仍可在其他分页或托盘菜单中使用。"),
+                "Настройте главные карточки и добавьте любые быстрые функции программы на первую вкладку «Пульт».\nИзменения сохраняются автоматически.",
+                "Choose main cards and pin any extra app functions directly onto the first \"Deck\" tab.\nChanges are saved automatically.",
+                "自定义首页“控制台”显示的主板块，并可把程序内的任意功能添加为快捷按钮。\n所有更改会自动保存。"),
             Font = ThemePalette.SmallFont,
             Tag = "muted",
             AutoSize = true,
-            MaximumSize = new Size(ThemePalette.Scale(form, 440), 0),
-            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
+            MaximumSize = new Size(ThemePalette.Scale(form, 480), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
         };
+
+        var scrollBody = new Panel
+        {
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            Margin = new Padding(0)
+        };
+
+        var bodyFlow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0)
+        };
+
+        var lblCore = new Label
+        {
+            Text = L.T("Основные карточки пульта:", "Main Deck cards:", "首页控制台主卡片："),
+            Font = ThemePalette.SmallBoldFont,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 4)
+        };
+        bodyFlow.Controls.Add(lblCore);
 
         var listFlow = new FlowLayoutPanel
         {
@@ -112,7 +207,7 @@ internal static class DeckLayoutSettings
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
         };
 
         var hiddenNow = ParseHiddenSet(HardwareSettings.DeckHiddenSectionsRaw);
@@ -124,18 +219,126 @@ internal static class DeckLayoutSettings
                 Text = L.T(sec.Ru, sec.En, sec.Zh),
                 Checked = !hiddenNow.Contains(sec.Id),
                 AutoSize = true,
-                Margin = ThemePalette.ScalePadding(form, 2, 3, 2, 3)
+                Margin = ThemePalette.ScalePadding(form, 2, 2, 2, 2)
             };
             checks.Add((sec.Id, cb));
             listFlow.Controls.Add(cb);
         }
+        bodyFlow.Controls.Add(listFlow);
+
+        var lblExtraHeader = new Label
+        {
+            Text = L.T(
+                "Дополнительные функции в блок «Быстрые функции» на пульте:",
+                "Extra functions to pin into \"Pinned Actions\" on the Deck:",
+                "添加到控制台“快捷功能”板块的额外功能："),
+            Font = ThemePalette.SmallBoldFont,
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 460), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 4, 0, 4)
+        };
+        bodyFlow.Controls.Add(lblExtraHeader);
+
+        int listWidth = ThemePalette.Scale(form, 455);
+        var txtSearch = new TextBox
+        {
+            PlaceholderText = L.T("Поиск функции (камера, сон, звук, диспетчер…)", "Filter functions (camera, sleep, sound, device…)", "搜索功能（摄像头、睡眠、声音、设备…）"),
+            Width = listWidth,
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
+        };
+        bodyFlow.Controls.Add(txtSearch);
+
+        var lblSelectedCount = new Label
+        {
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
+        };
+        bodyFlow.Controls.Add(lblSelectedCount);
+
+        var clbActions = new CheckedListBox
+        {
+            CheckOnClick = true,
+            IntegralHeight = false,
+            Width = listWidth,
+            Height = ThemePalette.Scale(form, 180),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+        };
+        bodyFlow.Controls.Add(clbActions);
+
+        var availableActions = GetAvailableDeckActions();
+        var pinnedOrder = GetPinnedActionIds().ToList();
+        bool syncingChecklist = false;
+
+        void UpdateCountLabel()
+        {
+            int count = pinnedOrder.Count(id => availableActions.Any(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase)));
+            lblSelectedCount.Text = L.T(
+                $"Добавлено на пульт: {count} из {availableActions.Count}",
+                $"Pinned to Deck: {count} of {availableActions.Count}",
+                $"已添加到控制台：{count}/{availableActions.Count}");
+        }
+
+        void PopulateChecklist(string filterText)
+        {
+            syncingChecklist = true;
+            clbActions.BeginUpdate();
+            try
+            {
+                clbActions.Items.Clear();
+                string needle = filterText.Trim();
+                foreach (var act in availableActions)
+                {
+                    if (!string.IsNullOrEmpty(needle)
+                        && !act.Label.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                        && !act.Id.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    bool isChecked = pinnedOrder.Any(id => string.Equals(id, act.Id, StringComparison.OrdinalIgnoreCase));
+                    clbActions.Items.Add(new ActionListEntry(act.Id, act.Label), isChecked);
+                }
+            }
+            finally
+            {
+                clbActions.EndUpdate();
+                syncingChecklist = false;
+            }
+            UpdateCountLabel();
+        }
+
+        clbActions.ItemCheck += (_, e) =>
+        {
+            if (syncingChecklist)
+                return;
+            if (e.Index < 0 || e.Index >= clbActions.Items.Count)
+                return;
+            if (clbActions.Items[e.Index] is not ActionListEntry item)
+                return;
+
+            bool willBeChecked = e.NewValue == CheckState.Checked;
+            pinnedOrder.RemoveAll(id => string.Equals(id, item.Id, StringComparison.OrdinalIgnoreCase));
+            if (willBeChecked)
+                pinnedOrder.Add(item.Id);
+
+            SetPinnedActions(pinnedOrder);
+            UpdateCountLabel();
+            onSaved?.Invoke();
+        };
+
+        txtSearch.TextChanged += (_, _) => PopulateChecklist(txtSearch.Text);
+        PopulateChecklist(string.Empty);
+
+        scrollBody.Controls.Add(bodyFlow);
 
         var btnFlow = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.RightToLeft,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Fill
+            Dock = DockStyle.Fill,
+            Margin = ThemePalette.ScalePadding(form, 0, 8, 0, 0)
         };
 
         var btnClose = new Button
@@ -149,7 +352,7 @@ internal static class DeckLayoutSettings
 
         var btnReset = new Button
         {
-            Text = L.T("Показать все", "Show all", "全部显示"),
+            Text = L.T("Сбросить по умолчанию", "Reset defaults", "恢复默认"),
             AutoSize = true,
             Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 0)
@@ -159,6 +362,9 @@ internal static class DeckLayoutSettings
             foreach (var (_, cb) in checks)
                 cb.Checked = true;
             HardwareSettings.DeckHiddenSectionsRaw = null;
+            pinnedOrder.Clear();
+            SetPinnedActions(pinnedOrder);
+            PopulateChecklist(txtSearch.Text);
             onSaved?.Invoke();
         };
 
@@ -176,16 +382,14 @@ internal static class DeckLayoutSettings
         btnFlow.Controls.Add(btnReset);
 
         root.Controls.Add(lblDesc, 0, 0);
-        root.Controls.Add(listFlow, 0, 1);
+        root.Controls.Add(scrollBody, 0, 1);
         root.Controls.Add(btnFlow, 0, 2);
         form.Controls.Add(root);
         form.AcceptButton = btnClose;
         form.CancelButton = btnClose;
 
         ThemePalette.Apply(form);
-        ThemePalette.EnsureFormFitsContent(form);
-        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
-        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        ThemePalette.ClampFormToWorkingArea(form);
         return form;
     }
 }
