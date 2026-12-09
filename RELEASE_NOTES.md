@@ -1,18 +1,39 @@
-## MagicTray v1.4.8
+## MagicTray v1.5.0
 
-Focused bugfix release ensuring **keyboard backlight `"Never"` timeout (`0 s`)** persists across the BIOS EC controller, wake/resume, startup, and manual `Fn + Space` toggles.
+Major feature & polish release introducing the grouped **Experimental Hub** (with Safe Mode crash recovery), **Control Deck Constructor**, clean **Tray Menu Constructor 2.0** defaults, **F8 Camera & HONOR / HUAWEI Compatibility** improvements, **ALS Keyboard Backlight** refinements, and **v1.4.8 HiDPI & Lite auto-update fixes**.
 
 ### Highlights (EN)
-- **Keyboard Backlight BIOS EC Timeout Sync (`Never` / `0s` Fix):**
-  - Selecting **Never** (or any timeout) in **Keyboard Backlight Hub → Idle timeout** or **Smart Backlight → Software idle timeout** now writes the hardware timeout (`0x00001106`) to BIOS EC immediately instead of leaving the 60-second hardware default active.
-  - Automatically migrates any previously saved `Never` (`0 s`) preference from `SmartBacklightIdleSeconds` into `KeyboardBacklightTimeout`, keeps the EC timeout at `0 s` when mouse/touchpad wake is enabled, adds missing `--set-keyboard-backlight-state` UAC fallback handling, and reinforces the configured timeout at startup, display wake, lid open, schedule turns, and manual `Fn + Space` toggles.
+- **Experimental Hub & Crash-Safe Mode Recovery:**
+  - Grouped borderless-tab window for untested, risky, or niche functions: **Desktop / KVM Station** (prevent AC `S4` hibernate, daily RTC wake schedule, USB HID wake arming), **Temporary BIOS Model Spoof** for soft camera mute under `multipinmft.dll`, **Extended dGPU Overclock Limits** (reasonable per-GPU series caps with a mandatory **3-second risk confirmation** dialog), **Extended `Fn+` Triggers & Multi-Action Chains** (`OemWMIEvent`, live key capture, optional `WH_KEYBOARD_LL` for `F3–F6`, supporting chained actions per press), **Fan Dust Cleaning** & **Fan Curves** (`0x02 0x19` with hard temperature floors & 100% override), **Auto-Disable Touchpad on External Mouse**, **HID Touchscreen Toggle**, **UI / WMI `EcoQoS` options**, **Legacy Backlight WMI**, **BIOS Display Brightness step**, **Office OEM license repair**, and **Core Isolation (`VBS / HVCI`)**.
+  - Unexpected shutdowns automatically prompt to restart in **Safe Mode** with all experimental features temporarily paused.
+- **Control Deck, Admin Shortcut & Tray Constructor 2.0:**
+  - Main **Deck** battery controls now match the **Power** tab (`40–70%`, `70–90%`, `95–100%`, `Off 100%`) and add **100% once** directly to the main tab; the header shield button (**🛡**) now includes a menu to **Create Admin Shortcut** on the Desktop / Start Menu.
+  - **Control Deck Constructor** lets you toggle cards and pin any of **92** supported actions (including `[⚠ Exp.]` shortcuts) with search and added-item filters.
+  - **Tray Menu Constructor** covers all **50** app features (newly added features stay Hidden by default until you pin them; unsupported hardware features collapse at the bottom).
+- **Camera (F8), HONOR / HUAWEI Compatibility & Optional Drivers:**
+  - Safe soft camera mute is default (`HUAWEI ASvidDMFT` auto-detected alongside `multipinmft`), with optional PnP hard disable (`F8`), live `HONOR OSD` sync, and clean ignoring of leftover timestamped OSD files after uninstall.
+  - Conflicting software dialog lists official uninstallers even when only `HONOR / HUAWEI OSD` services remain installed.
+  - Collapsible **Optional Drivers** section in **Drivers & BIOS** (`HONOR OSD`, `Studio Effects`, `Intel TXT`) excluded from top counts and **Update all**, plus zero-stutter scrolling and **Unified Backup & Restore**.
+- **ALS Keyboard Backlight, HiDPI Crash Fix & Lite Build Updates:**
+  - Fixed `COM STA` ALS sensor warmup, lid-close shutoff race, hotkey sync (`Fn+Space` / custom hotkeys), `Weak`/`Strong` target persistence for Auto ALS, `Auto ALS` uncheck on `Off`, and strict threshold evaluation on enable (plus tightened `≤ 5 lux` / `12 lx` off hysteresis).
+  - Fixed a HiDPI crash when opening the 5-profile editor (`WorkingArea` clamp) and fixed self-updates on `MagicTray-lite-net10.exe` (with `.NET 10 Desktop Runtime` verification & self-healing so Lite never gets overwritten by the ~48 MB build).
 
 ---
 
 ### Основные изменения (RU)
-- **Исправлено гашение подсветки клавиатуры через 1 минуту при выбранном «Не выключать»:**
-  - Выбор **«Не выключать»** (и любого другого времени) в окне **«Подсветка клавиатуры... → Гасить при простое»** и в подменю трея **«Умная подсветка → Программный таймер простоя»** теперь сразу записывает аппаратный таймаут в контроллер ноутбука (`BIOS / EC`, `0x00001106`), а не оставляет прежнее значение по умолчанию (`60` секунд).
-  - Прежняя сохранённая настройка «Не выключать» (`0 с`) переносится автоматически; при включённом пробуждении от мыши/тачпада аппаратный таймер отключается (`0 с`); добавлена недостающая ветка `--set-keyboard-backlight-state` при первом запросе `UAC`, а выбранный таймаут дополнительно подтверждается при старте программы, выходе из сна, открытии крышки, работе расписания и переключении клавишами `Fn + Пробел`.
+- **Раздел «Экспериментальное» и Безопасный режим:**
+  - Отдельное окно со сгруппированными категориями для непроверенных, рискованных и специфических опций: **Системник / KVM-станция** (запрет `S4` от сети, пробуждение по расписанию, USB HID), **временная подмена имени модели BIOS** для мягкого отключения камеры `multipinmft.dll`, **разумные повышенные пределы разгона `dGPU`** (с жёстким предупреждением и **3-секундной задержкой** подтверждения), **расширенные `Fn+` триггеры и цепочки из нескольких действий** (`OemWMIEvent`, живой захват кодов ноутбука, опциональный `WH_KEYBOARD_LL` для `F3–F6`), **продувка от пыли** и **кривая вентиляторов** (`0x02 0x19` с температурными предохранителями), **автоотключение тачпада при внешней мыши**, **сенсорный экран (`HID`)**, настройки **`EcoQoS`**, старые коды подсветки, шаг яркости `BIOS`, восстановление **Office OEM** и изоляция ядра **`VBS / HVCI`**.
+  - При аварийном закрытии программы предусмотрен перезапуск в **Безопасном режиме** с отключением экспериментальных функций.
+- **Пульт, ярлык администратора и Конструктор трея 2.0:**
+  - На главной вкладке **Пульт** кнопки заряда теперь показывают точные диапазоны (**Дом 40–70%**, **Офис 70–90%**, **Дорога 95–100%**, **Выкл 100%**) и кнопку **«До 100% один раз»**; значок щита (**🛡**) в шапке Пульта открывает меню перезапуска с правами администратора и **создания ярлыка (Админ)** на Рабочий стол / в «Пуск».
+  - **Конструктор пульта** позволяет скрывать/показывать карточки и закреплять любые из **92** действий (включая `[⚠ Эксперим.]`, с поиском и фильтрами добавленных пунктов).
+  - **Конструктор меню трея** объединяет все **50** функций приложения (новинки по умолчанию скрыты, неподдерживаемые пункты свёрнуты внизу).
+- **Камера (F8), совместимость HONOR / HUAWEI и Необязательные драйверы:**
+  - По умолчанию используется безопасный мягкий режим (`HUAWEI ASvidDMFT` и `multipinmft`), синхронизация с `HONOR OSD` и опциональное жёсткое `PnP`-отключение; исправлено ложное определение удалённого `OSD` по оставшимся файлам деинсталлятора с датами.
+  - В центре драйверов добавлен сворачиваемый блок **«Необязательные драйверы»** (`HONOR OSD`, `Studio Effects`, `Intel TXT` не попадают в счётчик и в «Обновить всё»), убраны рывки прокрутки, добавлено окно **«Бэкап и восстановление»**.
+- **Автоподсветка (ALS), исправление HiDPI-вылета и лёгкая сборка:**
+  - Исправлен прогрев `ALS`, закрытие крышки, немедленная строгая проверка порога при включении **Авто ALS**, сужен верхний порог для **`≤ 5 лк`** (`12 лк`), добавлена синхронизация с `Fn + Пробел` и хоткеями, выбор `Слабая`/`Сильная` задаёт уровень Авто ALS, а `Выкл` снимает галочку.
+  - Исправлен вылет редактора 5 профилей на `HiDPI`-экранах (`Math.Clamp`) и автообновление лёгкой сборки **`MagicTray-lite-net10.exe`**.
 
 ---
 

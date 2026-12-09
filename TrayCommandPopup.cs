@@ -3954,7 +3954,10 @@ internal sealed class TrayCommandPopup : Form
                 restartNormalAction: SafeModeService.IsSafeMode
                     ? () => SafeModeService.RestartWithMode(safeMode: false, Application.ExitThread)
                     : null), hideWhileOpen: false),
-            tip: L.T("Системник/KVM, продувка и кривая кулеров, автоотключение тачпада, VBS, Office OEM, EcoQoS и запасные WMI-режимы.", "Desktop/KVM, dust clean & fan curve, touchpad auto-disable, VBS, Office OEM, EcoQoS and fallback WMI modes.", "包含桌面/KVM、风扇除尘与曲线、触控板自动禁用、VBS、Office OEM 与 EcoQoS 等实验功能。"));
+            tip: L.T(
+                "Раздел с непроверенными, рискованными и редко нужными функциями не для повседневного использования (при сбоях программу можно запустить в Безопасном режиме без них).",
+                "Experimental section with untested, risky, and niche functions not meant for everyday use (restart in Safe Mode if anything causes issues).",
+                "测试专区：存放尚未充分验证、存在风险且仅极少数场景使用的实验功能（若出现异常可通过安全模式启动以临时屏蔽）。"));
         AddTool($"ℹ {L.T("Справка и контакты...", "Help & Contacts...", "帮助与联系...")}", () => { if (!_pinned) Close(); _openHelp(); }, tag: "info", tip: L.T("Износ батареи, количество циклов, переключение темы, экспорт/импорт настроек, диагностика и контакты автора.", "Battery health/cycles, theme toggle, settings backup/restore, diagnostics, and contacts.", "电池健康与循环次数、主题切换、配置备份与联系方式。"));
 
         if (hw.HasHonorWmi)
