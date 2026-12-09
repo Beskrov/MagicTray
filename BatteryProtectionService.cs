@@ -130,6 +130,7 @@ internal sealed class BatteryProtectionService : IDisposable
                 HardwareSettings.ChargeOnceReturnMode = null;
                 HardwareSettings.BatteryProtection = targetMode;
                 HardwareSettings.PreferredBatteryProtection = targetMode;
+                BatteryProtectionMenu.NotifyProtectionStateChanged();
                 _notify?.Invoke(L.T(
                     $"Зарядка завершена — возвращён лимит: {BatteryProtectionMenu.ModeName(targetMode)}.",
                     $"Charge complete — restored limit: {BatteryProtectionMenu.ModeName(targetMode)}.",
@@ -173,7 +174,10 @@ internal sealed class BatteryProtectionService : IDisposable
 
                     AppLog.Info($"Charge thresholds were lost after resume, restoring {preferred}");
                     if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(preferred))
+                    {
                         HardwareSettings.BatteryProtection = preferred;
+                        BatteryProtectionMenu.NotifyProtectionStateChanged();
+                    }
                 }
                 catch (Exception exception)
                 {

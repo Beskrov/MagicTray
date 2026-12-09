@@ -20,7 +20,7 @@ internal static class DeckLayoutSettings
         new("deck_bios_power", "Режимы питания BIOS (Умный / Произв. / HUNTER)", "BIOS power modes (Smart / Perf / HUNTER)", "BIOS 性能模式（智能 / 高性能 / 狂暴）"),
         new("deck_dgpu", "Дискретная видеокарта NVIDIA (dGPU)", "NVIDIA discrete GPU (dGPU)", "NVIDIA 独立显卡 (dGPU)"),
         new("deck_refresh_rate", "Частота обновления экрана (Гц)", "Display refresh rate (Hz)", "屏幕刷新率 (Hz)"),
-        new("deck_battery", "Ограничение заряда батареи (70 / 90 / 95 / 100%)", "Battery charge limit (70 / 90 / 95 / 100%)", "电池充电上限 (70 / 90 / 95 / 100%)"),
+        new("deck_battery", "Ограничение заряда батареи (40–70 / 70–90 / 95–100% + до 100% один раз)", "Battery charge limit (40–70 / 70–90 / 95–100% + 100% once)", "电池充电上限 (40–70 / 70–90 / 95–100% + 单次 100%)"),
         new("deck_keyboard", "Подсветка клавиатуры и авто ALS", "Keyboard backlight & Auto ALS", "键盘背光与光感控制")
     ];
 

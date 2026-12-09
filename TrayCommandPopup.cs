@@ -157,6 +157,245 @@ internal sealed class TrayCommandPopup : Form
         _syncPowerBatteryUi?.Invoke();
     }
 
+    private sealed record BatteryModeButtonDef(BatteryProtectionMode Mode, Func<string> TextFactory, Func<string> TipFactory);
+
+    private static readonly BatteryModeButtonDef[] BatteryModeButtons =
+    [
+        new(
+            BatteryProtectionMode.Home,
+            static () => L.T("Дом (40–70%)", "Home (40–70%)", "居家 (40–70%)"),
+            static () => L.T(
+                "Подзаряжает ниже 40% и останавливается на 70%: идеально при постоянной работе от розетки для продления срока службы АКБ.",
+                "Recharges below 40% and stops at 70%: best longevity when mostly plugged in.",
+                "低于 40% 开始充电并在 70% 停止：最适合长期插电保护电池寿命。")),
+        new(
+            BatteryProtectionMode.Office,
+            static () => L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"),
+            static () => L.T(
+                "Подзаряжает ниже 70% и останавливается на 90%: баланс между ресурсом батареи и запасом автономности.",
+                "Recharges below 70% and stops at 90%: good balance of battery health and runtime.",
+                "低于 70% 开始充电并在 90% 停止：兼顾电池寿命与日常续航。")),
+        new(
+            BatteryProtectionMode.Travel,
+            static () => L.T("Дорога (95–100%)", "Travel (95–100%)", "差旅 (95–100%)"),
+            static () => L.T(
+                "Подзаряжает при падении ниже 95% и заряжает до 100% — полный заряд в дорогу с защитой от микроподзарядок.",
+                "Starts charging below 95% and fills to 100% for travel while minimizing trickle cycles.",
+                "电量低于 95% 时开始并充至 100%，减少微小循环的同时确保出行满电。")),
+        new(
+            BatteryProtectionMode.Disabled,
+            static () => L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"),
+            static () => L.T(
+                "Отключает аппаратный порог зарядки BIOS (0–100%, обычная зарядка до 100%).",
+                "Disables BIOS charge limit (0–100%, standard 100% charging).",
+                "关闭 BIOS 硬件充电上限（0–100%，恢复常规充满）。"))
+    ];
+
+    /// <summary>
+    /// Создаёт единый блок кнопок выбора порога заряда и разовой зарядки до 100%
+    /// для главной вкладки «Пульт» и вкладки «Питание и крышка».
+    /// </summary>
+    private static (FlowLayoutPanel Flow, Action Sync) CreateBatteryChargeFlow(
+        Control dpiHost,
+        ToolTip? tip,
+        Action<string> notify,
+        Action syncAllBatteryUi,
+        bool compact,
+        bool includePrefixLabel,
+        Font? fontOverride = null)
+    {
+        var batFlow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = compact ? ThemePalette.ScalePadding(dpiHost, 0, 0, 0, 6) : new Padding(0)
+        };
+        if (includePrefixLabel)
+        {
+            batFlow.Controls.Add(new Label
+            {
+                Text = L.T("Заряд:", "Charge:", "充电："),
+                AutoSize = true,
+                Font = fontOverride,
+                Margin = ThemePalette.ScalePadding(dpiHost, 0, 4, 6, 0)
+            });
+        }
+
+        Padding btnPad = compact
+            ? ThemePalette.ScalePadding(dpiHost, 7, 2, 7, 2)
+            : ThemePalette.ScalePadding(dpiHost, 8, 3, 8, 3);
+        Padding btnMargin = compact
+            ? ThemePalette.ScalePadding(dpiHost, 0, 0, 4, 2)
+            : ThemePalette.ScalePadding(dpiHost, 0, 0, 5, 4);
+        Font? btnFont = fontOverride ?? (compact ? ThemePalette.SmallFont : null);
+
+        var batBtns = new List<(BatteryProtectionMode Mode, Button Btn)>(BatteryModeButtons.Length);
+        var btnOnce = new Button
+        {
+            Text = L.T("До 100% один раз", "100% once", "单次 100%"),
+            Font = btnFont,
+            Tag = HardwareSettings.ChargeOnceReturnMode.HasValue ? "warning" : null,
+            AutoSize = true,
+            Padding = btnPad,
+            Margin = btnMargin
+        };
+
+        void Sync()
+        {
+            if (batFlow.IsDisposed)
+                return;
+            var curMode = HardwareSettings.BatteryProtection;
+            bool chargeOnceActive = HardwareSettings.ChargeOnceReturnMode.HasValue;
+            foreach (var (m, btn) in batBtns)
+            {
+                btn.Tag = !chargeOnceActive && curMode == m ? "primary" : null;
+                ThemePalette.Apply(btn);
+            }
+            btnOnce.Tag = chargeOnceActive ? "warning" : null;
+            ThemePalette.Apply(btnOnce);
+        }
+
+        foreach (var def in BatteryModeButtons)
+        {
+            var capturedMode = def.Mode;
+            var b = new Button
+            {
+                Text = def.TextFactory(),
+                Font = btnFont,
+                AutoSize = true,
+                Padding = btnPad,
+                Margin = btnMargin
+            };
+            if (tip is not null)
+                tip.SetToolTip(b, def.TipFactory());
+            b.Click += async (_, _) =>
+            {
+                await HardwareCommand.ApplyAsync(
+                    () => PrivilegedHardware.TryRunBatteryTaskAsync(capturedMode),
+                    "--set-battery-mode",
+                    capturedMode.ToString(),
+                    L.T("Не удалось изменить режим батареи.", "Could not change battery mode.", "无法更改电池模式。"),
+                    () =>
+                    {
+                        HardwareSettings.BatteryProtection = capturedMode;
+                        HardwareSettings.PreferredBatteryProtection = capturedMode;
+                        HardwareSettings.ChargeOnceReturnMode = null;
+                        BatteryProtectionMenu.NotifyProtectionStateChanged();
+                        syncAllBatteryUi();
+                    });
+            };
+            batBtns.Add((capturedMode, b));
+            batFlow.Controls.Add(b);
+        }
+
+        if (tip is not null)
+        {
+            tip.SetToolTip(btnOnce, L.T(
+                "Временно разрешает зарядиться до 100%, держит 25 мин от сети для калибровки контроллера батареи и сам возвращает прежний лимит (70% или 90%).",
+                "Temporarily charges to 100% once, holds 25 min on AC to calibrate the battery controller, then restores your previous limit (70% or 90%).",
+                "单次充至 100%，满电后插电保持 25 分钟以校准电池控制器，随后自动恢复原上限（70% 或 90%）。"));
+        }
+        btnOnce.Click += async (_, _) =>
+        {
+            await BatteryProtectionMenu.ToggleChargeOnceAsync(
+                HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home,
+                HardwareSettings.ChargeOnceReturnMode,
+                notify);
+            syncAllBatteryUi();
+        };
+        batFlow.Controls.Add(btnOnce);
+
+        void OnProtectionChangedElsewhere()
+        {
+            if (batFlow.IsDisposed)
+                return;
+            try
+            {
+                if (batFlow.InvokeRequired)
+                    batFlow.BeginInvoke(Sync);
+                else
+                    Sync();
+            }
+            catch { }
+        }
+        BatteryProtectionMenu.ProtectionStateChanged += OnProtectionChangedElsewhere;
+        batFlow.Disposed += (_, _) => BatteryProtectionMenu.ProtectionStateChanged -= OnProtectionChangedElsewhere;
+
+        Sync();
+        return (batFlow, Sync);
+    }
+
+    internal static Form CreateBatteryCardsForLayoutTest(Font font, Size hostSize)
+    {
+        var form = new Form
+        {
+            FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual,
+            ShowInTaskbar = false,
+            ClientSize = hostSize,
+            Padding = new Padding(8),
+            Font = font
+        };
+        ThemePalette.Apply(form);
+
+        int cardW = Math.Max(300, form.ClientSize.Width - form.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 6);
+        int innerW = Math.Max(240, cardW - 20);
+        var stack = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Dock = DockStyle.Fill,
+            AutoScroll = true
+        };
+
+        var boldFont = new Font(font, FontStyle.Bold);
+        form.Disposed += (_, _) => boldFont.Dispose();
+
+        void AddSection(string title, bool compact, bool includePrefix)
+        {
+            var card = new Panel
+            {
+                Tag = "card",
+                Width = cardW,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(10, 6, 10, 6),
+                Margin = new Padding(0, 0, 0, 5)
+            };
+            var cardFlow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MaximumSize = new Size(innerW, 0),
+                Dock = DockStyle.Fill,
+                Tag = "card"
+            };
+            cardFlow.Controls.Add(new Label
+            {
+                Text = title,
+                Font = boldFont,
+                Tag = "accent",
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = new Padding(0, 0, 0, 3)
+            });
+            var (batFlow, _) = CreateBatteryChargeFlow(form, null, _ => { }, () => { }, compact, includePrefix, fontOverride: font);
+            batFlow.MaximumSize = new Size(innerW, 0);
+            cardFlow.Controls.Add(batFlow);
+            card.Controls.Add(cardFlow);
+            stack.Controls.Add(card);
+        }
+
+        AddSection(L.T("Батарея и подсветка", "Battery & Backlight", "电池与背光"), compact: true, includePrefix: true);
+        AddSection(L.T("Ограничение заряда (BIOS)", "Charge Limit (BIOS)", "充电限制 (BIOS)"), compact: false, includePrefix: false);
+        form.Controls.Add(stack);
+        ThemePalette.Apply(form);
+        return form;
+    }
+
     private void SyncAllRefreshUi()
     {
         _syncDeckRefreshUi?.Invoke();
@@ -1582,42 +1821,14 @@ internal sealed class TrayCommandPopup : Form
         var quickControls = new List<Control>();
         if (hw.HasHonorWmi && DeckLayoutSettings.IsVisible("deck_battery"))
         {
-            var batFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
-            batFlow.Controls.Add(new Label { Text = L.T("Заряд:", "Charge:", "充电："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) });
-            var deckBatBtns = new List<(BatteryProtectionMode Mode, Button Btn)>();
-            void SyncDeckBat()
-            {
-                var curMode = HardwareSettings.BatteryProtection;
-                foreach (var (m, btn) in deckBatBtns)
-                {
-                    btn.Tag = curMode == m ? "primary" : null;
-                    ThemePalette.Apply(btn);
-                }
-            }
-            _syncDeckBatteryUi = SyncDeckBat;
-
-            void AddBat(string text, BatteryProtectionMode mode, string tip)
-            {
-                var b = new Button { Text = text, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2) };
-                Tip(b, tip);
-                b.Click += async (_, _) =>
-                {
-                    await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunBatteryTaskAsync(mode), "--set-battery-mode", mode.ToString(), L.T("Не удалось изменить режим батареи.", "Could not change battery mode.", "无法更改电池模式。"), () =>
-                    {
-                        HardwareSettings.BatteryProtection = mode;
-                        HardwareSettings.PreferredBatteryProtection = mode;
-                        HardwareSettings.ChargeOnceReturnMode = null;
-                        SyncAllBatteryUi();
-                    });
-                };
-                deckBatBtns.Add((mode, b));
-                batFlow.Controls.Add(b);
-            }
-            AddBat(L.T("Дом 70%", "Home 70%", "居家 70%"), BatteryProtectionMode.Home, L.T("Ограничивает заряд до 70% для постоянной работы от розетки — минимальный износ батареи.", "Caps charge at 70% when mostly plugged in — lowest battery wear.", "适合长期插电使用：充电上限 70%，最大程度减缓电池老化。"));
-            AddBat(L.T("Офис 90%", "Office 90%", "办公 90%"), BatteryProtectionMode.Office, L.T("Ограничивает заряд до 90%: оптимальный баланс ресурса батареи и запаса на выезд.", "Caps charge at 90%: balanced battery longevity and mobile runtime.", "适合日常办公：充电上限 90%，兼顾寿命与外出续航。"));
-            AddBat(L.T("Дорога 95%", "Travel 95%", "差旅 95%"), BatteryProtectionMode.Travel, L.T("Заряжает батарею до максимума с защитой от микроподзарядок.", "Charges battery near 100% while minimizing trickle cycles.", "充电至 95% 以上，减少涓流循环并兼顾续航。"));
-            AddBat(L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"), BatteryProtectionMode.Disabled, L.T("Отключает аппаратный порог зарядки BIOS (обычная зарядка до 100%).", "Disables BIOS charge limit (standard 100% charging).", "关闭硬件充电上限，恢复常规充满至 100%。"));
-            SyncDeckBat();
+            var (batFlow, syncDeckBat) = CreateBatteryChargeFlow(
+                this,
+                _tip,
+                _notify,
+                SyncAllBatteryUi,
+                compact: true,
+                includePrefixLabel: true);
+            _syncDeckBatteryUi = syncDeckBat;
             quickControls.Add(batFlow);
         }
 
@@ -2327,53 +2538,14 @@ internal sealed class TrayCommandPopup : Form
     {
         if (hw.HasHonorWmi)
         {
-            var batFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
-            var powerBatBtns = new List<(BatteryProtectionMode Mode, Button Btn)>();
-            var btnOnce = new Button { Text = L.T("До 100% один раз", "100% once", "单次 100%"), Tag = HardwareSettings.ChargeOnceReturnMode.HasValue ? "warning" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = new Padding(0) };
-
-            void SyncPowerBat()
-            {
-                var curMode = HardwareSettings.BatteryProtection;
-                foreach (var (m, btn) in powerBatBtns)
-                {
-                    btn.Tag = curMode == m ? "primary" : null;
-                    ThemePalette.Apply(btn);
-                }
-                btnOnce.Tag = HardwareSettings.ChargeOnceReturnMode.HasValue ? "warning" : null;
-                ThemePalette.Apply(btnOnce);
-            }
-            _syncPowerBatteryUi = SyncPowerBat;
-
-            void AddBat(string t, BatteryProtectionMode m, string tip)
-            {
-                var b = new Button { Text = t, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 4) };
-                Tip(b, tip);
-                b.Click += async (_, _) =>
-                {
-                    await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunBatteryTaskAsync(m), "--set-battery-mode", m.ToString(), L.T("Не удалось изменить режим батареи.", "Could not change battery mode.", "无法更改电池模式。"), () =>
-                    {
-                        HardwareSettings.BatteryProtection = m;
-                        HardwareSettings.PreferredBatteryProtection = m;
-                        HardwareSettings.ChargeOnceReturnMode = null;
-                        SyncAllBatteryUi();
-                    });
-                };
-                powerBatBtns.Add((m, b));
-                batFlow.Controls.Add(b);
-            }
-            AddBat(L.T("Дом (40–70%)", "Home (40–70%)", "居家 (40–70%)"), BatteryProtectionMode.Home, L.T("Держит заряд около 70%: идеально при постоянной работе от розетки для продления срока службы АКБ.", "Keeps battery around 70%: best longevity when mostly plugged in.", "保持在 70% 左右：最适合长期插电保护电池寿命。"));
-            AddBat(L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"), BatteryProtectionMode.Office, L.T("Ограничивает заряд на уровне 90%: баланс между ресурсом батареи и запасом автономности.", "Caps charge at 90%: good balance of battery health and runtime.", "充电至 90% 停止：兼顾寿命与日常续航。"));
-            AddBat(L.T("Дорога (95–100%)", "Travel (95–100%)", "差旅 (95–100%)"), BatteryProtectionMode.Travel, L.T("Заряжает батарею до максимума с защитой от микроподзарядок.", "Charges near 100% for travel while minimizing trickle cycles.", "接近 100% 充满以获得最大续航。"));
-            AddBat(L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"), BatteryProtectionMode.Disabled, L.T("Отключает аппаратный порог зарядки (обычная зарядка до 100%).", "Disables BIOS charge limit (standard 100% charging).", "关闭硬件充电上限，恢复常规充满至 100%。"));
-
-            Tip(btnOnce, L.T("Временно разрешает зарядиться до 100%, держит 25 мин от сети для калибровки контроллера батареи и сам возвращает прежний лимит (70% или 90%).", "Temporarily charges to 100% once, holds 25 min on AC to calibrate the battery controller, then restores your previous limit (70% or 90%).", "单次充至 100%，满电后插电保持 25 分钟以校准电池控制器，随后自动恢复原上限。"));
-            btnOnce.Click += async (_, _) =>
-            {
-                await BatteryProtectionMenu.ToggleChargeOnceAsync(HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home, HardwareSettings.ChargeOnceReturnMode, _notify);
-                SyncAllBatteryUi();
-            };
-            batFlow.Controls.Add(btnOnce);
-            SyncPowerBat();
+            var (batFlow, syncPowerBat) = CreateBatteryChargeFlow(
+                this,
+                _tip,
+                _notify,
+                SyncAllBatteryUi,
+                compact: false,
+                includePrefixLabel: false);
+            _syncPowerBatteryUi = syncPowerBat;
 
             var batCardControls = new List<Control> { batFlow };
             if (PcManagerCompatService.DetectLive().Detected)

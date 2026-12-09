@@ -719,4 +719,73 @@ public sealed partial class UiLayoutGuardTests
             });
         });
     }
+
+    [Fact]
+    public void DeckAndPowerBatteryCards_UnifiedRangesAndOnceButton_NoClippingAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float FontSizePt, float DpiScale)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f, 1.00f),
+                (new Rectangle(0, 0, 1600, 900), 11.25f, 1.25f),
+                (new Rectangle(0, 0, 1920, 1040), 13.5f, 1.50f),
+                (new Rectangle(0, 0, 2560, 1560), 15.0f, 1.67f),
+                (new Rectangle(0, 0, 2560, 1560), 15.75f, 1.75f),
+                (new Rectangle(0, 0, 3840, 2100), 18.0f, 2.00f)
+            };
+
+            static IEnumerable<Button> CollectButtons(Control root)
+            {
+                foreach (Control c in root.Controls)
+                {
+                    if (c is Button b)
+                        yield return b;
+                    foreach (Button child in CollectButtons(c))
+                        yield return child;
+                }
+            }
+
+            ForAllLanguages(lang =>
+            {
+                Assert.Equal(L.T("Дорога (95–100%)", "Travel (95–100%)", "差旅 (95–100%)"), BatteryProtectionMenu.ModeName(BatteryProtectionMode.Travel));
+                Assert.Equal(L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"), BatteryProtectionMenu.ModeName(BatteryProtectionMode.Disabled));
+
+                string[] expectedButtons =
+                [
+                    L.T("Дом (40–70%)", "Home (40–70%)", "居家 (40–70%)"),
+                    L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"),
+                    L.T("Дорога (95–100%)", "Travel (95–100%)", "差旅 (95–100%)"),
+                    L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"),
+                    L.T("До 100% один раз", "100% once", "单次 100%")
+                ];
+
+                foreach (var (wa, fontSize, scale) in configs)
+                {
+                    var baseSize = TrayCommandPopup.GetBaseClientSize(PopupTabPosition.Bottom);
+                    var hostSize = new Size(
+                        Math.Min(wa.Width - (int)Math.Round(16 * scale), (int)Math.Round(baseSize.Width * scale)),
+                        Math.Min(wa.Height - (int)Math.Round(16 * scale), (int)Math.Round(baseSize.Height * scale)));
+
+                    using var font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                    using var form = TrayCommandPopup.CreateBatteryCardsForLayoutTest(font, hostSize);
+                    _ = form.Handle;
+                    form.PerformLayout();
+
+                    var issues = ThemePalette.InspectLayoutOverflow(form);
+                    Assert.True(
+                        issues.Count == 0,
+                        $"Deck/Power BatteryCards overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                        + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                    var buttons = CollectButtons(form).Select(b => b.Text).ToList();
+                    foreach (string expected in expectedButtons)
+                    {
+                        Assert.Equal(2, buttons.Count(t => t == expected));
+                    }
+                    Assert.DoesNotContain(buttons, t => t.Contains("95%", StringComparison.Ordinal) && !t.Contains("95–100%", StringComparison.Ordinal));
+                }
+            });
+        });
+    }
 }

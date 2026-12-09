@@ -840,10 +840,10 @@ internal sealed class MagicTrayContext : ApplicationContext
                 {
                     string cur = HardwareSettings.BatteryProtection switch
                     {
-                        BatteryProtectionMode.Home => L.T("Дом 70%", "Home 70%", "居家 70%"),
-                        BatteryProtectionMode.Office => L.T("Офис 90%", "Office 90%", "办公 90%"),
-                        BatteryProtectionMode.Travel => L.T("Дорога 100%", "Travel 100%", "差旅"),
-                        _ => L.T("Выкл 100%", "Off 100%", "关闭")
+                        BatteryProtectionMode.Home => L.T("Дом (40–70%)", "Home (40–70%)", "居家 (40–70%)"),
+                        BatteryProtectionMode.Office => L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"),
+                        BatteryProtectionMode.Travel => L.T("Дорога (95–100%)", "Travel (95–100%)", "差旅 (95–100%)"),
+                        _ => L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)")
                     };
                     var batSub = target.AddSubMenu(
                         L.T($"Заряд батареи ({cur})", $"Battery Charge ({cur})", $"电池充电 ({cur})"),

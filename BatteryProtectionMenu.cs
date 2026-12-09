@@ -2,44 +2,48 @@ namespace MagicTray;
 
 internal static class BatteryProtectionMenu
 {
+    internal static event Action? ProtectionStateChanged;
+
+    internal static void NotifyProtectionStateChanged() => ProtectionStateChanged?.Invoke();
+
     internal static void Build(NativePopupMenu menu, Action<string>? notify = null)
     {
         var currentMode = HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home;
         var chargeOnceReturn = HardwareSettings.ChargeOnceReturnMode;
 
         menu.AddItem(
-            L.T("Отключено", "Disabled", "关闭"),
+            L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"),
             async () => await ApplyModeAsync(BatteryProtectionMode.Disabled),
             @checked: currentMode == BatteryProtectionMode.Disabled && !chargeOnceReturn.HasValue,
             tooltip: L.T(
-                "Разрешить обычную зарядку до 100 %.",
-                "Allow normal charging to 100%.",
-                "允许正常充电至 100%。"));
+                "Отключает аппаратный порог зарядки BIOS (0–100%, обычная зарядка до 100%).",
+                "Disables BIOS charge limit (0–100%, standard 100% charging).",
+                "关闭 BIOS 硬件充电上限（0–100%，恢复常规充满）。"));
         menu.AddSeparator();
         menu.AddItem(
-            L.T("Дом (до 70%)", "Home (up to 70%)", "居家 (上限 70%)"),
+            L.T("Дом (40–70%)", "Home (40–70%)", "居家 (40–70%)"),
             async () => await ApplyModeAsync(BatteryProtectionMode.Home),
             @checked: currentMode == BatteryProtectionMode.Home && !chargeOnceReturn.HasValue,
             tooltip: L.T(
-                "Зарядка останавливается на 70 %.",
-                "Charging stops at 70%.",
-                "充至 70% 停止充电。"));
+                "Подзаряжает ниже 40% и останавливается на 70%.",
+                "Recharges below 40% and stops at 70%.",
+                "低于 40% 开始充电并在 70% 停止。"));
         menu.AddItem(
-            L.T("Офис (до 90%)", "Office (up to 90%)", "办公 (上限 90%)"),
+            L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"),
             async () => await ApplyModeAsync(BatteryProtectionMode.Office),
             @checked: currentMode == BatteryProtectionMode.Office && !chargeOnceReturn.HasValue,
             tooltip: L.T(
-                "Зарядка останавливается на 90 %.",
-                "Charging stops at 90%.",
-                "充至 90% 停止充电。"));
+                "Подзаряжает ниже 70% и останавливается на 90%.",
+                "Recharges below 70% and stops at 90%.",
+                "低于 70% 开始充电并在 90% 停止。"));
         menu.AddItem(
-            L.T("Путешествия (до 100%)", "Travel (up to 100%)", "出行 (上限 100%)"),
+            L.T("Дорога (95–100%)", "Travel (95–100%)", "差旅 (95–100%)"),
             async () => await ApplyModeAsync(BatteryProtectionMode.Travel),
             @checked: currentMode == BatteryProtectionMode.Travel && !chargeOnceReturn.HasValue,
             tooltip: L.T(
-                "Зарядка останавливается на 100 %.",
-                "Charging stops at 100%.",
-                "充至 100% 停止充电。"));
+                "Подзаряжает при падении ниже 95% и заряжает до 100% — полный заряд в дорогу с защитой от микроподзарядок.",
+                "Starts charging below 95% and fills to 100% for travel while minimizing trickle cycles.",
+                "电量低于 95% 时开始并充至 100%，减少微小循环的同时确保出行满电。"));
 
         if (chargeOnceReturn.HasValue || currentMode is BatteryProtectionMode.Home or BatteryProtectionMode.Office)
         {
@@ -89,6 +93,7 @@ internal static class BatteryProtectionMenu
                 HardwareSettings.ChargeOnceFullReachedUtc = null;
                 HardwareSettings.BatteryProtection = BatteryProtectionMode.Disabled;
                 HardwareSettings.PreferredBatteryProtection = BatteryProtectionMode.Disabled;
+                NotifyProtectionStateChanged();
                 notify?.Invoke(L.T(
                     $"Зарядка до 100% включена на один раз (после 100% подержим 25 мин от сети для калибровки батареи). Затем вернётся: {ModeName(returnMode)}.",
                     $"Charging to 100% once (will hold 25 min on AC at 100% to calibrate the battery). Then restores: {ModeName(returnMode)}.",
@@ -100,8 +105,8 @@ internal static class BatteryProtectionMenu
     {
         BatteryProtectionMode.Home => L.T("Дом (40–70%)", "Home (40–70%)", "居家 (40–70%)"),
         BatteryProtectionMode.Office => L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"),
-        BatteryProtectionMode.Travel => L.T("Путешествия (95–100%)", "Travel (95–100%)", "出行 (95–100%)"),
-        _ => L.T("Отключено", "Disabled", "关闭")
+        BatteryProtectionMode.Travel => L.T("Дорога (95–100%)", "Travel (95–100%)", "差旅 (95–100%)"),
+        _ => L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)")
     };
 
     internal static Task ApplyModeAsync(BatteryProtectionMode mode, Action? afterApply = null)
@@ -119,6 +124,7 @@ internal static class BatteryProtectionMenu
                 // Выбор человека нужен и после пробуждения: опрос датчиков
                 // перепишет BatteryProtection тем, что осталось в EC.
                 HardwareSettings.PreferredBatteryProtection = mode;
+                NotifyProtectionStateChanged();
                 afterApply?.Invoke();
             });
 }

@@ -79,7 +79,7 @@ internal static class CustomHotkeyManager
         new("turbo_toggle", L.T("Turbo Boost CPU (Вкл → Игровой → Мягкий → Выкл)", "CPU Turbo Boost (On → Gaming → Efficient → Off)", "CPU 睿频（开启 → 游戏限频 → 高效 → 关闭）")),
         new("igpu_mode_cycle", L.T("Встроенная графика iGPU (Макс. → Баланс → Экономия)", "Integrated GPU iGPU (Max → Balanced → Battery)", "核显功耗模式（最高性能 → 平衡 → 省电）")),
         new("charge_once_100", L.T("Батарея: Зарядить до 100% один раз", "Battery: Charge to 100% once", "电池：单次充至 100%")),
-        new("charge_limit_cycle", L.T("Батарея: Сменить лимит заряда (Дом / Офис / Путешествия / Выкл)", "Battery: Cycle charge limit (Home / Office / Travel / Off)", "电池：循环切换充电上限")),
+        new("charge_limit_cycle", L.T("Батарея: Сменить лимит заряда (Дом / Офис / Дорога / Выкл)", "Battery: Cycle charge limit (Home / Office / Travel / Off)", "电池：循环切换充电上限")),
         new("charge_turbo_toggle", L.T("Быстрая зарядка (Charge Turbo)", "Fast charge (Charge Turbo)", "超级快充 (Charge Turbo)")),
         new("auto_power_toggle", L.T("Автоэкономия от батареи", "Auto battery saver", "电池自动省电")),
         new("fan_dust_clean", L.T("Охлаждение: Продувка вентиляторов от пыли (вкл/выкл)", "Cooling: Fan dust cleaning (toggle)", "散热：风扇除尘模式（开关）")),
