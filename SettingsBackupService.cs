@@ -812,6 +812,7 @@ internal static partial class SettingsBackupService
             ? "Off"
             : $"{TextLayoutSwitchService.FormatHotkeyLabel(HardwareSettings.TextCaseHotkeyModifiers, HardwareSettings.TextCaseHotkeyKey)}({(TextLayoutSwitchService.LastCaseHotkeyRegistered == false ? "busy" : "ok")})";
         sb.AppendLine($"Input: FnLock(Supported={HardwareSettings.FnLockSupported?.ToString() ?? "?"}, Enabled={HardwareSettings.FnLockEnabled?.ToString() ?? "?"}), FnKeys(F10={GpuController.GetFnKeyAction("F10")}, F11={GpuController.GetFnKeyAction("F11")}, F12={GpuController.GetFnKeyAction("F12")}), OsdInstalled={DriverUpdateService.IsOsdInstalled()}, CamHardPnp={CameraMuteController.ShouldUseHardPnpDisable()}, CustomHotkeys={CustomHotkeyManager.GetConfiguredSummary().Count}, PrintScreen={(GpuController.PrintScreenOpensSnippingTool ? "Snipping" : "Clipboard")}, Clipboard(Enabled={HardwareSettings.ClipboardHistoryEnabled}), TextLayout(Layout={layoutStatus}, Case={caseStatus}, AutoSwitch={HardwareSettings.TextLayoutAutoSwitchKeyboard}, LastWord={HardwareSettings.TextLayoutLastWordFallback})");
+        sb.AppendLine($"Camera: {CameraMuteController.GetCameraDiagnosticSummary()}");
         sb.AppendLine($"Profiles: {DescribeProfilesSummary()}");
 
         try

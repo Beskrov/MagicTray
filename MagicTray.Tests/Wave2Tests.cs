@@ -813,6 +813,7 @@ public class Wave2Tests
         Assert.Contains("Power:", report);
         Assert.Contains("BatteryLimit:", report);
         Assert.Contains("Input:", report);
+        Assert.Contains("Camera:", report);
         Assert.Contains("OsdInstalled=", report);
         Assert.Contains("PcManagerCompat:", report);
         Assert.Contains("RecentErrors:", report);
@@ -2247,5 +2248,23 @@ public class Wave2Tests
         Assert.True(SmartBacklightService.ShouldClearManualOffOnLidOpen(alsEnabled: true, manualOffPaused: true));
         Assert.False(SmartBacklightService.ShouldClearManualOffOnLidOpen(alsEnabled: false, manualOffPaused: true));
         Assert.False(SmartBacklightService.ShouldClearManualOffOnLidOpen(alsEnabled: true, manualOffPaused: false));
+    }
+
+    [Fact]
+    public void CameraMuteController_DescribeCameraDiagnosticStatus_DetectsSmbiosModelMismatch()
+    {
+        Assert.True(CameraMuteController.IsMultipinModelAllowlisted("DRA-XX"));
+        Assert.True(CameraMuteController.IsMultipinModelAllowlisted("mra-xxx-pcb"));
+        Assert.False(CameraMuteController.IsMultipinModelAllowlisted("940XHA"));
+        Assert.False(CameraMuteController.IsMultipinModelAllowlisted(null));
+
+        string mismatch = CameraMuteController.DescribeCameraDiagnosticStatus(
+            hasSonixMft: false, hasMultipinMft: true, studioEffectsActive: true, hardPnpEnabled: false, systemProductName: "940XHA");
+        Assert.Contains("MultipinModelOk=False (940XHA", mismatch);
+        Assert.Contains("StudioEffects=True", mismatch);
+
+        string ok = CameraMuteController.DescribeCameraDiagnosticStatus(
+            hasSonixMft: false, hasMultipinMft: true, studioEffectsActive: false, hardPnpEnabled: false, systemProductName: "DRA-XX");
+        Assert.Contains("MultipinModelOk=True (DRA-XX)", ok);
     }
 }

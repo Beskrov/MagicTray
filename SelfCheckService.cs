@@ -68,7 +68,8 @@ internal sealed record SelfCheckSnapshot(
     double WorkingSetMb,
     IReadOnlyList<string> Errors,
     LaptopVendor Vendor = LaptopVendor.Generic,
-    string DisplayDetails = "");
+    string DisplayDetails = "",
+    string CameraSummary = "");
 
 /// <summary>
 /// Пассивная CLI-самодиагностика без создания окна/иконки трея, захвата SingleInstance,
@@ -260,6 +261,7 @@ internal static class SelfCheckService
         var compatMode = Probe("Compatibility.Mode", errors, PcManagerCompatMode.Auto,
             () => HardwareSettings.PcManagerCompatMode);
         bool yieldFn = PcManagerCompatService.ShouldYieldForMode(compatMode, competing.Detected);
+        string cameraSummary = Probe("Camera.Status", errors, "", CameraMuteController.GetCameraDiagnosticSummary);
 
         sw.Stop();
 
@@ -321,7 +323,8 @@ internal static class SelfCheckService
             WorkingSetMb: workingSetMb,
             Errors: errors,
             Vendor: profile?.Vendor ?? LaptopVendor.Generic,
-            DisplayDetails: displayDetails);
+            DisplayDetails: displayDetails,
+            CameraSummary: cameraSummary);
     }
 
     internal static string FormatReport(SelfCheckSnapshot s)
@@ -358,6 +361,8 @@ internal static class SelfCheckService
         sb.AppendLine($"HasGoodixTouchpad={s.HasGoodixTouchpad}");
         sb.AppendLine($"HasSpatialAudioApo={s.HasSpatialAudioApo}");
         sb.AppendLine($"HasMagneticCamera={s.HasMagneticCamera}");
+        if (!string.IsNullOrWhiteSpace(s.CameraSummary))
+            sb.AppendLine($"Camera={s.CameraSummary}");
         sb.AppendLine($"RefreshHz=Current:{s.CurrentRefreshHz}, Range:{s.MinRefreshHz}-{s.MaxRefreshHz}, Supported:[{s.SupportedRefreshRatesText}]");
 
         sb.AppendLine();

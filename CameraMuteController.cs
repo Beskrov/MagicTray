@@ -34,6 +34,75 @@ internal static class CameraMuteController
 
     internal static bool UsesWindowsPrivacyFallback => !HasHonorCameraMftDriver();
 
+    private static readonly string[] MultipinAllowlistedModels =
+    [
+        "FMI-XX",
+        "BRI-XX",
+        "FRI-GXXXA",
+        "BRN-FXXC",
+        "BRN-GXXXA",
+        "DRA-XX",
+        "MRA-XXX-PCB"
+    ];
+
+    internal static bool IsMultipinModelAllowlisted(string? systemProductName)
+    {
+        if (string.IsNullOrWhiteSpace(systemProductName))
+            return false;
+        string trimmed = systemProductName.Trim();
+        foreach (string model in MultipinAllowlistedModels)
+        {
+            if (string.Equals(trimmed, model, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    internal static string DescribeCameraDiagnosticStatus(
+        bool hasSonixMft,
+        bool hasMultipinMft,
+        bool studioEffectsActive,
+        bool hardPnpEnabled,
+        string? systemProductName)
+    {
+        string driver = hasSonixMft && hasMultipinMft ? "Sonix+Multipin"
+            : hasMultipinMft ? "multipinmft"
+            : hasSonixMft ? "SonixDeviceMFT"
+            : "WindowsPrivacy";
+
+        string modelNote = "";
+        if (hasMultipinMft)
+        {
+            bool match = IsMultipinModelAllowlisted(systemProductName);
+            string modelText = string.IsNullOrWhiteSpace(systemProductName) ? "?" : systemProductName.Trim();
+            modelNote = match
+                ? $", MultipinModelOk=True ({modelText})"
+                : $", MultipinModelOk=False ({modelText}; soft mute skipped by driver)";
+        }
+
+        return $"Driver={driver}, StudioEffects={studioEffectsActive}, HardPnp={hardPnpEnabled}{modelNote}";
+    }
+
+    internal static string GetCameraDiagnosticSummary()
+    {
+        string? productName = null;
+        try
+        {
+            productName = Convert.ToString(Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS",
+                "SystemProductName",
+                string.Empty));
+        }
+        catch { }
+
+        return DescribeCameraDiagnosticStatus(
+            HasSonixCameraMftDriver(),
+            HasMultipinCameraMftDriver(),
+            HasWindowsStudioEffectsActive(),
+            ShouldUseHardPnpDisable(),
+            productName);
+    }
+
     internal static bool HasSonixCameraMftDriver()
     {
         try
