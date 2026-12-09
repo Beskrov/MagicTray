@@ -735,7 +735,9 @@ public sealed partial class UiLayoutGuardTests
                 (new Rectangle(0, 0, 1920, 1040), 13.5f, 1.50f),
                 (new Rectangle(0, 0, 2560, 1560), 15.0f, 1.67f),
                 (new Rectangle(0, 0, 2560, 1560), 15.75f, 1.75f),
-                (new Rectangle(0, 0, 3840, 2100), 18.0f, 2.00f)
+                (new Rectangle(0, 0, 3840, 2100), 18.0f, 2.00f),
+                // Имитация зажатого виртуального экрана 1024x768 (как на headless-агенте CI) при крупном шрифте 18pt
+                (new Rectangle(0, 0, 1044, 760), 18.0f, 2.00f)
             };
 
             static IEnumerable<Button> CollectButtons(Control root)

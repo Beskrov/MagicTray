@@ -339,8 +339,8 @@ internal sealed class TrayCommandPopup : Form
         };
         ThemePalette.Apply(form);
 
-        int cardW = Math.Max(300, form.ClientSize.Width - form.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 6);
-        int innerW = Math.Max(240, cardW - 20);
+        int cardW = Math.Max(260, form.ClientSize.Width - form.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 6);
+        int innerW = Math.Max(220, cardW - 20);
         var stack = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown,
@@ -352,12 +352,16 @@ internal sealed class TrayCommandPopup : Form
         var boldFont = new Font(font, FontStyle.Bold);
         form.Disposed += (_, _) => boldFont.Dispose();
 
+        var sections = new List<(Panel Card, FlowLayoutPanel CardFlow, Label TitleLbl, FlowLayoutPanel BatFlow)>();
+
         void AddSection(string title, bool compact, bool includePrefix)
         {
             var card = new Panel
             {
                 Tag = "card",
                 Width = cardW,
+                MinimumSize = new Size(cardW, 0),
+                MaximumSize = new Size(cardW, 0),
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 Padding = new Padding(10, 6, 10, 6),
@@ -373,7 +377,7 @@ internal sealed class TrayCommandPopup : Form
                 Dock = DockStyle.Fill,
                 Tag = "card"
             };
-            cardFlow.Controls.Add(new Label
+            var lblTitle = new Label
             {
                 Text = title,
                 Font = boldFont,
@@ -381,18 +385,44 @@ internal sealed class TrayCommandPopup : Form
                 AutoSize = true,
                 MaximumSize = new Size(innerW, 0),
                 Margin = new Padding(0, 0, 0, 3)
-            });
+            };
+            cardFlow.Controls.Add(lblTitle);
             var (batFlow, _) = CreateBatteryChargeFlow(form, null, _ => { }, () => { }, compact, includePrefix, fontOverride: font);
             batFlow.MaximumSize = new Size(innerW, 0);
             cardFlow.Controls.Add(batFlow);
             card.Controls.Add(cardFlow);
             stack.Controls.Add(card);
+            sections.Add((card, cardFlow, lblTitle, batFlow));
+        }
+
+        void SyncSectionWidths()
+        {
+            int avail = stack.ClientSize.Width > 0
+                ? stack.ClientSize.Width
+                : Math.Max(260, form.ClientSize.Width - form.Padding.Horizontal);
+            int scrollReserve = stack.VerticalScroll.Visible ? 0 : SystemInformation.VerticalScrollBarWidth;
+            int cw = Math.Max(260, avail - scrollReserve - 6);
+            int iw = Math.Max(220, cw - 20);
+            foreach (var (card, cardFlow, lblTitle, batFlow) in sections)
+            {
+                if (card.Width == cw && card.MaximumSize.Width == cw && batFlow.MaximumSize.Width == iw)
+                    continue;
+                card.MinimumSize = new Size(cw, 0);
+                card.MaximumSize = new Size(cw, 0);
+                card.Width = cw;
+                cardFlow.MaximumSize = new Size(iw, 0);
+                lblTitle.MaximumSize = new Size(iw, 0);
+                batFlow.MaximumSize = new Size(iw, 0);
+            }
         }
 
         AddSection(L.T("Батарея и подсветка", "Battery & Backlight", "电池与背光"), compact: true, includePrefix: true);
         AddSection(L.T("Ограничение заряда (BIOS)", "Charge Limit (BIOS)", "充电限制 (BIOS)"), compact: false, includePrefix: false);
+        stack.SizeChanged += (_, _) => SyncSectionWidths();
+        form.HandleCreated += (_, _) => SyncSectionWidths();
         form.Controls.Add(stack);
         ThemePalette.Apply(form);
+        SyncSectionWidths();
         return form;
     }
 
