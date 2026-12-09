@@ -10,6 +10,8 @@ internal static class FanCoolingController
 {
     private const ulong CapabilityQueryCommand = 0x00050802; // [0x02, 0x08, 0x05]
     private const ulong CustomCurveSupportCommand = 0x00001902; // [0x02, 0x19]
+    private const ulong CustomCurveWriteCommand = 0x00001104;   // [0x04, 0x11, fanId, ...]
+    private const ulong FullSpeedCommand = 0x00001A02;          // [0x02, 0x1A, 0|1]
     private const ulong DustCleanBaseCommand = 0x002D0202; // [0x02, 0x02, 0x2D, 0|1]
 
     internal readonly record struct FanCurvePoint(int TemperatureC, int SpeedPercent);
@@ -52,6 +54,127 @@ internal static class FanCoolingController
             }
         }
         return true;
+    }
+
+    /// <summary>
+    /// Жёсткий аппаратный предохранитель по температуре: не позволяет остановить
+    /// или задушить кулеры при нагреве CPU/GPU (особенно важно при закрытой крышке).
+    /// </summary>
+    internal static int GetMinimumSafeSpeedPercent(int temperatureC) => temperatureC switch
+    {
+        >= 90 => 100,
+        >= 85 => 75,
+        >= 75 => 50,
+        >= 65 => 30,
+        _ => 0
+    };
+
+    internal static FanCurvePoint[] EnforceSafetyFloor(IReadOnlyList<FanCurvePoint> rawPoints)
+    {
+        var source = rawPoints is { Count: >= 2 } ? rawPoints : BalancedPreset;
+        var result = new FanCurvePoint[source.Count];
+        int prevTemp = 19;
+        int prevSpeed = 0;
+
+        for (int i = 0; i < source.Count; i++)
+        {
+            int temp = Math.Clamp(source[i].TemperatureC, Math.Max(30, prevTemp + 1), 95 - (source.Count - 1 - i));
+            int floor = GetMinimumSafeSpeedPercent(temp);
+            int speed = Math.Clamp(source[i].SpeedPercent, Math.Max(floor, prevSpeed), 100);
+            result[i] = new FanCurvePoint(temp, speed);
+            prevTemp = temp;
+            prevSpeed = speed;
+        }
+        return result;
+    }
+
+    internal static string SerializeCurve(IReadOnlyList<FanCurvePoint> points)
+        => string.Join(';', points.Select(p => $"{p.TemperatureC}:{p.SpeedPercent}"));
+
+    internal static FanCurvePoint[] ParseCurve(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return [.. BalancedPreset];
+
+        var list = new List<FanCurvePoint>();
+        foreach (string part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int colon = part.IndexOf(':');
+            if (colon <= 0 || colon >= part.Length - 1)
+                continue;
+            if (int.TryParse(part[..colon], out int temp) && int.TryParse(part[(colon + 1)..], out int spd))
+                list.Add(new FanCurvePoint(temp, spd));
+        }
+        return list.Count >= 2 ? EnforceSafetyFloor(list) : [.. BalancedPreset];
+    }
+
+    internal static bool IsCustomCurveFeatureAvailable()
+    {
+        if (HardwareSettings.CustomFanCurveSupported is bool cached)
+            return cached;
+        if (!HardwareCapabilities.Current.HasHonorWmi)
+            return false;
+        try
+        {
+            using var session = new HonorWmiSession();
+            var (_, curve) = ProbeCapabilities(session);
+            HardwareSettings.CustomFanCurveSupported = curve;
+            return curve;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static void SetCustomCurve(IReadOnlyList<FanCurvePoint> points)
+    {
+        if (!IsCustomCurveFeatureAvailable())
+            throw new InvalidOperationException(L.T(
+                "Прошивка BIOS данной модели не поддерживает ручную кривую вентиляторов.",
+                "This laptop's BIOS does not support custom fan curves.",
+                "此机型 BIOS 不支持自定义风扇曲线。"));
+
+        var safe = EnforceSafetyFloor(points);
+        if (!IsValidMonotonicCurve(safe))
+            throw new InvalidOperationException(L.T("Недопустимая кривая вентиляторов.", "Invalid fan curve.", "风扇曲线参数无效。"));
+
+        using var session = new HonorWmiSession();
+        // Берём 5 опорных точек: 5 температур + 5 скоростей (%) => 10 байт полезной нагрузки.
+        var five = new FanCurvePoint[5];
+        for (int i = 0; i < 5; i++)
+        {
+            int idx = safe.Length == 5 ? i : Math.Clamp((int)Math.Round(i * (safe.Length - 1) / 4.0), 0, safe.Length - 1);
+            five[i] = safe[idx];
+        }
+
+        byte[] payload = new byte[12];
+        payload[0] = 0x04;
+        payload[1] = 0x11;
+        payload[2] = 0x00; // Fan 0
+        for (int i = 0; i < 5; i++)
+        {
+            payload[3 + i] = (byte)Math.Clamp(five[i].TemperatureC, 30, 100);
+            payload[8 + i] = (byte)Math.Clamp(five[i].SpeedPercent, 0, 100);
+        }
+        ulong low = BitConverter.ToUInt64(payload, 0);
+        _ = session.Call(CustomCurveWriteCommand | (low & 0xFFFFFFFFFFFF0000UL));
+        HardwareSettings.FanCustomCurvePointsRaw = SerializeCurve(safe);
+        HardwareSettings.FanCurveExperimentalEnabled = true;
+    }
+
+    internal static void SetFullSpeedEnabled(bool enabled)
+    {
+        if (!IsCustomCurveFeatureAvailable())
+            throw new InvalidOperationException(L.T(
+                "Турбо-обдув вентиляторов не поддерживается BIOS этой модели.",
+                "Full-speed fan override is unsupported on this BIOS.",
+                "此机型 BIOS 不支持强冷风扇模式。"));
+
+        using var session = new HonorWmiSession();
+        ulong cmd = FullSpeedCommand | ((ulong)(enabled ? 1 : 0) << 16);
+        _ = session.Call(cmd);
+        HardwareSettings.FanFullSpeedEnabled = enabled;
     }
 
     internal static (bool DustCleanSupported, bool CustomCurveSupported) ProbeCapabilities(HonorWmiSession session)

@@ -9,9 +9,12 @@ internal enum KeyboardBacklightLevel
 
 internal sealed class KeyboardBacklightController
 {
+    private const ulong GetModeCommand = 0x00001306;
     private const ulong SetModeCommand = 0x00001406;
     private const ulong SetAutoLevelCommand = 0x00001506;
     private const ulong SetTimeoutCommand = 0x00001106;
+    private const ulong LegacyGetLevelCommand = 0x00000702;
+    private const ulong LegacySetLevelCommand = 0x00000602;
     private const byte ModeOff = 0x02;
     private const byte ModeLow = 0x03;
     private const byte ModeHigh = 0x04;
@@ -41,12 +44,42 @@ internal sealed class KeyboardBacklightController
             _ => throw new ArgumentOutOfRangeException(nameof(level))
         };
 
+        bool useExperimentalLegacy = HardwareSettings.ExperimentalLegacyBacklightWmi && !SafeModeService.IsSafeMode;
+
         try
         {
             session.Call(SetModeCommand | ((ulong)mode << 16));
+            if (useExperimentalLegacy)
+            {
+                try
+                {
+                    var rb = session.Call(GetModeCommand, silentOnRejected: true);
+                    if (rb.Length > 0 && rb[0] != 0)
+                        AppLog.Info($"Experimental WMI backlight readback (0x06 0x13): raw0=0x{rb[0]:X2}");
+                }
+                catch { }
+            }
         }
         catch (HonorWmiCommandException exception) when (exception.ErrorCode == 1)
         {
+            if (useExperimentalLegacy)
+            {
+                try
+                {
+                    byte legacyLevel = level switch
+                    {
+                        KeyboardBacklightLevel.Off => 0,
+                        KeyboardBacklightLevel.Low => 1,
+                        KeyboardBacklightLevel.High => 2,
+                        _ => 0
+                    };
+                    _ = session.Call(LegacySetLevelCommand | ((ulong)legacyLevel << 16), silentOnRejected: true);
+                    _ = session.Call(LegacyGetLevelCommand, silentOnRejected: true);
+                    return;
+                }
+                catch { }
+            }
+
             var brightness = level switch
             {
                 KeyboardBacklightLevel.Off => 0,

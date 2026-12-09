@@ -1211,7 +1211,13 @@ internal static class HubDialogs
             var alsPreviewTimer = new System.Windows.Forms.Timer { Interval = 2000 };
             alsPreviewTimer.Tick += (_, _) => RefreshAlsStatus();
             alsPreviewTimer.Start();
-            hub.Form.Disposed += (_, _) => { alsPreviewTimer.Stop(); alsPreviewTimer.Dispose(); };
+            hub.Form.Disposed += (_, _) =>
+            {
+                alsPreviewTimer.Stop();
+                alsPreviewTimer.Dispose();
+                if (!HardwareSettings.SmartBacklightAlsEnabled)
+                    AmbientLightSensor.ReleaseSubscription();
+            };
 
             alsRow.Controls.AddRange([
                 new Label { Text = L.T("Порог датчика:", "Sensor threshold:", "光感阈值："), AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 6, 0) },

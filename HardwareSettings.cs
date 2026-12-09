@@ -96,6 +96,24 @@ internal static class HardwareSettings
     private const string QuietTriggersMigratedValue = "QuietTriggersMigrated";
     private const string AutoBatteryRestoreValue = "AutoBatteryRestoreState";
     private const string AuxBestScoresValue = "AuxBestScores";
+    private const string SessionInProgressValue = "SessionInProgress";
+    private const string LastCrashDetectedValue = "LastCrashDetected";
+    private const string LastCrashSummaryValue = "LastCrashSummary";
+    private const string UiEcoQoSOptOutValue = "UiEcoQoSOptOut";
+    private const string WmiWorkerEcoQoSOptOutValue = "WmiWorkerEcoQoSOptOut";
+    private const string KvmStationEnabledValue = "KvmStationEnabled";
+    private const string KvmPreventAcHibernateValue = "KvmPreventAcHibernate";
+    private const string KvmPreviousAcHibernateSecValue = "KvmPreviousAcHibernateSec";
+    private const string KvmWakeScheduleEnabledValue = "KvmWakeScheduleEnabled";
+    private const string KvmWakeScheduleTimeValue = "KvmWakeScheduleTime";
+    private const string FanCurveExperimentalEnabledValue = "FanCurveExperimentalEnabled";
+    private const string FanCustomCurvePointsValue = "FanCustomCurvePoints";
+    private const string FanFullSpeedEnabledValue = "FanFullSpeedEnabled";
+    private const string AutoDisableTouchpadOnMouseValue = "AutoDisableTouchpadOnMouse";
+    private const string TouchscreenDisabledValue = "TouchscreenDisabled";
+    private const string ExperimentalLegacyBacklightWmiValue = "ExperimentalLegacyBacklightWmi";
+    private const string ExperimentalBiosBrightnessFallbackValue = "ExperimentalBiosBrightnessFallback";
+    private const string DeckHiddenSectionsValue = "DeckHiddenSections";
 
     internal readonly record struct AutoBatteryRestoreSnapshot(
         bool DisabledDgpu,
@@ -843,6 +861,126 @@ internal static class HardwareSettings
         get => ParseAuxBestScores(ReadString(AuxBestScoresValue));
         set => WriteString(AuxBestScoresValue, SerializeAuxBestScores(value));
     }
+
+    internal static bool SessionInProgress
+    {
+        get => ReadInt(SessionInProgressValue) is { } v && v != 0;
+        set => WriteInt(SessionInProgressValue, value ? 1 : 0);
+    }
+
+    internal static bool LastCrashDetected
+    {
+        get => ReadInt(LastCrashDetectedValue) is { } v && v != 0;
+        set => WriteInt(LastCrashDetectedValue, value ? 1 : 0);
+    }
+
+    internal static string? LastCrashSummary
+    {
+        get => ReadString(LastCrashSummaryValue);
+        set => WriteString(LastCrashSummaryValue, value);
+    }
+
+    internal static bool UiEcoQoSOptOut
+    {
+        get => ReadInt(UiEcoQoSOptOutValue) is not 0;
+        set => WriteInt(UiEcoQoSOptOutValue, value ? 1 : 0);
+    }
+
+    internal static bool WmiWorkerEcoQoSOptOut
+    {
+        get => ReadInt(WmiWorkerEcoQoSOptOutValue) is { } v && v != 0;
+        set => WriteInt(WmiWorkerEcoQoSOptOutValue, value ? 1 : 0);
+    }
+
+    internal static bool KvmStationEnabled
+    {
+        get => ReadInt(KvmStationEnabledValue) is { } v && v != 0;
+        set => WriteInt(KvmStationEnabledValue, value ? 1 : 0);
+    }
+
+    internal static bool KvmPreventAcHibernate
+    {
+        get => ReadInt(KvmPreventAcHibernateValue) is not 0;
+        set => WriteInt(KvmPreventAcHibernateValue, value ? 1 : 0);
+    }
+
+    internal static int? KvmPreviousAcHibernateSeconds
+    {
+        get => ReadInt(KvmPreviousAcHibernateSecValue);
+        set => WriteInt(KvmPreviousAcHibernateSecValue, value);
+    }
+
+    internal static bool KvmWakeScheduleEnabled
+    {
+        get => ReadInt(KvmWakeScheduleEnabledValue) is { } v && v != 0;
+        set => WriteInt(KvmWakeScheduleEnabledValue, value ? 1 : 0);
+    }
+
+    internal static string KvmWakeScheduleTime
+    {
+        get => ReadString(KvmWakeScheduleTimeValue) is { Length: > 0 } s ? s : "08:55";
+        set => WriteString(KvmWakeScheduleTimeValue, value);
+    }
+
+    internal static bool FanCurveExperimentalEnabled
+    {
+        get => ReadInt(FanCurveExperimentalEnabledValue) is { } v && v != 0;
+        set => WriteInt(FanCurveExperimentalEnabledValue, value ? 1 : 0);
+    }
+
+    internal static string? FanCustomCurvePointsRaw
+    {
+        get => ReadString(FanCustomCurvePointsValue);
+        set => WriteString(FanCustomCurvePointsValue, value);
+    }
+
+    internal static bool FanFullSpeedEnabled
+    {
+        get => ReadInt(FanFullSpeedEnabledValue) is { } v && v != 0;
+        set => WriteInt(FanFullSpeedEnabledValue, value ? 1 : 0);
+    }
+
+    internal static bool AutoDisableTouchpadOnMouse
+    {
+        get => ReadInt(AutoDisableTouchpadOnMouseValue) is { } v && v != 0;
+        set => WriteInt(AutoDisableTouchpadOnMouseValue, value ? 1 : 0);
+    }
+
+    internal static bool TouchscreenDisabled
+    {
+        get => ReadInt(TouchscreenDisabledValue) is { } v && v != 0;
+        set => WriteInt(TouchscreenDisabledValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalLegacyBacklightWmi
+    {
+        get => ReadInt(ExperimentalLegacyBacklightWmiValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalLegacyBacklightWmiValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalBiosBrightnessFallback
+    {
+        get => ReadInt(ExperimentalBiosBrightnessFallbackValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalBiosBrightnessFallbackValue, value ? 1 : 0);
+    }
+
+    internal static string? DeckHiddenSectionsRaw
+    {
+        get => ReadString(DeckHiddenSectionsValue);
+        set => WriteString(DeckHiddenSectionsValue, value);
+    }
+
+    internal static bool HasAnyExperimentalFeatureEnabled()
+        => KvmStationEnabled
+           || KvmWakeScheduleEnabled
+           || FanCurveExperimentalEnabled
+           || FanFullSpeedEnabled
+           || AutoDisableTouchpadOnMouse
+           || TouchscreenDisabled
+           || WmiWorkerEcoQoSOptOut
+           || !UiEcoQoSOptOut
+           || ExperimentalLegacyBacklightWmi
+           || ExperimentalBiosBrightnessFallback;
 
     private static string? ReadString(string name)
     {

@@ -582,6 +582,152 @@ internal static partial class SettingsBackupService
             form.ShowDialog();
     }
 
+    internal static Form BuildUnifiedBackupFormForTest()
+        => CreateUnifiedBackupFormCore(owner: null, notify: null);
+
+    internal static void ShowUnifiedBackupDialog(IWin32Window? owner = null, Action<string>? notify = null)
+    {
+        using var form = CreateUnifiedBackupFormCore(owner, notify);
+        if (owner is not null)
+            form.ShowDialog(owner);
+        else
+            form.ShowDialog();
+    }
+
+    private static Form CreateUnifiedBackupFormCore(IWin32Window? owner, Action<string>? notify)
+    {
+        var form = new Form
+        {
+            Text = L.T("MagicTray — Бэкап и восстановление", "MagicTray — Backup & Restore", "MagicTray — 备份与还原"),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = owner is null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            TopMost = true,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
+        };
+        form.Padding = ThemePalette.ScalePadding(form, 14);
+        form.MinimumSize = ThemePalette.ScaleSize(form, 440, 0);
+
+        var root = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+        int maxTextW = ThemePalette.Scale(form, 440);
+        int row = 0;
+
+        void AddBackupBlock(string title, string desc, string btnText, Action onClick, string? btnTag = null)
+        {
+            var card = new TableLayoutPanel
+            {
+                ColumnCount = 1,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Tag = "card",
+                Padding = ThemePalette.ScalePadding(form, 10, 8, 10, 8),
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
+            };
+            card.Controls.Add(new Label
+            {
+                Text = title,
+                Font = ThemePalette.BoldFont,
+                AutoSize = true,
+                MaximumSize = new Size(maxTextW, 0),
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 3)
+            }, 0, 0);
+            card.Controls.Add(new Label
+            {
+                Text = desc,
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(maxTextW, 0),
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+            }, 0, 1);
+            var btn = new Button
+            {
+                Text = btnText,
+                Tag = btnTag,
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4)
+            };
+            btn.Click += (_, _) => onClick();
+            card.Controls.Add(btn, 0, 2);
+            root.Controls.Add(card, 0, row++);
+        }
+
+        AddBackupBlock(
+            L.T("1. Бэкап настроек MagicTray (.json)", "1. MagicTray Settings Backup (.json)", "1. MagicTray 设置备份 (.json)"),
+            L.T("Экспорт и импорт всех параметров программы: режимов, хоткеев, 5 профилей, автопрофилей игр и цветовых профилей.",
+                "Export and import all app preferences: hotkeys, 5 profiles, app rules, and ICC presets.",
+                "导出或导入全部应用设置：快捷键、5 组方案、应用自动规则与色彩配置。"),
+            L.T("Экспорт / импорт настроек…", "Export / import settings…", "导出 / 导入设置…"),
+            () => ShowBackupDialog(form),
+            "primary");
+
+        AddBackupBlock(
+            L.T("2. Бэкап драйверов и калибровки (.zip)", "2. Drivers & Display Calibration Backup (.zip)", "2. 驱动与屏幕校色备份 (.zip)"),
+            L.T("Сохраняет сторонние драйверы Windows и заводские цветовые профили экрана в ZIP-архив для чистой переустановки ОС.",
+                "Archives third-party Windows drivers and display calibration ICC profiles into a portable .zip.",
+                "将第三方驱动程序与屏幕校色 ICC 文件打包保存为 .zip。"),
+            L.T("Сохранить бэкап драйверов…", "Backup drivers (.zip)…", "备份驱动 (.zip)…"),
+            () =>
+            {
+                form.Close();
+                ExtendedTools.DriverBackupTool.RunBackupInteractive();
+            });
+
+        AddBackupBlock(
+            L.T("3. Бэкап системы (Windows)", "3. Windows System Backup", "3. Windows 系统备份"),
+            L.T("Открывает встроенный инструмент Windows для создания полного образа системы или восстановления файлов.",
+                "Opens built-in Windows Backup & Restore to create a full system image.",
+                "打开 Windows 内置“备份和还原”工具以创建系统映像。"),
+            L.T("Открыть бэкап системы…", "Open Windows backup…", "打开系统备份…"),
+            () =>
+            {
+                form.Close();
+                ExtendedTools.OpenWindowsSystemBackup(notify);
+            });
+
+        var rowClose = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.RightToLeft,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+        var btnClose = new Button
+        {
+            Text = L.T("Закрыть", "Close", "关闭"),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(form, 14, 3, 14, 3),
+            DialogResult = DialogResult.OK
+        };
+        rowClose.Controls.Add(btnClose);
+        root.Controls.Add(rowClose, 0, row);
+
+        form.Controls.Add(root);
+        form.AcceptButton = btnClose;
+        form.CancelButton = btnClose;
+
+        ThemePalette.Apply(form);
+        ThemePalette.EnsureFormFitsContent(form);
+        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        return form;
+    }
+
     internal static string SanitizeDiagnosticsLine(string? line)
     {
         if (string.IsNullOrWhiteSpace(line))

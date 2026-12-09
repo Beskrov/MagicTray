@@ -72,6 +72,8 @@ internal static class PrivilegedHardware
             definition.Settings.DisallowStartIfOnBatteries = false;
             definition.Settings.StopIfGoingOnBatteries = false;
             definition.Settings.ExecutionTimeLimit = "PT1M";
+            if (HardwareSettings.WmiWorkerEcoQoSOptOut && !SafeModeService.IsSafeMode)
+                definition.Settings.Priority = 5; // Normal priority (default 7 = below normal)
 
             action = definition.Actions.Create(0);
             action.Path = GetExecutablePath();
@@ -154,6 +156,21 @@ internal static class PrivilegedHardware
 
     internal static Task<bool> TryRunCameraPnpTaskAsync(bool off, Elevation elevation = Elevation.UnlessDeclined)
         => Task.Run(() => TryRunTask(elevation, "--apply-camera-pnp", off.ToString()));
+
+    internal static Task<bool> TryRunTouchpadEnabledTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-touchpad-enabled", enabled.ToString()));
+
+    internal static Task<bool> TryRunTouchscreenDisabledTaskAsync(bool disable, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-touchscreen-disabled", disable.ToString()));
+
+    internal static Task<bool> TryRunVbsHvciTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-vbs-hvci", enabled.ToString()));
+
+    internal static Task<bool> TryRunKvmHibernateTaskAsync(bool preventHibernateOnAc, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-kvm-hibernate", preventHibernateOnAc.ToString()));
+
+    internal static Task<bool> TryRunFanFullSpeedTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-fan-full-speed", enabled.ToString()));
 
     internal static bool TryRunGrantCameraAccessTask(Elevation elevation)
         => TryRunTask(elevation, "--grant-camera-access", "1");
@@ -326,6 +343,11 @@ internal static class PrivilegedHardware
         or "--apply-idle-services"
         or "--apply-camera-off"
         or "--apply-camera-pnp"
+        or "--apply-touchpad-enabled"
+        or "--apply-touchscreen-disabled"
+        or "--apply-vbs-hvci"
+        or "--apply-kvm-hibernate"
+        or "--apply-fan-full-speed"
         or "--grant-brightness-access"
         or "--grant-camera-access"
         or "--read-sensors" => true,
@@ -380,6 +402,17 @@ internal static class PrivilegedHardware
                 return true;
             case "--apply-camera-pnp" when bool.TryParse(value, out var cameraPnpOff):
                 return CameraMuteController.SetCameraPnpOnly(cameraPnpOff);
+            case "--apply-touchpad-enabled" when bool.TryParse(value, out var tpEn):
+                return ExperimentalController.SetTouchpadEnabledDirect(tpEn);
+            case "--apply-touchscreen-disabled" when bool.TryParse(value, out var tsDis):
+                return ExperimentalController.SetTouchscreenDisabledDirect(tsDis);
+            case "--apply-vbs-hvci" when bool.TryParse(value, out var vbsEn):
+                return ExperimentalController.SetVbsHvciEnabledDirect(vbsEn);
+            case "--apply-kvm-hibernate" when bool.TryParse(value, out var kvmHib):
+                return ExperimentalController.ApplyKvmAcHibernatePolicy(kvmHib);
+            case "--apply-fan-full-speed" when bool.TryParse(value, out var fanFull):
+                FanCoolingController.SetFullSpeedEnabled(fanFull);
+                return true;
             case "--apply-idle-services":
                 return IdleTriggerService.RunCli(value) == 0;
             case "--apply-gpu-oc":

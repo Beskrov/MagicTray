@@ -9,6 +9,7 @@ internal sealed class ToastPopup : Form
     private readonly System.Windows.Forms.Timer _closeTimer;
     private readonly System.Windows.Forms.Timer? _animTimer;
     private readonly ThemeColors _palette;
+    private readonly FlowLayoutPanel _panel;
     private readonly Label _lblTitle;
     private readonly Label _lblText;
     private readonly bool _isProgressMode;
@@ -173,7 +174,7 @@ internal sealed class ToastPopup : Form
         int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : 252);
         bool showTitle = ShouldShowTitle(title, _isProgressMode);
 
-        var panel = new FlowLayoutPanel
+        _panel = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
@@ -210,14 +211,14 @@ internal sealed class ToastPopup : Form
             Margin = new Padding(0)
         };
 
-        panel.Controls.Add(_lblTitle);
-        panel.Controls.Add(_lblText);
-        Controls.Add(panel);
+        _panel.Controls.Add(_lblTitle);
+        _panel.Controls.Add(_lblText);
+        Controls.Add(_panel);
 
         if (_isProgressMode)
         {
             Click += (_, _) => Close();
-            panel.Click += (_, _) => Close();
+            _panel.Click += (_, _) => Close();
             _lblTitle.Click += (_, _) => Close();
             _lblText.Click += (_, _) => Close();
         }
@@ -283,11 +284,46 @@ internal sealed class ToastPopup : Form
         e.Graphics.DrawRectangle(borderPen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
     }
 
+    private void ApplyDpiMetrics()
+    {
+        Padding = _isProgressMode
+            ? ThemePalette.ScalePadding(this, 14, 8, 12, 12)
+            : ThemePalette.ScalePadding(this, 11, 6, 10, 6);
+        int maxPanelWidth = ThemePalette.Scale(this, _isProgressMode ? 330 : 270);
+        int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : 252);
+        _panel.MaximumSize = new Size(maxPanelWidth, 0);
+        _lblTitle.MaximumSize = new Size(maxTextWidth, 0);
+        _lblText.MaximumSize = new Size(maxTextWidth, 0);
+        _lblTitle.Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 1);
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        if (IsDisposed)
+            return;
+        ApplyDpiMetrics();
+        PerformLayout();
+        RepositionBottomRight();
+        Invalidate();
+    }
+
+    internal static Rectangle ResolveTargetWorkingArea(Rectangle? openDeckBounds, Point cursorPos)
+    {
+        if (openDeckBounds is { Width: > 0, Height: > 0 } deck)
+            return Screen.FromRectangle(deck).WorkingArea;
+
+        return Screen.FromPoint(cursorPos).WorkingArea;
+    }
+
     private void RepositionBottomRight()
     {
-        var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+        var deck = TrayCommandPopup.GetVisibleBounds();
+        var wa = ResolveTargetWorkingArea(deck, Cursor.Position);
+        if (wa.Width <= 0 || wa.Height <= 0)
+            wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
         int margin = ThemePalette.Scale(this, 10);
-        Location = ComputeCornerLocation(wa, Size, margin, TrayCommandPopup.GetVisibleBounds());
+        Location = ComputeCornerLocation(wa, Size, margin, deck);
     }
 
     private void UpdateQuickContent(string title, string text, int durationMs)

@@ -53,6 +53,7 @@ internal sealed class SmartBacklightService : IDisposable
         _timer = new System.Windows.Forms.Timer { Interval = 1_000 };
         _timer.Tick += OnTick;
         SystemEvents.SessionSwitch += OnSessionSwitch;
+        AmbientLightSensor.ReadingUpdated += OnAlsReadingUpdated;
         SyncTimerState();
     }
 
@@ -106,6 +107,7 @@ internal sealed class SmartBacklightService : IDisposable
         bool mouseWake = HardwareSettings.SmartBacklightMouseWake;
         bool lowBattery = HardwareSettings.SmartBacklightOffLowBattery;
         bool als = HardwareSettings.SmartBacklightAlsEnabled;
+        AmbientLightSensor.SetPersistentSubscriptionActive(als && !_isLidClosed);
         bool need = mouseWake || lowBattery || als;
         if (need)
         {
@@ -179,6 +181,7 @@ internal sealed class SmartBacklightService : IDisposable
 
         bool wasClosed = _isLidClosed;
         _isLidClosed = isClosed;
+        AmbientLightSensor.SetPersistentSubscriptionActive(HardwareSettings.SmartBacklightAlsEnabled && !isClosed);
 
         if (isClosed)
         {
@@ -220,6 +223,7 @@ internal sealed class SmartBacklightService : IDisposable
         }
         else if (HardwareSettings.SmartBacklightAlsEnabled)
         {
+            AmbientLightSensor.RefreshAfterResume();
             if (ShouldClearManualOffOnLidOpen(true, _manualOffPaused))
             {
                 _manualOffPaused = false;
@@ -448,10 +452,34 @@ internal sealed class SmartBacklightService : IDisposable
         return unchecked((uint)Environment.TickCount - lii.dwTime);
     }
 
+    private void OnAlsReadingUpdated(float _)
+    {
+        if (_disposed || _isLidClosed || !HardwareSettings.SmartBacklightAlsEnabled)
+            return;
+
+        // Событие OnDataUpdated приходит из COM-потока датчика после пробуждения (~600 мс):
+        // переносим оценку освещённости на UI-поток, не дожидаясь следующего 5-секундного тика.
+        long now = Environment.TickCount64;
+        if (now - _lastAlsCheckTick < 600L)
+            return;
+
+        var uiInvoke = GpuController.UiInvoke;
+        if (uiInvoke is not null)
+        {
+            uiInvoke(() =>
+            {
+                if (!_disposed && !_isLidClosed && HardwareSettings.SmartBacklightAlsEnabled)
+                    EvaluateAlsAndApplyIfNeeded(Environment.TickCount64, bypassInterval: true);
+            });
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        AmbientLightSensor.ReadingUpdated -= OnAlsReadingUpdated;
+        AmbientLightSensor.ReleaseSubscription();
         SystemEvents.SessionSwitch -= OnSessionSwitch;
         _timer.Stop();
         _timer.Dispose();

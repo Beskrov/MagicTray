@@ -55,6 +55,7 @@ internal sealed class MagicTrayContext : ApplicationContext
     private bool _autoEnabledDrrOnBattery;
     private bool? _autoPreviousAdaptiveBrightness;
     private int _autoPreviousBrightness = -1;
+    private bool? _lastAutoDisabledTouchpadState;
     private const int ResumeSettleMilliseconds = 8000;
 
     internal readonly record struct AutoAcRestorePlan(
@@ -348,6 +349,14 @@ internal sealed class MagicTrayContext : ApplicationContext
         _ = Task.Run(_cameraMute.Prepare);
         _smartBacklight.ApplyStartupBrightnessIfConfigured();
 
+        if (!SafeModeService.IsSafeMode)
+        {
+            if (HardwareSettings.KvmStationEnabled && HardwareSettings.KvmPreventAcHibernate)
+                _ = PrivilegedHardware.TryRunKvmHibernateTaskAsync(true, Elevation.Never);
+            if (HardwareSettings.AutoDisableTouchpadOnMouse)
+                _ = SyncExperimentalTouchpadOnMouseAsync();
+        }
+
         _ = RefreshSensorsAsync();
         _applicationUpdates.Start();
         var competing = PcManagerCompatService.DetectLive(bypassCache: true);
@@ -432,6 +441,7 @@ internal sealed class MagicTrayContext : ApplicationContext
 
     protected override void Dispose(bool disposing)
     {
+        SafeModeService.MarkCleanShutdown();
         if (disposing && !_disposed)
         {
             _disposed = true;
@@ -564,6 +574,44 @@ internal sealed class MagicTrayContext : ApplicationContext
                 "Настройка расположения всех функций, метки фоновой работы и прав администратора.",
                 "Customize menu layout, inspect background/admin badges, or disable background features.",
                 "自定义菜单布局、查看后台与管理员标记，或一键关闭所有后台功能。"));
+        menu.AddItem(
+            L.T("Конструктор пульта...", "Deck constructor...", "控制台布局..."),
+            () =>
+            {
+                TrayCommandPopup.CloseIfUnpinned();
+                DeckLayoutSettings.ShowConstructorDialog(null);
+            },
+            tooltip: L.T(
+                "Настройка карточек, отображаемых на первой вкладке «Пульт».",
+                "Choose which cards appear on the first Deck tab.",
+                "自定义首页控制台显示的卡片板块。"));
+        menu.AddItem(
+            L.T("Экспериментальные функции...", "Experimental features...", "实验性功能..."),
+            () =>
+            {
+                TrayCommandPopup.CloseIfUnpinned();
+                ExperimentalFeaturesForm.ShowModal(
+                    null,
+                    ShowGpuBalloon,
+                    onChanged: null,
+                    restartNormalAction: SafeModeService.IsSafeMode
+                        ? () => SafeModeService.RestartWithMode(safeMode: false, ExitThread)
+                        : null);
+            },
+            tooltip: L.T(
+                "KVM-станция, кривая вентиляторов, автоотключение тачпада, VBS, EcoQoS и другие экспериментальные модули.",
+                "KVM station, fan curve, touchpad auto-disable, VBS, EcoQoS and other experimental modules.",
+                "KVM 工作站、风扇曲线、触控板自动禁用、VBS 与 EcoQoS 等实验性功能。"));
+        if (SafeModeService.IsSafeMode)
+        {
+            menu.AddItem(
+                L.T("⚠ Безопасный режим: перезапустить обычно", "⚠ Safe Mode active: restart normally", "⚠ 安全模式：正常重启"),
+                () => SafeModeService.RestartWithMode(safeMode: false, ExitThread),
+                tooltip: L.T(
+                    "Перезапускает MagicTray в обычном режиме с включением сохранённых экспериментальных функций.",
+                    "Restarts MagicTray in normal mode with saved experimental settings active.",
+                    "以正常模式重启 MagicTray 并恢复实验性功能。"));
+        }
         menu.AddItem(
             L.T("Справка и контакты...", "Help & Contacts...", "帮助与联系..."),
             ExtendedTools.ShowInfoAndHelpDialog,
@@ -1880,7 +1928,12 @@ internal sealed class MagicTrayContext : ApplicationContext
     // Дебаунс таймером: система шлёт пачку событий на одно физическое подключение.
     private void OnHidDeviceChange(string devicePath)
     {
-        if (_disposed || !TouchpadBrightnessService.IsSupportedDevicePath(devicePath))
+        if (_disposed)
+            return;
+
+        bool touchpadPath = TouchpadBrightnessService.IsSupportedDevicePath(devicePath);
+        bool autoMouseTrack = HardwareSettings.AutoDisableTouchpadOnMouse && !SafeModeService.IsSafeMode;
+        if (!touchpadPath && !autoMouseTrack)
             return;
 
         _deviceChangeTimer.Stop();
@@ -1902,6 +1955,23 @@ internal sealed class MagicTrayContext : ApplicationContext
             TouchpadHapticsController.Reapply();
             TouchpadGesturesController.Reapply();
         }
+        if (HardwareSettings.AutoDisableTouchpadOnMouse && !SafeModeService.IsSafeMode)
+            _ = SyncExperimentalTouchpadOnMouseAsync();
+    }
+
+    private async Task SyncExperimentalTouchpadOnMouseAsync()
+    {
+        if (_disposed || SafeModeService.IsSafeMode || !HardwareSettings.AutoDisableTouchpadOnMouse)
+            return;
+
+        int extMice = ExperimentalController.CountExternalPhysicalMice();
+        bool wantTouchpadEnabled = extMice == 0;
+        if (_lastAutoDisabledTouchpadState == !wantTouchpadEnabled)
+            return;
+
+        bool ok = await PrivilegedHardware.TryRunTouchpadEnabledTaskAsync(wantTouchpadEnabled, Elevation.Never);
+        if (ok)
+            _lastAutoDisabledTouchpadState = !wantTouchpadEnabled;
     }
 
     private void OnLidStateChanged(bool isClosed)
@@ -1946,6 +2016,8 @@ internal sealed class MagicTrayContext : ApplicationContext
         else
         {
             AppLog.Info("Display turned on, restoring keyboard backlight");
+            if (HardwareSettings.SmartBacklightAlsEnabled && !SafeModeService.IsSafeMode)
+                AmbientLightSensor.RefreshAfterResume();
             _ = _backlightSchedule.RestoreAfterResumeAsync();
         }
         _ = _batteryProtection.RestoreAfterResumeAsync();
@@ -3687,6 +3759,8 @@ private void HideNativeTooltip()
 
     private sealed class MessageWindow : NativeWindow
     {
+        private const int WmQueryEndSession = 0x0011;
+        private const int WmEndSession = 0x0016;
         private const int WmMenuSelect = 0x011F;
         private const int WmClipboardUpdate = 0x031D;
         private readonly Action<string?> _onTooltip;
@@ -3727,6 +3801,12 @@ private void HideNativeTooltip()
         protected override void WndProc(ref Message message)
         {
             uint msg = (uint)message.Msg;
+            if (message.Msg is WmQueryEndSession or WmEndSession)
+            {
+                SafeModeService.MarkCleanShutdown();
+                base.WndProc(ref message);
+                return;
+            }
             if (NativeMethods.WmTaskbarCreated != 0 && msg == NativeMethods.WmTaskbarCreated)
             {
                 _onTaskbarCreated();

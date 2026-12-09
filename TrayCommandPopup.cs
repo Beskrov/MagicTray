@@ -749,6 +749,29 @@ internal sealed class TrayCommandPopup : Form
         }
     }
 
+    private void RebuildDeckTab()
+    {
+        if (IsDisposed || _tabStacks.Count == 0 || !_tabPopulated[0])
+            return;
+
+        _tabStacks[0].SuspendLayout();
+        try
+        {
+            for (int i = _tabStacks[0].Controls.Count - 1; i >= 0; i--)
+            {
+                var old = _tabStacks[0].Controls[i];
+                _tabStacks[0].Controls.RemoveAt(i);
+                old.Dispose();
+            }
+            _tabPopulated[0] = false;
+            EnsureTabPopulated(0);
+        }
+        finally
+        {
+            _tabStacks[0].ResumeLayout(true);
+        }
+    }
+
     private void SelectTab(int idx)
     {
         _activeTab = Math.Clamp(idx, 0, _tabPages.Count - 1);
@@ -1219,111 +1242,123 @@ internal sealed class TrayCommandPopup : Form
     // =========================================================================
     private void PopulateDeckTab(FlowLayoutPanel stack, HardwareProfile hw)
     {
-        // Карточка профилей (видно активный профиль + выбор в 1 клик)
-        var lblActiveProfile = new Label
-        {
-            AutoSize = true,
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
-        };
-        var profFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
         Action? syncBiosFromDeck = null;
 
-        void RebuildProfileButtons()
+        if (DeckLayoutSettings.IsVisible("deck_profiles"))
         {
-            var latestSnap = _profiles.GetProfilesSnapshot();
-            int act = _profiles.ActiveSlot;
-            lblActiveProfile.Text = FormatActiveProfileStatus(act, latestSnap);
-            lblActiveProfile.Tag = act >= 0 ? "accent" : "muted";
-            lblActiveProfile.Font = act >= 0 ? ThemePalette.BoldFont : ThemePalette.SmallFont;
-            ThemePalette.Apply(lblActiveProfile);
-
-            var oldControls = profFlow.Controls.Cast<Control>().ToArray();
-            profFlow.Controls.Clear();
-            foreach (var c in oldControls)
-                c.Dispose();
-
-            var btnStd = new Button
+            // Карточка профилей (видно активный профиль + выбор в 1 клик)
+            var lblActiveProfile = new Label
             {
-                Text = L.T("Стандартный", "Standard", "标准"),
-                Tag = act < 0 ? "primary" : null,
-                Font = ThemePalette.SmallFont,
                 AutoSize = true,
-                Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
-                Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 3)
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
             };
-            _tip?.SetToolTip(btnStd, L.T("Сбросить активный временный профиль к базовым настройкам", "Reset active session profile to baseline settings", "重置当前临时配置为默认状态"));
-            btnStd.Click += (_, _) =>
-            {
-                using (SuppressAutoCloseScope(postGraceMs: 1200, restoreFocusOnExit: true))
-                    _profiles.ResetActiveProfile();
-                RebuildProfileButtons();
-                syncBiosFromDeck?.Invoke();
-                SyncAllRefreshUi();
-            };
-            profFlow.Controls.Add(btnStd);
+            var profFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
 
-            foreach (var profile in latestSnap)
+            void RebuildProfileButtons()
             {
-                if (!profile.Enabled && profile.SlotIndex != act)
-                    continue;
-                int slot = profile.SlotIndex;
-                bool isActive = slot == act;
-                var b = new Button
+                var latestSnap = _profiles.GetProfilesSnapshot();
+                int act = _profiles.ActiveSlot;
+                lblActiveProfile.Text = FormatActiveProfileStatus(act, latestSnap);
+                lblActiveProfile.Tag = act >= 0 ? "accent" : "muted";
+                lblActiveProfile.Font = act >= 0 ? ThemePalette.BoldFont : ThemePalette.SmallFont;
+                ThemePalette.Apply(lblActiveProfile);
+
+                var oldControls = profFlow.Controls.Cast<Control>().ToArray();
+                profFlow.Controls.Clear();
+                foreach (var c in oldControls)
+                    c.Dispose();
+
+                var btnStd = new Button
                 {
-                    Text = profile.Name,
-                    Tag = isActive ? "primary" : null,
+                    Text = L.T("Стандартный", "Standard", "标准"),
+                    Tag = act < 0 ? "primary" : null,
                     Font = ThemePalette.SmallFont,
                     AutoSize = true,
                     Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
                     Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 3)
                 };
-                string? intentHint = SystemProfileService.GetBuiltInProfileIntentHint(profile, hw);
-                string profTip = intentHint is not null
-                    ? $"{slot + 1}. {profile.Name}:\n{SystemProfileService.DescribeProfileShort(profile, hw)}\n\n{intentHint}"
-                    : $"{slot + 1}. {profile.Name}:\n{SystemProfileService.DescribeProfileShort(profile, hw)}";
-                _tip?.SetToolTip(b, profTip);
-                b.Click += (_, _) =>
+                _tip?.SetToolTip(btnStd, L.T("Сбросить активный временный профиль к базовым настройкам", "Reset active session profile to baseline settings", "重置当前临时配置为默认状态"));
+                btnStd.Click += (_, _) =>
                 {
                     using (SuppressAutoCloseScope(postGraceMs: 1200, restoreFocusOnExit: true))
-                        _profiles.ApplyProfileSlot(slot);
+                        _profiles.ResetActiveProfile();
                     RebuildProfileButtons();
                     syncBiosFromDeck?.Invoke();
                     SyncAllRefreshUi();
                 };
-                profFlow.Controls.Add(b);
+                profFlow.Controls.Add(btnStd);
+
+                foreach (var profile in latestSnap)
+                {
+                    if (!profile.Enabled && profile.SlotIndex != act)
+                        continue;
+                    int slot = profile.SlotIndex;
+                    bool isActive = slot == act;
+                    var b = new Button
+                    {
+                        Text = profile.Name,
+                        Tag = isActive ? "primary" : null,
+                        Font = ThemePalette.SmallFont,
+                        AutoSize = true,
+                        Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                        Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 3)
+                    };
+                    string? intentHint = SystemProfileService.GetBuiltInProfileIntentHint(profile, hw);
+                    string profTip = intentHint is not null
+                        ? $"{slot + 1}. {profile.Name}:\n{SystemProfileService.DescribeProfileShort(profile, hw)}\n\n{intentHint}"
+                        : $"{slot + 1}. {profile.Name}:\n{SystemProfileService.DescribeProfileShort(profile, hw)}";
+                    _tip?.SetToolTip(b, profTip);
+                    b.Click += (_, _) =>
+                    {
+                        using (SuppressAutoCloseScope(postGraceMs: 1200, restoreFocusOnExit: true))
+                            _profiles.ApplyProfileSlot(slot);
+                        RebuildProfileButtons();
+                        syncBiosFromDeck?.Invoke();
+                        SyncAllRefreshUi();
+                    };
+                    profFlow.Controls.Add(b);
+                }
+
+                var btnGear = new Button
+                {
+                    Text = "⚙",
+                    Font = ThemePalette.SmallFont,
+                    AutoSize = true,
+                    Padding = ThemePalette.ScalePadding(this, 7, 3, 7, 3),
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
+                };
+                _tip?.SetToolTip(btnGear, L.T("Настроить 5 профилей и сценарии...", "Configure 5 profiles & scenarios...", "编辑 5 组配置与场景..."));
+                btnGear.Click += (_, _) =>
+                {
+                    RunModalChild(_profiles.ShowManagerDialog, hideWhileOpen: true);
+                    RebuildProfileButtons();
+                    syncBiosFromDeck?.Invoke();
+                };
+                profFlow.Controls.Add(btnGear);
+                ThemePalette.Apply(profFlow);
             }
 
-            var btnGear = new Button
+            RebuildProfileButtons();
+            _syncDeckTabUi = () =>
             {
-                Text = "⚙",
-                Font = ThemePalette.SmallFont,
-                AutoSize = true,
-                Padding = ThemePalette.ScalePadding(this, 7, 3, 7, 3),
-                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
-            };
-            _tip?.SetToolTip(btnGear, L.T("Настроить 5 профилей и сценарии...", "Configure 5 profiles & scenarios...", "编辑 5 组配置与场景..."));
-            btnGear.Click += (_, _) =>
-            {
-                RunModalChild(_profiles.ShowManagerDialog, hideWhileOpen: true);
+                if (IsDisposed) return;
                 RebuildProfileButtons();
                 syncBiosFromDeck?.Invoke();
             };
-            profFlow.Controls.Add(btnGear);
-            ThemePalette.Apply(profFlow);
+            stack.Controls.Add(MakeCard(L.T("Профили настроек (до перезагрузки)", "Session Profiles (until reboot)", "会话配置（重启恢复）"), lblActiveProfile, profFlow));
         }
-
-        RebuildProfileButtons();
-        _syncDeckTabUi = () =>
+        else
         {
-            if (IsDisposed) return;
-            RebuildProfileButtons();
-            syncBiosFromDeck?.Invoke();
-        };
-        stack.Controls.Add(MakeCard(L.T("Профили настроек (до перезагрузки)", "Session Profiles (until reboot)", "会话配置（重启恢复）"), lblActiveProfile, profFlow));
+            _syncDeckTabUi = () =>
+            {
+                if (IsDisposed) return;
+                syncBiosFromDeck?.Invoke();
+            };
+        }
 
         // Карточка: BIOS режим + dGPU + Герцовка
         var perfControls = new List<Control>();
-        if (hw.HasHonorWmi)
+        if (hw.HasHonorWmi && DeckLayoutSettings.IsVisible("deck_bios_power"))
         {
             var biosFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
             if (hw.SupportsHonorWinModes)
@@ -1463,7 +1498,7 @@ internal sealed class TrayCommandPopup : Form
             perfControls.Add(_lblBiosWarning);
         }
 
-        if (hw.HasDiscreteNvidiaGpu)
+        if (hw.HasDiscreteNvidiaGpu && DeckLayoutSettings.IsVisible("deck_dgpu"))
         {
             var cbDgpu = new CheckBox
             {
@@ -1503,7 +1538,7 @@ internal sealed class TrayCommandPopup : Form
         }
 
         var rates = GpuController.GetSupportedRefreshRates();
-        if (rates.Count > 1)
+        if (rates.Count > 1 && DeckLayoutSettings.IsVisible("deck_refresh_rate"))
         {
             int curHz = GpuController.GetCurrentRefreshRate();
             var hzFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
@@ -1545,7 +1580,7 @@ internal sealed class TrayCommandPopup : Form
 
         // Карточка: Быстрые тумблеры заряда и подсветки
         var quickControls = new List<Control>();
-        if (hw.HasHonorWmi)
+        if (hw.HasHonorWmi && DeckLayoutSettings.IsVisible("deck_battery"))
         {
             var batFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6) };
             batFlow.Controls.Add(new Label { Text = L.T("Заряд:", "Charge:", "充电："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) });
@@ -1584,7 +1619,10 @@ internal sealed class TrayCommandPopup : Form
             AddBat(L.T("Выкл (100%)", "Off (100%)", "关闭 (100%)"), BatteryProtectionMode.Disabled, L.T("Отключает аппаратный порог зарядки BIOS (обычная зарядка до 100%).", "Disables BIOS charge limit (standard 100% charging).", "关闭硬件充电上限，恢复常规充满至 100%。"));
             SyncDeckBat();
             quickControls.Add(batFlow);
+        }
 
+        if (hw.HasHonorWmi && DeckLayoutSettings.IsVisible("deck_keyboard"))
+        {
             var kbFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
             kbFlow.Controls.Add(new Label { Text = L.T("Клавиатура:", "Keyboard:", "键盘："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) });
             var curKb = HardwareSettings.KeyboardBacklight;
@@ -1652,6 +1690,33 @@ internal sealed class TrayCommandPopup : Form
 
         if (quickControls.Count > 0)
             stack.Controls.Add(MakeCard(L.T("Батарея и подсветка", "Battery & Backlight", "电池与背光"), [.. quickControls]));
+
+        if (stack.Controls.Count == 0)
+        {
+            var btnOpenDeckCfg = new Button
+            {
+                Text = L.T("🎛 Открыть «Конструктор пульта»...", "🎛 Open Control Deck constructor...", "🎛 打开控制台布局设置..."),
+                Tag = "primary",
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4)
+            };
+            btnOpenDeckCfg.Click += (_, _) => RunModalChild(() => DeckLayoutSettings.ShowConstructorDialog(this, RebuildDeckTab), hideWhileOpen: false);
+            stack.Controls.Add(MakeCard(
+                L.T("Пульт настроен как пустой", "Deck sections are hidden", "面板板块已全部隐藏"),
+                new Label
+                {
+                    Text = L.T(
+                        "Все блоки первой вкладки «Пульт» скрыты в Конструкторе пульта.",
+                        "All cards on the first Deck tab are hidden in the Control Deck constructor.",
+                        "首页控制台的所有卡片均已在布局设置中隐藏。"),
+                    Font = ThemePalette.SmallFont,
+                    Tag = "muted",
+                    AutoSize = true,
+                    MaximumSize = new Size(GetCardInnerWidth(), 0),
+                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+                },
+                btnOpenDeckCfg));
+        }
     }
 
     // =========================================================================
@@ -1843,7 +1908,7 @@ internal sealed class TrayCommandPopup : Form
         stack.Controls.Add(MakeCard(L.T("Процессор и встроенная графика", "CPU & Integrated GPU", "处理器与核显"), cpuIgpuControls.ToArray()));
         _syncGraphicsTabUi();
 
-        if (hw.HasDiscreteNvidiaGpu)
+        if (hw.HasDiscreteNvidiaGpu && DeckLayoutSettings.IsVisible("deck_dgpu"))
         {
             bool dgpuOn = GpuController.IsDgpuEnabled();
             string gpuName = GpuOverclockController.GetEffectiveGpuName();
@@ -3060,6 +3125,32 @@ internal sealed class TrayCommandPopup : Form
                 cbHardCameraPnp.Click += async (_, _) =>
                 {
                     bool enableHard = cbHardCameraPnp.Checked;
+                    if (enableHard)
+                    {
+                        var confirm = MessageBox.Show(
+                            this,
+                            L.T(
+                                "⚠ Включить жёсткое отключение камеры (PnP) вручную?\n\n" +
+                                "При нажатии Fn+F8 устройство камеры будет полностью отключаться в Windows (а не только закрашиваться драйвером). " +
+                                "Если камера в этот момент используется браузером, Telegram или мессенджером, видеопоток зависнет или программа может закрыться с ошибкой.\n\n" +
+                                "Включайте этот режим только если мягкий режим драйвера не перекрывает картинку в нужной вам программе.",
+                                "⚠ Manually enable Hard Camera PnP disable?\n\n" +
+                                "Pressing Fn+F8 will fully disable the camera device in Windows instead of just blanking frames in the driver. " +
+                                "If a browser or video call app is currently using the camera, video will freeze or the app may crash.\n\n" +
+                                "Enable this only if soft driver mode fails to blank your camera in specific apps.",
+                                "⚠ 手动开启硬件级摄像头禁用 (PnP)？\n\n" +
+                                "按下 Fn+F8 将直接在 Windows 中禁用摄像头硬件设备。若此时浏览器或视频通话正在使用摄像头，可能导致画面卡死或程序崩溃。\n\n" +
+                                "仅在驱动柔和模式对特定软件无效时开启。"),
+                            "MagicTray",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning);
+                        if (confirm != DialogResult.Yes)
+                        {
+                            cbHardCameraPnp.Checked = false;
+                            return;
+                        }
+                    }
+
                     HardwareSettings.CameraHardPnpDisable = enableHard;
                     if (!enableHard && CameraMuteController.TryGetCameraPnpDisabledState() == true)
                     {
@@ -3080,19 +3171,19 @@ internal sealed class TrayCommandPopup : Form
                 fnControls.Add(cbHardCameraPnp);
             }
 
-            var lblFirmwareKeys = new Label
+            var lblQuickLaptopHotkeys = new Label
             {
                 Text = L.T(
-                    "Выше можно переназначить фирменные клавиши Fn+F10–F12 под ваш ноутбук. Остальные штатные Fn-клавиши (F1–F9) работают как задумано прошивкой модели.",
-                    "Customize firmware Fn+F10–F12 shortcuts above. Other standard Fn keys (F1–F9) follow your laptop firmware natively.",
-                    "可在上方自定义笔记本 Fn+F10–F12 快捷键，其余 Fn 键 (F1–F9) 保持机身固件原功能。"),
+                    "Штатные быстрые команды ноутбука (не переназначаются): Fn+P — мощность • Fn+Пробел — подсветка • Fn+R — частота Гц.",
+                    "Built-in laptop shortcuts (firmware): Fn+P — performance • Fn+Space — backlight • Fn+R — refresh rate Hz.",
+                    "机身自带快捷键（固件）：Fn+P — 性能模式 • Fn+空格 — 键盘背光 • Fn+R — 刷新率。"),
                 Font = ThemePalette.SmallFont,
                 Tag = "muted",
                 AutoSize = true,
                 MaximumSize = new Size(cardInnerW, 0),
                 Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
             };
-            fnControls.Add(lblFirmwareKeys);
+            fnControls.Add(lblQuickLaptopHotkeys);
 
             lblCompatNote = new Label
             {
@@ -3138,27 +3229,8 @@ internal sealed class TrayCommandPopup : Form
             fnControls.Add(lblOsdStatus);
 
             stack.Controls.Add(MakeCard(
-                L.T($"Клавиши {hw.VendorBrandName} (Fn)", $"{hw.VendorBrandName} Fn Keys", $"{hw.VendorBrandName} Fn 快捷键"),
+                L.T($"Клавиши {hw.VendorBrandName} (Fn) и быстрые команды", $"{hw.VendorBrandName} Fn Keys & Shortcuts", $"{hw.VendorBrandName} Fn 与快捷键"),
                 [.. fnControls]));
-
-            stack.Controls.Add(MakeCard(
-                L.T("Быстрые команды ноутбука", "Laptop Quick Shortcuts", "笔记本快捷键"),
-                new Label
-                {
-                    Text = L.T(
-                        "•  Режим производительности — Fn + P\r\n" +
-                        "•  Включить подсветку клавиатуры — Fn + Пробел\r\n" +
-                        "•  Быстрое переключение частоты обновления экрана — Fn + R",
-                        "•  Performance mode — Fn + P\r\n" +
-                        "•  Keyboard backlight — Fn + Space\r\n" +
-                        "•  Quick screen refresh rate toggle — Fn + R",
-                        "•  性能模式 — Fn + P\r\n" +
-                        "•  键盘背光 — Fn + 空格\r\n" +
-                        "•  快速切换屏幕刷新率 — Fn + R"),
-                    AutoSize = true,
-                    MaximumSize = new Size(cardInnerW, 0),
-                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2)
-                }));
         }
         else
         {
@@ -3522,9 +3594,12 @@ internal sealed class TrayCommandPopup : Form
             idx++;
         }
 
-        AddTool($"💾 {L.T("Бэкап системы (Windows)...", "System backup (Windows)...", "系统备份 (Windows)...")}", () => { if (!_pinned) Close(); ExtendedTools.OpenWindowsSystemBackup(_notify); }, tip: L.T("Открыть системный раздел «Резервное копирование и восстановление (Windows 7)» для создания полного образа или точки восстановления системы.", "Open Windows Control Panel \"Backup and Restore (Windows 7)\" to create a full system image.", "打开 Windows“备份和还原 (Windows 7)”以创建完整系统映像。"));
-        AddTool($"🎯 {L.T("Обведи и найди", "Circle to Search", "画圈搜索")} ({CircleToSearchService.FormatHotkeyLabel()})", () => { Close(); _circleSearch.LaunchOverlay(_notify); }, tip: L.T("Выделить часть экрана для оффлайн-распознавания текста (Windows OCR), перевода или поиска в браузере.", "Select a screen region for offline Windows OCR text copy, translation, or browser search.", "框选屏幕区域进行本地 OCR 文字提取、翻译或搜索。"));
-        AddTool($"📌 {L.T("Ярлык «Обведи и найди»...", "Circle Search taskbar icon...", "画圈搜索任务栏快捷方式...")}", () => { Close(); CircleSearchShortcutService.CreateAndRevealShortcut(_notify); }, tip: L.T("Создаёт ярлык быстрого запуска «Обведи и найди» (удобно закрепить на панели задач).", "Creates a quick launch shortcut for Circle to Search (pin to taskbar).", "创建画圈搜索快捷方式，便于固定到任务栏。"));
+        AddTool($"💾 {L.T("Бэкап и восстановление...", "Backup & Restore...", "备份与还原...")}",
+            () => RunModalChild(() => SettingsBackupService.ShowUnifiedBackupDialog(this, _notify), hideWhileOpen: false),
+            tip: L.T("Бэкап настроек приложения (.json), драйверов и калибровки (.zip), а также системное восстановление Windows.",
+                "Backup MagicTray settings (.json), drivers & color calibration (.zip), or Windows System Backup.",
+                "备份 MagicTray 设置 (.json)、驱动程序 (.zip) 与 Windows 系统备份。"));
+        AddTool($"📌 {L.T("Ярлык «Обведи и найди»...", "Circle Search shortcut...", "画圈搜索快捷方式...")}", () => { Close(); CircleSearchShortcutService.CreateAndRevealShortcut(_notify); }, tip: L.T("Создаёт ярлык быстрого запуска «Обведи и найди» (удобно закрепить на панели задач).", "Creates a quick launch shortcut for Circle to Search (pin to taskbar).", "创建画圈搜索快捷方式，便于固定到任务栏。"));
         AddTool($"🔋 {L.T("Автоэкономия от батареи...", "Auto battery saver...", "电池自动省电...")}", () =>
         {
             RunStandaloneModal(() => HubDialogs.ShowAutoBatterySaverDialog(_notify));
@@ -3547,8 +3622,18 @@ internal sealed class TrayCommandPopup : Form
                 _openDrivers();
             }, tip: L.T($"Проверка и скачивание актуальных драйверов и BIOS с серверов {hw.VendorBrandName}.", $"Check and download official {hw.VendorBrandName} drivers and BIOS updates.", $"从 {hw.VendorBrandName} 服务器检查并下载驱动与 BIOS 更新。"));
         }
+        AddTool($"🎛 {L.T("Конструктор пульта...", "Deck constructor...", "控制台布局...")}", () => RunModalChild(() => DeckLayoutSettings.ShowConstructorDialog(this, RebuildDeckTab), hideWhileOpen: false), tip: L.T("Настроить, какие карточки видны на первой вкладке «Пульт».", "Choose which cards are shown on the first Deck tab.", "自定义首页控制台显示哪些卡片。"));
         AddTool($"☰ {L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局...")}", () => RunStandaloneModal(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
         AddTool($"🌀 {L.T("Анализатор шума вентиляторов...", "Fan noise analyzer...", "风扇噪音分析器...")}", () => RunStandaloneModal(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Находит причины нагрева и шума в простое: фоновую нагрузку CPU, опросы видеокарты (D0/D3), быструю зарядку и агрессивный Turbo Boost.", "Diagnoses idle fan noise and heat: hidden CPU load, dGPU polling loops (D0/D3), fast charging heat, and Turbo Boost spikes.", "诊断空闲风扇噪音与发热原因：后台 CPU 占用、独显唤醒循环 (D0/D3)、快充发热与睿频峰值。"));
+        AddTool($"🧪 {L.T("Экспериментальные функции...", "Experimental features...", "实验性功能...")}",
+            () => RunModalChild(() => ExperimentalFeaturesForm.ShowModal(
+                this,
+                _notify,
+                onChanged: null,
+                restartNormalAction: SafeModeService.IsSafeMode
+                    ? () => SafeModeService.RestartWithMode(safeMode: false, Application.ExitThread)
+                    : null), hideWhileOpen: false),
+            tip: L.T("Новые и нестандартные функции (KVM-станция, кулеры, автоотключение тачпада, VBS, Office OEM, приоритеты) с подробными рисками.", "Experimental and advanced modules (KVM station, fan curve, touchpad auto-disable, VBS, Office OEM, EcoQoS) with risks.", "包含 KVM 工作站、风扇曲线、触控板自动禁用、VBS、Office OEM 修复与优先级等实验功能。"));
         AddTool($"ℹ {L.T("Справка и контакты...", "Help & Contacts...", "帮助与联系...")}", () => { if (!_pinned) Close(); _openHelp(); }, tag: "info", tip: L.T("Износ батареи, количество циклов, переключение темы, экспорт/импорт настроек, диагностика и контакты автора.", "Battery health/cycles, theme toggle, settings backup/restore, diagnostics, and contacts.", "电池健康与循环次数、主题切换、配置备份与联系方式。"));
 
         if (hw.HasHonorWmi && HardwareSettings.DustCleanSupported != false)
@@ -3570,13 +3655,6 @@ internal sealed class TrayCommandPopup : Form
                 RunStandaloneModal(ExtendedTools.LidAndBiosTools.RebootToBiosInteractive);
             }, tag: "danger", tip: L.T("Перезагрузить ноутбук сразу в экран настройки BIOS/UEFI без нажатия F2 при старте.", "Reboot directly into UEFI/BIOS setup without pressing F2.", "直接重启进入 BIOS/UEFI 设置界面，无需按 F2。"));
         }
-
-        AddTool($"📦 {L.T("Бэкап драйверов (.zip)...", "Driver backup (.zip)...", "驱动备份 (.zip)...")}",
-            () => RunStandaloneModal(ExtendedTools.DriverBackupTool.RunBackupInteractive),
-            tip: L.T("Сохранить установленные сторонние драйверы и цветовые профили калибровки в архив .zip для переустановки Windows.", "Back up third-party drivers and calibration ICC profiles into a .zip archive.", "将第三方驱动与屏幕校色文件打包备份为 .zip。"));
-        AddTool($"🔑 {L.T("Лицензия Office (OEM)...", "Repair Office OEM...", "修复 Office OEM...")}",
-            () => RunStandaloneModal(ExtendedTools.OfficeLicenseFixer.RunInteractive),
-            tip: L.T("Перерегистрирует предустановленную заводскую OEM-лицензию Microsoft Office при сбое активации.", "Helps restore preinstalled OEM Microsoft Office activation.", "辅助修复原厂预装 Office OEM 激活状态。"));
 
         stack.Controls.Add(MakeCard(L.T("Быстрый запуск разделов и обслуживания", "Tools & Maintenance", "工具与维护"), grid));
 

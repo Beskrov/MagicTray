@@ -78,6 +78,9 @@ internal static class ProcessEfficiency
     /// </summary>
     internal static bool OptCurrentThreadOutOfEfficiencyMode()
     {
+        if (SafeModeService.IsSafeMode || !HardwareSettings.UiEcoQoSOptOut)
+            return false;
+
         try
         {
             var state = new PROCESS_POWER_THROTTLING_STATE

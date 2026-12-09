@@ -136,6 +136,8 @@ internal sealed class PowerModeEventService : IDisposable
     {
         try
         {
+            if (HardwareSettings.WmiWorkerEcoQoSOptOut && !SafeModeService.IsSafeMode)
+                _ = ProcessEfficiency.OptCurrentThreadOutOfEfficiencyMode();
             ProcessEvent(eventArgs);
         }
         catch (Exception exception)
@@ -241,6 +243,26 @@ internal sealed class PowerModeEventService : IDisposable
             HardwareSettings.KeyboardBacklight = level;
             _onBacklightChanged(level);
             return;
+        }
+
+        if (HardwareSettings.ExperimentalLegacyBacklightWmi && !SafeModeService.IsSafeMode)
+        {
+            if (code == 0x2B4)
+            {
+                if (!PcManagerCompatService.IsBackgroundOsdRunning())
+                    _onFirmwareAlert?.Invoke(L.T("Подсветка клавиатуры: Авторежим BIOS", "Keyboard backlight: BIOS Auto", "键盘背光：BIOS 自动"));
+                return;
+            }
+            if (code is 0x283 or 0x2A3 && !PcManagerCompatService.IsBackgroundOsdRunning())
+            {
+                _onFirmwareAlert?.Invoke(L.T("Тачпад переключён (клавиша ноутбука)", "Touchpad toggled (laptop hotkey)", "触控板已切换（快捷键）"));
+                return;
+            }
+            if (code == 0x2C0 && !PcManagerCompatService.IsBackgroundOsdRunning())
+            {
+                _onFirmwareAlert?.Invoke(L.T("Переключение частоты экрана (Fn + R)", "Display refresh rate toggle (Fn + R)", "屏幕刷新率切换 (Fn + R)"));
+                return;
+            }
         }
 
         if (code == 0x2A8)

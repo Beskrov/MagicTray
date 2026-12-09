@@ -149,8 +149,18 @@ internal sealed class ClipboardHistoryService : IDisposable
 
         public ClipboardPopoverForm()
         {
+            AutoScaleMode = AutoScaleMode.Dpi;
             DoubleBuffered = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        }
+
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            if (IsDisposed)
+                return;
+            ThemePalette.ClampFormToWorkingArea(this);
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -159,6 +169,27 @@ internal sealed class ClipboardHistoryService : IDisposable
             using var pen = new Pen(ThemePalette.Current.Border, 1f);
             e.Graphics.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
         }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    internal static float ResolveMonitorDpiScaleAtPoint(Point pt, float fallbackDpi)
+    {
+        try
+        {
+            IntPtr hMon = MonitorFromPoint(new POINT { X = pt.X, Y = pt.Y }, 2); // MONITOR_DEFAULTTONEAREST
+            if (hMon != IntPtr.Zero && GetDpiForMonitor(hMon, 0, out uint dpiX, out _) == 0 && dpiX > 0)
+                return Math.Max(1f, dpiX / 96f);
+        }
+        catch { }
+        return Math.Max(1f, fallbackDpi / 96f);
     }
 
     private readonly IntPtr _hwnd;
@@ -402,8 +433,9 @@ internal sealed class ClipboardHistoryService : IDisposable
             KeyPreview = true
         };
 
-        var wa = workingAreaOverride ?? Screen.FromPoint(Cursor.Position).WorkingArea;
-        float effScale = dpiScaleOverride ?? Math.Max(1f, form.DeviceDpi / 96f);
+        var cursorPt = Cursor.Position;
+        var wa = workingAreaOverride ?? Screen.FromPoint(cursorPt).WorkingArea;
+        float effScale = dpiScaleOverride ?? ResolveMonitorDpiScaleAtPoint(cursorPt, form.DeviceDpi);
         int ScalePx(int logicalPx) => Math.Max(1, (int)Math.Round(logicalPx * effScale));
         Padding ScalePad(int l, int t, int r, int b) => new(
             (int)Math.Round(l * effScale),

@@ -2267,4 +2267,73 @@ public class Wave2Tests
             hasSonixMft: false, hasMultipinMft: true, studioEffectsActive: false, hardPnpEnabled: false, systemProductName: "DRA-XX");
         Assert.Contains("MultipinModelOk=True (DRA-XX)", ok);
     }
+
+    [Fact]
+    public void SafeModeService_ResolveShouldOfferSafeMode_RespectsCrashAndArgRules()
+    {
+        Assert.False(SafeModeService.ResolveShouldOfferSafeMode(lastCrashDetected: true, previousSessionInProgress: true, anyExperimentalEnabled: true, forceSafeModeArg: true));
+        Assert.True(SafeModeService.ResolveShouldOfferSafeMode(lastCrashDetected: true, previousSessionInProgress: false, anyExperimentalEnabled: false, forceSafeModeArg: false));
+        Assert.True(SafeModeService.ResolveShouldOfferSafeMode(lastCrashDetected: false, previousSessionInProgress: true, anyExperimentalEnabled: true, forceSafeModeArg: false));
+        Assert.False(SafeModeService.ResolveShouldOfferSafeMode(lastCrashDetected: false, previousSessionInProgress: true, anyExperimentalEnabled: false, forceSafeModeArg: false));
+        Assert.False(SafeModeService.ResolveShouldOfferSafeMode(lastCrashDetected: false, previousSessionInProgress: false, anyExperimentalEnabled: true, forceSafeModeArg: false));
+    }
+
+    [Fact]
+    public void DeckLayoutSettings_ParseAndSerializeHiddenSet_RoundTripsCleanly()
+    {
+        var parsed = DeckLayoutSettings.ParseHiddenSet(" deck_dgpu ; deck_profiles ; ");
+        Assert.Contains("deck_dgpu", parsed);
+        Assert.Contains("deck_profiles", parsed);
+        Assert.Equal("deck_dgpu;deck_profiles", DeckLayoutSettings.SerializeHiddenSet(parsed));
+        Assert.Null(DeckLayoutSettings.SerializeHiddenSet([]));
+    }
+
+    [Fact]
+    public void FanCoolingController_SafetyFloor_EnforcesMinimumSpeedsUnderHighTemperature()
+    {
+        Assert.Equal(0, FanCoolingController.GetMinimumSafeSpeedPercent(50));
+        Assert.Equal(30, FanCoolingController.GetMinimumSafeSpeedPercent(65));
+        Assert.Equal(50, FanCoolingController.GetMinimumSafeSpeedPercent(75));
+        Assert.Equal(75, FanCoolingController.GetMinimumSafeSpeedPercent(85));
+        Assert.Equal(100, FanCoolingController.GetMinimumSafeSpeedPercent(90));
+
+        // Попытка выставить нули на высоких температурах должна жёстко корректироваться предохранителем.
+        FanCoolingController.FanCurvePoint[] unsafeCurve =
+        [
+            new(50, 0), new(65, 0), new(75, 10), new(85, 20), new(92, 30)
+        ];
+        var safe = FanCoolingController.EnforceSafetyFloor(unsafeCurve);
+        Assert.True(FanCoolingController.IsValidMonotonicCurve(safe));
+        Assert.True(safe[1].SpeedPercent >= 30);
+        Assert.True(safe[2].SpeedPercent >= 50);
+        Assert.True(safe[3].SpeedPercent >= 75);
+        Assert.Equal(100, safe[4].SpeedPercent);
+
+        string raw = FanCoolingController.SerializeCurve(safe);
+        var reparsed = FanCoolingController.ParseCurve(raw);
+        Assert.Equal(safe.Length, reparsed.Length);
+        Assert.Equal(100, reparsed[^1].SpeedPercent);
+    }
+
+    [Fact]
+    public void ExperimentalController_MouseFilter_AndWakeTimeParser_WorkAccurately()
+    {
+        Assert.True(ExperimentalController.IsExternalPhysicalMouseDeviceName(@"\\?\HID#VID_046D&PID_C548#7&1234&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}"));
+        Assert.True(ExperimentalController.IsExternalPhysicalMouseDeviceName(@"\\?\HID#BTHLEDevice#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02046d#8&1"));
+        Assert.False(ExperimentalController.IsExternalPhysicalMouseDeviceName(@"\\?\HID#GXTP7863&Col02#5&1234&0&0001#{378de44c-56ef-11d1-bc8c-00a0c91405dd}"));
+        Assert.False(ExperimentalController.IsExternalPhysicalMouseDeviceName(@"\\?\HID#ELAN0678&Col01#4&123#{378de44c}"));
+        Assert.False(ExperimentalController.IsExternalPhysicalMouseDeviceName(@"\\?\ROOT#RDP_MOU#0000#{378de44c}"));
+        Assert.False(ExperimentalController.IsExternalPhysicalMouseDeviceName(null));
+
+        Assert.True(ExperimentalController.TryParseWakeTime("08:55", out int h, out int m));
+        Assert.Equal((8, 55), (h, m));
+        Assert.False(ExperimentalController.TryParseWakeTime("25:00", out _, out _));
+        Assert.False(ExperimentalController.TryParseWakeTime("bad", out _, out _));
+
+        float scale = ClipboardHistoryService.ResolveMonitorDpiScaleAtPoint(Cursor.Position, 96f);
+        Assert.InRange(scale, 1.0f, 4.0f);
+
+        var targetWa = ToastPopup.ResolveTargetWorkingArea(null, Cursor.Position);
+        Assert.True(targetWa.Width > 0 && targetWa.Height > 0);
+    }
 }

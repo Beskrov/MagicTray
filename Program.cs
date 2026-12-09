@@ -26,8 +26,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length == 0)
-            return RunTray();
+        if (args.Length == 0 || args.All(a => string.Equals(a, SafeModeService.SafeModeArg, StringComparison.OrdinalIgnoreCase)))
+            return RunTray(args);
 
         var value = args.Length > 1 ? args[1] : null;
         return args[0] switch
@@ -49,6 +49,11 @@ internal static class Program
             "--set-keyboard-backlight-state" => Interactive(AlsoRegister(SetKeyboardBacklightState), value),
             "--set-camera-off" => Interactive(AlsoRegister(SetCameraOff), value),
             "--set-camera-pnp" => Interactive(AlsoRegister(SetCameraPnp), value),
+            "--set-touchpad-enabled" => Interactive(AlsoRegister(SetTouchpadEnabled), value),
+            "--set-touchscreen-disabled" => Interactive(AlsoRegister(SetTouchscreenDisabled), value),
+            "--set-vbs-hvci" => Interactive(AlsoRegister(SetVbsHvci), value),
+            "--set-kvm-hibernate" => Interactive(AlsoRegister(SetKvmHibernate), value),
+            "--set-fan-full-speed" => Interactive(AlsoRegister(SetFanFullSpeed), value),
             "--read-sensors" => Interactive(AlsoRegister(ReadSensors), value),
 
             "--apply-battery-mode" => Silent(SetBatteryMode, value),
@@ -68,6 +73,11 @@ internal static class Program
             "--apply-keyboard-backlight-state" => Silent(SetKeyboardBacklightState, value),
             "--apply-camera-off" => Silent(SetCameraOff, value),
             "--apply-camera-pnp" => Silent(SetCameraPnp, value),
+            "--apply-touchpad-enabled" => Silent(SetTouchpadEnabled, value),
+            "--apply-touchscreen-disabled" => Silent(SetTouchscreenDisabled, value),
+            "--apply-vbs-hvci" => Silent(SetVbsHvci, value),
+            "--apply-kvm-hibernate" => Silent(SetKvmHibernate, value),
+            "--apply-fan-full-speed" => Silent(SetFanFullSpeed, value),
 
             // Приходит и со значением (через фоновую задачу), и без него,
             // когда задача ещё не установлена и приложение поднимается через UAC.
@@ -88,12 +98,12 @@ internal static class Program
             "--uninstall-privileged-tasks" => Interactive(UninstallPrivilegedTasks, value),
             "--run-pending-hardware-command" => PrivilegedHardware.RunPendingCommand(),
             "--replace-app" when args.Length >= 5 => ApplicationUpdateService.RunReplaceCli(args[1], args[2], args[3], args[4]),
-            "--restart-after" => RunTrayAfter(value),
+            "--restart-after" => RunTrayAfter(value, args),
             "--circle-search" => RunCircleSearchCommand(),
             "--self-check" => SelfCheckService.RunCli(args.Length > 1 ? args[1..] : []),
             "--collect-admin-diagnostics" => SettingsBackupService.RunAdminDiagnosticsCli(value),
 
-            _ => RunTray()
+            _ => RunTray(args)
         };
     }
 
@@ -101,7 +111,7 @@ internal static class Program
     /// Запуск обновлённой сборки: прежний процесс ещё держит mutex
     /// единственного экземпляра, поэтому сначала дожидаемся его выхода.
     /// </summary>
-    private static int RunTrayAfter(string? processIdText)
+    private static int RunTrayAfter(string? processIdText, string[] args)
     {
         if (int.TryParse(processIdText, out var processId))
         {
@@ -116,7 +126,7 @@ internal static class Program
             }
         }
 
-        return RunTray();
+        return RunTray(args);
     }
 
     internal const string SingleInstanceMutexName = "MagicTray.SingleInstance";
@@ -177,9 +187,10 @@ internal static class Program
         return null;
     }
 
-    private static int RunTray()
+    private static int RunTray(string[]? args = null)
     {
         Mutex? mutex = new Mutex(false, SingleInstanceMutexName, out var createdNew);
+        bool ownSession = false;
         try
         {
             if (!createdNew)
@@ -208,13 +219,18 @@ internal static class Program
                 }
             }
 
+            ownSession = true;
             // Auto-update disabled
             ApplicationConfiguration.Initialize();
+            SafeModeService.InitializeForTrayStartup(args ?? []);
             Application.Run(new MagicTrayContext());
+            SafeModeService.MarkCleanShutdown();
             return 0;
         }
         finally
         {
+            if (ownSession)
+                SafeModeService.MarkCleanShutdown();
             mutex?.Dispose();
         }
     }
@@ -442,6 +458,26 @@ internal static class Program
             return false;
 
         return CameraMuteController.SetCameraPnpOnly(off);
+    }
+
+    private static bool SetTouchpadEnabled(string? value)
+        => bool.TryParse(value, out var enabled) && ExperimentalController.SetTouchpadEnabledDirect(enabled);
+
+    private static bool SetTouchscreenDisabled(string? value)
+        => bool.TryParse(value, out var disabled) && ExperimentalController.SetTouchscreenDisabledDirect(disabled);
+
+    private static bool SetVbsHvci(string? value)
+        => bool.TryParse(value, out var enabled) && ExperimentalController.SetVbsHvciEnabledDirect(enabled);
+
+    private static bool SetKvmHibernate(string? value)
+        => bool.TryParse(value, out var prevent) && ExperimentalController.ApplyKvmAcHibernatePolicy(prevent);
+
+    private static bool SetFanFullSpeed(string? value)
+    {
+        if (!bool.TryParse(value, out var enabled))
+            return false;
+        FanCoolingController.SetFullSpeedEnabled(enabled);
+        return true;
     }
 
     private static bool ReadSensors(string? requestId)

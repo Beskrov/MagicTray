@@ -592,4 +592,64 @@ public sealed partial class UiLayoutGuardTests
             });
         });
     }
+
+    [Fact]
+    public void ExperimentalFeatures_DeckConstructor_AndUnifiedBackup_NoClippingAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float FontSizePt)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f),   // 100%
+                (new Rectangle(0, 0, 1600, 900), 11.25f), // 125%
+                (new Rectangle(0, 0, 1920, 1040), 13.5f), // 150%
+                (new Rectangle(0, 0, 2560, 1560), 15.0f), // 167%
+                (new Rectangle(0, 0, 2560, 1560), 15.75f),// 175%
+                (new Rectangle(0, 0, 3840, 2100), 18.0f)  // 200%
+            };
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, fontSize) in configs)
+                {
+                    using (var deckCfg = DeckLayoutSettings.BuildConstructorFormForTest())
+                    {
+                        deckCfg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = deckCfg.Handle;
+                        ThemePalette.EnsureFormFitsContent(deckCfg, workingAreaOverride: wa);
+                        var deckIssues = ThemePalette.InspectLayoutOverflow(deckCfg);
+                        Assert.True(
+                            deckIssues.Count == 0,
+                            $"DeckConstructor overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", deckIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var backupDlg = SettingsBackupService.BuildUnifiedBackupFormForTest())
+                    {
+                        backupDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = backupDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(backupDlg, workingAreaOverride: wa);
+                        var backupIssues = ThemePalette.InspectLayoutOverflow(backupDlg);
+                        Assert.True(
+                            backupIssues.Count == 0,
+                            $"UnifiedBackup overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", backupIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    for (int pageIdx = 0; pageIdx < ExperimentalFeaturesForm.FeatureTabs.Length; pageIdx++)
+                    {
+                        using var expForm = ExperimentalFeaturesForm.CreateForLayoutTest(pageIdx);
+                        expForm.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = expForm.Handle;
+                        ThemePalette.EnsureFormFitsContent(expForm, workingAreaOverride: wa);
+                        var expIssues = ThemePalette.InspectLayoutOverflow(expForm);
+                        Assert.True(
+                            expIssues.Count == 0,
+                            $"ExperimentalFeatures[{pageIdx}] overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", expIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+                }
+            });
+        });
+    }
 }
