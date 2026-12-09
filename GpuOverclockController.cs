@@ -28,6 +28,47 @@ internal static class GpuOverclockController
         return 300;
     }
 
+    internal static bool IsExtendedOcActive()
+        => HardwareSettings.ExperimentalExtendedGpuOc && !SafeModeService.IsSafeMode;
+
+    /// <summary>
+    /// Разумный экспериментальный предел по серии ноутбучной NVIDIA GPU
+    /// (дополнительно ограничивается реальным driverMaxMhz из VBIOS через NVAPI).
+    /// </summary>
+    internal static int GetExtendedMaxCoreMhz(string? gpuName)
+    {
+        if (!string.IsNullOrWhiteSpace(gpuName))
+        {
+            if (gpuName.Contains("RTX 50", StringComparison.OrdinalIgnoreCase))
+                return 300;
+            if (gpuName.Contains("RTX 40", StringComparison.OrdinalIgnoreCase))
+                return 255;
+        }
+        return 210;
+    }
+
+    internal static int GetExtendedMaxMemMhz(string? gpuName)
+    {
+        if (!string.IsNullOrWhiteSpace(gpuName))
+        {
+            if (gpuName.Contains("RTX 50", StringComparison.OrdinalIgnoreCase))
+                return 1000;
+            if (gpuName.Contains("RTX 40", StringComparison.OrdinalIgnoreCase))
+                return 800;
+        }
+        return 600;
+    }
+
+    internal static int GetEffectiveMaxCoreMhz(string? gpuName, bool? extendedOverride = null)
+        => (extendedOverride ?? IsExtendedOcActive())
+            ? GetExtendedMaxCoreMhz(gpuName)
+            : GetSafeMaxCoreMhz(gpuName);
+
+    internal static int GetEffectiveMaxMemMhz(string? gpuName, bool? extendedOverride = null)
+        => (extendedOverride ?? IsExtendedOcActive())
+            ? GetExtendedMaxMemMhz(gpuName)
+            : GetSafeMaxMemMhz(gpuName);
+
     internal static (int CoreMhz, int MemMhz) GetRecommendedGamingOffsets(string? gpuName)
     {
         if (!string.IsNullOrWhiteSpace(gpuName))
@@ -440,13 +481,13 @@ internal static class GpuOverclockController
                     if (clk.domainId == 0)
                     {
                         caps.CurCoreMhz = curMhz;
-                        caps.MaxCoreMhz = Math.Min(GetSafeMaxCoreMhz(caps.GpuName), driverMaxMhz);
+                        caps.MaxCoreMhz = Math.Min(GetEffectiveMaxCoreMhz(caps.GpuName), driverMaxMhz);
                         caps.CoreEditable = domEditable && caps.MaxCoreMhz >= CoreStep;
                     }
                     else if (clk.domainId == 4)
                     {
                         caps.CurMemMhz = curMhz;
-                        caps.MaxMemMhz = Math.Min(GetSafeMaxMemMhz(caps.GpuName), driverMaxMhz);
+                        caps.MaxMemMhz = Math.Min(GetEffectiveMaxMemMhz(caps.GpuName), driverMaxMhz);
                         caps.MemEditable = domEditable && caps.MaxMemMhz >= MemStep;
                     }
                 }
@@ -659,8 +700,25 @@ internal static class GpuOverclockController
             PendingOcResetOnWake = false;
     }
 
-    internal const int HardMaxCoreMhz = 200;
-    internal const int HardMaxMemMhz = 600;
+    internal const int HardMaxCoreMhz = 300;
+    internal const int HardMaxMemMhz = 1000;
+
+    internal static void ClampBackToSafeIfActive()
+    {
+        string gpuName = GetEffectiveGpuName();
+        int safeCore = GetSafeMaxCoreMhz(gpuName);
+        int safeMem = GetSafeMaxMemMhz(gpuName);
+        if (LastKnownCoreMhz <= safeCore && LastKnownMemMhz <= safeMem)
+            return;
+
+        if (GpuController.IsDgpuEnabled())
+        {
+            if (TrySetOffsetsWithElevation(Math.Min(LastKnownCoreMhz, safeCore), Math.Min(LastKnownMemMhz, safeMem), out _))
+                return;
+        }
+        MarkPendingOcResetOnWake();
+        UpdateCachedOffsets(0, 0);
+    }
 
     internal static bool IsSafeOffsetRequest(int coreMhz, int memMhz)
         => coreMhz >= 0 && coreMhz <= HardMaxCoreMhz && memMhz >= 0 && memMhz <= HardMaxMemMhz;

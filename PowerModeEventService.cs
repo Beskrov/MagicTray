@@ -27,6 +27,8 @@ internal sealed class PowerModeEventService : IDisposable
     // переключение, по первому событию и без задержки.
     private const int HotkeyDebounceMilliseconds = 400;
 
+    internal static event Action<uint>? RawWmiCodeObserved;
+
     private readonly Action<bool> _onModeChanged;
     private readonly Action<KeyboardBacklightLevel> _onBacklightChanged;
     private readonly Action _onMicMuteKey;
@@ -153,6 +155,10 @@ internal sealed class PowerModeEventService : IDisposable
             return;
 
         var code = Convert.ToUInt32(value) & 0xFFFF;
+        RawWmiCodeObserved?.Invoke(code);
+        bool suppressWakeBacklightTrigger = code is 0x2B1 or 0x2B2 or 0x2B3 && _shouldIgnoreBacklightEvent?.Invoke() == true;
+        if (!suppressWakeBacklightTrigger)
+            ExperimentalFnTriggers.TryHandleWmiCode(code);
         if (IsYieldableActionEvent(code) && _shouldYieldFirmwareHotkeys?.Invoke() == true)
             return;
         // Официальный автономный драйвер HONOR OSD (osdservice / OSD_Daemon) сам переключает

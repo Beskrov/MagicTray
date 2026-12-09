@@ -113,6 +113,10 @@ internal static class HardwareSettings
     private const string AutoDisableTouchpadOnMouseValue = "AutoDisableTouchpadOnMouse";
     private const string TouchscreenDisabledValue = "TouchscreenDisabled";
     private const string ExperimentalLegacyBacklightWmiValue = "ExperimentalLegacyBacklightWmi";
+    private const string ExperimentalExtendedGpuOcValue = "ExperimentalExtendedGpuOc";
+    private const string ExperimentalFnTriggersEnabledValue = "ExperimentalFnTriggersEnabled";
+    private const string ExperimentalFnMultimediaHookEnabledValue = "ExperimentalFnMultimediaHookEnabled";
+    private const string ExperimentalFnSuppressMultimediaDefaultValue = "ExperimentalFnSuppressMultimediaDefault";
     private const string ExperimentalBiosBrightnessFallbackValue = "ExperimentalBiosBrightnessFallback";
     private const string ExperimentalCameraBiosSpoofEnabledValue = "ExperimentalCameraBiosSpoofEnabled";
     private const string ExperimentalCameraBiosTargetModelValue = "ExperimentalCameraBiosTargetModel";
@@ -982,6 +986,30 @@ internal static class HardwareSettings
         set => WriteInt(ExperimentalLegacyBacklightWmiValue, value ? 1 : 0);
     }
 
+    internal static bool ExperimentalExtendedGpuOc
+    {
+        get => ReadInt(ExperimentalExtendedGpuOcValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalExtendedGpuOcValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalFnTriggersEnabled
+    {
+        get => ReadInt(ExperimentalFnTriggersEnabledValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalFnTriggersEnabledValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalFnMultimediaHookEnabled
+    {
+        get => ReadInt(ExperimentalFnMultimediaHookEnabledValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalFnMultimediaHookEnabledValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalFnSuppressMultimediaDefault
+    {
+        get => ReadInt(ExperimentalFnSuppressMultimediaDefaultValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalFnSuppressMultimediaDefaultValue, value ? 1 : 0);
+    }
+
     internal static bool ExperimentalBiosBrightnessFallback
     {
         get => ReadInt(ExperimentalBiosBrightnessFallbackValue) is { } v && v != 0;
@@ -1035,7 +1063,10 @@ internal static class HardwareSettings
            || !UiEcoQoSOptOut
            || ExperimentalLegacyBacklightWmi
            || ExperimentalBiosBrightnessFallback
-           || ExperimentalCameraBiosSpoofEnabled;
+           || ExperimentalCameraBiosSpoofEnabled
+           || ExperimentalExtendedGpuOc
+           || ExperimentalFnTriggersEnabled
+           || ExperimentalFnMultimediaHookEnabled;
 
     private static string? ReadString(string name)
     {

@@ -329,6 +329,12 @@ internal sealed class ExperimentalFeaturesForm : Form
         HardwareSettings.ExperimentalBiosBrightnessFallback = false;
         HardwareSettings.ExperimentalCameraBiosSpoofEnabled = false;
         HardwareSettings.ExperimentalCameraBiosTargetModel = null;
+        HardwareSettings.ExperimentalExtendedGpuOc = false;
+        GpuOverclockController.ClampBackToSafeIfActive();
+        HardwareSettings.ExperimentalFnTriggersEnabled = false;
+        HardwareSettings.ExperimentalFnMultimediaHookEnabled = false;
+        HardwareSettings.ExperimentalFnSuppressMultimediaDefault = false;
+        ExperimentalFnTriggers.SyncHookState();
         if (!string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel)
             && !CameraMuteController.TryRestoreSavedCameraBiosModel())
         {
@@ -368,6 +374,7 @@ internal sealed class ExperimentalFeaturesForm : Form
             {
                 case "desktop_input":
                     BuildKvmCard();
+                    BuildExperimentalFnTriggersCard();
                     BuildCameraBiosSpoofCard();
                     BuildTouchpadAutoCard();
                     BuildTouchscreenCard();
@@ -378,6 +385,7 @@ internal sealed class ExperimentalFeaturesForm : Form
                     BuildBiosBrightnessCard();
                     break;
                 case "perf_wmi":
+                    BuildExtendedGpuOcCard();
                     BuildEcoQoSCard();
                     BuildLegacyBacklightCard();
                     break;
@@ -763,6 +771,94 @@ internal sealed class ExperimentalFeaturesForm : Form
         flow.Controls.Add(modelFlow);
     }
 
+    private void BuildExperimentalFnTriggersCard()
+    {
+        int activeCount = ExperimentalFnTriggers.GetEnabledRuleCount();
+        bool hasWmi = HardwareCapabilities.Current.HasHonorWmi;
+        bool masterOn = HardwareSettings.ExperimentalFnTriggersEnabled && !SafeModeService.IsSafeMode;
+        bool hookOn = masterOn && HardwareSettings.ExperimentalFnMultimediaHookEnabled;
+
+        string statusText = masterOn
+            ? L.T(
+                $"Статус: ВКЛ • Правил с действиями: {activeCount} • HID-хук F3–F6: {(hookOn ? "АКТИВЕН" : "выкл")}",
+                $"Status: ON • Active rules: {activeCount} • F3–F6 HID hook: {(hookOn ? "ACTIVE" : "off")}",
+                $"状态：已开启 • 有效规则：{activeCount} • F3–F6 HID 钩子：{(hookOn ? "已激活" : "关闭")}")
+            : L.T(
+                $"Статус: выключено • Сохранённых активных правил: {activeCount} • OemWMI={(hasWmi ? "есть" : "нет")}",
+                $"Status: disabled • Active saved rules: {activeCount} • OemWMI={(hasWmi ? "yes" : "no")}",
+                $"状态：已禁用 • 已保存有效规则：{activeCount} • OemWMI={(hasWmi ? "可用" : "无")}");
+
+        var flow = CreateFeatureCard(
+            L.T("Расширенные сочетания Fn+ и мульти-действия", "Extended Fn+ Triggers & Multi-Actions", "扩展 Fn+ 触发器与多动作链"),
+            statusText,
+            masterOn ? "accent" : "muted",
+            L.T("позволяет вешать от 1 до нескольких действий сразу на нажатие штатных Fn+ клавиш (кроме Fn+F10–F12 из «Хоткеев»): (1) через события прошивки HONOR OemWMIEvent (Fn+P, Fn+Пробел, Fn+F7–F9, Fn+R, Fn+Win, тачпад + любой захваченный код 0x02XX вашей модели), (2) опционально через HID-перехват мультимедиа F3–F6 (WH_KEYBOARD_LL). Яркость Fn+F1/F2 контроллер нередко шлёт в обход Windows прямо в видеодрайвер.",
+                "lets you chain 1 or multiple actions on laptop Fn+ keys (excluding Fn+F10–F12 already in Hotkeys): (1) zero-overhead HONOR BIOS OemWMIEvent codes (Fn+P, Fn+Space, Fn+F7–F9, Fn+R, Fn+Win, touchpad, plus live capture of model-specific 0x02XX codes), (2) optional WH_KEYBOARD_LL hook for HID media keys F3–F6. Note: Fn+F1/F2 brightness often goes directly from EC to the display driver.",
+                "允许为笔记本 Fn+ 快捷键（除“快捷键”中的 Fn+F10–F12 外）绑定单个或多个连续动作：(1) 零负载监听 HONOR BIOS OemWMIEvent（Fn+P、Fn+空格、Fn+F7–F9、Fn+R、Fn+Win、触控板及本机捕获的 0x02XX 编码）；(2) 可选通过 WH_KEYBOARD_LL 捕获 F3–F6 媒体键。注意 Fn+F1/F2 亮度常由固件直达显卡驱动。"),
+            L.T("штатная реакция BIOS/Windows (переключение режима мощности, подсветки, звука и т. п.) продолжает срабатывать одновременно с вашим списком действий — возможны двойные срабатывания и конфликты. Включение HID-перехвата (WH_KEYBOARD_LL) не рекомендуется во время игр с жёсткими античитами.",
+                "built-in BIOS/Windows behavior keeps firing alongside your action chain — double-triggers and side effects can happen. Enabling the optional WH_KEYBOARD_LL hook is not recommended alongside strict kernel anti-cheats.",
+                "固件/系统原生行为仍会与您的动作链同时执行，可能造成双重触发或冲突；启用可选 WH_KEYBOARD_LL 键盘钩子时建议在带严格反作弊的网游中谨慎使用。"));
+
+        var cbEnable = new CheckBox
+        {
+            Text = L.T("Включить расширенные Fn+ триггеры (WMI + цепочки действий)", "Enable extended Fn+ triggers (WMI + action chains)", "启用扩展 Fn+ 触发器（WMI + 动作链）"),
+            Checked = HardwareSettings.ExperimentalFnTriggersEnabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 4)
+        };
+        cbEnable.CheckedChanged += (_, _) =>
+        {
+            HardwareSettings.ExperimentalFnTriggersEnabled = cbEnable.Checked;
+            ExperimentalFnTriggers.SyncHookState();
+            _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+
+        var cbHidHook = new CheckBox
+        {
+            Text = L.T("Перехватывать системные/мультимедиа HID-кнопки F3–F6 (WH_KEYBOARD_LL)", "Hook system HID media keys F3–F6 (WH_KEYBOARD_LL)", "拦截系统 HID 媒体按键 F3–F6 (WH_KEYBOARD_LL)"),
+            Checked = HardwareSettings.ExperimentalFnMultimediaHookEnabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+        };
+        cbHidHook.CheckedChanged += (_, _) =>
+        {
+            HardwareSettings.ExperimentalFnMultimediaHookEnabled = cbHidHook.Checked;
+            ExperimentalFnTriggers.SyncHookState();
+            _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+
+        var cbAllowDoubles = new CheckBox
+        {
+            Text = L.T("Не подавлять штатную громкость/медиа на F3–F6 (разрешить дубли)", "Keep Windows default volume/media on F3–F6 (allow doubles)", "保留 F3–F6 系统默认音量/媒体操作（允许双重生效）"),
+            Checked = !HardwareSettings.ExperimentalFnSuppressMultimediaDefault,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+        };
+        cbAllowDoubles.CheckedChanged += (_, _) =>
+        {
+            HardwareSettings.ExperimentalFnSuppressMultimediaDefault = !cbAllowDoubles.Checked;
+            _onChanged?.Invoke();
+        };
+
+        flow.Controls.Add(cbEnable);
+        flow.Controls.Add(cbHidHook);
+        flow.Controls.Add(cbAllowDoubles);
+        flow.Controls.Add(MakeButton(
+            L.T("⚙ Настроить сочетания Fn+ и мульти-действия…", "⚙ Configure Fn+ rules & multi-actions...", "⚙ 配置 Fn+ 规则与多动作链..."),
+            () =>
+            {
+                ExperimentalFnTriggers.ShowEditorDialog(this, _notify);
+                RenderCurrentGroup();
+                ThemePalette.Apply(_rightHost);
+                _onChanged?.Invoke();
+            },
+            tag: "primary"));
+    }
+
     private void BuildTouchpadAutoCard()
     {
         int extMice = ExperimentalController.CountExternalPhysicalMice();
@@ -1031,6 +1127,248 @@ internal sealed class ExperimentalFeaturesForm : Form
     // -------------------------------------------------------------------------
     // Группа 3: Скорость и WMI
     // -------------------------------------------------------------------------
+    internal static Form BuildExtendedOcConfirmFormForTest()
+        => CreateExtendedOcConfirmDialog(
+            "NVIDIA GeForce RTX 4060 Laptop GPU",
+            150, 300,
+            255, 800,
+            requireDelay: true,
+            out _, out _);
+
+    private static Form CreateExtendedOcConfirmDialog(
+        string gpuName,
+        int safeCore,
+        int safeMem,
+        int extCore,
+        int extMem,
+        bool requireDelay,
+        out Button btnConfirm,
+        out System.Windows.Forms.Timer? countdownTimer)
+    {
+        var dlg = new Form
+        {
+            Text = L.T(
+                "⚠ Подтверждение: повышенные пределы разгона dGPU",
+                "⚠ Confirmation: Extended dGPU Overclock Limits",
+                "⚠ 风险确认：扩展独立显卡超频上限"),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            TopMost = true,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
+        };
+        dlg.Padding = ThemePalette.ScalePadding(dlg, 14);
+        int textMaxW = ThemePalette.Scale(dlg, 470);
+
+        var root = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
+        };
+
+        root.Controls.Add(new Label
+        {
+            Text = L.T(
+                $"Видеокарта: {gpuName}",
+                $"GPU: {gpuName}",
+                $"显卡：{gpuName}"),
+            Font = ThemePalette.BoldFont,
+            AutoSize = true,
+            MaximumSize = new Size(textMaxW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
+        });
+
+        root.Controls.Add(new Label
+        {
+            Text = L.T(
+                $"• Стандартный безопасный предел: Ядро +{safeCore} МГц / Память +{safeMem} МГц\n" +
+                $"• Новый разумный предел для вашей серии: Ядро +{extCore} МГц / Память +{extMem} МГц (дополнительно ограничивается реальным потолком VBIOS / драйвера NVIDIA).",
+                $"• Standard safe cap: Core +{safeCore} MHz / Memory +{safeMem} MHz\n" +
+                $"• Extended laptop-safe cap for your series: Core +{extCore} MHz / Memory +{extMem} MHz (still clamped by real VBIOS / NVIDIA driver limits).",
+                $"• 标准安全上限：核心 +{safeCore} MHz / 显存 +{safeMem} MHz\n" +
+                $"• 扩展安全上限：核心 +{extCore} MHz / 显存 +{extMem} MHz（仍受限于 VBIOS 与驱动允许的最大值）。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "accent",
+            AutoSize = true,
+            MaximumSize = new Size(textMaxW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+        });
+
+        root.Controls.Add(new Label
+        {
+            Text = L.T(
+                "⚠ ЖЁСТКОЕ ПРЕДУПРЕЖДЕНИЕ О РИСКАХ:\n" +
+                "1. Завышенные частоты ядра могут вызвать зависание игры, артефакты, аварийный сброс видеодрайвера (TDR) или зависание системы до перезагрузки (с потерей несохранённых данных).\n" +
+                "2. Сильный разгон GDDR6-памяти (особенно > +500…+800 МГц) нередко СНИЖАЕТ FPS из-за скрытой коррекции ошибок (ECC) и повышает нагрев чипов памяти.\n" +
+                "3. Программный сдвиг через NVAPI не повышает напряжение и не отключает тепловую защиту VBIOS, но вы используете повышенные пределы полностью на свой страх и риск.\n" +
+                "4. При сбое просто перезагрузите ноутбук или нажмите «Сброс 0/0» — частоты вернутся в сток.",
+                "⚠ STRICT RISK WARNING:\n" +
+                "1. Excessive core offsets may cause game crashes, artifacts, Windows GPU driver resets (TDR), or system hangs requiring a reboot.\n" +
+                "2. High GDDR6 memory offsets often REDUCE real FPS due to silent ECC error correction and add VRAM heat.\n" +
+                "3. NVAPI clock offsets do not increase core voltage or bypass VBIOS thermal limits, yet stability is entirely at your own risk.\n" +
+                "4. Rebooting Windows or clicking Reset 0/0 restores stock clocks cleanly.",
+                "⚠ 严正风险警告：\n" +
+                "1. 过高的核心频率偏移可能导致游戏崩溃、花屏、显卡驱动重置 (TDR) 或系统死机。\n" +
+                "2. 过高的显存频率可能触发 ECC 纠错反而降低真实帧率，并增加显存发热量。\n" +
+                "3. NVAPI 偏移不会提高电压或解锁 VBIOS 温控限制，但稳定性风险完全由您自行承担。\n" +
+                "4. 如遇异常，重启电脑或点击“重置 0/0”即可恢复默认频率。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "danger",
+            AutoSize = true,
+            MaximumSize = new Size(textMaxW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 10)
+        });
+
+        var btns = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            AutoSize = true,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(0)
+        };
+        var btnCancel = new Button
+        {
+            Text = L.T("Отмена", "Cancel", "取消"),
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(dlg, 12, 4, 12, 4),
+            DialogResult = DialogResult.Cancel
+        };
+
+        int remaining = requireDelay ? 3 : 0;
+        var localConfirm = new Button
+        {
+            Text = remaining > 0
+                ? L.T($"Подождите ({remaining} с)…", $"Please wait ({remaining}s)...", $"请等待 ({remaining} 秒)...")
+                : L.T("Я понимаю риски — включить", "I accept the risks — enable", "我已知晓风险并启用"),
+            Tag = remaining > 0 ? null : "danger",
+            Enabled = remaining == 0,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(dlg, 12, 4, 12, 4),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 8, 0),
+            DialogResult = DialogResult.OK
+        };
+        btnConfirm = localConfirm;
+
+        btns.Controls.Add(btnCancel);
+        btns.Controls.Add(localConfirm);
+        root.Controls.Add(btns);
+        dlg.Controls.Add(root);
+        dlg.CancelButton = btnCancel;
+        dlg.AcceptButton = remaining == 0 ? localConfirm : null;
+
+        System.Windows.Forms.Timer? timer = null;
+        if (remaining > 0)
+        {
+            timer = new System.Windows.Forms.Timer { Interval = 1000 };
+            timer.Tick += (_, _) =>
+            {
+                remaining--;
+                if (dlg.IsDisposed)
+                {
+                    timer.Stop();
+                    return;
+                }
+                if (remaining > 0)
+                {
+                    localConfirm.Text = L.T($"Подождите ({remaining} с)…", $"Please wait ({remaining}s)...", $"请等待 ({remaining} 秒)...");
+                }
+                else
+                {
+                    timer.Stop();
+                    localConfirm.Enabled = true;
+                    localConfirm.Tag = "danger";
+                    localConfirm.Text = L.T("Я понимаю риски — включить", "I accept the risks — enable", "我已知晓风险并启用");
+                    dlg.AcceptButton = localConfirm;
+                    ThemePalette.Apply(localConfirm);
+                }
+            };
+            dlg.Shown += (_, _) => timer.Start();
+            dlg.FormClosed += (_, _) => { timer.Stop(); timer.Dispose(); };
+        }
+        countdownTimer = timer;
+
+        ThemePalette.Apply(dlg);
+        ThemePalette.ClampFormToWorkingArea(dlg);
+        dlg.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(dlg);
+        dlg.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(dlg);
+        return dlg;
+    }
+
+    private void BuildExtendedGpuOcCard()
+    {
+        bool hasNvidia = HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
+        string gpuName = GpuOverclockController.GetEffectiveGpuName();
+        if (string.IsNullOrWhiteSpace(gpuName))
+            gpuName = "NVIDIA dGPU";
+
+        int safeCore = GpuOverclockController.GetSafeMaxCoreMhz(gpuName);
+        int safeMem = GpuOverclockController.GetSafeMaxMemMhz(gpuName);
+        int extCore = GpuOverclockController.GetExtendedMaxCoreMhz(gpuName);
+        int extMem = GpuOverclockController.GetExtendedMaxMemMhz(gpuName);
+        bool enabled = HardwareSettings.ExperimentalExtendedGpuOc && !SafeModeService.IsSafeMode;
+
+        string status = !hasNvidia
+            ? L.T("Дискретная видеокарта NVIDIA не обнаружена на этом ноутбуке.", "No discrete NVIDIA GPU detected on this laptop.", "此机型未检测到 NVIDIA 独立显卡。")
+            : enabled
+                ? L.T($"ВКЛЮЧЕНО ({gpuName}): предел +{extCore} / +{extMem} МГц (в пределах VBIOS).",
+                    $"ENABLED ({gpuName}): cap +{extCore} / +{extMem} MHz (clamped by VBIOS).",
+                    $"已开启 ({gpuName})：上限 +{extCore} / +{extMem} MHz（受 VBIOS 限制）。")
+                : L.T($"Стандарт ({gpuName}): безопасный предел +{safeCore} / +{safeMem} МГц.",
+                    $"Standard ({gpuName}): safe cap +{safeCore} / +{safeMem} MHz.",
+                    $"标准模式 ({gpuName})：安全上限 +{safeCore} / +{safeMem} MHz。");
+
+        var flow = CreateFeatureCard(
+            L.T("Расширенные пределы разгона dGPU (NVIDIA NVAPI)", "Extended dGPU Overclock Limits (NVIDIA NVAPI)", "扩展独立显卡超频上限 (NVIDIA NVAPI)"),
+            status,
+            !hasNvidia ? "muted" : (enabled ? "danger" : "accent"),
+            L.T($"поднимает программное ограничение ползунков MagicTray с +{safeCore}/+{safeMem} МГц до разумного предела вашей серии видеокарт (+{extCore}/+{extMem} МГц) без превышения аппаратного потолка driverMaxMhz из VBIOS. Всегда сбрасывается при перезагрузке Windows.",
+                $"lifts MagicTray's slider cap from +{safeCore}/+{safeMem} MHz to a laptop-reasonable ceiling for your GPU series (+{extCore}/+{extMem} MHz), never exceeding VBIOS driverMaxMhz. Always resets on Windows reboot.",
+                $"将 MagicTray 超频滑块上限从 +{safeCore}/+{safeMem} MHz 提升至同系笔记本合理上限 (+{extCore}/+{extMem} MHz)，始终受 VBIOS 硬件天花板约束并在重启后自动归零。"),
+            L.T("вылеты игр, артефакты, сброс видеодрайвера TDR или снижение FPS при переразгоне памяти GDDR6 (ECC). Включение требует явного подтверждения с 3-секундной задержкой.",
+                "game crashes, artifacts, TDR GPU driver resets, or lower FPS from GDDR6 ECC error correction. Requires explicit confirmation with a 3-second safety delay.",
+                "可能导致游戏崩溃、花屏、驱动重置 (TDR) 或显存 ECC 纠错降帧，启用前需经过 3 秒风险确认。"));
+
+        if (!hasNvidia)
+            return;
+
+        var cbExtended = new CheckBox
+        {
+            Text = L.T($"Разрешить расширенный предел разгона (+{extCore} / +{extMem} МГц)", $"Allow extended OC cap (+{extCore} / +{extMem} MHz)", $"启用扩展超频上限 (+{extCore} / +{extMem} MHz)"),
+            Checked = enabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
+        };
+        cbExtended.Click += (_, _) =>
+        {
+            if (cbExtended.Checked)
+            {
+                using var confirm = CreateExtendedOcConfirmDialog(gpuName, safeCore, safeMem, extCore, extMem, requireDelay: true, out _, out _);
+                if (confirm.ShowDialog(this) != DialogResult.OK)
+                {
+                    cbExtended.Checked = false;
+                    return;
+                }
+                HardwareSettings.ExperimentalExtendedGpuOc = true;
+            }
+            else
+            {
+                HardwareSettings.ExperimentalExtendedGpuOc = false;
+                GpuOverclockController.ClampBackToSafeIfActive();
+            }
+
+            _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+        flow.Controls.Add(cbExtended);
+    }
+
     private void BuildEcoQoSCard()
     {
         var flow = CreateFeatureCard(

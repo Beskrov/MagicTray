@@ -822,4 +822,69 @@ public sealed partial class UiLayoutGuardTests
             });
         });
     }
+
+    [Fact]
+    public void ExtendedOcConfirm_AndFnTriggersEditor_NoClippingAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float FontSizePt)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f),
+                (new Rectangle(0, 0, 1600, 900), 11.25f),
+                (new Rectangle(0, 0, 1920, 1040), 13.5f),
+                (new Rectangle(0, 0, 2560, 1560), 15.0f),
+                (new Rectangle(0, 0, 2560, 1560), 15.75f),
+                (new Rectangle(0, 0, 3840, 2100), 18.0f)
+            };
+
+            static IEnumerable<Button> CollectButtons(Control root)
+            {
+                foreach (Control c in root.Controls)
+                {
+                    if (c is Button b)
+                        yield return b;
+                    foreach (Button child in CollectButtons(c))
+                        yield return child;
+                }
+            }
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, fontSize) in configs)
+                {
+                    using (var confirmDlg = ExperimentalFeaturesForm.BuildExtendedOcConfirmFormForTest())
+                    {
+                        confirmDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = confirmDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(confirmDlg, workingAreaOverride: wa);
+
+                        Assert.Null(confirmDlg.AcceptButton);
+                        var disabledWaitBtns = CollectButtons(confirmDlg).Where(b => b.DialogResult == DialogResult.OK).ToList();
+                        Assert.Single(disabledWaitBtns);
+                        Assert.False(disabledWaitBtns[0].Enabled);
+
+                        var issues = ThemePalette.InspectLayoutOverflow(confirmDlg);
+                        Assert.True(
+                            issues.Count == 0,
+                            $"ExtendedOcConfirm overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var fnDlg = ExperimentalFnTriggers.BuildEditorFormForTest())
+                    {
+                        fnDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = fnDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(fnDlg, workingAreaOverride: wa);
+
+                        var fnIssues = ThemePalette.InspectLayoutOverflow(fnDlg);
+                        Assert.True(
+                            fnIssues.Count == 0,
+                            $"FnTriggersEditor overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", fnIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+                }
+            });
+        });
+    }
 }

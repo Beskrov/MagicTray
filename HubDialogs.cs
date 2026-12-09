@@ -631,8 +631,8 @@ internal static class HubDialogs
         {
             bool dgpuOn = GpuController.IsDgpuEnabled();
             string gpuName = GpuOverclockController.GetEffectiveGpuName();
-            int maxCore = GpuOverclockController.GetSafeMaxCoreMhz(gpuName);
-            int maxMem = GpuOverclockController.GetSafeMaxMemMhz(gpuName);
+            int maxCore = GpuOverclockController.GetEffectiveMaxCoreMhz(gpuName);
+            int maxMem = GpuOverclockController.GetEffectiveMaxMemMhz(gpuName);
             int greenMax = maxCore >= 200 ? 165 : 120;
 
             var gpuFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 6) };

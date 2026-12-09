@@ -374,13 +374,18 @@ internal static class ThemePalette
         foreach (Control c in parent.Controls)
         {
             if (!IsSelfVisible(c)) continue;
-            if (c is Button btn && !btn.AutoSize && !string.IsNullOrEmpty(btn.Text) && !btn.Text.Contains('\n'))
+            if (c is Button btn && !string.IsNullOrEmpty(btn.Text) && !btn.Text.Contains('\n'))
             {
                 var font = btn.Font ?? BaseFont;
                 var textSize = TextRenderer.MeasureText(btn.Text, font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine);
                 int minNeeded = textSize.Width + btn.Padding.Horizontal + 8;
                 if (btn.Width + 2 < minNeeded && btn.Height < textSize.Height * 2)
-                    btn.Width = minNeeded;
+                {
+                    if (btn.AutoSize)
+                        btn.MinimumSize = new Size(Math.Max(btn.MinimumSize.Width, minNeeded), btn.MinimumSize.Height);
+                    else
+                        btn.Width = minNeeded;
+                }
             }
             if (c.HasChildren && !IsLeafOrNativeScrolledControl(c))
                 ExpandUndersizedButtons(c);

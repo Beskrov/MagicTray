@@ -988,26 +988,29 @@ internal sealed class TrayCommandPopup : Form
         }
     }
 
-    private void RebuildDeckTab()
+    private void RebuildDeckTab() => RebuildTab(0);
+
+    private void RebuildTab(int idx)
     {
-        if (IsDisposed || _tabStacks.Count == 0 || !_tabPopulated[0])
+        if (IsDisposed || idx < 0 || idx >= _tabStacks.Count || !_tabPopulated[idx])
             return;
 
-        _tabStacks[0].SuspendLayout();
+        _tabStacks[idx].SuspendLayout();
         try
         {
-            for (int i = _tabStacks[0].Controls.Count - 1; i >= 0; i--)
+            for (int i = _tabStacks[idx].Controls.Count - 1; i >= 0; i--)
             {
-                var old = _tabStacks[0].Controls[i];
-                _tabStacks[0].Controls.RemoveAt(i);
+                var old = _tabStacks[idx].Controls[i];
+                _tabStacks[idx].Controls.RemoveAt(i);
                 old.Dispose();
             }
-            _tabPopulated[0] = false;
-            EnsureTabPopulated(0);
+            _tabPopulated[idx] = false;
+            if (_activeTab == idx)
+                EnsureTabPopulated(idx);
         }
         finally
         {
-            _tabStacks[0].ResumeLayout(true);
+            _tabStacks[idx].ResumeLayout(true);
         }
     }
 
@@ -2250,8 +2253,8 @@ internal sealed class TrayCommandPopup : Form
         {
             bool dgpuOn = GpuController.IsDgpuEnabled();
             string gpuName = GpuOverclockController.GetEffectiveGpuName();
-            int maxCore = GpuOverclockController.GetSafeMaxCoreMhz(gpuName);
-            int maxMem = GpuOverclockController.GetSafeMaxMemMhz(gpuName);
+            int maxCore = GpuOverclockController.GetEffectiveMaxCoreMhz(gpuName);
+            int maxMem = GpuOverclockController.GetEffectiveMaxMemMhz(gpuName);
             int greenMax = maxCore >= 200 ? 165 : 120;
             var (recCore, recMem) = GpuOverclockController.GetRecommendedGamingOffsets(gpuName);
 
@@ -3943,7 +3946,11 @@ internal sealed class TrayCommandPopup : Form
             () => RunModalChild(() => ExperimentalFeaturesForm.ShowModal(
                 this,
                 _notify,
-                onChanged: null,
+                onChanged: () =>
+                {
+                    RebuildTab(0);
+                    RebuildTab(1);
+                },
                 restartNormalAction: SafeModeService.IsSafeMode
                     ? () => SafeModeService.RestartWithMode(safeMode: false, Application.ExitThread)
                     : null), hideWhileOpen: false),

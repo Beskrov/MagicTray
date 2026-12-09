@@ -2657,4 +2657,80 @@ public class Wave2Tests
                 lastActiveLevel: KeyboardBacklightLevel.High,
                 currentLevel: KeyboardBacklightLevel.Off));
     }
+
+    [Fact]
+    public void GpuOverclockController_ExtendedCaps_ScaleReasonablyBySeriesAndRespectHardLimits()
+    {
+        Assert.Equal(150, GpuOverclockController.GetEffectiveMaxCoreMhz("NVIDIA GeForce RTX 4060 Laptop GPU", extendedOverride: false));
+        Assert.Equal(300, GpuOverclockController.GetEffectiveMaxMemMhz("NVIDIA GeForce RTX 4060 Laptop GPU", extendedOverride: false));
+        Assert.Equal(255, GpuOverclockController.GetEffectiveMaxCoreMhz("NVIDIA GeForce RTX 4060 Laptop GPU", extendedOverride: true));
+        Assert.Equal(800, GpuOverclockController.GetEffectiveMaxMemMhz("NVIDIA GeForce RTX 4060 Laptop GPU", extendedOverride: true));
+
+        Assert.Equal(210, GpuOverclockController.GetEffectiveMaxCoreMhz("NVIDIA GeForce RTX 5070 Laptop GPU", extendedOverride: false));
+        Assert.Equal(500, GpuOverclockController.GetEffectiveMaxMemMhz("NVIDIA GeForce RTX 5070 Laptop GPU", extendedOverride: false));
+        Assert.Equal(300, GpuOverclockController.GetEffectiveMaxCoreMhz("NVIDIA GeForce RTX 5070 Laptop GPU", extendedOverride: true));
+        Assert.Equal(1000, GpuOverclockController.GetEffectiveMaxMemMhz("NVIDIA GeForce RTX 5070 Laptop GPU", extendedOverride: true));
+
+        Assert.Equal(210, GpuOverclockController.GetEffectiveMaxCoreMhz("NVIDIA GeForce RTX 3050 Laptop GPU", extendedOverride: true));
+        Assert.Equal(600, GpuOverclockController.GetEffectiveMaxMemMhz("NVIDIA GeForce RTX 3050 Laptop GPU", extendedOverride: true));
+
+        Assert.True(GpuOverclockController.IsSafeOffsetRequest(210, 500));
+        Assert.True(GpuOverclockController.IsSafeOffsetRequest(255, 800));
+        Assert.True(GpuOverclockController.IsSafeOffsetRequest(300, 1000));
+        Assert.False(GpuOverclockController.IsSafeOffsetRequest(301, 0));
+        Assert.False(GpuOverclockController.IsSafeOffsetRequest(0, 1001));
+    }
+
+    [Fact]
+    public void ExperimentalFnTriggers_MatchesWmiAndHidExcludesStandardHotkeysAndChainsActions()
+    {
+        Assert.True(ExperimentalFnTriggers.MatchesWmiCode("wmi:group:fn_p", 0x2A0));
+        Assert.True(ExperimentalFnTriggers.MatchesWmiCode("wmi:group:fn_p", 0x2A8));
+        Assert.True(ExperimentalFnTriggers.MatchesWmiCode("wmi:group:fn_space", 0x2B2));
+        Assert.True(ExperimentalFnTriggers.MatchesWmiCode("wmi:group:fn_win", 0x28C));
+        Assert.True(ExperimentalFnTriggers.MatchesWmiCode("wmi:group:touchpad", 0x2A3));
+        Assert.True(ExperimentalFnTriggers.MatchesWmiCode("wmi:0x02C5", 0x2C5));
+        Assert.False(ExperimentalFnTriggers.MatchesWmiCode("wmi:0x02C5", 0x2C0));
+
+        // F10/F11/F12 belong in the main Hotkeys tab, not Experimental Fn+ presets
+        Assert.True(ExperimentalFnTriggers.IsStandardHotkeyTabWmiCode(0x28A));
+        Assert.True(ExperimentalFnTriggers.IsStandardHotkeyTabWmiCode(0x28B));
+        Assert.True(ExperimentalFnTriggers.IsStandardHotkeyTabWmiCode(0x28E));
+        Assert.DoesNotContain(ExperimentalFnTriggers.KnownPresets, p =>
+            p.Key.Contains("028A", StringComparison.OrdinalIgnoreCase)
+            || p.Key.Contains("028B", StringComparison.OrdinalIgnoreCase)
+            || p.Key.Contains("028E", StringComparison.OrdinalIgnoreCase));
+
+        Assert.True(ExperimentalFnTriggers.IsSupportedHookVirtualKey(0xAE));  // VK_VOLUME_DOWN
+        Assert.True(ExperimentalFnTriggers.IsSupportedHookVirtualKey(0xFF));  // Vendor Fn HID key
+        Assert.False(ExperimentalFnTriggers.IsSupportedHookVirtualKey('A'));  // Never hook normal typing
+
+        var rules = new List<ExperimentalFnTriggers.FnTriggerRule>
+        {
+            new()
+            {
+                TriggerKey = "wmi:group:fn_p",
+                DisplayName = "Fn+P",
+                Enabled = true,
+                Actions =
+                [
+                    new() { ActionId = "refresh_rate_cycle" },
+                    new() { ActionId = "color_cycle" },
+                    new() { ActionId = "run_exe", ExePath = @"C:\Games\game.exe" }
+                ]
+            }
+        };
+        var roundTrip = ExperimentalFnTriggers.DeserializeRules(ExperimentalFnTriggers.SerializeRules(rules));
+        Assert.Single(roundTrip);
+        Assert.Equal(3, roundTrip[0].Actions.Count);
+
+        var executed = new List<string>();
+        ExperimentalFnTriggers.ExecuteStepsForTest("wmi:group:fn_p", roundTrip[0].Actions, (id, exe) =>
+        {
+            executed.Add(exe is null ? id : $"{id}:{exe}");
+            // Re-entrant call for same trigger key must be ignored
+            ExperimentalFnTriggers.ExecuteStepsForTest("wmi:group:fn_p", roundTrip[0].Actions, (id2, _) => executed.Add("REENTRANT:" + id2));
+        });
+        Assert.Equal(["refresh_rate_cycle", "color_cycle", @"run_exe:C:\Games\game.exe"], executed);
+    }
 }

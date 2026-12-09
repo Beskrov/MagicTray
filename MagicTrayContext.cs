@@ -218,6 +218,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         _systemProfiles = new SystemProfileService(ShowGpuBalloon, UpdateTrayIcon);
         _micMute = new MicMuteService();
         _cameraMute = new CameraMuteService();
+        ExperimentalFnTriggers.Initialize(_uiDispatcher, ShowGpuBalloon);
         _trayHoverTimer = new System.Windows.Forms.Timer
         {
             Interval = SensorRefreshIntervalMilliseconds
@@ -445,6 +446,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (disposing && !_disposed)
         {
             _disposed = true;
+            ExperimentalFnTriggers.Shutdown();
             _touchpadService.Dispose();
             _powerModeEvents?.Dispose();
             _backlightSchedule.Dispose();
