@@ -1989,6 +1989,34 @@ public class Wave2Tests
         Assert.Equal(lite, ApplicationUpdateService.SelectUpdateForCurrentFlavor(AppBuildFlavor.Lite, hasDotNet10Desktop: true, standalone, lite));
         Assert.Equal(standalone, ApplicationUpdateService.SelectUpdateForCurrentFlavor(AppBuildFlavor.Standalone, hasDotNet10Desktop: true, standalone, lite));
         Assert.Equal(standalone, ApplicationUpdateService.SelectUpdateForCurrentFlavor(AppBuildFlavor.Lite, hasDotNet10Desktop: false, standalone, lite));
+        Assert.Null(ApplicationUpdateService.SelectUpdateForCurrentFlavor(AppBuildFlavor.Lite, hasDotNet10Desktop: true, standalone, liteRelease: null));
+
+        // Filename recovery: if an old updater overwrote MagicTray-lite-net10.exe with Standalone (~48 MB), heal back to Lite.
+        Assert.Equal(
+            AppBuildFlavor.Lite,
+            ApplicationUpdateService.ResolveEffectiveFlavorForUpdate(
+                AppBuildFlavor.Standalone,
+                hasDotNet10Desktop: true,
+                @"C:\Apps\MagicTray-lite-net10.exe",
+                explicitPreferredFlavor: null));
+
+        // Intentional user switch to Standalone stays Standalone even if exe still uses legacy filename.
+        Assert.Equal(
+            AppBuildFlavor.Standalone,
+            ApplicationUpdateService.ResolveEffectiveFlavorForUpdate(
+                AppBuildFlavor.Standalone,
+                hasDotNet10Desktop: true,
+                @"C:\Apps\MagicTray-lite-net10.exe",
+                explicitPreferredFlavor: "Standalone"));
+
+        // Running Lite always resolves to Lite.
+        Assert.Equal(
+            AppBuildFlavor.Lite,
+            ApplicationUpdateService.ResolveEffectiveFlavorForUpdate(
+                AppBuildFlavor.Lite,
+                hasDotNet10Desktop: true,
+                @"C:\Apps\CustomName.exe",
+                explicitPreferredFlavor: null));
 
         // Directory check for .NET 10 Desktop Runtime
         string tempRoot = Path.Combine(Path.GetTempPath(), "MagicTray_DotNetDetect_" + Guid.NewGuid().ToString("N"));

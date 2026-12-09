@@ -695,6 +695,26 @@ public sealed partial class UiLayoutGuardTests
                             $"TrayMenuConstructor overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", trayIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
+
+                    var amdX16PlusProfile = HardwareCapabilities.Classify(new HardwareProbeInput(
+                        "HONOR MagicBook X 16 Plus 2024", "MRA-XX", "HONOR", "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+                        HasDiscreteNvidiaGpu: false, HasHonorWmi: true, HasGoodixTouchpad: false, HasSpatialAudioApo: false,
+                        MinRefreshHz: 60, MaxRefreshHz: 120));
+                    using var profSvc = new SystemProfileService(_ => { }, () => { });
+                    using (var profDlg = profSvc.BuildManagerFormForTest(amdX16PlusProfile))
+                    {
+                        profDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = profDlg.Handle;
+                        // Simulate pre-v1.5.0 failure case where ClientSize.Width (1462) > maxClientW (<=1443)
+                        profDlg.ClientSize = new Size(1462, profDlg.ClientSize.Height);
+                        ThemePalette.EnsureFormFitsContent(profDlg, workingAreaOverride: new Rectangle(0, 0, 1585, 1000));
+                        ThemePalette.EnsureFormFitsContent(profDlg, workingAreaOverride: wa);
+                        var profIssues = ThemePalette.InspectLayoutOverflow(profDlg);
+                        Assert.True(
+                            profIssues.Count == 0,
+                            $"SystemProfileManager(AMD) overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", profIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
                 }
             });
         });

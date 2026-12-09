@@ -197,12 +197,41 @@ internal sealed class ApplicationUpdateService
     internal static bool IsDotNet10DesktopRuntimeInstalled(out string? foundVersion)
     {
         foundVersion = null;
+
+        try
+        {
+            string? runtimeDir = RuntimeEnvironment.GetRuntimeDirectory();
+            if (!string.IsNullOrWhiteSpace(runtimeDir)
+                && runtimeDir.Contains("Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase))
+            {
+                string trimmed = runtimeDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string candidateRoot = Path.GetFullPath(Path.Combine(trimmed, "..", "..", ".."));
+                if (HasDotNet10DesktopInDirectory(candidateRoot, out foundVersion))
+                    return true;
+            }
+        }
+        catch { }
+
         string? envRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
         if (HasDotNet10DesktopInDirectory(envRoot, out foundVersion))
             return true;
 
+        string? envRootX86 = Environment.GetEnvironmentVariable("DOTNET_ROOT(x86)");
+        if (HasDotNet10DesktopInDirectory(envRootX86, out foundVersion))
+            return true;
+
         string pfRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet");
         if (HasDotNet10DesktopInDirectory(pfRoot, out foundVersion))
+            return true;
+
+        string localDotNet = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "dotnet");
+        if (HasDotNet10DesktopInDirectory(localDotNet, out foundVersion))
+            return true;
+
+        string userDotNet = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet");
+        if (HasDotNet10DesktopInDirectory(userDotNet, out foundVersion))
             return true;
 
         foreach (string regPath in new[]
@@ -273,13 +302,37 @@ internal sealed class ApplicationUpdateService
         return Math.Max(0, a.Build).CompareTo(Math.Max(0, b.Build));
     }
 
+    internal static AppBuildFlavor ResolveEffectiveFlavorForUpdate(
+        AppBuildFlavor detectedFlavor,
+        bool hasDotNet10Desktop,
+        string? processPath,
+        string? explicitPreferredFlavor)
+    {
+        if (detectedFlavor == AppBuildFlavor.Lite)
+            return AppBuildFlavor.Lite;
+
+        if (hasDotNet10Desktop
+            && !string.Equals(explicitPreferredFlavor, "Standalone", StringComparison.OrdinalIgnoreCase))
+        {
+            string? fileName = string.IsNullOrWhiteSpace(processPath) ? null : Path.GetFileName(processPath);
+            if ((!string.IsNullOrWhiteSpace(fileName)
+                 && fileName.StartsWith("MagicTray-lite", StringComparison.OrdinalIgnoreCase))
+                || string.Equals(explicitPreferredFlavor, "Lite", StringComparison.OrdinalIgnoreCase))
+            {
+                return AppBuildFlavor.Lite;
+            }
+        }
+
+        return detectedFlavor;
+    }
+
     internal static ApplicationUpdate? SelectUpdateForCurrentFlavor(
         AppBuildFlavor currentFlavor,
         bool hasDotNet10Desktop,
         ApplicationUpdate? standaloneRelease,
         ApplicationUpdate? liteRelease)
     {
-        if (currentFlavor == AppBuildFlavor.Lite && hasDotNet10Desktop && liteRelease is not null)
+        if (currentFlavor == AppBuildFlavor.Lite && hasDotNet10Desktop)
             return liteRelease;
         return standaloneRelease ?? (hasDotNet10Desktop ? liteRelease : null);
     }
@@ -457,9 +510,13 @@ internal sealed class ApplicationUpdateService
                 ApplicationUpdate? activeUpdate = null;
                 if (CompareThreePartVersion(latestVersion, CurrentVersion) > 0)
                 {
+                    var detectedFlavor = CurrentBuildFlavor;
+                    bool hasDotNet10 = detectedFlavor == AppBuildFlavor.Lite || IsDotNet10DesktopRuntimeInstalled(out _);
+                    var effectiveFlavor = ResolveEffectiveFlavorForUpdate(
+                        detectedFlavor, hasDotNet10, Environment.ProcessPath, HardwareSettings.PreferredBuildFlavor);
                     activeUpdate = SelectUpdateForCurrentFlavor(
-                        CurrentBuildFlavor,
-                        IsDotNet10DesktopRuntimeInstalled(out _),
+                        effectiveFlavor,
+                        hasDotNet10,
                         standaloneRelease,
                         liteRelease);
                 }
@@ -560,9 +617,13 @@ internal sealed class ApplicationUpdateService
             ApplicationUpdate? activeUpdate = null;
             if (CompareThreePartVersion(latestVersion, CurrentVersion) > 0)
             {
+                var detectedFlavor = CurrentBuildFlavor;
+                bool hasDotNet10 = detectedFlavor == AppBuildFlavor.Lite || IsDotNet10DesktopRuntimeInstalled(out _);
+                var effectiveFlavor = ResolveEffectiveFlavorForUpdate(
+                    detectedFlavor, hasDotNet10, Environment.ProcessPath, HardwareSettings.PreferredBuildFlavor);
                 activeUpdate = SelectUpdateForCurrentFlavor(
-                    CurrentBuildFlavor,
-                    IsDotNet10DesktopRuntimeInstalled(out _),
+                    effectiveFlavor,
+                    hasDotNet10,
                     standaloneRelease,
                     liteRelease);
             }

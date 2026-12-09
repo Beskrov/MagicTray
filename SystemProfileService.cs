@@ -1452,13 +1452,37 @@ internal sealed class SystemProfileService : IDisposable
 
     // --- Графический редактор 5 профилей и сценариев ---
 
+    internal Form BuildManagerFormForTest(HardwareProfile? hardwareOverride = null)
+    {
+        var hw = hardwareOverride ?? HardwareCapabilities.Current;
+        var working = hardwareOverride is null
+            ? GetProfilesSnapshot().ToList()
+            : CreateHardwareDefaults(hw).Select(CloneProfile).ToList();
+        return CreateManagerFormCore(working, hw, _activeSlot >= 0 ? _activeSlot : 0, out _);
+    }
+
     internal void ShowManagerDialog()
     {
-        var working = GetProfilesSnapshot();
+        var working = GetProfilesSnapshot().ToList();
         var hw = HardwareCapabilities.Current;
         int selectedSlot = _activeSlot >= 0 ? _activeSlot : 0;
 
-        using var form = new Form
+        using var form = CreateManagerFormCore(working, hw, selectedSlot, out var commitOnSave);
+        if (form.ShowDialog() == DialogResult.OK)
+        {
+            commitOnSave();
+        }
+
+        ProcessEfficiency.TrimWorkingSet();
+    }
+
+    private Form CreateManagerFormCore(
+        List<SystemProfile> working,
+        HardwareProfile hw,
+        int selectedSlot,
+        out Action commitOnSave)
+    {
+        var form = new Form
         {
             Text = L.T("MagicTray — Профили настроек и сценарии (5 слотов)", "MagicTray — Custom Profiles & Scenarios (5 slots)", "MagicTray — 自定义配置与场景（5 个槽位）"),
             FormBorderStyle = FormBorderStyle.Sizable,
@@ -1490,7 +1514,8 @@ internal sealed class SystemProfileService : IDisposable
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
         };
         topPanel.Controls.Add(lblTopDesc);
-        using var tip = new ToolTip { AutoPopDelay = 12000, InitialDelay = 250 };
+        var tip = new ToolTip { AutoPopDelay = 12000, InitialDelay = 250 };
+        form.Disposed += (_, _) => tip.Dispose();
         var cbScenariosGlobal = new CheckBox
         {
             Text = L.T(
@@ -1538,24 +1563,26 @@ internal sealed class SystemProfileService : IDisposable
 
         // Основная область: слева список 5 слотов, справа редактор выбранного слота
         var body = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill };
-        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ThemePalette.Scale(form, 232)));
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        var leftCol = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill, Margin = ThemePalette.ScalePadding(form, 0, 0, 10, 0) };
+        var leftCol = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = ThemePalette.ScalePadding(form, 0, 0, 10, 0) };
+        leftCol.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         leftCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
+        int leftBtnW = ThemePalette.Scale(form, 218);
         var lstSlots = new ListBox
         {
             Dock = DockStyle.Fill,
+            MinimumSize = new Size(leftBtnW, ThemePalette.Scale(form, 180)),
             IntegralHeight = false,
             Font = ThemePalette.BoldFont
         };
-        var leftBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Dock = DockStyle.Fill, Margin = ThemePalette.ScalePadding(form, 0, 8, 0, 0) };
-        int leftBtnW = ThemePalette.Scale(form, 218);
-        var btnApplyNow = new Button { Text = L.T("Применить сейчас", "Apply now", "立即应用"), Tag = "primary", Width = leftBtnW, Height = ThemePalette.Scale(form, 32), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6) };
-        var btnResetSession = new Button { Text = L.T("Сбросить активный профиль", "Reset active profile", "重置当前配置"), Width = leftBtnW, Height = ThemePalette.Scale(form, 30), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6) };
-        var btnResetDefaults = new Button { Text = L.T("Подобрать под мой ноутбук", "Match my laptop", "按本机硬件重设"), Tag = "danger", Width = leftBtnW, Height = ThemePalette.Scale(form, 30), Margin = new Padding(0) };
+        var leftBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill, Margin = ThemePalette.ScalePadding(form, 0, 8, 0, 0) };
+        var btnApplyNow = new Button { Text = L.T("Применить сейчас", "Apply now", "立即应用"), Tag = "primary", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(leftBtnW, ThemePalette.Scale(form, 32)), Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6) };
+        var btnResetSession = new Button { Text = L.T("Сбросить активный профиль", "Reset active profile", "重置当前配置"), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(leftBtnW, ThemePalette.Scale(form, 30)), Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6) };
+        var btnResetDefaults = new Button { Text = L.T("Подобрать под мой ноутбук", "Match my laptop", "按本机硬件重设"), Tag = "danger", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(leftBtnW, ThemePalette.Scale(form, 30)), Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4), Margin = new Padding(0) };
         leftBtns.Controls.AddRange([btnApplyNow, btnResetSession, btnResetDefaults]);
         tip.SetToolTip(lstSlots, L.T(
             "Список 5 слотов профилей.\n★ — активен сейчас • ● — включён • ○ — скрыт • ⚡ — есть авто-триггер по событию.",
@@ -2085,7 +2112,7 @@ internal sealed class SystemProfileService : IDisposable
         form.Shown += (_, _) => SyncTopWrapWidths();
         form.Resize += (_, _) => SyncTopWrapWidths();
 
-        if (form.ShowDialog() == DialogResult.OK)
+        commitOnSave = () =>
         {
             SaveUiToSlot(selectedSlot);
             ScenariosEnabled = cbScenariosGlobal.Checked;
@@ -2096,9 +2123,8 @@ internal sealed class SystemProfileService : IDisposable
                 "Профили настроек и сценарии сохранены.",
                 "Custom profiles and scenarios saved.",
                 "自定义配置与场景已保存。"));
-        }
-
-        ProcessEfficiency.TrimWorkingSet();
+        };
+        return form;
     }
 
     private static SystemProfile CloneProfile(SystemProfile p) => new()

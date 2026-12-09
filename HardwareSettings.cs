@@ -119,6 +119,7 @@ internal static class HardwareSettings
     private const string ExperimentalCameraBiosSavedModelValue = "ExperimentalCameraBiosSavedModel";
     private const string DeckHiddenSectionsValue = "DeckHiddenSections";
     private const string DeckPinnedActionsValue = "DeckPinnedActions";
+    private const string PreferredBuildFlavorValue = "PreferredBuildFlavor";
 
     internal readonly record struct AutoBatteryRestoreSnapshot(
         bool DisabledDgpu,
@@ -1015,6 +1016,12 @@ internal static class HardwareSettings
     {
         get => ReadString(DeckPinnedActionsValue);
         set => WriteString(DeckPinnedActionsValue, value);
+    }
+
+    internal static string? PreferredBuildFlavor
+    {
+        get => ReadString(PreferredBuildFlavorValue);
+        set => WriteString(PreferredBuildFlavorValue, value);
     }
 
     internal static bool HasAnyExperimentalFeatureEnabled()

@@ -1624,6 +1624,7 @@ internal sealed class DriverManagerForm : Form
             return;
         }
 
+        HardwareSettings.PreferredBuildFlavor = targetFlavor == AppBuildFlavor.Lite ? "Lite" : "Standalone";
         await DownloadApplicationUpdateAsync(targetRelease, switchLink);
     }
 
