@@ -251,8 +251,7 @@ internal static class PcManagerCompatService
         bool? osdServiceRunning = TryIsServiceRunning("OSDServer")
             ?? TryIsServiceRunning("HuaweiOSDService")
             ?? TryIsServiceRunning("HwOSD");
-        bool hasHuaweiOsdDir = Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Huawei", "OSD"));
-        bool hasHonorOsdDir = Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "HONOR", "OSD"));
+        HasAnyInstalledOsdDirectory(out bool hasHonorOsdDir, out bool hasHuaweiOsdDir);
         bool hasOsdServiceOrDir = osdServiceRunning.HasValue || hasHonorOsdDir || hasHuaweiOsdDir;
 
         (string Name, string? Version, string? Uninstall)? pcManagerEntry = null;
@@ -346,6 +345,51 @@ internal static class PcManagerCompatService
         return items;
     }
 
+    private static readonly string[] OsdExecutableNames =
+    [
+        "OSDService.exe",
+        "osdservice.exe",
+        "OSD_Daemon.exe",
+        "HwOSD.exe",
+        "OSD.exe",
+        "uninst.exe"
+    ];
+
+    internal static bool HasInstalledOsdBinaries(string? dirPath)
+    {
+        if (string.IsNullOrWhiteSpace(dirPath) || !Directory.Exists(dirPath))
+            return false;
+
+        foreach (string exeName in OsdExecutableNames)
+        {
+            if (File.Exists(Path.Combine(dirPath, exeName)))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasAnyInstalledOsdDirectory(out bool hasHonorOsd, out bool hasHuaweiOsd)
+    {
+        hasHonorOsd = false;
+        hasHuaweiOsd = false;
+        string[] roots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+        ];
+        foreach (string root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+                continue;
+            if (!hasHonorOsd && HasInstalledOsdBinaries(Path.Combine(root, "HONOR", "OSD")))
+                hasHonorOsd = true;
+            if (!hasHuaweiOsd && HasInstalledOsdBinaries(Path.Combine(root, "Huawei", "OSD")))
+                hasHuaweiOsd = true;
+        }
+        return hasHonorOsd || hasHuaweiOsd;
+    }
+
     internal static bool IsConflictingOsdInstalledOrRunning(bool bypassCache = false)
     {
         if (IsBackgroundOsdRunning(bypassCache))
@@ -356,16 +400,8 @@ internal static class PcManagerCompatService
             || TryIsServiceRunning("HwOSD").HasValue)
             return true;
 
-        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-        foreach (string root in new[] { pf, pf86 })
-        {
-            if (string.IsNullOrWhiteSpace(root))
-                continue;
-            if (Directory.Exists(Path.Combine(root, "HONOR", "OSD"))
-                || Directory.Exists(Path.Combine(root, "Huawei", "OSD")))
-                return true;
-        }
+        if (HasAnyInstalledOsdDirectory(out _, out _))
+            return true;
 
         string[] uninstallRoots =
         [

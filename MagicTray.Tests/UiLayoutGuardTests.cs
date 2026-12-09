@@ -788,4 +788,38 @@ public sealed partial class UiLayoutGuardTests
             });
         });
     }
+
+    [Fact]
+    public void AdminShortcutDialog_NoClippingAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float FontSizePt)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f),
+                (new Rectangle(0, 0, 1600, 900), 11.25f),
+                (new Rectangle(0, 0, 1920, 1040), 13.5f),
+                (new Rectangle(0, 0, 2560, 1560), 15.0f),
+                (new Rectangle(0, 0, 2560, 1560), 15.75f),
+                (new Rectangle(0, 0, 3840, 2100), 18.0f)
+            };
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, fontSize) in configs)
+                {
+                    using var dlg = AdminShortcutService.BuildCreateShortcutFormForTest();
+                    dlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                    _ = dlg.Handle;
+                    ThemePalette.EnsureFormFitsContent(dlg, workingAreaOverride: wa);
+
+                    var issues = ThemePalette.InspectLayoutOverflow(dlg);
+                    Assert.True(
+                        issues.Count == 0,
+                        $"AdminShortcut overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                        + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                }
+            });
+        });
+    }
 }

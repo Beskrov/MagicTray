@@ -2509,6 +2509,30 @@ public class Wave2Tests
     }
 
     [Fact]
+    public void PcManagerCompatService_HasInstalledOsdBinaries_IgnoresLeftoverTimestampedFiles()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "MagicTray_OsdTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.False(PcManagerCompatService.HasInstalledOsdBinaries(tempRoot));
+            Directory.CreateDirectory(tempRoot);
+            Assert.False(PcManagerCompatService.HasInstalledOsdBinaries(tempRoot));
+
+            File.WriteAllText(Path.Combine(tempRoot, "uninst.exe20261209193856"), "leftover");
+            File.WriteAllText(Path.Combine(tempRoot, "Utils.dll20261209193856"), "leftover");
+            Assert.False(PcManagerCompatService.HasInstalledOsdBinaries(tempRoot));
+
+            File.WriteAllText(Path.Combine(tempRoot, "OSD_Daemon.exe"), "active");
+            Assert.True(PcManagerCompatService.HasInstalledOsdBinaries(tempRoot));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public void DeckLayoutSettings_ExperimentalActions_MarkedWithCautionAndPinAllowed()
     {
         var available = DeckLayoutSettings.GetAvailableDeckActions(DeckLayoutSettings.DeckSupportSnapshot.AllSupported);

@@ -1160,42 +1160,64 @@ internal sealed class TrayCommandPopup : Form
         _tip.SetToolTip(
             btnAdmin,
             isAdmin
-                ? L.T("MagicTray уже запущен с правами администратора", "MagicTray is already running as Administrator", "MagicTray 已以管理员权限运行")
-                : L.T("Перезапустить MagicTray с правами администратора (UAC)", "Restart MagicTray as Administrator (UAC)", "以管理员权限重启 MagicTray (UAC)"));
+                ? L.T(
+                    "MagicTray запущен от администратора. Нажмите, чтобы создать ярлык (Админ) на Рабочем столе / в меню «Пуск».",
+                    "MagicTray is running as Administrator. Click to create an Administrator shortcut on Desktop / Start Menu.",
+                    "MagicTray 已以管理员权限运行。点击可在桌面或开始菜单创建管理员快捷方式。")
+                : L.T(
+                    "Права администратора (UAC): перезапустить сейчас или создать ярлык запуска от администратора на Рабочий стол.",
+                    "Administrator actions (UAC): restart elevated now or create a Desktop shortcut that launches as Administrator.",
+                    "管理员权限 (UAC)：立即提权重启或创建桌面管理员快捷方式。"));
         btnAdmin.Click += (_, _) =>
         {
+            using var menu = new NativePopupMenu();
             if (ExtendedTools.IsAdmin())
             {
-                _notify(L.T(
-                    "MagicTray уже работает с правами администратора.",
-                    "MagicTray is already running as Administrator.",
-                    "MagicTray 已处于管理员权限。"));
-                return;
+                menu.AddItem(
+                    L.T("✓ Уже запущен от имени администратора", "✓ Already running as Administrator", "✓ 当前已以管理员权限运行"),
+                    onClick: null,
+                    enabled: false);
             }
-
-            try
+            else
             {
-                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
-                {
-                    string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
-                    Process.Start(new ProcessStartInfo(exePath, BuildRestartElevatedArgs(Environment.ProcessId))
+                menu.AddItem(
+                    L.T("🛡 Перезапустить с правами администратора (UAC)", "🛡 Restart as Administrator (UAC)", "🛡 以管理员身份重启 (UAC)"),
+                    () =>
                     {
-                        UseShellExecute = true,
-                        Verb = "runas"
+                        try
+                        {
+                            using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                            {
+                                string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
+                                Process.Start(new ProcessStartInfo(exePath, BuildRestartElevatedArgs(Environment.ProcessId))
+                                {
+                                    UseShellExecute = true,
+                                    Verb = "runas"
+                                });
+                            }
+                            Close();
+                            Application.Exit();
+                        }
+                        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+                        {
+                            _notify(L.T("Повышение прав отменено.", "Elevation cancelled.", "已取消管理员授权。"));
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLog.Error("TrayCommandPopup elevate restart failed", ex);
+                            _notify(ex.Message);
+                        }
                     });
-                }
-                Close();
-                Application.Exit();
             }
-            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
-            {
-                _notify(L.T("Повышение прав отменено.", "Elevation cancelled.", "已取消管理员授权。"));
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error("TrayCommandPopup elevate restart failed", ex);
-                _notify(ex.Message);
-            }
+            menu.AddSeparator();
+            menu.AddItem(
+                L.T("🔗 Создать ярлык (Админ) на Рабочий стол / в «Пуск»…", "🔗 Create Admin shortcut (Desktop / Start Menu)...", "🔗 创建管理员快捷方式（桌面 / 开始菜单）..."),
+                () => RunModalChild(() => AdminShortcutService.ShowCreateShortcutDialog(this), hideWhileOpen: false));
+
+            int cmdId;
+            using (SuppressAutoCloseScope(postGraceMs: 350, restoreFocusOnExit: true))
+                cmdId = menu.Show(Handle);
+            menu.GetCallback(cmdId)?.Invoke();
         };
 
         var btnLayout = new Button

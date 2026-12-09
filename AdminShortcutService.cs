@@ -89,9 +89,12 @@ internal static class AdminShortcutService
         }
     }
 
-    internal static void ShowCreateShortcutDialog(IWin32Window? owner = null)
+    internal static Form BuildCreateShortcutFormForTest()
+        => CreateShortcutDialogForm(out _, out _);
+
+    private static Form CreateShortcutDialogForm(out CheckBox cbDesktop, out CheckBox cbStartMenu)
     {
-        using var form = new Form
+        var form = new Form
         {
             Text = L.T("MagicTray — Ярлык (Админ)", "MagicTray — Admin Shortcut", "MagicTray — 管理员快捷方式"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -100,9 +103,9 @@ internal static class AdminShortcutService
             MinimizeBox = false,
             TopMost = true,
             AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(14)
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
+        form.Padding = ThemePalette.ScalePadding(form, 14);
 
         var root = new FlowLayoutPanel
         {
@@ -119,22 +122,23 @@ internal static class AdminShortcutService
                 "Create a MagicTray shortcut configured to run as administrator:",
                 "创建以管理员身份运行的 MagicTray 快捷方式："),
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 8)
+            MaximumSize = new Size(ThemePalette.Scale(form, 440), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
         });
 
-        var cbDesktop = new CheckBox
+        cbDesktop = new CheckBox
         {
             Text = L.T("Рабочий стол", "Desktop", "桌面"),
             Checked = true,
             AutoSize = true,
-            Margin = new Padding(4, 2, 4, 4)
+            Margin = ThemePalette.ScalePadding(form, 4, 2, 4, 4)
         };
-        var cbStartMenu = new CheckBox
+        cbStartMenu = new CheckBox
         {
             Text = L.T("Меню «Пуск» (Программы)", "Start Menu (Programs)", "开始菜单（程序）"),
             Checked = true,
             AutoSize = true,
-            Margin = new Padding(4, 2, 4, 10)
+            Margin = ThemePalette.ScalePadding(form, 4, 2, 4, 10)
         };
         root.Controls.Add(cbDesktop);
         root.Controls.Add(cbStartMenu);
@@ -145,8 +149,8 @@ internal static class AdminShortcutService
             AutoSize = true,
             Anchor = AnchorStyles.Right
         };
-        var btnCancel = new Button { Text = L.T("Отмена", "Cancel", "取消"), AutoSize = true, Padding = new Padding(12, 3, 12, 3), DialogResult = DialogResult.Cancel };
-        var btnOk = new Button { Text = L.T("Создать", "Create", "创建"), AutoSize = true, Padding = new Padding(12, 3, 12, 3), Margin = new Padding(0, 0, 8, 0), Tag = "primary", DialogResult = DialogResult.OK };
+        var btnCancel = new Button { Text = L.T("Отмена", "Cancel", "取消"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 12, 3, 12, 3), DialogResult = DialogResult.Cancel };
+        var btnOk = new Button { Text = L.T("Создать", "Create", "创建"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 12, 3, 12, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 0), Tag = "primary", DialogResult = DialogResult.OK };
         btns.Controls.AddRange([btnCancel, btnOk]);
         root.Controls.Add(btns);
 
@@ -155,6 +159,14 @@ internal static class AdminShortcutService
         form.CancelButton = btnCancel;
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
+        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        return form;
+    }
+
+    internal static void ShowCreateShortcutDialog(IWin32Window? owner = null)
+    {
+        using var form = CreateShortcutDialogForm(out var cbDesktop, out var cbStartMenu);
 
         if (form.ShowDialog(owner) != DialogResult.OK)
             return;
