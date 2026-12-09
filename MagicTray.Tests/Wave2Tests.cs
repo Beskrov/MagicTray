@@ -2362,6 +2362,15 @@ public class Wave2Tests
     }
 
     [Fact]
+    public void SmartBacklightService_ResolveEffectiveRequestedLevel_ForcesOffWhenLidClosed()
+    {
+        Assert.Equal(KeyboardBacklightLevel.Off, SmartBacklightService.ResolveEffectiveRequestedLevel(KeyboardBacklightLevel.Low, isLidClosed: true));
+        Assert.Equal(KeyboardBacklightLevel.Off, SmartBacklightService.ResolveEffectiveRequestedLevel(KeyboardBacklightLevel.High, isLidClosed: true));
+        Assert.Equal(KeyboardBacklightLevel.Low, SmartBacklightService.ResolveEffectiveRequestedLevel(KeyboardBacklightLevel.Low, isLidClosed: false));
+        Assert.Equal(KeyboardBacklightLevel.High, SmartBacklightService.ResolveEffectiveRequestedLevel(KeyboardBacklightLevel.High, isLidClosed: false));
+    }
+
+    [Fact]
     public void FanCoolingController_SafetyFloor_EnforcesMinimumSpeedsUnderHighTemperature()
     {
         Assert.Equal(0, FanCoolingController.GetMinimumSafeSpeedPercent(50));

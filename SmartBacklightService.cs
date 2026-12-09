@@ -28,6 +28,10 @@ internal sealed class SmartBacklightService : IDisposable
 
     private readonly System.Windows.Forms.Timer _timer;
     private readonly SemaphoreSlim _applyGate = new(1, 1);
+    private readonly Lock _pendingApplyLock = new();
+    private KeyboardBacklightLevel? _pendingTargetLevel;
+    private KeyboardBacklightLevel? _activeTargetLevel;
+    private bool _applyWorkerRunning;
     private readonly Action<int>? _suppressFirmwareBacklightFeedback;
     private Point _lastMousePos;
     private long _lastActivityTick;
@@ -179,19 +183,26 @@ internal sealed class SmartBacklightService : IDisposable
         if (_disposed)
             return;
 
-        bool wasClosed = _isLidClosed;
         _isLidClosed = isClosed;
         AmbientLightSensor.SetPersistentSubscriptionActive(HardwareSettings.SmartBacklightAlsEnabled && !isClosed);
 
         if (isClosed)
         {
             var cur = HardwareSettings.KeyboardBacklight;
-            if (cur is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+            KeyboardBacklightLevel? activeOrPending;
+            lock (_pendingApplyLock)
+                activeOrPending = _pendingTargetLevel ?? _activeTargetLevel;
+
+            var effectiveActive = activeOrPending is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High
+                ? activeOrPending
+                : (cur is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High ? cur : (KeyboardBacklightLevel?)null);
+
+            if (effectiveActive is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
             {
-                _levelBeforeLidClose = cur;
+                _levelBeforeLidClose = effectiveActive;
                 _turnedOffByLid = true;
             }
-            if (HardwareCapabilities.Current.HasHonorWmi && (!wasClosed || cur != KeyboardBacklightLevel.Off))
+            if (HardwareCapabilities.Current.HasHonorWmi)
                 _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
             return;
         }
@@ -214,11 +225,17 @@ internal sealed class SmartBacklightService : IDisposable
             }
             _lastAlsCheckTick = 0;
 
+            bool tooBright = IsTooBrightForWake();
             if (!HardwareSettings.BacklightScheduleEnabled
                 && HardwareCapabilities.Current.HasHonorWmi
-                && ShouldAllowAutoWake(false, _manualOffPaused, _turnedOffByLock, lowBattery, IsTooBrightForWake()))
+                && ShouldAllowAutoWake(false, _manualOffPaused, _turnedOffByLock, lowBattery, tooBright))
             {
+                _turnedOffByAls = false;
                 _ = ApplyLevelSilentlyAsync(restore);
+            }
+            else if (tooBright && HardwareSettings.SmartBacklightAlsEnabled)
+            {
+                _turnedOffByAls = true;
             }
         }
         else if (HardwareSettings.SmartBacklightAlsEnabled)
@@ -407,35 +424,86 @@ internal sealed class SmartBacklightService : IDisposable
         return cur is KeyboardBacklightLevel.High ? KeyboardBacklightLevel.High : KeyboardBacklightLevel.Low;
     }
 
-    private async Task ApplyLevelSilentlyAsync(KeyboardBacklightLevel level)
+    internal static KeyboardBacklightLevel ResolveEffectiveRequestedLevel(KeyboardBacklightLevel requested, bool isLidClosed)
+        => isLidClosed ? KeyboardBacklightLevel.Off : requested;
+
+    private Task ApplyLevelSilentlyAsync(KeyboardBacklightLevel level)
     {
-        if (_disposed || !await _applyGate.WaitAsync(0))
-            return;
+        if (_disposed)
+            return Task.CompletedTask;
+
+        lock (_pendingApplyLock)
+        {
+            _pendingTargetLevel = ResolveEffectiveRequestedLevel(level, _isLidClosed);
+            if (_applyWorkerRunning)
+                return Task.CompletedTask;
+            _applyWorkerRunning = true;
+        }
+
+        return DrainApplyQueueAsync();
+    }
+
+    private async Task DrainApplyQueueAsync()
+    {
+        await _applyGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            // Подавляем эхо WMI-событий 0x2B1..0x2B3 от прошивки на время переключения,
-            // чтобы автовыключение не воспринималось как ручное Fn+Space -> Off.
-            _suppressFirmwareBacklightFeedback?.Invoke(2500);
-            bool applied = level == KeyboardBacklightLevel.Off
-                ? await PrivilegedHardware.TryRunBacklightTaskAsync(level, Elevation.Never)
-                : await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(
-                    level,
-                    KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
-                        HardwareSettings.KeyboardBacklightTimeout,
-                        HardwareSettings.SmartBacklightMouseWake));
-            if (applied)
+            while (true)
             {
-                HardwareSettings.KeyboardBacklight = level;
-                if (level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
-                    _lastActiveLevel = level;
-            }
-            else
-            {
-                AppLog.Info($"SmartBacklight apply did not execute for {level} (scheduled task unavailable or non-elevated mismatch).");
+                KeyboardBacklightLevel next;
+                lock (_pendingApplyLock)
+                {
+                    if (_disposed || _pendingTargetLevel is null)
+                    {
+                        _pendingTargetLevel = null;
+                        _activeTargetLevel = null;
+                        _applyWorkerRunning = false;
+                        return;
+                    }
+
+                    next = ResolveEffectiveRequestedLevel(_pendingTargetLevel.Value, _isLidClosed);
+                    _pendingTargetLevel = null;
+                    _activeTargetLevel = next;
+                }
+
+                // Подавляем эхо WMI-событий 0x2B1..0x2B3 от прошивки на время переключения,
+                // чтобы автовыключение не воспринималось как ручное Fn+Space -> Off.
+                _suppressFirmwareBacklightFeedback?.Invoke(2500);
+                bool applied = next == KeyboardBacklightLevel.Off
+                    ? await PrivilegedHardware.TryRunBacklightTaskAsync(next, Elevation.Never).ConfigureAwait(false)
+                    : await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(
+                        next,
+                        KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
+                            HardwareSettings.KeyboardBacklightTimeout,
+                            HardwareSettings.SmartBacklightMouseWake)).ConfigureAwait(false);
+
+                if (applied)
+                {
+                    HardwareSettings.KeyboardBacklight = next;
+                    if (next is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+                        _lastActiveLevel = next;
+
+                    // Если за время выполнения команды крышку уже закрыли, гарантированно гасим подсветку.
+                    if (next != KeyboardBacklightLevel.Off && _isLidClosed)
+                    {
+                        lock (_pendingApplyLock)
+                            _pendingTargetLevel ??= KeyboardBacklightLevel.Off;
+                    }
+                }
+                else
+                {
+                    AppLog.Info($"SmartBacklight apply did not execute for {next} (scheduled task unavailable or non-elevated mismatch).");
+                }
             }
         }
         catch (Exception ex)
         {
+            lock (_pendingApplyLock)
+            {
+                _pendingTargetLevel = null;
+                _activeTargetLevel = null;
+                _applyWorkerRunning = false;
+            }
             AppLog.Error("SmartBacklight apply failed", ex);
         }
         finally
