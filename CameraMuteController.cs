@@ -28,13 +28,23 @@ namespace MagicTray;
 /// </summary>
 internal static class CameraMuteController
 {
-    private const string SettingsPath = @"SOFTWARE\HONOR\ASvidDMFT\Settings";
-    private const string RootAsVidPath = @"SOFTWARE\HONOR\ASvidDMFT";
+    private const string HonorSettingsPath = @"SOFTWARE\HONOR\ASvidDMFT\Settings";
+    private const string RootAsVidHonorPath = @"SOFTWARE\HONOR\ASvidDMFT";
+    private const string HuaweiSettingsPath = @"SOFTWARE\Huawei\ASvidDMFT\Settings";
+    private const string RootAsVidHuaweiPath = @"SOFTWARE\Huawei\ASvidDMFT";
     private const string CameraStatusValue = "CameraStatus";
     private const string BiosRegistryPath = @"HARDWARE\DESCRIPTION\System\BIOS";
     private const string BiosProductNameValue = "SystemProductName";
     private const string WindowsWebcamConsentPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
     private const string WindowsWebcamNonPackagedPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged";
+
+    internal enum CameraMuteMode
+    {
+        HardPnp,
+        HonorAsVidMft,
+        HuaweiAsVidMft,
+        WindowsPrivacy
+    }
 
     internal static bool UsesWindowsPrivacyFallback => !HasHonorCameraMftDriver();
 
@@ -284,13 +294,17 @@ internal static class CameraMuteController
         bool hasMultipinMft,
         bool studioEffectsActive,
         bool hardPnpEnabled,
-        string? systemProductName)
+        string? systemProductName,
+        bool hasAsvidMft = false,
+        CameraMuteMode? resolvedMode = null)
     {
         string driver = hasSonixMft && hasMultipinMft ? "Sonix+Multipin"
             : hasMultipinMft ? "multipinmft"
             : hasSonixMft ? "SonixDeviceMFT"
+            : hasAsvidMft ? "ASvidDMFT"
             : "WindowsPrivacy";
 
+        string modeNote = resolvedMode.HasValue ? $", Mode={resolvedMode.Value}" : "";
         string modelNote = "";
         if (hasMultipinMft)
         {
@@ -301,7 +315,7 @@ internal static class CameraMuteController
                 : $", MultipinModelOk=False ({modelText}; soft mute skipped by driver)";
         }
 
-        return $"Driver={driver}, StudioEffects={studioEffectsActive}, HardPnp={hardPnpEnabled}{modelNote}";
+        return $"Driver={driver}{modeNote}, StudioEffects={studioEffectsActive}, HardPnp={hardPnpEnabled}{modelNote}";
     }
 
     internal static string GetCameraDiagnosticSummary()
@@ -316,12 +330,20 @@ internal static class CameraMuteController
         }
         catch { }
 
+        bool hasSonix = HasSonixCameraMftDriver();
+        bool hasMultipin = HasMultipinCameraMftDriver();
+        bool hasAsvid = HasAsvidCameraMftDriver() || HasHuaweiAsVidRegistryDriver() || HasHonorAsVidRegistryDriver();
+        bool hardPnp = ShouldUseHardPnpDisable();
+        var mode = GetActiveCameraMuteMode();
+
         return DescribeCameraDiagnosticStatus(
-            HasSonixCameraMftDriver(),
-            HasMultipinCameraMftDriver(),
+            hasSonix,
+            hasMultipin,
             HasWindowsStudioEffectsActive(),
-            ShouldUseHardPnpDisable(),
-            productName);
+            hardPnp,
+            productName,
+            hasAsvid,
+            mode);
     }
 
     internal static bool HasSonixCameraMftDriver()
@@ -341,6 +363,18 @@ internal static class CameraMuteController
         }
         catch { return false; }
     }
+
+    internal static bool HasAsvidCameraMftDriver()
+    {
+        try
+        {
+            return File.Exists(Path.Combine(Environment.SystemDirectory, "ASvidDMFT.dll"));
+        }
+        catch { return false; }
+    }
+
+    private static bool HasAnyKnownMftDll()
+        => HasSonixCameraMftDriver() || HasMultipinCameraMftDriver() || HasAsvidCameraMftDriver();
 
     /// <summary>
     /// Пассивно проверяет наличие компонента Windows Studio Effects (MEP / hvcam://) в реестре устройств.
@@ -413,20 +447,11 @@ internal static class CameraMuteController
             TryGetCameraPnpDisabledState().HasValue);
     }
 
-    /// <summary>
-    /// Проверяет, действительно ли установлен драйвер HONOR Camera MFT (SonixDeviceMFT / multipinmft)
-    /// либо ветка ASvidDMFT содержит значения драйвера (а не только созданный нами ключ).
-    /// </summary>
-    internal static bool HasHonorCameraMftDriver()
+    private static bool HasRegistryAsVidDriverKey(string rootPath, string settingsPath, bool countCameraStatusValueAsPresent)
     {
         try
         {
-            string sysDir = Environment.SystemDirectory;
-            if (File.Exists(Path.Combine(sysDir, "SonixDeviceMFT.dll"))
-                || File.Exists(Path.Combine(sysDir, "multipinmft.dll")))
-                return true;
-
-            using var root = Registry.LocalMachine.OpenSubKey(RootAsVidPath);
+            using var root = Registry.LocalMachine.OpenSubKey(rootPath);
             if (root is not null)
             {
                 if (root.ValueCount > 0)
@@ -438,13 +463,16 @@ internal static class CameraMuteController
                 }
             }
 
-            using var settings = Registry.LocalMachine.OpenSubKey(SettingsPath);
+            using var settings = Registry.LocalMachine.OpenSubKey(settingsPath);
             if (settings is not null)
             {
                 foreach (string valName in settings.GetValueNames())
                 {
-                    if (!string.Equals(valName, CameraStatusValue, StringComparison.OrdinalIgnoreCase))
+                    if (countCameraStatusValueAsPresent
+                        || !string.Equals(valName, CameraStatusValue, StringComparison.OrdinalIgnoreCase))
+                    {
                         return true;
+                    }
                 }
             }
         }
@@ -454,6 +482,89 @@ internal static class CameraMuteController
 
         return false;
     }
+
+    internal static bool HasHonorAsVidRegistryDriver()
+        => HasRegistryAsVidDriverKey(RootAsVidHonorPath, HonorSettingsPath, countCameraStatusValueAsPresent: false);
+
+    internal static bool HasHuaweiAsVidRegistryDriver()
+        => HasRegistryAsVidDriverKey(RootAsVidHuaweiPath, HuaweiSettingsPath, countCameraStatusValueAsPresent: true);
+
+    internal static IReadOnlyList<string> ResolveActiveAsVidSettingsPaths(
+        LaptopVendor vendor,
+        bool hasHonorAsVidKey,
+        bool hasHuaweiAsVidKey,
+        bool hasMftDll)
+    {
+        var paths = new List<string>(2);
+        if (vendor == LaptopVendor.Huawei)
+        {
+            if (hasHuaweiAsVidKey || hasMftDll)
+                paths.Add(HuaweiSettingsPath);
+            if (hasHonorAsVidKey)
+                paths.Add(HonorSettingsPath);
+        }
+        else if (vendor == LaptopVendor.Honor)
+        {
+            if (hasHonorAsVidKey || hasMftDll)
+                paths.Add(HonorSettingsPath);
+            if (hasHuaweiAsVidKey)
+                paths.Add(HuaweiSettingsPath);
+        }
+        else
+        {
+            if (hasHonorAsVidKey)
+                paths.Add(HonorSettingsPath);
+            if (hasHuaweiAsVidKey)
+                paths.Add(HuaweiSettingsPath);
+            if (paths.Count == 0 && hasMftDll)
+                paths.Add(HonorSettingsPath);
+        }
+        return paths;
+    }
+
+    internal static IReadOnlyList<string> ResolveActiveAsVidSettingsPaths()
+        => ResolveActiveAsVidSettingsPaths(
+            HardwareCapabilities.Current.Vendor,
+            HasHonorAsVidRegistryDriver(),
+            HasHuaweiAsVidRegistryDriver(),
+            HasAnyKnownMftDll());
+
+    internal static CameraMuteMode ResolveCameraMuteMode(
+        bool hardPnpEnabled,
+        bool hasCameraPnpDevice,
+        LaptopVendor vendor,
+        bool hasHonorAsVidKey,
+        bool hasHuaweiAsVidKey,
+        bool hasMftDll)
+    {
+        if (hardPnpEnabled && hasCameraPnpDevice)
+            return CameraMuteMode.HardPnp;
+
+        var paths = ResolveActiveAsVidSettingsPaths(vendor, hasHonorAsVidKey, hasHuaweiAsVidKey, hasMftDll);
+        if (paths.Count == 0)
+            return CameraMuteMode.WindowsPrivacy;
+
+        return string.Equals(paths[0], HuaweiSettingsPath, StringComparison.OrdinalIgnoreCase)
+            ? CameraMuteMode.HuaweiAsVidMft
+            : CameraMuteMode.HonorAsVidMft;
+    }
+
+    internal static CameraMuteMode GetActiveCameraMuteMode()
+        => ResolveCameraMuteMode(
+            ShouldUseHardPnpDisable(),
+            TryGetCameraPnpDisabledState().HasValue,
+            HardwareCapabilities.Current.Vendor,
+            HasHonorAsVidRegistryDriver(),
+            HasHuaweiAsVidRegistryDriver(),
+            HasAnyKnownMftDll());
+
+    /// <summary>
+    /// Проверяет, действительно ли установлен драйвер HONOR / HUAWEI Camera MFT
+    /// (SonixDeviceMFT / multipinmft / ASvidDMFT) либо ветка ASvidDMFT бренда.
+    /// На всех прочих ноутбуках автоматически используется системная приватность Windows (ConsentStore) или PnP.
+    /// </summary>
+    internal static bool HasHonorCameraMftDriver()
+        => ResolveActiveAsVidSettingsPaths().Count > 0;
 
     internal static bool ParseWindowsPrivacyDenied(object? rawValue)
         => string.Equals(rawValue as string, "Deny", StringComparison.OrdinalIgnoreCase);
@@ -744,16 +855,20 @@ internal static class CameraMuteController
 
     internal static int? ReadHonorCameraStatusRaw()
     {
-        try
+        foreach (string settingsPath in ResolveActiveAsVidSettingsPaths())
         {
-            using var key = Registry.LocalMachine.OpenSubKey(SettingsPath);
-            return key?.GetValue(CameraStatusValue) as int?;
+            try
+            {
+                using var key = Registry.LocalMachine.OpenSubKey(settingsPath);
+                if (key?.GetValue(CameraStatusValue) is int val)
+                    return val;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error($"Could not read the camera switch ({settingsPath})", exception);
+            }
         }
-        catch (Exception exception)
-        {
-            AppLog.Error("Could not read the camera switch", exception);
-            return null;
-        }
+        return null;
     }
 
     internal static bool ResolveCameraOffState(bool? pnpDisabled, bool hasHonorMft, int? honorCameraStatus, bool windowsPrivacyDenied)
@@ -787,7 +902,8 @@ internal static class CameraMuteController
         if (ShouldUseHardPnpDisable() && TryGetCameraPnpDisabledState().HasValue)
             return ExtendedTools.IsAdmin();
 
-        if (!HasHonorCameraMftDriver())
+        var paths = ResolveActiveAsVidSettingsPaths();
+        if (paths.Count == 0)
             return true;
 
         if (ShouldUseCameraBiosSpoof())
@@ -797,8 +913,13 @@ internal static class CameraMuteController
                 return false;
         }
 
-        using var key = OpenForWrite();
-        return key is not null;
+        foreach (string settingsPath in paths)
+        {
+            using var key = OpenForWrite(settingsPath);
+            if (key is null)
+                return false;
+        }
+        return true;
     }
 
     internal static bool CanWriteBiosProductName()
@@ -809,8 +930,8 @@ internal static class CameraMuteController
 
     /// <summary>
     /// Прямая запись из текущего процесса: в жёстком PnP-режиме требует прав администратора (иначе уходит
-    /// в фоновую задачу); в мягком режиме пишет CameraStatus (и при включённой опции — временное имя модели BIOS)
-    /// напрямую после однократной выдачи прав.
+    /// в фоновую задачу); на ноутбуках с HONOR/HUAWEI MFT пишет CameraStatus (и при включённой опции — временное имя модели BIOS);
+    /// на остальных ноутбуках переключает системный тумблер приватности камеры Windows (HKCU ConsentStore).
     /// </summary>
     internal static bool TrySetCameraOff(bool off)
     {
@@ -823,28 +944,40 @@ internal static class CameraMuteController
             return true;
         }
 
-        if (!HasHonorCameraMftDriver())
+        var paths = ResolveActiveAsVidSettingsPaths();
+        if (paths.Count == 0)
             return TrySetWindowsPrivacyCameraDenied(off);
 
-        using var key = OpenForWrite();
-        if (key is null)
-            return false;
-
-        if (ShouldUseCameraBiosSpoof())
-        {
-            if (!TryPrepareOrRestoreBiosSpoof(off, allowDirectWrite: true))
-                return false;
-        }
-
+        var keys = new List<RegistryKey>(paths.Count);
         try
         {
-            key.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
+            foreach (string settingsPath in paths)
+            {
+                var key = OpenForWrite(settingsPath);
+                if (key is null)
+                    return false;
+                keys.Add(key);
+            }
+
+            if (ShouldUseCameraBiosSpoof())
+            {
+                if (!TryPrepareOrRestoreBiosSpoof(off, allowDirectWrite: true))
+                    return false;
+            }
+
+            foreach (var key in keys)
+                key.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
             return true;
         }
         catch (Exception exception)
         {
             AppLog.Error("Could not write the camera switch", exception);
             return false;
+        }
+        finally
+        {
+            foreach (var key in keys)
+                key.Dispose();
         }
     }
 
@@ -941,7 +1074,7 @@ internal static class CameraMuteController
         }
     }
 
-    private static RegistryKey? OpenForWrite()
+    private static RegistryKey? OpenForWrite(string settingsPath)
     {
         try
         {
@@ -949,7 +1082,7 @@ internal static class CameraMuteController
             // ветки целиком на запись просило бы ещё и создание подразделов
             // и упиралось бы в отказ.
             return Registry.LocalMachine.OpenSubKey(
-                SettingsPath,
+                settingsPath,
                 RegistryKeyPermissionCheck.ReadWriteSubTree,
                 RegistryRights.QueryValues | RegistryRights.SetValue);
         }
@@ -963,27 +1096,41 @@ internal static class CameraMuteController
 
     // Выполняется в привилегированном экземпляре приложения:
     // при активном жёстком PnP-режиме отключает устройство камеры (и синхронизирует CameraStatus);
-    // при мягком режиме меняет HONOR CameraStatus (и при включённой опции — временное имя модели BIOS).
+    // при мягком режиме меняет HONOR/HUAWEI CameraStatus (и при включённой опции — временное имя модели BIOS)
+    // либо переключает системную приватность Windows на обычных ноутбуках.
     internal static void SetCameraOff(bool off)
     {
         bool hardPnp = ShouldUseHardPnpDisable();
         bool pnpOk = (hardPnp || (!off && TryGetCameraPnpDisabledState() == true)) && SetCameraPnpDisabled(off);
-        if (HasHonorCameraMftDriver())
+        var paths = ResolveActiveAsVidSettingsPaths();
+        if (paths.Count > 0)
         {
             if (!hardPnp && ShouldUseCameraBiosSpoof())
                 _ = TryPrepareOrRestoreBiosSpoof(off, allowDirectWrite: true);
 
-            try
+            bool anyWritten = false;
+            Exception? lastEx = null;
+            foreach (string settingsPath in paths)
             {
-                using var key = Registry.LocalMachine.CreateSubKey(SettingsPath, true);
-                key?.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
+                try
+                {
+                    using var key = Registry.LocalMachine.CreateSubKey(settingsPath, true);
+                    key?.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
+                    anyWritten = true;
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    AppLog.Error($"Could not write CameraStatus ({settingsPath})", ex);
+                }
             }
-            catch (Exception ex)
-            {
-                AppLog.Error("Could not write HONOR CameraStatus", ex);
-                if (!pnpOk)
-                    throw;
-            }
+
+            if (!anyWritten && !pnpOk && lastEx is not null)
+                throw lastEx;
+        }
+        else if (!hardPnp && TrySetWindowsPrivacyCameraDenied(off))
+        {
+            return;
         }
         else if (!pnpOk)
         {
@@ -1004,28 +1151,37 @@ internal static class CameraMuteController
         var sid = WindowsIdentity.GetCurrent().User
             ?? throw new InvalidOperationException(L.T("Не удалось определить SID пользователя.", "Could not determine user SID.", "无法获取当前用户 SID。"));
 
-        // Ветку заводит установщик драйвера камеры, но на свежей системе её
-        // может ещё не быть: сначала создаём, потом выдаём права.
-        Registry.LocalMachine.CreateSubKey(SettingsPath, true)?.Dispose();
+        var paths = ResolveActiveAsVidSettingsPaths();
+        if (paths.Count == 0)
+        {
+            paths = [HardwareCapabilities.Current.Vendor == LaptopVendor.Huawei ? HuaweiSettingsPath : HonorSettingsPath];
+        }
 
-        // Смена списка доступа требует отдельного права, в обычное открытие
-        // на запись оно не входит.
-        using var key = Registry.LocalMachine.OpenSubKey(
-            SettingsPath,
-            RegistryKeyPermissionCheck.ReadWriteSubTree,
-            RegistryRights.ReadPermissions | RegistryRights.ChangePermissions)
-            ?? throw new InvalidOperationException(L.T("Не удалось открыть ветку выключателя камеры.", "Could not open the camera switch registry key.", "无法打开摄像头开关注册表项。"));
+        foreach (string settingsPath in paths)
+        {
+            // Ветку заводит установщик драйвера камеры, но на свежей системе её
+            // может ещё не быть: сначала создаём, потом выдаём права.
+            Registry.LocalMachine.CreateSubKey(settingsPath, true)?.Dispose();
 
-        // Права выдаются точечно - на чтение и запись значений этой ветки:
-        // остальное её содержимое настраивает драйвер камеры.
-        var security = key.GetAccessControl(AccessControlSections.Access);
-        security.AddAccessRule(new RegistryAccessRule(
-            sid,
-            RegistryRights.QueryValues | RegistryRights.SetValue,
-            InheritanceFlags.None,
-            PropagationFlags.None,
-            AccessControlType.Allow));
-        key.SetAccessControl(security);
+            // Смена списка доступа требует отдельного права, в обычное открытие
+            // на запись оно не входит.
+            using var key = Registry.LocalMachine.OpenSubKey(
+                settingsPath,
+                RegistryKeyPermissionCheck.ReadWriteSubTree,
+                RegistryRights.ReadPermissions | RegistryRights.ChangePermissions)
+                ?? throw new InvalidOperationException(L.T("Не удалось открыть ветку выключателя камеры.", "Could not open the camera switch registry key.", "无法打开摄像头开关注册表项。"));
+
+            // Права выдаются точечно - на чтение и запись значений этой ветки:
+            // остальное её содержимое настраивает драйвер камеры.
+            var security = key.GetAccessControl(AccessControlSections.Access);
+            security.AddAccessRule(new RegistryAccessRule(
+                sid,
+                RegistryRights.QueryValues | RegistryRights.SetValue,
+                InheritanceFlags.None,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            key.SetAccessControl(security);
+        }
 
         if (HardwareSettings.ExperimentalCameraBiosSpoofEnabled)
         {

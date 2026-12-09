@@ -2371,6 +2371,41 @@ public class Wave2Tests
     }
 
     [Fact]
+    public void CameraMuteController_AutoDetectsHonorHuaweiAndGenericPrivacyModes()
+    {
+        var huaweiPaths = CameraMuteController.ResolveActiveAsVidSettingsPaths(
+            LaptopVendor.Huawei, hasHonorAsVidKey: false, hasHuaweiAsVidKey: true, hasMftDll: true);
+        Assert.Equal([@"SOFTWARE\Huawei\ASvidDMFT\Settings"], huaweiPaths);
+        Assert.Equal(
+            CameraMuteController.CameraMuteMode.HuaweiAsVidMft,
+            CameraMuteController.ResolveCameraMuteMode(false, true, LaptopVendor.Huawei, false, true, true));
+
+        // Huawei with only shared MFT DLL (registry key not created yet) -> picks Huawei Settings path.
+        var huaweiDllOnly = CameraMuteController.ResolveActiveAsVidSettingsPaths(
+            LaptopVendor.Huawei, hasHonorAsVidKey: false, hasHuaweiAsVidKey: false, hasMftDll: true);
+        Assert.Equal([@"SOFTWARE\Huawei\ASvidDMFT\Settings"], huaweiDllOnly);
+
+        // Honor laptop -> picks HONOR Settings path.
+        var honorPaths = CameraMuteController.ResolveActiveAsVidSettingsPaths(
+            LaptopVendor.Honor, hasHonorAsVidKey: true, hasHuaweiAsVidKey: false, hasMftDll: true);
+        Assert.Equal([@"SOFTWARE\HONOR\ASvidDMFT\Settings"], honorPaths);
+        Assert.Equal(
+            CameraMuteController.CameraMuteMode.HonorAsVidMft,
+            CameraMuteController.ResolveCameraMuteMode(false, true, LaptopVendor.Honor, true, false, true));
+
+        // Any other laptop (Generic) without HONOR/HUAWEI MFT -> falls back cleanly to WindowsPrivacy (or HardPnp if opted in).
+        var genericPaths = CameraMuteController.ResolveActiveAsVidSettingsPaths(
+            LaptopVendor.Generic, hasHonorAsVidKey: false, hasHuaweiAsVidKey: false, hasMftDll: false);
+        Assert.Empty(genericPaths);
+        Assert.Equal(
+            CameraMuteController.CameraMuteMode.WindowsPrivacy,
+            CameraMuteController.ResolveCameraMuteMode(false, true, LaptopVendor.Generic, false, false, false));
+        Assert.Equal(
+            CameraMuteController.CameraMuteMode.HardPnp,
+            CameraMuteController.ResolveCameraMuteMode(true, true, LaptopVendor.Generic, false, false, false));
+    }
+
+    [Fact]
     public void FanCoolingController_SafetyFloor_EnforcesMinimumSpeedsUnderHighTemperature()
     {
         Assert.Equal(0, FanCoolingController.GetMinimumSafeSpeedPercent(50));

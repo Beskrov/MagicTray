@@ -3091,6 +3091,76 @@ internal sealed class TrayCommandPopup : Form
             coreTable,
             lblDeckKeysHint));
 
+        CheckBox? BuildHardCameraPnpCheckbox(bool honorFnContext)
+        {
+            if (!CameraMuteController.TryGetCameraPnpDisabledState().HasValue)
+                return null;
+
+            var cbHardCameraPnp = new CheckBox
+            {
+                Text = honorFnContext
+                    ? L.T("Жёсткое отключение камеры по F8 (PnP)", "Hard camera disable on F8 (PnP)", "按 F8 硬件级禁用摄像头 (PnP)")
+                    : L.T("Жёсткое отключение камеры (PnP)", "Hard camera disable (PnP)", "硬件级禁用摄像头 (PnP)"),
+                Checked = CameraMuteController.ShouldUseHardPnpDisable(),
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 0, honorFnContext ? 0 : 6, 0, 6)
+            };
+            Tip(cbHardCameraPnp, L.T(
+                "• Выкл (по умолчанию, мягкий режим): автоматически выбирает мягкий режим (флаг CameraStatus на HONOR / HUAWEI или системный переключатель приватности Windows на других ноутбуках), без сброса устройства — активные звонки и приложения не зависают и не вылетают.\n" +
+                "• Вкл (PnP): полностью отключает устройство камеры в Windows — универсально работает на любом ноутбуке; включайте вручную, если в отдельных программах (например, со Studio Effects или в уже открытом звонке) мягкий режим не гасит изображение (видео замирает или приложение может закрыться).",
+                "• Off (default, soft mode): auto-detects soft mute (HONOR / HUAWEI CameraStatus driver flag or Windows camera privacy switch on other laptops) without resetting the device, so active calls never freeze or crash.\n" +
+                "• On (PnP): disables the camera hardware device in Windows — works universally on any laptop; enable manually if soft mode doesn't blank video in specific apps or Studio Effects (active calls may freeze or close).",
+                "• 关闭（默认，柔和模式）：自动选择柔和模式（HONOR / HUAWEI 驱动 CameraStatus 标志或其他笔记本的 Windows 隐私开关），不重置硬件设备，避免通话或软件崩溃。\n" +
+                "• 开启 (PnP)：在 Windows 系统层硬件禁用摄像头 — 适用于所有品牌笔记本；仅当柔和模式在部分应用或 Studio Effects 中无法黑屏时手动开启（通话中可能导致画面定格或软件闪退）。"));
+            cbHardCameraPnp.Click += async (_, _) =>
+            {
+                bool enableHard = cbHardCameraPnp.Checked;
+                if (enableHard)
+                {
+                    var confirm = MessageBox.Show(
+                        this,
+                        L.T(
+                            "⚠ Включить жёсткое отключение камеры (PnP) вручную?\n\n" +
+                            "При выключении камеры устройство будет полностью отключаться в Windows (а не только закрашиваться драйвером/приватностью). " +
+                            "Если камера в этот момент используется браузером, Telegram или мессенджером, видеопоток зависнет или программа может закрыться с ошибкой.\n\n" +
+                            "Включайте этот режим только если мягкий режим не перекрывает картинку в нужной вам программе.",
+                            "⚠ Manually enable Hard Camera PnP disable?\n\n" +
+                            "Muting will fully disable the camera device in Windows instead of using soft driver/privacy mute. " +
+                            "If a browser or video call app is currently using the camera, video will freeze or the app may crash.\n\n" +
+                            "Enable this only if soft mode fails to blank your camera in specific apps.",
+                            "⚠ 手动开启硬件级摄像头禁用 (PnP)？\n\n" +
+                            "关闭摄像头时将直接在 Windows 中禁用摄像头硬件设备。若此时浏览器或视频通话正在使用摄像头，可能导致画面卡死或程序崩溃。\n\n" +
+                            "仅在柔和模式对特定软件无效时开启。"),
+                        "MagicTray",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning);
+                    if (confirm != DialogResult.Yes)
+                    {
+                        cbHardCameraPnp.Checked = false;
+                        return;
+                    }
+                }
+
+                HardwareSettings.CameraHardPnpDisable = enableHard;
+                if (!enableHard && CameraMuteController.TryGetCameraPnpDisabledState() == true)
+                {
+                    // Если пользователь отключил жёсткий PnP-режим, а камера сейчас отключена в PnP — сразу вернём её.
+                    try
+                    {
+                        _ = await PrivilegedHardware.TryRunCameraPnpTaskAsync(false, Elevation.UnlessDeclined);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Error("Could not re-enable camera PnP after switching to soft mode", ex);
+                    }
+                }
+                _notify(enableHard
+                    ? L.T("Камера: жёсткое отключение в системе (PnP).", "Camera: hard system disable (PnP).", "摄像头：已切换为硬件级禁用 (PnP)。")
+                    : L.T("Камера: мягкий режим автоопределения.", "Camera: soft auto-detected mode.", "摄像头：已切换为柔和自动模式。"));
+            };
+            return cbHardCameraPnp;
+        }
+
         // 2. Клавиши HONOR / HUAWEI (Fn) — сразу над пользовательскими, чтобы не терялись при длинном списке
         Label? lblF10 = null, lblF11 = null, lblF12 = null, lblCompatNote = null, lblOsdStatus = null;
         Button? btnForceFullControl = null;
@@ -3165,70 +3235,8 @@ internal sealed class TrayCommandPopup : Form
                 fnControls.Add(cbFnLock);
             }
 
-            if (CameraMuteController.TryGetCameraPnpDisabledState().HasValue)
-            {
-                var cbHardCameraPnp = new CheckBox
-                {
-                    Text = L.T("Жёсткое отключение камеры по F8 (PnP)", "Hard camera disable on F8 (PnP)", "按 F8 硬件级禁用摄像头 (PnP)"),
-                    Checked = CameraMuteController.ShouldUseHardPnpDisable(),
-                    AutoSize = true,
-                    Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
-                };
-                Tip(cbHardCameraPnp, L.T(
-                    "• Выкл (по умолчанию, мягкий режим): переключает только флаг драйвера HONOR CameraStatus (или приватность Windows), без сброса устройства — активные звонки и приложения не зависают и не вылетают.\n" +
-                    "• Вкл (PnP): полностью отключает устройство камеры в Windows — включайте вручную, если в отдельных программах (например, со Studio Effects) мягкий режим не гасит изображение (при активном звонке видео замирает или приложение может закрыться).",
-                    "• Off (default, soft mode): toggles only HONOR's CameraStatus driver flag (or Windows camera privacy) without resetting the device, so active calls and apps never freeze or crash.\n" +
-                    "• On (PnP): disables the camera device in Windows — enable manually if soft mode doesn't blank video in specific apps such as Studio Effects (active call video freezes or an app may crash).",
-                    "• 关闭（默认，柔和模式）：仅切换 HONOR 驱动 CameraStatus 标志（或 Windows 隐私开关），不重置硬件设备，避免通话或软件崩溃。\n" +
-                    "• 开启 (PnP)：在 Windows 系统层硬件禁用摄像头 — 仅当部分应用（如 Studio Effects）中柔和模式无法黑屏时手动开启（通话中可能导致画面定格或软件闪退）。"));
-                cbHardCameraPnp.Click += async (_, _) =>
-                {
-                    bool enableHard = cbHardCameraPnp.Checked;
-                    if (enableHard)
-                    {
-                        var confirm = MessageBox.Show(
-                            this,
-                            L.T(
-                                "⚠ Включить жёсткое отключение камеры (PnP) вручную?\n\n" +
-                                "При нажатии Fn+F8 устройство камеры будет полностью отключаться в Windows (а не только закрашиваться драйвером). " +
-                                "Если камера в этот момент используется браузером, Telegram или мессенджером, видеопоток зависнет или программа может закрыться с ошибкой.\n\n" +
-                                "Включайте этот режим только если мягкий режим драйвера не перекрывает картинку в нужной вам программе.",
-                                "⚠ Manually enable Hard Camera PnP disable?\n\n" +
-                                "Pressing Fn+F8 will fully disable the camera device in Windows instead of just blanking frames in the driver. " +
-                                "If a browser or video call app is currently using the camera, video will freeze or the app may crash.\n\n" +
-                                "Enable this only if soft driver mode fails to blank your camera in specific apps.",
-                                "⚠ 手动开启硬件级摄像头禁用 (PnP)？\n\n" +
-                                "按下 Fn+F8 将直接在 Windows 中禁用摄像头硬件设备。若此时浏览器或视频通话正在使用摄像头，可能导致画面卡死或程序崩溃。\n\n" +
-                                "仅在驱动柔和模式对特定软件无效时开启。"),
-                            "MagicTray",
-                            MessageBoxButtons.YesNo,
-                            MessageBoxIcon.Warning);
-                        if (confirm != DialogResult.Yes)
-                        {
-                            cbHardCameraPnp.Checked = false;
-                            return;
-                        }
-                    }
-
-                    HardwareSettings.CameraHardPnpDisable = enableHard;
-                    if (!enableHard && CameraMuteController.TryGetCameraPnpDisabledState() == true)
-                    {
-                        // Если пользователь отключил жёсткий PnP-режим, а камера сейчас отключена в PnP — сразу вернём её.
-                        try
-                        {
-                            _ = await PrivilegedHardware.TryRunCameraPnpTaskAsync(false, Elevation.UnlessDeclined);
-                        }
-                        catch (Exception ex)
-                        {
-                            AppLog.Error("Could not re-enable camera PnP after switching to soft mode", ex);
-                        }
-                    }
-                    _notify(enableHard
-                        ? L.T("Камера (F8): жёсткое отключение в системе (PnP).", "Camera (F8): hard system disable (PnP).", "摄像头 (F8)：已切换为硬件级禁用 (PnP)。")
-                        : L.T("Камера (F8): мягкий режим драйвера (чёрный кадр).", "Camera (F8): soft driver mode (black frame).", "摄像头 (F8)：已切换为驱动柔和黑屏模式。"));
-                };
-                fnControls.Add(cbHardCameraPnp);
-            }
+            if (BuildHardCameraPnpCheckbox(honorFnContext: true) is { } cbHardHonor)
+                fnControls.Add(cbHardHonor);
 
             var lblQuickLaptopHotkeys = new Label
             {
@@ -3293,8 +3301,8 @@ internal sealed class TrayCommandPopup : Form
         }
         else
         {
-            stack.Controls.Add(MakeCard(
-                L.T("Клавиши Fn", "Fn Keys", "Fn 快捷键"),
+            var genericFnControls = new List<Control>
+            {
                 new Label
                 {
                     Text = L.T(
@@ -3305,7 +3313,14 @@ internal sealed class TrayCommandPopup : Form
                     Tag = "muted",
                     AutoSize = true,
                     MaximumSize = new Size(cardInnerW, 0)
-                }));
+                }
+            };
+            if (BuildHardCameraPnpCheckbox(honorFnContext: false) is { } cbHardGeneric)
+                genericFnControls.Add(cbHardGeneric);
+
+            stack.Controls.Add(MakeCard(
+                L.T("Клавиши Fn и камера", "Fn Keys & Camera", "Fn 快捷键与摄像头"),
+                [.. genericFnControls]));
         }
 
         // 3. Раскладка и регистр текста (RU ↔ EN / CapsLock)
