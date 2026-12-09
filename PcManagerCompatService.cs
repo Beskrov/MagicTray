@@ -73,7 +73,11 @@ internal static class PcManagerCompatService
     private static readonly HashSet<string> BackgroundOsdProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "OSD_Daemon",
-        "osdservice"
+        "osdservice",
+        "HwOSD",
+        "OSDMainService",
+        "OSDListener",
+        "MBAOSD"
     };
 
     private static readonly Lock Gate = new();
@@ -244,10 +248,12 @@ internal static class PcManagerCompatService
         var items = new List<ConflictingSoftwareItem>();
         var live = DetectLive(bypassCache: true);
         bool osdRunning = IsBackgroundOsdRunning(bypassCache: false);
-        bool? osdServiceRunning = TryIsServiceRunning("OSDServer");
-        bool hasOsdServiceOrDir = osdServiceRunning.HasValue
-            || Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "HONOR", "OSD"))
-            || Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Huawei", "OSD"));
+        bool? osdServiceRunning = TryIsServiceRunning("OSDServer")
+            ?? TryIsServiceRunning("HuaweiOSDService")
+            ?? TryIsServiceRunning("HwOSD");
+        bool hasHuaweiOsdDir = Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Huawei", "OSD"));
+        bool hasHonorOsdDir = Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "HONOR", "OSD"));
+        bool hasOsdServiceOrDir = osdServiceRunning.HasValue || hasHonorOsdDir || hasHuaweiOsdDir;
 
         (string Name, string? Version, string? Uninstall)? pcManagerEntry = null;
         (string Name, string? Version, string? Uninstall)? osdEntry = null;
@@ -312,11 +318,15 @@ internal static class PcManagerCompatService
         }
 
         bool anyOsdRunning = osdRunning || osdServiceRunning == true;
-        if (osdEntry is not null || anyOsdRunning || osdServiceRunning.HasValue)
+        if (osdEntry is not null || anyOsdRunning || osdServiceRunning.HasValue || hasHonorOsdDir || hasHuaweiOsdDir)
         {
+            bool huaweiOsdBrand = hasHuaweiOsdDir && !hasHonorOsdDir;
+            string fallbackOsdName = huaweiOsdBrand ? "HUAWEI OSD (OSD Service)" : "HONOR OSD (OSDServer)";
             string name = osdEntry?.Name is { Length: > 0 } rawOsd
-                ? (rawOsd.Equals("OSD", StringComparison.OrdinalIgnoreCase) ? "HONOR OSD (OSD Service)" : rawOsd)
-                : "HONOR OSD (OSDServer)";
+                ? (rawOsd.Equals("OSD", StringComparison.OrdinalIgnoreCase)
+                    ? (huaweiOsdBrand ? "HUAWEI OSD (OSD Service)" : "HONOR OSD (OSD Service)")
+                    : rawOsd)
+                : fallbackOsdName;
             string status = anyOsdRunning
                 ? L.T("Служба и демон запущены (OSDServer / OSD_Daemon)", "Service & daemon running (OSDServer / OSD_Daemon)", "服务与驻留进程正在运行")
                 : L.T("Установлен (служба сейчас остановлена)", "Installed (service stopped)", "已安装（服务已停止）");
@@ -335,6 +345,60 @@ internal static class PcManagerCompatService
 
         return items;
     }
+
+    internal static bool IsConflictingOsdInstalledOrRunning(bool bypassCache = false)
+    {
+        if (IsBackgroundOsdRunning(bypassCache))
+            return true;
+
+        if (TryIsServiceRunning("OSDServer").HasValue
+            || TryIsServiceRunning("HuaweiOSDService").HasValue
+            || TryIsServiceRunning("HwOSD").HasValue)
+            return true;
+
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        foreach (string root in new[] { pf, pf86 })
+        {
+            if (string.IsNullOrWhiteSpace(root))
+                continue;
+            if (Directory.Exists(Path.Combine(root, "HONOR", "OSD"))
+                || Directory.Exists(Path.Combine(root, "Huawei", "OSD")))
+                return true;
+        }
+
+        string[] uninstallRoots =
+        [
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        ];
+        foreach (var baseKey in new[] { Registry.LocalMachine, Registry.CurrentUser })
+        {
+            foreach (string path in uninstallRoots)
+            {
+                try
+                {
+                    using var root = baseKey.OpenSubKey(path);
+                    if (root is null) continue;
+                    foreach (string subName in root.GetSubKeyNames())
+                    {
+                        using var sub = root.OpenSubKey(subName);
+                        if (sub is null) continue;
+                        string? dn = sub.GetValue("DisplayName") as string;
+                        string? pub = sub.GetValue("Publisher") as string;
+                        if (IsOsdDisplayName(dn, pub, hasOsdFolderOrService: false))
+                            return true;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool HasConflictingSoftwareOrOsd(bool bypassCache = false)
+        => DetectLive(bypassCache).Detected || IsOfficialManagerInstalled() || IsConflictingOsdInstalledOrRunning(bypassCache);
 
     internal static bool IsOfficialManagerInstalled()
     {

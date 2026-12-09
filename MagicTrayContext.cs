@@ -574,34 +574,6 @@ internal sealed class MagicTrayContext : ApplicationContext
                 "Настройка расположения всех функций, метки фоновой работы и прав администратора.",
                 "Customize menu layout, inspect background/admin badges, or disable background features.",
                 "自定义菜单布局、查看后台与管理员标记，或一键关闭所有后台功能。"));
-        menu.AddItem(
-            L.T("Конструктор пульта...", "Deck constructor...", "控制台布局..."),
-            () =>
-            {
-                TrayCommandPopup.CloseIfUnpinned();
-                DeckLayoutSettings.ShowConstructorDialog(null);
-            },
-            tooltip: L.T(
-                "Настройка карточек, отображаемых на первой вкладке «Пульт».",
-                "Choose which cards appear on the first Deck tab.",
-                "自定义首页控制台显示的卡片板块。"));
-        menu.AddItem(
-            L.T("Экспериментальное...", "Experimental...", "实验性功能..."),
-            () =>
-            {
-                TrayCommandPopup.CloseIfUnpinned();
-                ExperimentalFeaturesForm.ShowModal(
-                    null,
-                    ShowGpuBalloon,
-                    onChanged: null,
-                    restartNormalAction: SafeModeService.IsSafeMode
-                        ? () => SafeModeService.RestartWithMode(safeMode: false, ExitThread)
-                        : null);
-            },
-            tooltip: L.T(
-                "Системник/KVM, продувка и кривая кулеров, автоотключение тачпада, VBS, Office OEM и EcoQoS.",
-                "Desktop/KVM, dust clean & fan curve, touchpad auto-disable, VBS, Office OEM and EcoQoS.",
-                "桌面/KVM、风扇除尘与曲线、触控板自动禁用、VBS、Office OEM 与 EcoQoS。"));
         if (SafeModeService.IsSafeMode)
         {
             menu.AddItem(
@@ -1729,6 +1701,141 @@ internal sealed class MagicTrayContext : ApplicationContext
                         "从 HONOR 检查并安装驱动程序和固件。"));
                 return true;
 
+            case "unified_backup":
+                target.AddItem(
+                    L.T("Единый бэкап и восстановление...", "Unified Backup & Restore...", "统一备份与还原..."),
+                    () => SettingsBackupService.ShowUnifiedBackupDialog(null, ShowGpuBalloon));
+                return true;
+
+            case "shadow_boost":
+            {
+                var sbLvl = DisplayShadowBoostController.CurrentLevel;
+                target.AddItem(
+                    L.T($"Тени для шутеров: {DisplayShadowBoostController.GetLevelLabel(sbLvl)} (цикл)",
+                        $"Shooter shadow boost: {DisplayShadowBoostController.GetLevelLabel(sbLvl)} (cycle)",
+                        $"射击暗部提亮：{DisplayShadowBoostController.GetLevelLabel(sbLvl)}（循环）"),
+                    () => DisplayShadowBoostController.Cycle(ShowGpuBalloon),
+                    @checked: sbLvl != ShadowBoostLevel.Off);
+                return true;
+            }
+
+            case "blackout_curtain":
+                target.AddItem(
+                    L.T("Чёрная шторка (погасить экран)", "Blackout screen", "黑屏遮罩"),
+                    CustomHotkeyManager.TriggerBuiltInScreenOff);
+                return true;
+
+            case "display_als_brightness":
+                if (!GpuController.IsAdaptiveBrightnessSupported()) return false;
+                bool alsDispOn = GpuController.GetAdaptiveBrightnessEnabled() == true;
+                target.AddItem(
+                    L.T("Автояркость экрана (ALS)", "Display Adaptive Brightness (ALS)", "屏幕自适应亮度 (ALS)"),
+                    () => ExecuteCustomHotkeyAction("display_als_brightness_toggle", null),
+                    @checked: alsDispOn);
+                return true;
+
+            case "display_drr":
+                if (!GpuController.IsDynamicRefreshRateSupported()) return false;
+                bool drrOn = GpuController.IsDynamicRefreshRateEnabled();
+                target.AddItem(
+                    L.T("Автогерцовка Windows (DRR)", "Windows Dynamic Refresh Rate (DRR)", "Windows 动态刷新率 (DRR)"),
+                    () => ExecuteCustomHotkeyAction("display_drr_toggle", null),
+                    @checked: drrOn);
+                return true;
+
+            case "mic_mute":
+                target.AddItem(
+                    L.T("Микрофон: Вкл / Выкл (F7)", "Microphone mute toggle (F7)", "麦克风静音切换 (F7)"),
+                    HandleMicMuteKey);
+                return true;
+
+            case "camera_mute":
+                target.AddItem(
+                    L.T("Камера: Шторка приватности (F8)", "Camera privacy toggle (F8)", "摄像头隐私开关 (F8)"),
+                    HandleCameraKey);
+                return true;
+
+            case "wifi_toggle":
+                target.AddItem(
+                    L.T("Сеть: Wi-Fi (вкл/выкл)", "Wi-Fi (toggle)", "网络：Wi-Fi（开关）"),
+                    HandleWifiKey);
+                return true;
+
+            case "theme_toggle":
+                target.AddItem(
+                    ThemePalette.IsDarkActive
+                        ? L.T("Тема: Переключить на Светлую", "Theme: Switch to Light", "主题：切换为浅色")
+                        : L.T("Тема: Переключить на Тёмную", "Theme: Switch to Dark", "主题：切换为深色"),
+                    () => ExecuteCustomHotkeyAction("theme_toggle", null));
+                return true;
+
+            case "deck_constructor":
+                target.AddItem(
+                    L.T("Конструктор пульта...", "Control Deck constructor...", "控制台布局设置..."),
+                    () =>
+                    {
+                        TrayCommandPopup.CloseIfUnpinned();
+                        DeckLayoutSettings.ShowConstructorDialog(null);
+                    });
+                return true;
+
+            case "pc_manager_compat":
+                if (!PcManagerCompatService.HasConflictingSoftwareOrOsd() && HardwareSettings.PcManagerCompatMode == PcManagerCompatMode.Auto)
+                    return false;
+                target.AddItem(
+                    L.T("Режим совместимости (PC Manager / OSD)...", "Compatibility mode (PC Manager / OSD)...", "兼容模式（电脑管家 / OSD）..."),
+                    () =>
+                    {
+                        TrayCommandPopup.CloseIfUnpinned();
+                        PcManagerCompatService.ShowConflictDialog(null, ShowGpuBalloon, triggeredByStartup: false);
+                    });
+                return true;
+
+            case "experimental":
+                target.AddItem(
+                    L.T("Экспериментальное...", "Experimental features...", "实验性功能..."),
+                    () => ExecuteCustomHotkeyAction("experimental_dialog", null));
+                return true;
+
+            case "kvm_station":
+                target.AddItem(
+                    L.T("[⚠ Эксперим.] Системник / KVM-станция", "[⚠ Exp.] Desktop / KVM Station", "[⚠ 实验性] 桌面 / KVM 工作站"),
+                    () => ExecuteExperimentalQuickAction("exp_kvm_toggle"),
+                    @checked: HardwareSettings.KvmStationEnabled);
+                return true;
+
+            case "touchpad_auto":
+                target.AddItem(
+                    L.T("[⚠ Эксперим.] Автоотключение тачпада от мыши", "[⚠ Exp.] Auto-disable touchpad on mouse", "[⚠ 实验性] 外接鼠标时自动禁用触控板"),
+                    () => ExecuteExperimentalQuickAction("exp_touchpad_auto_toggle"),
+                    @checked: HardwareSettings.AutoDisableTouchpadOnMouse);
+                return true;
+
+            case "touchscreen_toggle":
+                if (!ExperimentalController.IsTouchscreenSupported()) return false;
+                target.AddItem(
+                    L.T("[⚠ Эксперим.] Сенсорный экран (HID)", "[⚠ Exp.] Touchscreen (HID)", "[⚠ 实验性] 触摸屏 (HID)"),
+                    () => ExecuteExperimentalQuickAction("exp_touchscreen_toggle"),
+                    @checked: ExperimentalController.TryGetTouchscreenDisabledState() != true);
+                return true;
+
+            case "fan_full_speed":
+                if (!HardwareCapabilities.Current.HasHonorWmi || !FanCoolingController.IsCustomCurveFeatureAvailable()) return false;
+                target.AddItem(
+                    L.T("[⚠ Эксперим.] Турбо-обдув вентиляторов 100%", "[⚠ Exp.] Full-speed fan 100%", "[⚠ 实验性] 全速强冷风扇 100%"),
+                    () => ExecuteExperimentalQuickAction("exp_fan_full_speed_toggle"),
+                    @checked: HardwareSettings.FanFullSpeedEnabled);
+                return true;
+
+            case "bios_brightness":
+            {
+                if (!HardwareCapabilities.Current.HasHonorWmi) return false;
+                var bSub = target.AddSubMenu(L.T("[⚠ Эксперим.] Яркость через BIOS WMI", "[⚠ Exp.] BIOS WMI brightness", "[⚠ 实验性] BIOS WMI 亮度"));
+                bSub.AddItem(L.T("− Шаг яркости (0x06 0x35 0)", "− Step brightness (0x06 0x35 0)", "− 降低一格亮度 (0x06 0x35 0)"), () => ExecuteExperimentalQuickAction("exp_bios_brightness_down"));
+                bSub.AddItem(L.T("+ Шаг яркости (0x06 0x35 1)", "+ Step brightness (0x06 0x35 1)", "+ 提高一格亮度 (0x06 0x35 1)"), () => ExecuteExperimentalQuickAction("exp_bios_brightness_up"));
+                return true;
+            }
+
             default:
                 return false;
         }
@@ -2041,8 +2148,18 @@ internal sealed class MagicTrayContext : ApplicationContext
             _uiDispatcher.BeginInvoke(() =>
             {
                 HardwareSettings.KeyboardBacklight = level;
+                if (level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
+                {
+                    HardwareSettings.SmartBacklightAlsLevel = level;
+                }
+                else if (level == KeyboardBacklightLevel.Off && HardwareSettings.SmartBacklightAlsEnabled)
+                {
+                    HardwareSettings.SmartBacklightAlsEnabled = false;
+                    _smartBacklight.NotifyAlsSettingsChanged();
+                }
                 _backlightSchedule.SetManualOverride();
                 _smartBacklight.NotifyManualOverride(level);
+                KeyboardBacklightMenu.NotifyBacklightStateChanged();
                 if (level != KeyboardBacklightLevel.Off)
                     _ = KeyboardBacklightMenu.SyncHardwareTimeoutSilentlyAsync();
                 if (!PcManagerCompatService.IsBackgroundOsdRunning())
@@ -3709,6 +3826,7 @@ private void HideNativeTooltip()
                     bool nextAls = !HardwareSettings.SmartBacklightAlsEnabled;
                     HardwareSettings.SmartBacklightAlsEnabled = nextAls;
                     _smartBacklight.NotifyAlsSettingsChanged();
+                    KeyboardBacklightMenu.NotifyBacklightStateChanged();
                     ShowGpuBalloon(nextAls
                         ? L.T("Автоподсветка клавиатуры (ALS) включена.", "Keyboard ALS auto-backlight enabled.", "键盘环境光自动背光已开启。")
                         : L.T("Автоподсветка клавиатуры (ALS) выключена.", "Keyboard ALS auto-backlight disabled.", "键盘环境光自动背光已关闭。"));

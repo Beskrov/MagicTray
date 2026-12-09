@@ -498,6 +498,7 @@ internal sealed class SmartBacklightService : IDisposable
                     HardwareSettings.KeyboardBacklight = next;
                     if (next is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
                         _lastActiveLevel = next;
+                    KeyboardBacklightMenu.NotifyBacklightStateChanged();
 
                     // Если за время выполнения команды крышку уже закрыли, гарантированно гасим подсветку.
                     if (next != KeyboardBacklightLevel.Off && _isLidClosed)

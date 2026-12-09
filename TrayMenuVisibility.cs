@@ -81,7 +81,24 @@ internal static class TrayMenuVisibility
         new("fan_noise_tester", "tools", "Анализатор шума вентиляторов (тестер)...", "Fan noise analyzer (trigger tester)...", "风扇噪音与触发源分析器...", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("spatial_audio", "tools", "Пространственный звук Honor (Spatial Audio)", "Honor Spatial Audio", "荣耀空间音频", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
         new("driver_backup", "tools", "Бэкап драйверов и калибровки (.zip)...", "Backup drivers & calibration (.zip)...", "备份驱动程序与校色文件 (.zip)...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
-        new("office_license", "tools", "Исправить лицензию Office (OEM)...", "Repair Office license (OEM)...", "修复 Office (OEM) 许可证...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true)
+        new("unified_backup", "tools", "Единый бэкап и восстановление...", "Unified Backup & Restore...", "统一备份与还原...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("office_license", "tools", "Исправить лицензию Office (OEM)...", "Repair Office license (OEM)...", "修复 Office (OEM) 许可证...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
+        new("shadow_boost", "io", "Высветление теней для шутеров (цикл)", "Shooter shadow boost (cycle)", "射击暗部提亮（循环）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("blackout_curtain", "io", "Чёрная шторка (погасить экран)", "Blackout screen", "黑屏遮罩（熄屏不休眠）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("display_als_brightness", "io", "Автояркость экрана по датчику света (ALS)", "Display Adaptive Brightness (ALS)", "屏幕自适应亮度 (ALS)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("display_drr", "io", "Автогерцовка Windows (DRR)", "Windows Dynamic Refresh Rate (DRR)", "Windows 动态刷新率 (DRR)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("mic_mute", "io", "Микрофон: Вкл / Выкл (F7)", "Microphone mute toggle (F7)", "麦克风静音切换 (F7)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("camera_mute", "io", "Камера: Шторка приватности (F8)", "Camera privacy toggle (F8)", "摄像头隐私开关 (F8)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("wifi_toggle", "io", "Сеть: Wi-Fi (вкл/выкл)", "Wi-Fi (toggle)", "网络：Wi-Fi（开关）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("theme_toggle", "tools", "Тема оформления (Светлая ↔ Тёмная)", "Theme (Light ↔ Dark)", "主题配色（浅色 ↔ 深色）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("deck_constructor", "tools", "Конструктор пульта...", "Control Deck constructor...", "控制台布局设置...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("pc_manager_compat", "tools", "Режим совместимости (PC Manager / OSD)...", "Compatibility mode (PC Manager / OSD)...", "兼容模式（电脑管家 / OSD）...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("experimental", "tools", "Экспериментальное...", "Experimental features...", "实验性功能...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("kvm_station", "tools", "[⚠ Эксперим.] Системник / KVM-станция", "[⚠ Exp.] Desktop / KVM Station", "[⚠ 实验性] 桌面 / KVM 工作站", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
+        new("touchpad_auto", "io", "[⚠ Эксперим.] Автоотключение тачпада от мыши", "[⚠ Exp.] Auto-disable touchpad on mouse", "[⚠ 实验性] 外接鼠标时自动禁用触控板", TrayMenuPlacement.Hidden, RequiresBackground: true, RequiresAdmin: true),
+        new("touchscreen_toggle", "io", "[⚠ Эксперим.] Сенсорный экран (HID)", "[⚠ Exp.] Touchscreen (HID)", "[⚠ 实验性] 触摸屏 (HID)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
+        new("fan_full_speed", "power", "[⚠ Эксперим.] Турбо-обдув вентиляторов 100%", "[⚠ Exp.] Full-speed fan 100%", "[⚠ 实验性] 全速强冷风扇 100%", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
+        new("bios_brightness", "io", "[⚠ Эксперим.] Яркость экрана через BIOS WMI", "[⚠ Exp.] BIOS WMI screen brightness step", "[⚠ 实验性] BIOS WMI 亮度步进", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false)
     ];
 
     private static readonly Dictionary<string, SectionDef> SectionMap =
@@ -111,14 +128,23 @@ internal static class TrayMenuVisibility
         bool? DustCleanSupported,
         bool? CustomFanCurveSupported,
         bool? ChargeTurboSupported,
-        bool? LidPowerOnSupported)
+        bool? LidPowerOnSupported,
+        bool AdaptiveBrightnessSupported = true,
+        bool DrrSupported = true,
+        bool TouchscreenSupported = true,
+        bool CompatTargetDetected = true)
     {
         internal static SupportSnapshot CaptureCurrent() => new(
             HardwareCapabilities.Current,
             HardwareSettings.DustCleanSupported,
             HardwareSettings.CustomFanCurveSupported,
             HardwareSettings.ChargeTurboSupported,
-            HardwareSettings.LidPowerOnSupported);
+            HardwareSettings.LidPowerOnSupported,
+            GpuController.IsAdaptiveBrightnessSupported(),
+            GpuController.IsDynamicRefreshRateSupported(),
+            ExperimentalController.IsTouchscreenSupported(),
+            PcManagerCompatService.HasConflictingSoftwareOrOsd()
+                || HardwareSettings.PcManagerCompatMode != PcManagerCompatMode.Auto);
     }
 
     internal static string? GetUnsupportedReason(string sectionId, SupportSnapshot s)
@@ -174,11 +200,39 @@ internal static class TrayMenuVisibility
                     return L.T("нет в BIOS", "not in BIOS", "BIOS 不支持");
                 return null;
 
+            case "display_als_brightness":
+                if (!s.AdaptiveBrightnessSupported)
+                    return L.T("нет датчика света (ALS)", "no ALS sensor", "无环境光传感器");
+                return null;
+
+            case "display_drr":
+                if (!s.DrrSupported)
+                    return L.T("экран без DRR", "display lacks DRR", "屏幕不支持 DRR");
+                return null;
+
+            case "touchscreen_toggle":
+                if (!s.TouchscreenSupported)
+                    return L.T("нет сенсорного экрана", "no touchscreen", "无触摸屏硬件");
+                return null;
+
+            case "fan_full_speed":
+                if (!s.Hardware.HasHonorWmi)
+                    return L.T("нет HONOR BIOS", "no HONOR BIOS", "无 HONOR BIOS");
+                if (s.CustomFanCurveSupported != true)
+                    return L.T("нет в BIOS", "not in BIOS", "BIOS 不支持");
+                return null;
+
+            case "pc_manager_compat":
+                if (!s.CompatTargetDetected)
+                    return L.T("нет PC Manager / OSD", "no PC Manager / OSD", "未安装管家/OSD");
+                return null;
+
             case "charge_limit":
             case "power_mode":
             case "keyboard":
             case "drivers":
             case "fn_keys":
+            case "bios_brightness":
                 if (!s.Hardware.HasHonorWmi)
                     return L.T("нет HONOR BIOS", "no HONOR BIOS", "无 HONOR BIOS");
                 return null;
@@ -358,13 +412,25 @@ internal static class TrayMenuVisibility
         _ => L.T("Инструменты и обслуживание", "Tools & Maintenance", "工具与维护")
     };
 
+    internal static Form BuildDialogForTest()
+        => CreateDialogCore(onDisableAllBackgroundServices: null, out _);
+
     internal static void ShowDialog(Action? onDisableAllBackgroundServices = null)
+    {
+        using var form = CreateDialogCore(onDisableAllBackgroundServices, out var commitOnOk);
+        if (form.ShowDialog() == DialogResult.OK)
+            commitOnOk();
+
+        ProcessEfficiency.TrimWorkingSet();
+    }
+
+    private static Form CreateDialogCore(Action? onDisableAllBackgroundServices, out Action commitOnOk)
     {
         var current = LoadLayout();
         var hwProfile = HardwareCapabilities.Current;
         var support = SupportSnapshot.CaptureCurrent();
 
-        using var form = new Form
+        var form = new Form
         {
             Text = L.T("MagicTray — Конструктор меню трея", "MagicTray — Tray Menu Constructor", "MagicTray — 托盘菜单自定义"),
             FormBorderStyle = FormBorderStyle.Sizable,
@@ -489,6 +555,16 @@ internal static class TrayMenuVisibility
 
         var rows = new List<(SectionDef Def, string? UnsupportedReason, Label Dot, Label Name, Label Badge, ComboBox Combo)>();
         var groupHeaders = new Dictionary<string, Label>(StringComparer.OrdinalIgnoreCase);
+        bool unsupportedExpanded = false;
+        Button? btnUnsupportedToggle = null;
+        var tip = new ToolTip
+        {
+            AutoPopDelay = 12000,
+            InitialDelay = 300,
+            ReshowDelay = 100,
+            ShowAlways = true
+        };
+        form.Disposed += (_, _) => tip.Dispose();
 
         void UpdateSummaryAndDots()
         {
@@ -538,6 +614,20 @@ internal static class TrayMenuVisibility
                 $"● 主菜单：{cMain}   •   ● 更多：{cExtra}   •   ● 隐藏：{cHidden}   •   ⚡ 已显示后台项：{cBgActive}{unsupportedPart}");
         }
 
+        void UpdateUnsupportedHeaderLabel(int visibleUnsupportedCount)
+        {
+            if (btnUnsupportedToggle is null)
+                return;
+            string arrow = unsupportedExpanded ? "▾" : "▸";
+            btnUnsupportedToggle.Text = unsupportedExpanded
+                ? L.T($"{arrow} Не поддерживается на этом ноутбуке ({visibleUnsupportedCount}) — свернуть",
+                      $"{arrow} Not supported on this laptop ({visibleUnsupportedCount}) — collapse",
+                      $"{arrow} 当前机型不支持（{visibleUnsupportedCount}）— 点击收起")
+                : L.T($"{arrow} Не поддерживается на этом ноутбуке ({visibleUnsupportedCount}) — развернуть",
+                      $"{arrow} Not supported on this laptop ({visibleUnsupportedCount}) — expand",
+                      $"{arrow} 当前机型不支持（{visibleUnsupportedCount}）— 点击展开");
+        }
+
         void ApplyFilter()
         {
             var mode = cmbFilter.SelectedIndex is >= 0 and <= 3
@@ -546,18 +636,36 @@ internal static class TrayMenuVisibility
 
             grid.SuspendLayout();
             var visibleGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (def, _, dot, name, badge, cmb) in rows)
+            int unsupportedMatches = 0;
+            foreach (var (def, unsupportedReason, dot, name, badge, cmb) in rows)
             {
-                bool show = MatchesFilter(def, mode);
-                dot.Visible = show;
-                name.Visible = show;
-                badge.Visible = show;
-                cmb.Visible = show;
-                if (show)
-                    visibleGroups.Add(def.Group);
+                bool matches = MatchesFilter(def, mode);
+                if (unsupportedReason is null)
+                {
+                    dot.Visible = matches;
+                    name.Visible = matches;
+                    badge.Visible = matches;
+                    cmb.Visible = matches;
+                    if (matches)
+                        visibleGroups.Add(def.Group);
+                }
+                else
+                {
+                    if (matches) unsupportedMatches++;
+                    bool show = matches && unsupportedExpanded;
+                    dot.Visible = show;
+                    name.Visible = show;
+                    badge.Visible = show;
+                    cmb.Visible = show;
+                }
             }
             foreach (var (grpId, hdr) in groupHeaders)
                 hdr.Visible = visibleGroups.Contains(grpId);
+            if (btnUnsupportedToggle is not null)
+            {
+                btnUnsupportedToggle.Visible = unsupportedMatches > 0;
+                UpdateUnsupportedHeaderLabel(unsupportedMatches);
+            }
             grid.ResumeLayout(true);
         }
 
@@ -568,31 +676,23 @@ internal static class TrayMenuVisibility
             rowComboWidth = ThemePalette.MeasureComboWidth(probeCombo, form, 155);
         }
 
+        var supportedSections = new List<SectionDef>();
+        var unsupportedSections = new List<(SectionDef Sec, string Reason)>();
+        foreach (var sec in Sections)
+        {
+            string? reason = GetUnsupportedReason(sec.Id, support);
+            if (reason is null)
+                supportedSections.Add(sec);
+            else
+                unsupportedSections.Add((sec, reason));
+        }
+
         string? lastGroup = null;
         int row = 0;
 
-        foreach (var sec in Sections)
+        void AddSectionRow(SectionDef sec, string? unsupportedReason)
         {
-            if (sec.Group != lastGroup)
-            {
-                lastGroup = sec.Group;
-                var hdr = new Label
-                {
-                    Text = GroupTitle(sec.Group),
-                    Font = ThemePalette.BoldFont,
-                    Tag = "accent",
-                    AutoSize = true,
-                    Margin = ThemePalette.ScalePadding(form, 2, row == 0 ? 2 : 10, 2, 4)
-                };
-                grid.Controls.Add(hdr, 0, row);
-                grid.SetColumnSpan(hdr, 4);
-                groupHeaders[sec.Group] = hdr;
-                row++;
-            }
-
-            string? unsupportedReason = GetUnsupportedReason(sec.Id, support);
             bool supported = unsupportedReason is null;
-
             var dot = new Label
             {
                 Text = supported ? "●" : "✕",
@@ -641,6 +741,50 @@ internal static class TrayMenuVisibility
             row++;
         }
 
+        foreach (var sec in supportedSections)
+        {
+            if (sec.Group != lastGroup)
+            {
+                lastGroup = sec.Group;
+                var hdr = new Label
+                {
+                    Text = GroupTitle(sec.Group),
+                    Font = ThemePalette.BoldFont,
+                    Tag = "accent",
+                    AutoSize = true,
+                    Margin = ThemePalette.ScalePadding(form, 2, row == 0 ? 2 : 10, 2, 4)
+                };
+                grid.Controls.Add(hdr, 0, row);
+                grid.SetColumnSpan(hdr, 4);
+                groupHeaders[sec.Group] = hdr;
+                row++;
+            }
+            AddSectionRow(sec, null);
+        }
+
+        if (unsupportedSections.Count > 0)
+        {
+            btnUnsupportedToggle = new Button
+            {
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = ThemePalette.SmallBoldFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(form, 8, 4, 10, 4),
+                Margin = ThemePalette.ScalePadding(form, 2, 12, 2, 4)
+            };
+            btnUnsupportedToggle.Click += (_, _) =>
+            {
+                unsupportedExpanded = !unsupportedExpanded;
+                ApplyFilter();
+            };
+            grid.Controls.Add(btnUnsupportedToggle, 0, row);
+            grid.SetColumnSpan(btnUnsupportedToggle, 4);
+            row++;
+
+            foreach (var (sec, reason) in unsupportedSections)
+                AddSectionRow(sec, reason);
+        }
+
         cmbFilter.SelectedIndexChanged += (_, _) => ApplyFilter();
 
         bool disableBackgroundOnSave = false;
@@ -681,6 +825,10 @@ internal static class TrayMenuVisibility
             Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 2)
         };
+        tip.SetToolTip(btnHardwarePreset, L.T(
+            "Сбросить раскладку меню под характеристики вашего ноутбука: скрывает неподдерживаемые пункты, выносит ключевое управление RTX или iGPU/CPU на первый план и убирает лишнее в «Доп. настройки».",
+            "Reset menu layout to match this laptop's hardware: hides unsupported controls and surfaces key RTX or iGPU/CPU items automatically.",
+            "按当前笔记本硬件配置重置推荐菜单布局：隐藏不支持的功能，并自动突出独显或核显/CPU 常用开关。"));
         btnHardwarePreset.Click += (_, _) =>
         {
             var auto = HardwareCapabilities.BuildInitialMenuLayout(hwProfile);
@@ -690,22 +838,7 @@ internal static class TrayMenuVisibility
             disableBackgroundOnSave = false;
             UpdateSummaryAndDots();
         };
-        var btnShowAll = new Button
-        {
-            Text = L.T("Показать скрытые", "Show hidden", "显示已隐藏项"),
-            AutoSize = true,
-            Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3),
-            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 2)
-        };
-        btnShowAll.Click += (_, _) =>
-        {
-            foreach (var (_, unsupportedReason, _, _, _, cmb) in rows)
-                if (unsupportedReason is null && cmb.SelectedIndex == (int)TrayMenuPlacement.Hidden)
-                    cmb.SelectedIndex = (int)TrayMenuPlacement.Extra;
-            disableBackgroundOnSave = false;
-            UpdateSummaryAndDots();
-        };
-        leftBtns.Controls.AddRange([btnHardwarePreset, btnShowAll]);
+        leftBtns.Controls.Add(btnHardwarePreset);
 
         var rightBtns = new FlowLayoutPanel
         {
@@ -762,7 +895,7 @@ internal static class TrayMenuVisibility
         form.Shown += (_, _) => SyncWrapWidths();
         form.Resize += (_, _) => SyncWrapWidths();
 
-        if (form.ShowDialog() == DialogResult.OK)
+        commitOnOk = () =>
         {
             var next = new Dictionary<string, TrayMenuPlacement>(StringComparer.OrdinalIgnoreCase);
             foreach (var (def, unsupportedReason, _, _, _, cmb) in rows)
@@ -777,8 +910,7 @@ internal static class TrayMenuVisibility
             ExtendedTools.Notify(disableBackgroundOnSave
                 ? L.T("Фоновые функции отключены и скрыты из меню.", "Background features disabled and hidden.", "已关闭并隐藏所有后台功能。")
                 : L.T("Конструктор меню трея сохранён.", "Tray menu layout saved.", "托盘菜单布局已保存。"));
-        }
-
-        ProcessEfficiency.TrimWorkingSet();
+        };
+        return form;
     }
 }

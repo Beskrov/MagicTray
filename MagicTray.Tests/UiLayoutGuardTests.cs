@@ -683,6 +683,18 @@ public sealed partial class UiLayoutGuardTests
                             $"KeyboardHub overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", kbIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
+
+                    using (var trayCfg = TrayMenuVisibility.BuildDialogForTest())
+                    {
+                        trayCfg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = trayCfg.Handle;
+                        ThemePalette.EnsureFormFitsContent(trayCfg, workingAreaOverride: wa);
+                        var trayIssues = ThemePalette.InspectLayoutOverflow(trayCfg);
+                        Assert.True(
+                            trayIssues.Count == 0,
+                            $"TrayMenuConstructor overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", trayIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
                 }
             });
         });

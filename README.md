@@ -33,7 +33,7 @@ MagicTray combines two complementary ways to control your laptop — a fast visu
 
 <p align="center"><img src="Assets/Screenshots/tray_constructor.png" alt="MagicTray Tray Menu Constructor" width="760"></p>
 
-- **3-way placement for all 33 modules:** keep daily essentials in the **Main menu**, move occasional tools into **Extra settings**, or hide anything you don't need (**Hidden**).
+- **3-way placement for all 50 app modules:** keep daily essentials in the **Main menu**, move occasional tools into **Extra settings**, or hide anything you don't need (**Hidden**) — newly added features stay hidden by default so only what you choose in the Constructor appears in your tray, while unsupported items collapse neatly at the bottom.
 - **Transparent requirement badges (`[Bg]` / `[Admin]` / `[No bg]`):** every feature clearly states whether it requires MagicTray running in the background, uses a one-time UAC scheduled task, or persists directly in BIOS/Windows.
 - **1-click Zero-Background Mode:** filter modules by background/admin requirements or click **Disable all background activity** to turn MagicTray into a purely manual utility with zero background timers.
 - **Adaptive hardware awareness:** automatically inspects your laptop (HONOR WMI, NVIDIA dGPU, high refresh rate, Goodix Force Pad, ALS light sensor, Charge Turbo) and disables/hides unsupported sections.

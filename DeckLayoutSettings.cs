@@ -88,6 +88,114 @@ internal static class DeckLayoutSettings
         return list.Count == 0 ? null : string.Join(';', list);
     }
 
+    internal readonly record struct DeckSupportSnapshot(
+        bool HasHonorWmi,
+        bool HasDiscreteNvidiaGpu,
+        bool SupportsHunterMode,
+        bool HasGoodixTouchpad,
+        bool HasSpatialAudioApo,
+        bool? DustCleanSupported,
+        bool? CustomFanCurveSupported,
+        bool? ChargeTurboSupported,
+        bool? LidPowerOnSupported,
+        bool HasAlsSensor,
+        bool HasDisplayAdaptiveBrightness,
+        bool HasDynamicRefreshRate,
+        bool HasMultipleRefreshRates,
+        bool HasTouchscreen,
+        bool HasMultipinCameraMft,
+        bool HasCompatTarget)
+    {
+        internal static DeckSupportSnapshot AllSupported { get; } = new(
+            HasHonorWmi: true,
+            HasDiscreteNvidiaGpu: true,
+            SupportsHunterMode: true,
+            HasGoodixTouchpad: true,
+            HasSpatialAudioApo: true,
+            DustCleanSupported: true,
+            CustomFanCurveSupported: true,
+            ChargeTurboSupported: true,
+            LidPowerOnSupported: true,
+            HasAlsSensor: true,
+            HasDisplayAdaptiveBrightness: true,
+            HasDynamicRefreshRate: true,
+            HasMultipleRefreshRates: true,
+            HasTouchscreen: true,
+            HasMultipinCameraMft: true,
+            HasCompatTarget: true);
+
+        internal static DeckSupportSnapshot CaptureCurrent()
+        {
+            var hw = HardwareCapabilities.Current;
+            bool multiHz = hw.HasHighRefreshDisplay || GpuController.GetSupportedRefreshRates().Count > 1;
+            return new(
+                HasHonorWmi: hw.HasHonorWmi,
+                HasDiscreteNvidiaGpu: hw.HasDiscreteNvidiaGpu,
+                SupportsHunterMode: hw.SupportsHunterMode,
+                HasGoodixTouchpad: hw.HasGoodixTouchpad,
+                HasSpatialAudioApo: hw.HasSpatialAudioApo,
+                DustCleanSupported: HardwareSettings.DustCleanSupported,
+                CustomFanCurveSupported: HardwareSettings.CustomFanCurveSupported,
+                ChargeTurboSupported: HardwareSettings.ChargeTurboSupported,
+                LidPowerOnSupported: HardwareSettings.LidPowerOnSupported,
+                HasAlsSensor: AmbientLightSensor.IsSensorAvailable(),
+                HasDisplayAdaptiveBrightness: GpuController.IsAdaptiveBrightnessSupported(),
+                HasDynamicRefreshRate: GpuController.IsDynamicRefreshRateSupported(),
+                HasMultipleRefreshRates: multiHz,
+                HasTouchscreen: ExperimentalController.IsTouchscreenSupported(),
+                HasMultipinCameraMft: CameraMuteController.HasMultipinCameraMftDriver(),
+                HasCompatTarget: PcManagerCompatService.HasConflictingSoftwareOrOsd()
+                    || HardwareSettings.PcManagerCompatMode != PcManagerCompatMode.Auto);
+        }
+    }
+
+    internal static bool IsDeckSectionSupported(string sectionId, DeckSupportSnapshot s) => sectionId switch
+    {
+        "deck_dgpu" => s.HasDiscreteNvidiaGpu,
+        "deck_keyboard" => s.HasHonorWmi,
+        _ => true
+    };
+
+    internal static bool IsDeckActionSupported(string actionId, DeckSupportSnapshot s) => actionId switch
+    {
+        "dgpu_toggle" or "gpu_oc_gaming" or "gpu_oc_reset" or "gpu_oc_dialog" or "open_nvidia_panel"
+            => s.HasDiscreteNvidiaGpu,
+        "hunter_toggle"
+            => s.HasHonorWmi && s.SupportsHunterMode,
+        "perf_mode_toggle" or "bios_mode_cycle" or "charge_once_100" or "charge_limit_cycle"
+            or "reboot_bios" or "kb_backlight_cycle" or "fn_lock_toggle" or "drivers_dialog"
+            or "keyboard_hub_dialog" or "create_color_profiles" or "driver_backup"
+            or "exp_bios_brightness_down" or "exp_bios_brightness_up" or "exp_legacy_backlight_toggle"
+            => s.HasHonorWmi,
+        "charge_turbo_toggle"
+            => s.HasHonorWmi && s.ChargeTurboSupported != false,
+        "lid_power_on_toggle"
+            => s.HasHonorWmi && s.LidPowerOnSupported != false,
+        "fan_dust_clean"
+            => s.HasHonorWmi && s.DustCleanSupported == true,
+        "exp_fan_full_speed_toggle" or "exp_fan_curve_balanced" or "exp_fan_curve_gaming"
+            => s.HasHonorWmi && s.CustomFanCurveSupported == true,
+        "kb_als_toggle"
+            => s.HasHonorWmi && s.HasAlsSensor,
+        "touchpad_haptics_cycle"
+            => s.HasGoodixTouchpad,
+        "spatial_audio_toggle"
+            => s.HasSpatialAudioApo,
+        "exp_touchscreen_toggle"
+            => s.HasTouchscreen,
+        "exp_camera_bios_spoof_toggle"
+            => s.HasMultipinCameraMft,
+        "display_als_brightness_toggle"
+            => s.HasDisplayAdaptiveBrightness,
+        "display_drr_toggle"
+            => s.HasDynamicRefreshRate,
+        "refresh_rate_cycle"
+            => s.HasMultipleRefreshRates,
+        "pc_manager_compat_dialog"
+            => s.HasCompatTarget,
+        _ => true
+    };
+
     internal static bool IsExperimentalAction(string? actionId)
         => !string.IsNullOrWhiteSpace(actionId)
            && (actionId.StartsWith("exp_", StringComparison.OrdinalIgnoreCase)
@@ -102,13 +210,17 @@ internal static class DeckLayoutSettings
         return L.T($"[⚠ Эксперим.] {action.Label}", $"[⚠ Exp.] {action.Label}", $"[⚠ 实验性] {action.Label}");
     }
 
-    internal static IReadOnlyList<CustomHotkeyManager.ActionDef> GetAvailableDeckActions()
-        => CustomHotkeyManager.BuildLocalizedActions()
+    internal static IReadOnlyList<CustomHotkeyManager.ActionDef> GetAvailableDeckActions(DeckSupportSnapshot? support = null)
+    {
+        var s = support ?? DeckSupportSnapshot.CaptureCurrent();
+        return CustomHotkeyManager.BuildLocalizedActions()
             .Where(a => !string.Equals(a.Id, "open_dashboard", StringComparison.OrdinalIgnoreCase)
                      && !string.Equals(a.Id, "open_url", StringComparison.OrdinalIgnoreCase)
-                     && !string.Equals(a.Id, "run_exe", StringComparison.OrdinalIgnoreCase))
+                     && !string.Equals(a.Id, "run_exe", StringComparison.OrdinalIgnoreCase)
+                     && IsDeckActionSupported(a.Id, s))
             .Select(a => a with { Label = FormatDeckActionLabel(a) })
             .ToArray();
+    }
 
     internal static IReadOnlyList<string> GetPinnedActionIds()
         => ParseActionList(HardwareSettings.DeckPinnedActionsRaw);
@@ -225,10 +337,13 @@ internal static class DeckLayoutSettings
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
         };
 
+        var support = DeckSupportSnapshot.CaptureCurrent();
         var hiddenNow = ParseHiddenSet(HardwareSettings.DeckHiddenSectionsRaw);
         var checks = new List<(string Id, CheckBox Box)>();
         foreach (var sec in Sections)
         {
+            if (!IsDeckSectionSupported(sec.Id, support))
+                continue;
             var cb = new CheckBox
             {
                 Text = L.T(sec.Ru, sec.En, sec.Zh),
@@ -263,6 +378,32 @@ internal static class DeckLayoutSettings
         };
         bodyFlow.Controls.Add(txtSearch);
 
+        var filterFlagsFlow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            MaximumSize = new Size(listWidth, 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
+        };
+        var cbOnlyPinned = new CheckBox
+        {
+            Text = L.T("Только добавленные", "Show added only", "仅显示已添加"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 14, 2)
+        };
+        var cbExcludePinned = new CheckBox
+        {
+            Text = L.T("Исключить добавленные", "Exclude added", "排除已添加"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 2)
+        };
+        filterFlagsFlow.Controls.Add(cbOnlyPinned);
+        filterFlagsFlow.Controls.Add(cbExcludePinned);
+        bodyFlow.Controls.Add(filterFlagsFlow);
+
         var lblSelectedCount = new Label
         {
             Font = ThemePalette.SmallFont,
@@ -296,9 +437,39 @@ internal static class DeckLayoutSettings
         };
         bodyFlow.Controls.Add(lblExpWarning);
 
-        var availableActions = GetAvailableDeckActions();
+        var availableActions = GetAvailableDeckActions(support);
         var pinnedOrder = GetPinnedActionIds().ToList();
         bool syncingChecklist = false;
+        bool syncingFilterFlags = false;
+        bool pendingSaveNotify = false;
+        var notifyTimer = new System.Windows.Forms.Timer { Interval = 220 };
+        notifyTimer.Tick += (_, _) =>
+        {
+            notifyTimer.Stop();
+            if (pendingSaveNotify)
+            {
+                pendingSaveNotify = false;
+                onSaved?.Invoke();
+            }
+        };
+        void ScheduleParentDeckRefresh()
+        {
+            if (onSaved is null)
+                return;
+            pendingSaveNotify = true;
+            notifyTimer.Stop();
+            notifyTimer.Start();
+        }
+        form.FormClosed += (_, _) =>
+        {
+            notifyTimer.Stop();
+            notifyTimer.Dispose();
+            if (pendingSaveNotify)
+            {
+                pendingSaveNotify = false;
+                onSaved?.Invoke();
+            }
+        };
 
         void UpdateCountLabel()
         {
@@ -312,11 +483,14 @@ internal static class DeckLayoutSettings
         void PopulateChecklist(string filterText)
         {
             syncingChecklist = true;
+            int prevTop = clbActions.TopIndex;
             clbActions.BeginUpdate();
             try
             {
                 clbActions.Items.Clear();
                 string needle = filterText.Trim();
+                bool onlyPinned = cbOnlyPinned.Checked;
+                bool excludePinned = cbExcludePinned.Checked;
                 foreach (var act in availableActions)
                 {
                     if (!string.IsNullOrEmpty(needle)
@@ -326,8 +500,14 @@ internal static class DeckLayoutSettings
                         continue;
                     }
                     bool isChecked = pinnedOrder.Any(id => string.Equals(id, act.Id, StringComparison.OrdinalIgnoreCase));
+                    if (onlyPinned && !isChecked)
+                        continue;
+                    if (excludePinned && isChecked)
+                        continue;
                     clbActions.Items.Add(new ActionListEntry(act.Id, act.Label), isChecked);
                 }
+                if (prevTop >= 0 && prevTop < clbActions.Items.Count)
+                    clbActions.TopIndex = prevTop;
             }
             finally
             {
@@ -336,6 +516,23 @@ internal static class DeckLayoutSettings
             }
             UpdateCountLabel();
         }
+
+        cbOnlyPinned.CheckedChanged += (_, _) =>
+        {
+            if (syncingFilterFlags) return;
+            syncingFilterFlags = true;
+            if (cbOnlyPinned.Checked) cbExcludePinned.Checked = false;
+            syncingFilterFlags = false;
+            PopulateChecklist(txtSearch.Text);
+        };
+        cbExcludePinned.CheckedChanged += (_, _) =>
+        {
+            if (syncingFilterFlags) return;
+            syncingFilterFlags = true;
+            if (cbExcludePinned.Checked) cbOnlyPinned.Checked = false;
+            syncingFilterFlags = false;
+            PopulateChecklist(txtSearch.Text);
+        };
 
         clbActions.ItemCheck += (_, e) =>
         {
@@ -353,7 +550,16 @@ internal static class DeckLayoutSettings
 
             SetPinnedActions(pinnedOrder);
             UpdateCountLabel();
-            onSaved?.Invoke();
+            ScheduleParentDeckRefresh();
+
+            if (cbOnlyPinned.Checked || cbExcludePinned.Checked)
+            {
+                form.BeginInvoke(() =>
+                {
+                    if (!form.IsDisposed)
+                        PopulateChecklist(txtSearch.Text);
+                });
+            }
         };
 
         txtSearch.TextChanged += (_, _) => PopulateChecklist(txtSearch.Text);
@@ -403,7 +609,7 @@ internal static class DeckLayoutSettings
             cb.CheckedChanged += (_, _) =>
             {
                 SetVisible(capturedId, cb.Checked);
-                onSaved?.Invoke();
+                ScheduleParentDeckRefresh();
             };
         }
 

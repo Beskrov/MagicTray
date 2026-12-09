@@ -918,13 +918,24 @@ internal static class HubDialogs
             L.T("Подсветка клавиатуры и умный таймер", "Keyboard Backlight & Smart Timer", "键盘背光与智能定时"));
 
         var lvlFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true };
-        var lvlButtons = new List<Button>();
+        var lvlButtons = new List<(KeyboardBacklightLevel Level, Button Btn)>();
         var cur = HardwareSettings.KeyboardBacklight;
         CheckBox? cbAlsRef = null;
         Label? lblAlsTargetNote = null;
         bool syncingAlsUi = false;
         void SyncAlsTargetNote()
         {
+            var curLevelNow = HardwareSettings.KeyboardBacklight;
+            Button? match = null;
+            foreach (var (lvl, btn) in lvlButtons)
+            {
+                if (lvl == curLevelNow)
+                {
+                    match = btn;
+                    break;
+                }
+            }
+            HubBuilder.RefreshGroupHighlight(lvlButtons.Select(x => x.Btn), match);
             if (cbAlsRef is not null)
             {
                 syncingAlsUi = true;
@@ -937,9 +948,9 @@ internal static class HubDialogs
                     ? L.T("Сильная", "Strong", "强光")
                     : L.T("Слабая", "Weak", "弱光");
                 lblAlsTargetNote.Text = L.T(
-                    $"Уровень при автоподсветке (ALS): {levelName} (задаётся кнопками «Слабая»/«Сильная» выше; нажатие «Выключена» снимает галочку Авто ALS).",
-                    $"Auto ALS brightness level: {levelName} (pick Weak/Strong above; clicking Off immediately unchecks Auto ALS).",
-                    $"自动 ALS 亮起亮度：{levelName}（在上方选择“弱光/强光”即可设定；点击“关闭”会立即取消勾选自动 ALS）。");
+                    $"Уровень при автоподсветке (ALS): {levelName} (задаётся кнопками «Слабая»/«Сильная» выше или Fn+Пробел; выключение снимает галочку Авто ALS).",
+                    $"Auto ALS brightness level: {levelName} (pick Weak/Strong above or Fn+Space; turning off unchecks Auto ALS).",
+                    $"自动 ALS 亮起亮度：{levelName}（可通过上方按钮或 Fn+空格设定；关闭时会立即取消勾选自动 ALS）。");
             }
         }
         void AddLvlBtn(string text, KeyboardBacklightLevel level)
@@ -955,10 +966,9 @@ internal static class HubDialogs
             b.Click += async (_, _) =>
             {
                 await KeyboardBacklightMenu.ApplyLevelAsync(level, schedule, smartBacklight);
-                HubBuilder.RefreshGroupHighlight(lvlButtons, b);
                 SyncAlsTargetNote();
             };
-            lvlButtons.Add(b);
+            lvlButtons.Add((level, b));
             lvlFlow.Controls.Add(b);
         }
         AddLvlBtn(L.T("Выключена", "Off", "关闭"), KeyboardBacklightLevel.Off);
@@ -1283,8 +1293,23 @@ internal static class HubDialogs
                 var alsPreviewTimer = new System.Windows.Forms.Timer { Interval = 2000 };
                 alsPreviewTimer.Tick += (_, _) => RefreshAlsStatus();
                 alsPreviewTimer.Start();
+                void OnHubBacklightChanged()
+                {
+                    if (hub.Form.IsDisposed)
+                        return;
+                    try
+                    {
+                        if (hub.Form.InvokeRequired)
+                            hub.Form.BeginInvoke(SyncAlsTargetNote);
+                        else
+                            SyncAlsTargetNote();
+                    }
+                    catch { }
+                }
+                KeyboardBacklightMenu.BacklightStateChanged += OnHubBacklightChanged;
                 hub.Form.Disposed += (_, _) =>
                 {
+                    KeyboardBacklightMenu.BacklightStateChanged -= OnHubBacklightChanged;
                     alsPreviewTimer.Stop();
                     alsPreviewTimer.Dispose();
                     if (!HardwareSettings.SmartBacklightAlsEnabled)

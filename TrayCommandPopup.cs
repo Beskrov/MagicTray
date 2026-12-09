@@ -1626,9 +1626,31 @@ internal sealed class TrayCommandPopup : Form
             var kbFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
             kbFlow.Controls.Add(new Label { Text = L.T("Клавиатура:", "Keyboard:", "键盘："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) });
             var curKb = HardwareSettings.KeyboardBacklight;
-            var kbBtns = new List<Button>();
+            var kbBtns = new List<(KeyboardBacklightLevel Level, Button Btn)>();
             CheckBox? cbQuickAls = null;
             bool syncingQuickAls = false;
+            void SyncQuickKbUi()
+            {
+                if (IsDisposed)
+                    return;
+                var activeLvl = HardwareSettings.KeyboardBacklight;
+                Button? activeBtn = null;
+                foreach (var (lvl, btn) in kbBtns)
+                {
+                    if (lvl == activeLvl)
+                    {
+                        activeBtn = btn;
+                        break;
+                    }
+                }
+                RefreshButtonGroup(kbBtns.Select(x => x.Btn), activeBtn);
+                if (cbQuickAls is not null)
+                {
+                    syncingQuickAls = true;
+                    cbQuickAls.Checked = HardwareSettings.SmartBacklightAlsEnabled;
+                    syncingQuickAls = false;
+                }
+            }
             void AddKb(string text, KeyboardBacklightLevel lvl, string tip)
             {
                 var b = new Button { Text = text, Tag = curKb == lvl ? "primary" : null, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2) };
@@ -1636,15 +1658,9 @@ internal sealed class TrayCommandPopup : Form
                 b.Click += async (_, _) =>
                 {
                     await KeyboardBacklightMenu.ApplyLevelAsync(lvl, _schedule, _smartBacklight);
-                    RefreshButtonGroup(kbBtns, b);
-                    if (cbQuickAls is not null)
-                    {
-                        syncingQuickAls = true;
-                        cbQuickAls.Checked = HardwareSettings.SmartBacklightAlsEnabled;
-                        syncingQuickAls = false;
-                    }
+                    SyncQuickKbUi();
                 };
-                kbBtns.Add(b);
+                kbBtns.Add((lvl, b));
                 kbFlow.Controls.Add(b);
             }
             AddKb(L.T("Выкл", "Off", "关"), KeyboardBacklightLevel.Off, L.T("Выключить подсветку клавиш и сразу отключить Авто ALS.", "Turn keyboard backlight off and uncheck Auto ALS.", "关闭键盘背光并取消勾选自动 ALS。"));
@@ -1671,6 +1687,7 @@ internal sealed class TrayCommandPopup : Form
                         return;
                     HardwareSettings.SmartBacklightAlsEnabled = cbQuickAls.Checked;
                     _smartBacklight.NotifyAlsSettingsChanged();
+                    KeyboardBacklightMenu.NotifyBacklightStateChanged();
                 };
                 kbFlow.Controls.Add(cbQuickAls);
             }
@@ -1679,6 +1696,21 @@ internal sealed class TrayCommandPopup : Form
                 HardwareSettings.SmartBacklightAlsEnabled = false;
                 _smartBacklight.SyncTimerState();
             }
+            void OnBacklightChangedFromElsewhere()
+            {
+                if (IsDisposed)
+                    return;
+                try
+                {
+                    if (InvokeRequired)
+                        BeginInvoke(SyncQuickKbUi);
+                    else
+                        SyncQuickKbUi();
+                }
+                catch { }
+            }
+            KeyboardBacklightMenu.BacklightStateChanged += OnBacklightChangedFromElsewhere;
+            kbFlow.Disposed += (_, _) => KeyboardBacklightMenu.BacklightStateChanged -= OnBacklightChangedFromElsewhere;
 
             var btnKbHub = new Button
             {
@@ -3809,7 +3841,10 @@ internal sealed class TrayCommandPopup : Form
         }
 
         var competing = PcManagerCompatService.DetectLive();
-        if (ShouldShowPcManagerCompatCard(competing.Detected, PcManagerCompatService.IsOfficialManagerInstalled(), HardwareSettings.PcManagerCompatMode))
+        bool hasCompatTarget = competing.Detected
+            || PcManagerCompatService.IsOfficialManagerInstalled()
+            || PcManagerCompatService.IsConflictingOsdInstalledOrRunning();
+        if (ShouldShowPcManagerCompatCard(competing.Detected, hasCompatTarget, HardwareSettings.PcManagerCompatMode))
         {
             var lblCompatStatus = new Label
             {
@@ -3822,15 +3857,18 @@ internal sealed class TrayCommandPopup : Form
             void SyncCompatStatus(bool bypassCache = false)
             {
                 var live = bypassCache ? PcManagerCompatService.DetectLive(bypassCache: true) : competing;
+                bool osdInstalledOrRunning = PcManagerCompatService.IsConflictingOsdInstalledOrRunning(bypassCache);
                 var m = HardwareSettings.PcManagerCompatMode;
                 string detectedText = live.Detected
                     ? L.T(
                         $"Обнаружен {live.PrimaryAppName} ({string.Join(", ", live.MatchedProcesses)})",
                         $"Detected {live.PrimaryAppName} ({string.Join(", ", live.MatchedProcesses)})",
                         $"检测到 {live.PrimaryAppName}（{string.Join(", ", live.MatchedProcesses)}）")
-                    : L.T("Фирменная программа менеджера не обнаружена", "Official PC Manager is not detected", "未检测到官方电脑管家");
+                    : osdInstalledOrRunning
+                        ? L.T("Обнаружена фоновая служба OSD (HONOR / HUAWEI OSD)", "Detected vendor OSD service (HONOR / HUAWEI OSD)", "检测到官方 OSD 后台服务")
+                        : L.T("Фирменная программа менеджера не обнаружена", "Official PC Manager is not detected", "未检测到官方电脑管家");
                 lblCompatStatus.Text = $"{detectedText}\n{L.T("Режим:", "Mode:", "模式：")} {PcManagerCompatService.FormatModeLabel(m)}";
-                lblCompatStatus.Tag = live.Detected ? "accent" : "muted";
+                lblCompatStatus.Tag = (live.Detected || osdInstalledOrRunning) ? "accent" : "muted";
                 ThemePalette.Apply(lblCompatStatus);
             }
 
@@ -3842,7 +3880,10 @@ internal sealed class TrayCommandPopup : Form
                 AutoSize = true,
                 Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4)
             };
-            Tip(btnCompat, L.T("Выберите, как MagicTray взаимодействует с запущенным HONOR PC Manager (уступать Fn+F7…F12, подсветку и зарядку или полностью управлять самому).", "Choose how MagicTray coexists with HONOR PC Manager (yield Fn keys/charging or take full control).", "设置 MagicTray 与官方 HONOR PC Manager 共存时的功能让渡策略。"));
+            Tip(btnCompat, L.T(
+                "Выберите, как MagicTray взаимодействует с HONOR / HUAWEI PC Manager и службами OSD (уступать клавиши Fn, подсветку и зарядку или полностью управлять самому), либо удалите мешающие компоненты.",
+                "Choose how MagicTray coexists with HONOR / HUAWEI PC Manager and OSD services (yield Fn keys/charging or take full control), or uninstall conflicting tools.",
+                "设置 MagicTray 与官方 HONOR / HUAWEI 电脑管家及 OSD 服务共存时的策略，或卸载冲突组件。"));
             btnCompat.Click += (_, _) =>
             {
                 RunModalChild(() => PcManagerCompatService.ShowConflictDialog(null, _notify, triggeredByStartup: false), hideWhileOpen: true);
@@ -3851,7 +3892,7 @@ internal sealed class TrayCommandPopup : Form
             };
 
             stack.Controls.Add(MakeCard(
-                L.T("Совместимость с фирменной программой менеджера", "Official PC Manager Compatibility", "与官方电脑管家兼容"),
+                L.T("Режим совместимости (PC Manager / OSD)", "Compatibility Mode (PC Manager / OSD)", "兼容模式（电脑管家 / OSD）"),
                 lblCompatStatus,
                 btnCompat));
         }

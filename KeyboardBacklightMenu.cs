@@ -6,6 +6,10 @@ namespace MagicTray;
 /// </summary>
 internal static class KeyboardBacklightMenu
 {
+    internal static event Action? BacklightStateChanged;
+
+    internal static void NotifyBacklightStateChanged() => BacklightStateChanged?.Invoke();
+
     private static readonly (KeyboardBacklightLevel Level, string Ru, string En, string Zh)[] Levels =
     [
         (KeyboardBacklightLevel.Off, "Выключена", "Off", "关闭"),
@@ -217,6 +221,7 @@ internal static class KeyboardBacklightMenu
                 smartService.NotifyManualOverride(level);
                 if (level == KeyboardBacklightLevel.Off)
                     smartService.NotifyAlsSettingsChanged();
+                NotifyBacklightStateChanged();
             });
     }
 

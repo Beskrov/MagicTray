@@ -2483,7 +2483,7 @@ public class Wave2Tests
     [Fact]
     public void DeckLayoutSettings_ExperimentalActions_MarkedWithCautionAndPinAllowed()
     {
-        var available = DeckLayoutSettings.GetAvailableDeckActions();
+        var available = DeckLayoutSettings.GetAvailableDeckActions(DeckLayoutSettings.DeckSupportSnapshot.AllSupported);
         var byId = available.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
 
         string[] expectedExperimentalIds =
@@ -2512,6 +2512,65 @@ public class Wave2Tests
         Assert.False(DeckLayoutSettings.IsExperimentalAction("camera_mute_toggle"));
         Assert.False(DeckLayoutSettings.IsExperimentalAction("win_devmgmt"));
         Assert.Equal(92, CustomHotkeyManager.BuildLocalizedActions().Length);
+
+        var bareSupport = new DeckLayoutSettings.DeckSupportSnapshot(
+            HasHonorWmi: false,
+            HasDiscreteNvidiaGpu: false,
+            SupportsHunterMode: false,
+            HasGoodixTouchpad: false,
+            HasSpatialAudioApo: false,
+            DustCleanSupported: false,
+            CustomFanCurveSupported: false,
+            ChargeTurboSupported: false,
+            LidPowerOnSupported: false,
+            HasAlsSensor: false,
+            HasDisplayAdaptiveBrightness: false,
+            HasDynamicRefreshRate: false,
+            HasMultipleRefreshRates: false,
+            HasTouchscreen: false,
+            HasMultipinCameraMft: false,
+            HasCompatTarget: false);
+        var bareIds = DeckLayoutSettings.GetAvailableDeckActions(bareSupport).Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("dgpu_toggle", bareIds);
+        Assert.DoesNotContain("exp_touchscreen_toggle", bareIds);
+        Assert.DoesNotContain("fan_dust_clean", bareIds);
+        Assert.DoesNotContain("exp_camera_bios_spoof_toggle", bareIds);
+        Assert.Contains("camera_mute_toggle", bareIds);
+    }
+
+    [Fact]
+    public void TrayMenuVisibility_AllNewAppSectionsDefaultHidden_AndHuaweiOsdRecognized()
+    {
+        var defaults = TrayMenuVisibility.ParseLayout(null);
+        string[] hiddenByDefaultNewIds =
+        [
+            "unified_backup",
+            "shadow_boost",
+            "blackout_curtain",
+            "display_als_brightness",
+            "display_drr",
+            "mic_mute",
+            "camera_mute",
+            "wifi_toggle",
+            "theme_toggle",
+            "deck_constructor",
+            "pc_manager_compat",
+            "experimental",
+            "kvm_station",
+            "touchpad_auto",
+            "touchscreen_toggle",
+            "fan_full_speed",
+            "bios_brightness"
+        ];
+        foreach (string id in hiddenByDefaultNewIds)
+        {
+            Assert.True(defaults.TryGetValue(id, out var place), $"Missing TrayMenuVisibility section: {id}");
+            Assert.Equal(TrayMenuPlacement.Hidden, place);
+        }
+
+        Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["HwOSD.exe"]));
+        Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["OSDMainService"]));
+        Assert.Equal(50, TrayMenuVisibility.Sections.Length);
     }
 
     [Fact]
