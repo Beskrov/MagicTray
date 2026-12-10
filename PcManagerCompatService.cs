@@ -434,9 +434,23 @@ internal static class PcManagerCompatService
     }
 
     internal static bool HasConflictingSoftwareOrOsd(bool bypassCache = false)
-        => DetectLive(bypassCache).Detected || IsOfficialManagerInstalled() || IsConflictingOsdInstalledOrRunning(bypassCache);
+        => DetectLive(bypassCache).Detected || IsOfficialManagerInstalled(bypassCache) || IsConflictingOsdInstalledOrRunning(bypassCache);
 
-    internal static bool IsOfficialManagerInstalled()
+    private static bool? _cachedOfficialManagerInstalled;
+    private static long _cachedOfficialManagerInstalledTick;
+
+    internal static bool IsOfficialManagerInstalled(bool bypassCache = false)
+    {
+        if (!bypassCache && _cachedOfficialManagerInstalled is { } cached && Environment.TickCount64 - _cachedOfficialManagerInstalledTick < 15_000)
+            return cached;
+
+        bool result = ProbeOfficialManagerInstalled();
+        _cachedOfficialManagerInstalled = result;
+        _cachedOfficialManagerInstalledTick = Environment.TickCount64;
+        return result;
+    }
+
+    private static bool ProbeOfficialManagerInstalled()
     {
         try
         {

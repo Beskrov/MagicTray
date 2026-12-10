@@ -545,6 +545,7 @@ internal static class TrayMenuVisibility
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        grid.SuspendLayout();
 
         string[] placeLabels =
         [
@@ -798,6 +799,7 @@ internal static class TrayMenuVisibility
             UpdateSummaryAndDots();
         };
 
+        grid.ResumeLayout(false);
         scroll.Controls.Add(grid);
         outer.Controls.Add(scroll, 0, 3);
 

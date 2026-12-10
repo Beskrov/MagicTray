@@ -247,8 +247,13 @@ internal static class CameraMuteController
         return found;
     }
 
-    internal static CameraBiosSpoofDiagnostics ProbeCameraBiosSpoofDiagnostics()
+    private static CameraBiosSpoofDiagnostics? _cachedCameraSpoofDiag;
+    private static long _cachedCameraSpoofDiagTick;
+
+    internal static CameraBiosSpoofDiagnostics ProbeCameraBiosSpoofDiagnostics(bool forceRefresh = false)
     {
+        if (!forceRefresh && _cachedCameraSpoofDiag is not null && Environment.TickCount64 - _cachedCameraSpoofDiagTick < 15_000)
+            return _cachedCameraSpoofDiag;
         bool hasMultipin = HasMultipinCameraMftDriver();
         bool hasSonix = HasSonixCameraMftDriver();
         bool studio = HasWindowsStudioEffectsActive();
@@ -258,7 +263,7 @@ internal static class CameraMuteController
         bool currentOk = IsMultipinModelAllowlisted(currentBios, models);
         string? recommended = ResolveRecommendedMultipinModel(realSmbios, models);
         bool recommendEnable = hasMultipin && !currentOk;
-        return new CameraBiosSpoofDiagnostics(
+        var result = new CameraBiosSpoofDiagnostics(
             hasMultipin,
             hasSonix,
             studio,
@@ -268,6 +273,9 @@ internal static class CameraMuteController
             models,
             recommended,
             recommendEnable);
+        _cachedCameraSpoofDiag = result;
+        _cachedCameraSpoofDiagTick = Environment.TickCount64;
+        return result;
     }
 
     internal static bool ShouldUseCameraBiosSpoof()

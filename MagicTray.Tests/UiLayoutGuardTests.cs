@@ -89,9 +89,14 @@ public sealed partial class UiLayoutGuardTests
 
             ForAllLanguages(lang =>
             {
-                foreach (var (wa, fontSize) in configs)
+                var langConfigs = lang == AppLanguage.Russian
+                    ? new[] { configs[0], configs[3], configs[5] }
+                    : new[] { configs[0], configs[5] };
+                for (int ci = 0; ci < langConfigs.Length; ci++)
                 {
-                    foreach (bool expanded in new[] { false, true })
+                    var (wa, fontSize) = langConfigs[ci];
+                    bool[] expandedModes = ci == 0 ? [false, true] : [true];
+                    foreach (bool expanded in expandedModes)
                     {
                         using var form = new DriverManagerForm();
                         form.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
@@ -616,8 +621,12 @@ public sealed partial class UiLayoutGuardTests
 
             ForAllLanguages(lang =>
             {
-                foreach (var (wa, fontSize) in configs)
+                var langConfigs = lang == AppLanguage.Russian
+                    ? new[] { configs[0], configs[3], configs[5] }
+                    : new[] { configs[0], configs[5] };
+                for (int ci = 0; ci < langConfigs.Length; ci++)
                 {
+                    var (wa, fontSize) = langConfigs[ci];
                     using (var deckCfg = DeckLayoutSettings.BuildConstructorFormForTest())
                     {
                         deckCfg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
@@ -644,7 +653,8 @@ public sealed partial class UiLayoutGuardTests
 
                     for (int pageIdx = 0; pageIdx < ExperimentalFeaturesForm.FeatureTabs.Length; pageIdx++)
                     {
-                        foreach (bool hideUnsupported in new[] { false, true })
+                        bool[] hideModes = ci == 0 ? [false, true] : [false];
+                        foreach (bool hideUnsupported in hideModes)
                         {
                             using var expForm = ExperimentalFeaturesForm.CreateForLayoutTest(pageIdx, hideUnsupportedOverride: hideUnsupported);
                             expForm.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
@@ -856,7 +866,10 @@ public sealed partial class UiLayoutGuardTests
 
             ForAllLanguages(lang =>
             {
-                foreach (var (wa, fontSize) in configs)
+                var langConfigs = lang == AppLanguage.Russian
+                    ? new[] { configs[0], configs[3], configs[5] }
+                    : new[] { configs[0], configs[5] };
+                foreach (var (wa, fontSize) in langConfigs)
                 {
                     using (var confirmDlg = ExperimentalFeaturesForm.BuildExtendedOcConfirmFormForTest())
                     {

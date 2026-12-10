@@ -894,6 +894,7 @@ internal sealed class EasterEggForm : Form
             public float Volume;
         }
 
+        internal static volatile bool SuppressAudioOutput;
         private readonly object _voiceLock = new();
         private readonly List<SynthVoice> _voices = new(MaxVoices);
         private Thread? _audioThread;
@@ -987,6 +988,7 @@ internal sealed class EasterEggForm : Form
 
         internal void Play(int startFreqHz, int endFreqHz, int durationMs, bool priority = false)
         {
+            if (SuppressAudioOutput) return;
             int clampedMs = Math.Clamp(durationMs, 65, 260);
             int clampedStart = Math.Clamp(startFreqHz, 80, 4000);
             int clampedEnd = Math.Clamp(endFreqHz, 80, 4000);

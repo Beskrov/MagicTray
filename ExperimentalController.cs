@@ -28,8 +28,14 @@ internal static partial class ExperimentalController
         string WakeArmedSummary,
         int? CurrentAcHibernateSeconds);
 
-    internal static KvmDiagnosticStatus ProbeKvmCapabilities()
+    private static KvmDiagnosticStatus? _cachedKvmStatus;
+    private static long _cachedKvmStatusTick;
+    internal static void InvalidateKvmProbeCache() => _cachedKvmStatus = null;
+
+    internal static KvmDiagnosticStatus ProbeKvmCapabilities(bool forceRefresh = false)
     {
+        if (!forceRefresh && _cachedKvmStatus is not null && Environment.TickCount64 - _cachedKvmStatusTick < 15_000)
+            return _cachedKvmStatus.Value;
         string sleepOut = RunPowerCfg("/a");
         bool s0 = sleepOut.Contains("S0", StringComparison.OrdinalIgnoreCase);
         bool s3 = Regex.IsMatch(sleepOut, @"\bS3\b", RegexOptions.IgnoreCase);
@@ -50,7 +56,10 @@ internal static partial class ExperimentalController
 
         int? acHibSec = QueryCurrentAcHibernateSeconds();
         // На ноутбуках Honor ACPI-контроллер не поддерживает S5 Wake-on-USB при полном обесточивании.
-        return new KvmDiagnosticStatus(s0, s3, s4, SupportsS5UsbWake: false, armedSummary, acHibSec);
+        var result = new KvmDiagnosticStatus(s0, s3, s4, SupportsS5UsbWake: false, armedSummary, acHibSec);
+        _cachedKvmStatus = result;
+        _cachedKvmStatusTick = Environment.TickCount64;
+        return result;
     }
 
     internal static int? QueryCurrentAcHibernateSeconds()
@@ -77,6 +86,7 @@ internal static partial class ExperimentalController
 
     internal static bool ApplyKvmAcHibernatePolicy(bool preventHibernateOnAc)
     {
+        InvalidateKvmProbeCache();
         try
         {
             if (preventHibernateOnAc)
@@ -372,16 +382,31 @@ internal static partial class ExperimentalController
 
     private const int SmDigitizer = 94;
 
-    internal static bool IsTouchscreenSupported()
+    private static bool? _cachedTouchscreenSupported;
+    private static long _cachedTouchscreenSupportedTick;
+
+    internal static bool IsTouchscreenSupported(bool bypassCache = false)
     {
+        if (!bypassCache && _cachedTouchscreenSupported is { } cached && Environment.TickCount64 - _cachedTouchscreenSupportedTick < 15_000)
+            return cached;
+
+        bool supported;
         try
         {
             int digitizer = GetSystemMetrics(SmDigitizer);
             if ((digitizer & 0xC0) != 0) // NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH
-                return TryGetHidDeviceDisabledStateByHardwareId("HID_DEVICE_UP:000D_U:0004").HasValue;
+                supported = TryGetHidDeviceDisabledStateByHardwareId("HID_DEVICE_UP:000D_U:0004").HasValue;
+            else
+                supported = TryGetHidDeviceDisabledStateByHardwareId("HID_DEVICE_UP:000D_U:0004").HasValue;
         }
-        catch { }
-        return TryGetHidDeviceDisabledStateByHardwareId("HID_DEVICE_UP:000D_U:0004").HasValue;
+        catch
+        {
+            supported = TryGetHidDeviceDisabledStateByHardwareId("HID_DEVICE_UP:000D_U:0004").HasValue;
+        }
+
+        _cachedTouchscreenSupported = supported;
+        _cachedTouchscreenSupportedTick = Environment.TickCount64;
+        return supported;
     }
 
     internal static bool? TryGetTouchscreenDisabledState()
