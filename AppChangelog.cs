@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.5.1",
+            "2026-12-10",
+            () => L.T(
+                "• Исправление питания гибридных CPU (Intel Core Ultra / P+E+LP-E): исправлены GUID параметров Windows PERFEPP/1/2, PROCFREQMAX/1/2 и PROCTHROTTLEMAX/1/2 для всех классов ядер, а также добавлен гарантированный сброс временных ограничений процессора и политики охлаждения (PROCTHROTTLEMAX = 100%, PERFEPP = 50%, SYSCOOLPOL = Активный) при выходе из профиля и после перезагрузки.\r\n" +
+                "• Анализатор шума вентиляторов: добавлена расшифровка служб внутри нагруженных процессов svchost.exe (Schedule, Winmgmt и др.), автоматическое обнаружение зацикленной системной задачи Windows 11 (GovernedFeatureUsageProcessing / taskhostw.exe) и предупреждение о скрытой нагрузке короткоживущих процессов.\r\n" +
+                "• Пульт и уведомления: кнопка «Только внешний экран» теперь корректно подсвечивается в активном состоянии, добавлены всплывающие уведомления при автоматическом отключении/включении тачпада по внешней мыши, а также исправлена компоновка карточек заряда на узких и Multi-DPI экранах.",
+                "• Hybrid CPU power GUIDs & baseline reset (Intel Core Ultra / P+E+LP-E): fixed Windows power setting GUIDs for PERFEPP/1/2, PROCFREQMAX/1/2, and PROCTHROTTLEMAX/1/2 across all hybrid core classes, and added automatic baseline restoration (PROCTHROTTLEMAX = 100%, PERFEPP = 50%, SYSCOOLPOL = Active) when leaving temporary profiles or after reboot.\r\n" +
+                "• Fan Noise Analyzer: added Windows service resolution for busy svchost.exe processes (Schedule, Winmgmt, etc.), automatic detection of runaway Windows 11 Task Scheduler loops (GovernedFeatureUsageProcessing / taskhostw.exe), and warnings for unattributed short-lived process CPU load.\r\n" +
+                "• Control Deck & notifications: fixed active highlight on the \"External display only\" button, added toast notifications when auto-disabling/re-enabling the touchpad on external mouse connect/disconnect, and fixed BatteryCards Multi-DPI layout clamping on narrow screens.",
+                "• 混合架构 CPU 电源 GUID 与基线恢复（Intel Core Ultra / P+E+LP-E）：修复所有混合核心类别的 Windows 电源 GUID（PERFEPP/1/2、PROCFREQMAX/1/2、PROCTHROTTLEMAX/1/2），并在退出临时配置或重启后自动恢复默认 CPU 与主动散热策略（PROCTHROTTLEMAX = 100%、PERFEPP = 50%、SYSCOOLPOL = 主动）。\r\n" +
+                "• 风扇噪音分析器：支持解析高占用 svchost.exe 内部承载的 Windows 服务（Schedule、Winmgmt 等），自动识别 Windows 11 计划任务异常循环（GovernedFeatureUsageProcessing / taskhostw.exe），并提示短生命周期进程导致的隐性 CPU 负载。\r\n" +
+                "• 控制台与通知：修复“仅外接显示器”按钮的激活高亮状态，新增外接鼠标自动禁用/恢复触控板时的弹窗通知，并修复窄屏与多 DPI 下充电卡片的布局裁剪问题。")),
+        new(
             "1.5.0",
             "2026-12-09",
             () => L.T(

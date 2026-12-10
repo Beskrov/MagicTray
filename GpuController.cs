@@ -1695,10 +1695,19 @@ internal static class GpuController
     private static readonly Guid PerfBoostModeGuid = new("be337238-0d82-4146-a960-4f3749d470c7");
     private static readonly Guid ProcFreqMaxGuid = new("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
     private static readonly Guid ProcFreqMax1Guid = new("75b0ae3f-bce0-45a7-8c89-c9611c25e101");
-    private static readonly Guid PerfEppGuid = new("36687f9e-e3a5-4dbf-b1dc-15eb381c50a3");
+    private static readonly Guid ProcFreqMax2Guid = new("75b0ae3f-bce0-45a7-8c89-c9611c25e102");
+    private static readonly Guid PerfEppGuid = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6863");
+    private static readonly Guid PerfEpp1Guid = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6864");
+    private static readonly Guid PerfEpp2Guid = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6865");
     private static readonly Guid ProcThrottleMaxGuid = new("bc5038f7-23e0-4960-96da-33abaf5935ec");
+    private static readonly Guid ProcThrottleMax1Guid = new("bc5038f7-23e0-4960-96da-33abaf5935ed");
+    private static readonly Guid ProcThrottleMax2Guid = new("bc5038f7-23e0-4960-96da-33abaf5935ee");
     private static readonly Guid ProcThrottleMinGuid = new("893dee8e-2bef-41e0-89c6-b55d0929964c");
     private static readonly Guid SysCoolPolGuid = new("94d3a615-a899-4ac5-ae2b-e4d8f634367f");
+
+    private static readonly Guid[] HybridExtraFreqMaxGuids = [ProcFreqMax1Guid, ProcFreqMax2Guid];
+    private static readonly Guid[] AllPerfEppGuids = [PerfEppGuid, PerfEpp1Guid, PerfEpp2Guid];
+    private static readonly Guid[] AllProcThrottleMaxGuids = [ProcThrottleMaxGuid, ProcThrottleMax1Guid, ProcThrottleMax2Guid];
     private static readonly Guid SubPciExpressGuid = new("501a4d13-42af-4429-9fd1-a8218c268e20");
     private static readonly Guid PcieAspmGuid = new("ee12f906-d277-404b-b6da-e5fa1a576df5");
 
@@ -1870,15 +1879,20 @@ internal static class GpuController
         {
             const string subGroup = "54533251-82be-4824-96c1-47b60b740d00";
             const string boostGuid = "be337238-0d82-4146-a960-4f3749d470c7";
-            const string freqGuid = "75b0ae3f-bce0-45a7-8c89-c9611c25e100";
-            const string freq1Guid = "75b0ae3f-bce0-45a7-8c89-c9611c25e101";
+            string[] freqGuids =
+            [
+                "75b0ae3f-bce0-45a7-8c89-c9611c25e100",
+                "75b0ae3f-bce0-45a7-8c89-c9611c25e101",
+                "75b0ae3f-bce0-45a7-8c89-c9611c25e102"
+            ];
 
             RunPowerCfg($"/setacvalueindex SCHEME_CURRENT {subGroup} {boostGuid} {values.AcBoostMode}");
             RunPowerCfg($"/setdcvalueindex SCHEME_CURRENT {subGroup} {boostGuid} {values.DcBoostMode}");
-            RunPowerCfg($"/setacvalueindex SCHEME_CURRENT {subGroup} {freqGuid} {values.AcMaxFreqMhz}");
-            RunPowerCfg($"/setdcvalueindex SCHEME_CURRENT {subGroup} {freqGuid} {values.DcMaxFreqMhz}");
-            RunPowerCfg($"/setacvalueindex SCHEME_CURRENT {subGroup} {freq1Guid} {values.AcMaxFreqMhz}");
-            RunPowerCfg($"/setdcvalueindex SCHEME_CURRENT {subGroup} {freq1Guid} {values.DcMaxFreqMhz}");
+            foreach (var freqGuid in freqGuids)
+            {
+                RunPowerCfg($"/setacvalueindex SCHEME_CURRENT {subGroup} {freqGuid} {values.AcMaxFreqMhz}");
+                RunPowerCfg($"/setdcvalueindex SCHEME_CURRENT {subGroup} {freqGuid} {values.DcMaxFreqMhz}");
+            }
             RunPowerCfg("/setactive SCHEME_CURRENT");
         }
         catch { }
@@ -2018,6 +2032,17 @@ internal static class GpuController
 
     internal static bool ShouldCommitCpuPowerPlan(bool boostOk, bool freqOk) => boostOk || freqOk;
 
+    private static void WriteSubProcessorAcDcBestEffort(Guid scheme, IReadOnlyList<Guid> settings, uint acValue, uint dcValue)
+    {
+        Guid sub = SubProcessorGuid;
+        foreach (var item in settings)
+        {
+            Guid setting = item;
+            _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, acValue);
+            _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, dcValue);
+        }
+    }
+
     private static bool TryApplyTurboBoostViaPowrProf(TurboBoostPlanValues values)
     {
         try
@@ -2031,16 +2056,14 @@ internal static class GpuController
                 Guid sub = SubProcessorGuid;
                 Guid boost = PerfBoostModeGuid;
                 Guid freq = ProcFreqMaxGuid;
-                Guid freq1 = ProcFreqMax1Guid;
 
                 bool boostOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, values.AcBoostMode) == 0
                     && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, values.DcBoostMode) == 0;
                 bool freqOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.AcMaxFreqMhz) == 0
                     && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.DcMaxFreqMhz) == 0;
 
-                // PROCFREQMAX1 относится к гибридным ядрам (Class 1) и может отсутствовать на однородных CPU (AMD Ryzen), поэтому best-effort.
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, values.AcMaxFreqMhz);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, values.DcMaxFreqMhz);
+                // PROCFREQMAX1/2 относятся к гибридным ядрам (Class 1/2) и могут отсутствовать на однородных CPU (AMD Ryzen), поэтому best-effort.
+                WriteSubProcessorAcDcBestEffort(scheme, HybridExtraFreqMaxGuids, values.AcMaxFreqMhz, values.DcMaxFreqMhz);
 
                 bool ok = ShouldCommitCpuPowerPlan(boostOk, freqOk);
                 if (ok)
@@ -2684,29 +2707,21 @@ internal static class GpuController
                 Guid sub = SubProcessorGuid;
                 Guid boost = PerfBoostModeGuid;
                 Guid freq = ProcFreqMaxGuid;
-                Guid freq1 = ProcFreqMax1Guid;
-                Guid epp = PerfEppGuid;
-                Guid throttle = ProcThrottleMaxGuid;
-                Guid coolPol = SysCoolPolGuid;
 
                 bool boostOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, baseVals.AcBoostMode) == 0
                     && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, baseVals.DcBoostMode) == 0;
                 bool freqOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, acFreq) == 0
                     && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, dcFreq) == 0;
 
-                // PROCFREQMAX1, EPP, PROCTHROTTLEMAX и SYSCOOLPOL (0 = пассивное охлаждение, 1 = активное) применяем best-effort,
-                // т.к. PROCFREQMAX1 отсутствует на однородных CPU (например, AMD Ryzen).
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, acFreq);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq1, dcFreq);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp, clampedEpp);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref epp, clampedEpp);
-                _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref throttle, clampedThrottle);
-                _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref throttle, clampedThrottle);
+                // PROCFREQMAX1/2, PERFEPP/1/2, PROCTHROTTLEMAX/1/2 и SYSCOOLPOL (0 = пассивное охлаждение, 1 = активное)
+                // применяем best-effort ко всем классам гибридных ядер Intel (P / E / LP-E), т.к. Class 1/2 отсутствуют на однородных CPU.
+                WriteSubProcessorAcDcBestEffort(scheme, HybridExtraFreqMaxGuids, acFreq, dcFreq);
+                WriteSubProcessorAcDcBestEffort(scheme, AllPerfEppGuids, clampedEpp, clampedEpp);
+                WriteSubProcessorAcDcBestEffort(scheme, AllProcThrottleMaxGuids, clampedThrottle, clampedThrottle);
                 if (passiveCooling.HasValue)
                 {
                     uint coolVal = passiveCooling.Value ? 0u : 1u;
-                    _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref coolPol, coolVal);
-                    _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref coolPol, coolVal);
+                    WriteSubProcessorAcDcBestEffort(scheme, [SysCoolPolGuid], coolVal, coolVal);
                 }
 
                 bool ok = ShouldCommitCpuPowerPlan(boostOk, freqOk);
@@ -2725,6 +2740,56 @@ internal static class GpuController
             {
                 LocalFree(ptr);
             }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Сбрасывает временные ограничения профиля ЦП на сбалансированные значения Windows
+    /// для всех классов гибридных ядер: PROCTHROTTLEMAX/1/2 = 100%, PERFEPP/1/2 = 50%, SYSCOOLPOL = 1.
+    /// </summary>
+    internal static bool ResetBaselineProcessorPowerSettings()
+    {
+        try
+        {
+            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) == 0 && ptr != IntPtr.Zero)
+            {
+                try
+                {
+                    Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
+                    WriteSubProcessorAcDcBestEffort(scheme, AllProcThrottleMaxGuids, 100u, 100u);
+                    WriteSubProcessorAcDcBestEffort(scheme, AllPerfEppGuids, 50u, 50u);
+                    WriteSubProcessorAcDcBestEffort(scheme, [SysCoolPolGuid], 1u, 1u);
+                    return PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
+                }
+                finally
+                {
+                    LocalFree(ptr);
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            const string subGroup = "54533251-82be-4824-96c1-47b60b740d00";
+            foreach (var guid in AllProcThrottleMaxGuids)
+            {
+                RunPowerCfg($"/setacvalueindex SCHEME_CURRENT {subGroup} {guid} 100");
+                RunPowerCfg($"/setdcvalueindex SCHEME_CURRENT {subGroup} {guid} 100");
+            }
+            foreach (var guid in AllPerfEppGuids)
+            {
+                RunPowerCfg($"/setacvalueindex SCHEME_CURRENT {subGroup} {guid} 50");
+                RunPowerCfg($"/setdcvalueindex SCHEME_CURRENT {subGroup} {guid} 50");
+            }
+            RunPowerCfg($"/setacvalueindex SCHEME_CURRENT {subGroup} {SysCoolPolGuid} 1");
+            RunPowerCfg($"/setdcvalueindex SCHEME_CURRENT {subGroup} {SysCoolPolGuid} 1");
+            RunPowerCfg("/setactive SCHEME_CURRENT");
+            return true;
         }
         catch
         {

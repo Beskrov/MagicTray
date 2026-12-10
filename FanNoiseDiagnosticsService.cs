@@ -258,6 +258,47 @@ internal static class FanNoiseDiagnosticsService
         }
 
         // 2. Проснувшаяся дискретная видеокарта NVIDIA (dGPU)
+        var schedProc = s.TopCpuProcesses.FirstOrDefault(c =>
+            !string.IsNullOrEmpty(c.ProcessName)
+            && c.ProcessName.Equals("svchost", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrEmpty(c.KnownRole)
+            && c.KnownRole.Contains("Schedule", StringComparison.OrdinalIgnoreCase));
+        bool hasSchedAnomaly = !string.IsNullOrEmpty(schedProc.ProcessName)
+            && (schedProc.CpuPercent >= 1.0
+                || (!string.IsNullOrEmpty(schedProc.KnownRole)
+                    && schedProc.KnownRole.Contains("GovernedFeatureUsageProcessing", StringComparison.OrdinalIgnoreCase)));
+        double unattributedCpu = s.TotalCpuPercent - s.TopCpuProcesses.Sum(c => c.CpuPercent);
+
+        if (hasSchedAnomaly)
+        {
+            bool isGovernedTask = !string.IsNullOrEmpty(schedProc.KnownRole)
+                && schedProc.KnownRole.Contains("GovernedFeatureUsageProcessing", StringComparison.OrdinalIgnoreCase);
+            findings.Add(new FanNoiseFinding(
+                isGovernedTask || schedProc.CpuPercent >= 2.0 ? FanFindingSeverity.Critical : FanFindingSeverity.Warning,
+                isGovernedTask
+                    ? L.T("Зациклена системная задача Windows (GovernedFeatureUsageProcessing)",
+                          "Stuck Windows scheduled task loop (GovernedFeatureUsageProcessing)",
+                          "Windows 计划任务异常循环 (GovernedFeatureUsageProcessing)")
+                    : L.T($"Аномальная нагрузка в Планировщике заданий (svchost / Schedule: {schedProc.CpuPercent:0.0}%)",
+                          $"Abnormal Task Scheduler load (svchost / Schedule: {schedProc.CpuPercent:0.0}%)",
+                          $"计划任务服务异常高占用 (svchost / Schedule: {schedProc.CpuPercent:0.0}%)"),
+                L.T("Служба Schedule непрерывно перезапускает фоновую задачу (часто — баг Windows 11 в \\Microsoft\\Windows\\Flighting\\FeatureConfig\\GovernedFeatureUsageProcessing с циклом taskhostw.exe), нагружая ядро и Defender. Отключите эту задачу в Планировщике заданий от имени администратора.",
+                    "The Task Scheduler service (Schedule) is repeatedly spawning background tasks (commonly the Windows 11 \\Microsoft\\Windows\\Flighting\\FeatureConfig\\GovernedFeatureUsageProcessing taskhostw.exe loop bug), keeping CPU & Defender busy. Disable that task in Task Scheduler as Administrator.",
+                    "Schedule 服务正在高频重复启动后台任务（常见为 Windows 11 \\Microsoft\\Windows\\Flighting\\FeatureConfig\\GovernedFeatureUsageProcessing 触发 taskhostw.exe 循环），导致 CPU 与 Defender 持续高占用。请以管理员身份在任务计划程序中禁用该任务。"),
+                null));
+        }
+        else if (s.TotalCpuPercent >= 15.0 && unattributedCpu >= 12.0)
+        {
+            findings.Add(new FanNoiseFinding(
+                FanFindingSeverity.Warning,
+                L.T($"Скрытая нагрузка от короткоживущих процессов (~{unattributedCpu:0.0}% CPU)",
+                    $"Unattributed short-lived process CPU load (~{unattributedCpu:0.0}% CPU)",
+                    $"存在短生命周期进程隐性负载（约 {unattributedCpu:0.0}% CPU）"),
+                L.T("Общая загрузка CPU заметно выше суммы видимых процессов — обычно так проявляется частый перезапуск короткоживущих процессов (например, taskhostw.exe из Планировщика заданий) или активность драйверов ядра.",
+                    "Total CPU usage is much higher than the sum of steady processes — typically caused by rapid short-lived process spawns (such as taskhostw.exe from Task Scheduler) or kernel driver interrupts.",
+                    "总 CPU 占用明显高于常驻进程之和，通常由频繁启停的短生命周期进程（如计划任务触发的 taskhostw.exe）或内核驱动引起。"),
+                null));
+        }
         if (s.HasDiscreteNvidiaGpu && s.DgpuEnabled && (!s.DgpuSleeping || s.DgpuWakePingPong))
         {
             if (s.ActiveDgpuProcesses.Count > 0)
@@ -825,6 +866,7 @@ internal static class FanNoiseDiagnosticsService
             .OrderByDescending(c => c.CpuPercent)
             .Take(6)
             .ToList();
+        EnrichSvchostRoles(top6);
 
         var ps = SystemInformation.PowerStatus;
         bool onAc = ps.PowerLineStatus == PowerLineStatus.Online;
@@ -927,6 +969,91 @@ internal static class FanNoiseDiagnosticsService
             SensorsNeedAdmin: sensorsNeedAdmin);
     }
 
+    private static void EnrichSvchostRoles(List<CpuConsumer> top)
+    {
+        bool checkedGoverned = false;
+        bool governedRunning = false;
+        for (int i = 0; i < top.Count; i++)
+        {
+            var c = top[i];
+            if (!c.ProcessName.Equals("svchost", StringComparison.OrdinalIgnoreCase) || c.Pid <= 0)
+                continue;
+
+            var services = TryGetHostedServices(c.Pid);
+            if (services.Count == 0)
+                continue;
+
+            string svcList = string.Join(", ", services.Take(4));
+            bool hasSchedule = services.Any(name => name.Equals("Schedule", StringComparison.OrdinalIgnoreCase));
+            if (hasSchedule && !checkedGoverned)
+            {
+                checkedGoverned = true;
+                governedRunning = IsGovernedFeatureUsageTaskRunning();
+            }
+
+            string role = (hasSchedule && governedRunning)
+                ? L.T($"Службы: {svcList} — зациклена GovernedFeatureUsageProcessing",
+                      $"Services: {svcList} — stuck GovernedFeatureUsageProcessing",
+                      $"服务：{svcList} — GovernedFeatureUsageProcessing 异常循环")
+                : L.T($"Службы Windows: {svcList}",
+                      $"Windows services: {svcList}",
+                      $"Windows 服务：{svcList}");
+
+            top[i] = new CpuConsumer(c.ProcessName, c.Pid, c.CpuPercent, role);
+        }
+    }
+
+    private static List<string> TryGetHostedServices(int pid)
+    {
+        var list = new List<string>();
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                $"SELECT Name FROM Win32_Service WHERE ProcessId = {pid}");
+            foreach (var obj in searcher.Get())
+            {
+                using (obj)
+                {
+                    if (obj["Name"] is string name && !string.IsNullOrWhiteSpace(name))
+                        list.Add(name.Trim());
+                }
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    private static bool IsGovernedFeatureUsageTaskRunning()
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = System.IO.Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
+                Arguments = "/Query /TN \"\\Microsoft\\Windows\\Flighting\\FeatureConfig\\GovernedFeatureUsageProcessing\" /FO LIST",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null)
+                return false;
+            if (!proc.WaitForExit(1500))
+            {
+                try { proc.Kill(); } catch { }
+                return false;
+            }
+            string output = proc.StandardOutput.ReadToEnd();
+            return output.Contains("Running", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("Выполняется", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("正在运行", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
     private static int? TryReadAcpiThermalZoneCelsius()
     {
         try

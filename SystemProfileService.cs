@@ -568,6 +568,7 @@ internal sealed class SystemProfileService : IDisposable
             {
                 AppLog.Info("Reboot detected after temporary session profile; restoring baseline power/display settings.");
                 GpuController.ApplyTurboBoostPolicy();
+                GpuController.ResetBaselineProcessorPowerSettings();
                 GpuController.ApplyIntegratedGpuPowerMode(baseline.IgpuMode, persist: false);
                 if (baseline.RefreshRateHz > 0)
                     GpuController.SetDisplayRefreshRateExact(baseline.RefreshRateHz);
@@ -681,6 +682,7 @@ internal sealed class SystemProfileService : IDisposable
                 }
 
                 GpuController.ApplyTurboBoostPolicy();
+                GpuController.ResetBaselineProcessorPowerSettings();
                 GpuController.ApplyIntegratedGpuPowerMode(baseline?.IgpuMode ?? GpuController.IgpuPowerMode, persist: false);
                 if (baseline is { RefreshRateHz: > 0 })
                     GpuController.SetDisplayRefreshRateExact(baseline.RefreshRateHz);

@@ -2078,9 +2078,18 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (_lastAutoDisabledTouchpadState == !wantTouchpadEnabled)
             return;
 
+        bool wasAutoDisabled = _lastAutoDisabledTouchpadState == true;
         bool ok = await PrivilegedHardware.TryRunTouchpadEnabledTaskAsync(wantTouchpadEnabled, Elevation.Never);
         if (ok)
+        {
             _lastAutoDisabledTouchpadState = !wantTouchpadEnabled;
+            if (!_disposed && (!wantTouchpadEnabled || wasAutoDisabled))
+            {
+                ShowGpuBalloon(wantTouchpadEnabled
+                    ? L.T("Тачпад включён (внешняя мышь отключена).", "Touchpad enabled (external mouse disconnected).", "触控板已启用（已断开外接鼠标）。")
+                    : L.T("Тачпад отключён (подключена внешняя мышь).", "Touchpad disabled (external mouse connected).", "触控板已禁用（已连接外接鼠标）。"));
+            }
+        }
     }
 
     private void OnLidStateChanged(bool isClosed)

@@ -3077,9 +3077,13 @@ internal sealed class TrayCommandPopup : Form
         dispExtra.Controls.Add(bEye);
         if (Screen.AllScreens.Length >= 2 || InternalDisplayController.IsExternalOnlyActive)
         {
-            var bBuiltin = new Button { Text = L.T("Только внешний экран", "External display only", "仅外接显示器"), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            var bBuiltin = new Button { Text = L.T("Только внешний экран", "External display only", "仅外接显示器"), Tag = InternalDisplayController.IsExternalOnlyActive ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
             Tip(bBuiltin, L.T("Полностью отключает встроенную матрицу ноутбука на уровне Windows при подключённом внешнем или виртуальном мониторе. Повторное нажатие включает экран обратно.", "Disables the built-in laptop panel in Windows while using an external or virtual monitor. Click again to re-enable.", "连接外接或虚拟显示器时在 Windows 层彻底关闭笔记本内置屏幕，再次点击恢复。"));
-            bBuiltin.Click += (_, _) => InternalDisplayController.ToggleBuiltInDisplay(_notify);
+            bBuiltin.Click += (_, _) =>
+            {
+                InternalDisplayController.ToggleBuiltInDisplay(_notify);
+                RefreshButtonGroup(new[] { bBuiltin }, InternalDisplayController.IsExternalOnlyActive ? bBuiltin : null);
+            };
             dispExtra.Controls.Add(bBuiltin);
         }
         dispExtra.Controls.Add(bBlack);
