@@ -73,6 +73,9 @@ internal static class StartupManager
     }
 
     internal static bool SetElevatedStartupTask(bool enabled)
+        => SetElevatedStartupTask(enabled, restoreNormalRun: true);
+
+    internal static bool SetElevatedStartupTask(bool enabled, bool restoreNormalRun)
     {
         dynamic? service = null;
         dynamic? folder = null;
@@ -100,7 +103,7 @@ internal static class StartupManager
                 catch { }
                 try { folder.DeleteTask(ElevatedStartupTaskName, 0); } catch { }
                 HardwareSettings.ElevatedStartupTaskEnabled = false;
-                if (wasInstalled)
+                if (wasInstalled && restoreNormalRun)
                 {
                     string? exe = Environment.ProcessPath;
                     if (!string.IsNullOrWhiteSpace(exe) && !IsTemporaryOrDownloadsPath(exe))
@@ -355,7 +358,7 @@ internal static class StartupManager
             key.DeleteValue(ValueName, false);
             File.Delete(LegacyShortcutPath);
             if (IsElevatedStartupTaskInstalled())
-                SetElevatedStartupTask(false);
+                SetElevatedStartupTask(false, restoreNormalRun: false);
         }
     }
 

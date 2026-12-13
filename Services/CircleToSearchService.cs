@@ -32,6 +32,64 @@ internal sealed class CircleToSearchService : IDisposable
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    private static readonly Guid FolderIdScreenshots = new("B7BEDE81-DF94-4682-A7D8-57A52620B86F");
+
+    internal static string GetCopyImageButtonText(bool alsoSave) => alsoSave
+        ? L.T("📋 Скопировать и сохранить картинку", "📋 Copy & save image", "📋 复制并保存图片")
+        : L.T("📋 Скопировать картинку", "📋 Copy image", "📋 复制图片");
+
+    internal static string GetDefaultScreenshotsDirectory()
+    {
+        IntPtr pPath = IntPtr.Zero;
+        try
+        {
+            Guid guid = FolderIdScreenshots;
+            if (SHGetKnownFolderPath(ref guid, 0, IntPtr.Zero, out pPath) == 0 && pPath != IntPtr.Zero)
+            {
+                string? known = Marshal.PtrToStringUni(pPath);
+                if (!string.IsNullOrWhiteSpace(known))
+                    return known;
+            }
+        }
+        catch { }
+        finally
+        {
+            if (pPath != IntPtr.Zero)
+                Marshal.FreeCoTaskMem(pPath);
+        }
+
+        string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        if (string.IsNullOrWhiteSpace(pictures))
+            pictures = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        return Path.Combine(pictures, "Screenshots");
+    }
+
+    internal static string? TrySaveBitmapToScreenshots(Bitmap bitmap, string? overrideDirectory = null)
+    {
+        try
+        {
+            string dir = string.IsNullOrWhiteSpace(overrideDirectory)
+                ? GetDefaultScreenshotsDirectory()
+                : overrideDirectory;
+            Directory.CreateDirectory(dir);
+            string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+            string path = Path.Combine(dir, $"MagicTray_{stamp}.png");
+            int suffix = 1;
+            while (File.Exists(path) && suffix < 100)
+                path = Path.Combine(dir, $"MagicTray_{stamp}_{suffix++}.png");
+            bitmap.Save(path, ImageFormat.Png);
+            return path;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("CircleToSearchService.TrySaveBitmapToScreenshots failed", ex);
+            return null;
+        }
+    }
+
     private sealed class CircleOverlayForm : Form
     {
         public CircleOverlayForm()
@@ -298,6 +356,13 @@ internal sealed class CircleToSearchService : IDisposable
         btnToggleOriginal.Visible = false;
         var btnCopyTranslated = MakeTopBtn(L.T("📋 Копировать перевод", "📋 Copy translation", "📋 复制译文"));
         btnCopyTranslated.Visible = false;
+        var cbSaveShot = new CheckBox
+        {
+            Text = L.T("💾 Сохранять в Снимки", "💾 Save to Screenshots", "💾 保存到截图"),
+            Checked = HardwareSettings.CircleSearchSaveImageToScreenshots,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(overlay, 0, 3, 8, 0)
+        };
 
         string defaultHintText = L.T(
             "Обведите область (Shift — рамка) • T — перевод • Esc — выход",
@@ -312,7 +377,7 @@ internal sealed class CircleToSearchService : IDisposable
         var btnCloseTop = MakeTopBtn("✕");
         btnCloseTop.Margin = new Padding(0);
 
-        hintRow.Controls.AddRange([btnTranslateScreen, btnLiveZone, btnOcrLangTop, btnTargetLang, btnToggleOriginal, btnCopyTranslated, lblHint, btnCloseTop]);
+        hintRow.Controls.AddRange([btnTranslateScreen, btnLiveZone, btnOcrLangTop, btnTargetLang, btnToggleOriginal, btnCopyTranslated, cbSaveShot, lblHint, btnCloseTop]);
         hintPanel.Controls.Add(hintRow);
         overlay.Controls.Add(hintPanel);
 
@@ -451,7 +516,13 @@ internal sealed class CircleToSearchService : IDisposable
         var btnLiveSelection = MakeBtn(L.T("▶ Живой перевод", "▶ Live region", "▶ 实时翻译"));
         var btnTranslate = MakeBtn(L.T("🌐 Веб-переводчик", "🌐 Web translate", "🌐 网页翻译"));
         var btnSearchImage = MakeBtn(L.T("🖼 Поиск по картинке", "🖼 Visual search", "🖼 搜图"));
-        var btnCopyImage = MakeBtn(L.T("📋 Картинку", "📋 Copy image", "📋 复制图片"));
+        var btnCopyImage = MakeBtn(GetCopyImageButtonText(cbSaveShot.Checked));
+        cbSaveShot.CheckedChanged += (_, _) =>
+        {
+            HardwareSettings.CircleSearchSaveImageToScreenshots = cbSaveShot.Checked;
+            btnCopyImage.Text = GetCopyImageButtonText(cbSaveShot.Checked);
+            actionBar.PerformLayout();
+        };
         primaryRow.Controls.AddRange([btnCopyText, btnSearchText, btnTranslateInPlace, btnLiveSelection, btnTranslate, btnSearchImage, btnCopyImage]);
 
         var optionsRow = new FlowLayoutPanel
@@ -1113,19 +1184,32 @@ internal sealed class CircleToSearchService : IDisposable
         {
             if (croppedBitmap is null) return;
             Clipboard.SetImage(croppedBitmap);
+            string? savedPath = HardwareSettings.CircleSearchSaveImageToScreenshots
+                ? TrySaveBitmapToScreenshots(croppedBitmap)
+                : null;
             if (searchDrawer.Visible)
             {
                 actionBar.Visible = false;
-                lblHint.Text = L.T(
-                    "✓ Картинка скопирована — можно выделить ещё фрагмент",
-                    "✓ Image copied — select another region or Esc",
-                    "✓ 已复制图片 — 可继续框选");
+                lblHint.Text = savedPath is not null
+                    ? L.T(
+                        $"✓ Скопировано и сохранено: {Path.GetFileName(savedPath)}",
+                        $"✓ Copied & saved: {Path.GetFileName(savedPath)}",
+                        $"✓ 已复制并保存：{Path.GetFileName(savedPath)}")
+                    : L.T(
+                        "✓ Картинка скопирована — можно выделить ещё фрагмент",
+                        "✓ Image copied — select another region or Esc",
+                        "✓ 已复制图片 — 可继续框选");
                 RepositionHintPanel();
             }
             else
             {
                 overlay.Close();
-                notifier?.Invoke(L.T("Выделенный фрагмент скопирован в буфер обмена.", "Selected region copied to clipboard.", "选区截图已复制到剪贴板。"));
+                notifier?.Invoke(savedPath is not null
+                    ? L.T(
+                        $"Фрагмент скопирован и сохранён в Снимки: {Path.GetFileName(savedPath)}.",
+                        $"Region copied & saved to Screenshots: {Path.GetFileName(savedPath)}.",
+                        $"选区已复制并保存到截图：{Path.GetFileName(savedPath)}。")
+                    : L.T("Выделенный фрагмент скопирован в буфер обмена.", "Selected region copied to clipboard.", "选区截图已复制到剪贴板。"));
             }
         };
 

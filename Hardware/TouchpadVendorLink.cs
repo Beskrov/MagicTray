@@ -33,10 +33,13 @@ internal static class TouchpadVendorLink
     internal const byte HapticsCommand = 0x02;
     /// <summary>Приходит во входящем репорте при свайпе вдоль края, значение - направление.</summary>
     internal const byte GestureEventCommand = 0x03;
+    /// <summary>Приходит во входящем репорте при свайпе вдоль правого края (громкость).</summary>
+    internal const byte RightEdgeVolumeCommand = 0x04;
     /// <summary>Приходит во входящем репорте при двойном стуке костяшкой по тачпаду.</summary>
     internal const byte KnuckleEventCommand = 0x06;
     internal const byte EdgeBrightnessCommand = 0x07;
     internal const byte EdgeVolumeCommand = 0x08;
+    internal const byte CornerTapCommand = 0x0A;
     internal const byte KnuckleScreenshotCommand = 0x0B;
 
     private const int DefaultReportLength = 9;
@@ -162,6 +165,27 @@ internal static class TouchpadVendorLink
         {
             AppLog.Error("Failed to enumerate HID devices for the Honor touchpad", exception);
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Компактный дамп подходящих HID-коллекций тачпада для блока «Копировать диагностику».
+    /// </summary>
+    internal static string BuildTouchpadHidDiagnosticDump()
+    {
+        try
+        {
+            var items = HidDevice.Enumerate()
+                .Where(d => SupportedDevices.Contains((d.VendorId, d.ProductId))
+                    || d.UsagePage == 0x000D)
+                .Select(d => $"VID={d.VendorId:X4},PID={d.ProductId:X4},UP={d.UsagePage:X4},U={d.Usage:X4},In={d.InputReportLength},Out={d.OutputReportLength}")
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            return items.Length == 0 ? "none" : string.Join(" | ", items);
+        }
+        catch (Exception ex)
+        {
+            return $"error ({ex.Message})";
         }
     }
 }

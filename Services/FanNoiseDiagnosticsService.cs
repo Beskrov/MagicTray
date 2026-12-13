@@ -1206,6 +1206,7 @@ internal static class FanNoiseDiagnosticsService
         CancellationTokenSource? activeCts = null;
         FanDiagnosticSnapshot? lastSnapshot = null;
         IReadOnlyList<FanNoiseFinding>? lastFindings = null;
+        bool detailsExpanded = false;
         var fixCheckboxes = new List<(DiagnosticFixOption Option, CheckBox Box)>();
 
         void SyncApplySelectedButton()
@@ -1244,14 +1245,7 @@ internal static class FanNoiseDiagnosticsService
                 ? $"  •  {(temp.HasValue ? $"{temp}°C" : "")} {(s.Fan1Rpm.HasValue || s.Fan2Rpm.HasValue ? $"({s.Fan1Rpm?.ToString() ?? "?"}/{s.Fan2Rpm?.ToString() ?? "?"} RPM)" : "")}"
                 : "";
 
-            lblStatus.Text =
-                $"{(s.OnAc ? L.T("От сети (AC)", "On AC", "插电") : L.T("От батареи", "On Battery", "电池"))} {s.BatteryPercent}%{batWattStr}"
-                + $"  •  CPU: {s.TotalCpuPercent:0.0}%  •  dGPU: {gpuStr}"
-                + $"\n{L.T("Схема", "Plan", "电源计划")}: {s.ActivePowerSchemeName}  •  Turbo: {s.TurboBoostMode}"
-                + (s.MinProcessorStatePercent.HasValue ? $"  •  MinCPU: {s.MinProcessorStatePercent}%" : "")
-                + (s.PcieAspmMode.HasValue ? $"  •  ASPM: {s.PcieAspmMode switch { 0 => "Off", 1 => "Mid", _ => "Max" }}" : "")
-                + (s.HasHonorWmi ? $"  •  BIOS: {s.BiosModeLabel}" : "")
-                + thermalStr;
+            lblStatus.Text = BuildConciseVerdict(s, findings);
 
             int cardWidth = Math.Max(ThemePalette.Scale(form, 520), scroll.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - ThemePalette.Scale(form, 10));
 
@@ -1284,83 +1278,7 @@ internal static class FanNoiseDiagnosticsService
                 stack.Controls.Add(banner);
             }
 
-            foreach (var f in findings)
-            {
-                var card = new Panel
-                {
-                    Tag = "card",
-                    Width = cardWidth,
-                    AutoSize = true,
-                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    Padding = ThemePalette.ScalePadding(form, 12, 9, 12, 9),
-                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
-                };
-                var box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Tag = "card", Dock = DockStyle.Fill };
-                string badge = f.Severity switch
-                {
-                    FanFindingSeverity.Critical => "🔴 ",
-                    FanFindingSeverity.Warning => "🟠 ",
-                    _ => "🟢 "
-                };
-                var titleLbl = new Label
-                {
-                    Text = badge + f.Title,
-                    Font = ThemePalette.BoldFont,
-                    Tag = f.Severity == FanFindingSeverity.Critical ? "danger" : f.Severity == FanFindingSeverity.Warning ? "warning" : "accent",
-                    AutoSize = true,
-                    MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 24), 0),
-                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
-                };
-                var bodyLbl = new Label
-                {
-                    Text = f.Details,
-                    AutoSize = true,
-                    MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 24), 0),
-                    Margin = new Padding(0)
-                };
-                box.Controls.AddRange([titleLbl, bodyLbl]);
-                card.Controls.Add(box);
-                stack.Controls.Add(card);
-            }
-
-            // Топ процессов CPU + dGPU
-            var procCard = new Panel
-            {
-                Tag = "card",
-                Width = cardWidth,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = ThemePalette.ScalePadding(form, 12, 9, 12, 9),
-                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
-            };
-            var procLines = new List<string>();
-            if (s.TopCpuProcesses.Count == 0)
-                procLines.Add(L.T("Заметной нагрузки CPU по процессам нет.", "No notable per-process CPU load.", "暂无显著进程 CPU 占用。"));
-            else
-                foreach (var p in s.TopCpuProcesses)
-                    procLines.Add($"• {p.ProcessName} (PID {p.Pid}) — {p.CpuPercent:0.0}%{(string.IsNullOrEmpty(p.KnownRole) ? "" : $"  [{p.KnownRole}]")}");
-            if (s.ActiveDgpuProcesses.Count > 0)
-                procLines.Add(L.T($"dGPU процессы: {string.Join(", ", s.ActiveDgpuProcesses)}", $"dGPU processes: {string.Join(", ", s.ActiveDgpuProcesses)}", $"独显进程：{string.Join(", ", s.ActiveDgpuProcesses)}"));
-
-            var procBox = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Tag = "card", Dock = DockStyle.Fill };
-            procBox.Controls.Add(new Label
-            {
-                Text = L.T("Топ процессов в момент замера:", "Top processes during sample:", "采样期间主要进程："),
-                Font = ThemePalette.BoldFont,
-                Tag = "accent",
-                AutoSize = true,
-                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
-            });
-            procBox.Controls.Add(new Label
-            {
-                Text = string.Join(Environment.NewLine, procLines),
-                AutoSize = true,
-                MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 24), 0)
-            });
-            procCard.Controls.Add(procBox);
-            stack.Controls.Add(procCard);
-
-            // Карточка выборочного исправления найденных триггеров нагрева/шума
+            // Карточка выборочного исправления найденных триггеров нагрева/шума — всегда видна сразу
             var fixOptions = BuildFixOptions(s, findings, applyQuietProfile is not null);
             if (fixOptions.Count > 0)
             {
@@ -1371,7 +1289,7 @@ internal static class FanNoiseDiagnosticsService
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     Padding = ThemePalette.ScalePadding(form, 12, 9, 12, 9),
-                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
                 };
                 var fixBox = new FlowLayoutPanel
                 {
@@ -1383,7 +1301,7 @@ internal static class FanNoiseDiagnosticsService
                 };
                 fixBox.Controls.Add(new Label
                 {
-                    Text = L.T("Выборочное исправление найденных триггеров (отметьте нужные):", "Selective trigger fixes (choose what to apply):", "选择要修复的发热与噪音触发源："),
+                    Text = L.T("Что можно исправить прямо сейчас:", "Quick fixes for detected triggers:", "可立即修复的发热/噪音源："),
                     Font = ThemePalette.BoldFont,
                     Tag = "accent",
                     AutoSize = true,
@@ -1422,6 +1340,139 @@ internal static class FanNoiseDiagnosticsService
                 fixCard.Controls.Add(fixBox);
                 stack.Controls.Add(fixCard);
             }
+
+            // Спойлер для подробной диагностики (режимы, выводы и список процессов)
+            int detailItemsCount = findings.Count + 1 + (s.TopCpuProcesses.Count > 0 ? 1 : 0);
+            var btnToggleDetails = new Button
+            {
+                Text = GetToggleDetailsButtonText(detailsExpanded, detailItemsCount),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4),
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
+            };
+            var detailsPanel = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Visible = detailsExpanded,
+                Margin = new Padding(0)
+            };
+            btnToggleDetails.Click += (_, _) =>
+            {
+                detailsExpanded = !detailsExpanded;
+                detailsPanel.Visible = detailsExpanded;
+                btnToggleDetails.Text = GetToggleDetailsButtonText(detailsExpanded, detailItemsCount);
+                stack.PerformLayout();
+            };
+            stack.Controls.Add(btnToggleDetails);
+
+            // Подробная карточка параметров питания и термодатчиков внутри спойлера
+            var verboseCard = new Panel
+            {
+                Tag = "card",
+                Width = cardWidth,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = ThemePalette.ScalePadding(form, 12, 8, 12, 8),
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
+            };
+            verboseCard.Controls.Add(new Label
+            {
+                Text =
+                    $"{(s.OnAc ? L.T("От сети (AC)", "On AC", "插电") : L.T("От батареи", "On Battery", "电池"))} {s.BatteryPercent}%{batWattStr}"
+                    + $"  •  CPU: {s.TotalCpuPercent:0.0}%  •  dGPU: {gpuStr}"
+                    + $"\n{L.T("Схема", "Plan", "电源计划")}: {s.ActivePowerSchemeName}  •  Turbo: {s.TurboBoostMode}"
+                    + (s.MinProcessorStatePercent.HasValue ? $"  •  MinCPU: {s.MinProcessorStatePercent}%" : "")
+                    + (s.PcieAspmMode.HasValue ? $"  •  ASPM: {s.PcieAspmMode switch { 0 => "Off", 1 => "Mid", _ => "Max" }}" : "")
+                    + (s.HasHonorWmi ? $"  •  BIOS: {s.BiosModeLabel}" : "")
+                    + thermalStr,
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 24), 0)
+            });
+            detailsPanel.Controls.Add(verboseCard);
+
+            foreach (var f in findings)
+            {
+                var card = new Panel
+                {
+                    Tag = "card",
+                    Width = cardWidth,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Padding = ThemePalette.ScalePadding(form, 12, 9, 12, 9),
+                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
+                };
+                var box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Tag = "card", Dock = DockStyle.Fill };
+                string badge = f.Severity switch
+                {
+                    FanFindingSeverity.Critical => "🔴 ",
+                    FanFindingSeverity.Warning => "🟠 ",
+                    _ => "🟢 "
+                };
+                var titleLbl = new Label
+                {
+                    Text = badge + f.Title,
+                    Font = ThemePalette.BoldFont,
+                    Tag = f.Severity == FanFindingSeverity.Critical ? "danger" : f.Severity == FanFindingSeverity.Warning ? "warning" : "accent",
+                    AutoSize = true,
+                    MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 24), 0),
+                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
+                };
+                var bodyLbl = new Label
+                {
+                    Text = f.Details,
+                    AutoSize = true,
+                    MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 24), 0),
+                    Margin = new Padding(0)
+                };
+                box.Controls.AddRange([titleLbl, bodyLbl]);
+                card.Controls.Add(box);
+                detailsPanel.Controls.Add(card);
+            }
+
+            // Топ процессов CPU + dGPU
+            var procCard = new Panel
+            {
+                Tag = "card",
+                Width = cardWidth,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = ThemePalette.ScalePadding(form, 12, 9, 12, 9),
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+            };
+            var procLines = new List<string>();
+            if (s.TopCpuProcesses.Count == 0)
+                procLines.Add(L.T("Заметной нагрузки CPU по процессам нет.", "No notable per-process CPU load.", "暂无显著进程 CPU 占用。"));
+            else
+                foreach (var p in s.TopCpuProcesses)
+                    procLines.Add($"• {p.ProcessName} (PID {p.Pid}) — {p.CpuPercent:0.0}%{(string.IsNullOrEmpty(p.KnownRole) ? "" : $"  [{p.KnownRole}]")}");
+            if (s.ActiveDgpuProcesses.Count > 0)
+                procLines.Add(L.T($"dGPU процессы: {string.Join(", ", s.ActiveDgpuProcesses)}", $"dGPU processes: {string.Join(", ", s.ActiveDgpuProcesses)}", $"独显进程：{string.Join(", ", s.ActiveDgpuProcesses)}"));
+
+            var procBox = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Tag = "card", Dock = DockStyle.Fill };
+            procBox.Controls.Add(new Label
+            {
+                Text = L.T("Топ процессов в момент замера:", "Top processes during sample:", "采样期间主要进程："),
+                Font = ThemePalette.BoldFont,
+                Tag = "accent",
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
+            });
+            procBox.Controls.Add(new Label
+            {
+                Text = string.Join(Environment.NewLine, procLines),
+                AutoSize = true,
+                MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 24), 0)
+            });
+            procCard.Controls.Add(procBox);
+            detailsPanel.Controls.Add(procCard);
+
+            stack.Controls.Add(detailsPanel);
 
             SyncApplySelectedButton();
             ThemePalette.Apply(stack);
@@ -1690,6 +1741,38 @@ internal static class FanNoiseDiagnosticsService
         form.ShowDialog();
         ProcessEfficiency.TrimWorkingSet();
     }
+
+    internal static string BuildConciseVerdict(FanDiagnosticSnapshot s, IReadOnlyList<FanNoiseFinding> findings)
+    {
+        var issues = findings.Where(f => f.Severity != FanFindingSeverity.Ok).ToList();
+        string headline = issues.Count == 0
+            ? L.T("✓ Всё тихо и в норме — активных источников нагрева нет", "✓ Cool & quiet — no active heat triggers found", "✓ 运行安静正常，未发现明显发热源")
+            : L.T($"⚠ Найдено причин ({issues.Count}): {issues[0].Title}", $"⚠ {issues.Count} issue(s) found: {issues[0].Title}", $"⚠ 发现 {issues.Count} 项原因：{issues[0].Title}");
+
+        string gpuShort = !s.HasDiscreteNvidiaGpu
+            ? "iGPU"
+            : !s.DgpuEnabled
+                ? L.T("dGPU выкл", "dGPU off", "独显关")
+                : s.DgpuWakePingPong
+                    ? L.T("dGPU D0↔D3", "dGPU D0↔D3", "独显唤醒循环")
+                    : s.DgpuSleeping
+                        ? L.T("dGPU спит", "dGPU D3", "独显休眠")
+                        : L.T("dGPU активна", "dGPU ON", "独显唤醒");
+        int? temp = s.CpuTempC ?? s.AcpiTempC;
+        string tempPart = temp.HasValue ? $" • {temp}°C" : "";
+        string fanPart = (s.Fan1Rpm.HasValue || s.Fan2Rpm.HasValue)
+            ? $" • {s.Fan1Rpm?.ToString() ?? "?"}/{s.Fan2Rpm?.ToString() ?? "?"} RPM"
+            : "";
+        string acPart = s.BatteryWatts.HasValue
+            ? $" • {(s.OnAc ? "AC" : L.T("Бат.", "Bat", "电池"))} {(s.BatteryWatts.Value > 0 ? "+" : "")}{s.BatteryWatts.Value:0.0} {L.T("Вт", "W", "W")}"
+            : "";
+
+        return $"{headline}\nCPU {s.TotalCpuPercent:0.0}%{tempPart}{fanPart} • {gpuShort}{acPart}";
+    }
+
+    internal static string GetToggleDetailsButtonText(bool expanded, int detailCount) => expanded
+        ? L.T("Свернуть подробности ▴", "Hide details ▴", "收起详情 ▴")
+        : L.T($"Подробности ({detailCount}) ▾", $"Details ({detailCount}) ▾", $"查看详情 ({detailCount}) ▾");
 
     /// <summary>
     /// Агрегирует всплески 30-секундного монитора по категориям, сохраняя пиковое

@@ -17,6 +17,7 @@ internal sealed class MagicTrayContext : ApplicationContext
     private readonly NotifyIcon _notifyIcon;
     private readonly System.Windows.Forms.Timer _trayHoverTimer;
     private readonly IntPtr _tooltipHandle;
+    private TrayHoverCardPopup? _trayHoverCard;
     private readonly TouchpadBrightnessService _touchpadService;
     private PowerModeEventService? _powerModeEvents;
     private readonly BacklightScheduleService _backlightSchedule;
@@ -518,6 +519,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                 _hidNotification = IntPtr.Zero;
             }
             _uiDispatcher.Dispose();
+            _trayHoverCard?.Dispose();
+            _trayHoverCard = null;
             _trayHoverTimer.Dispose();
             _deviceChangeTimer.Dispose();
             _notifyIcon.Visible = false;
@@ -2627,6 +2630,12 @@ internal sealed class MagicTrayContext : ApplicationContext
         catch { }
     }
 
+    private void HideTrayHoverCard()
+    {
+        if (_trayHoverCard is { IsDisposed: false } card && card.Visible)
+            card.Hide();
+    }
+
     private void OnTrayIconMouseMove(object? sender, MouseEventArgs eventArgs)
     {
         if (_disposed)
@@ -2634,10 +2643,29 @@ internal sealed class MagicTrayContext : ApplicationContext
 
         try
         {
-            _lastTrayMousePosition = Control.MousePosition;
+            var curPos = Control.MousePosition;
+            _lastTrayMousePosition = curPos;
+            bool useCustom = HardwareSettings.ExperimentalCustomTrayTooltip;
+            _trayHoverTimer.Interval = useCustom ? 450 : SensorRefreshIntervalMilliseconds;
             if (!_trayHoverTimer.Enabled)
                 _trayHoverTimer.Start();
-            UpdateTrayTooltip();
+
+            if (useCustom)
+            {
+                if (_tooltipCache.Length > 0)
+                {
+                    _tooltipCache = "";
+                    _notifyIcon.Text = "";
+                }
+                _trayHoverCard ??= new TrayHoverCardPopup();
+                _trayHoverCard.UpdateAndShow(DiagnosticsService.CaptureHoverTelemetrySnapshot(), curPos);
+            }
+            else
+            {
+                HideTrayHoverCard();
+                UpdateTrayTooltip();
+            }
+
             _ = RefreshSensorsAsync();
         }
         catch (Exception exception)
@@ -2648,13 +2676,36 @@ internal sealed class MagicTrayContext : ApplicationContext
 
     private void OnTrayHoverTimerTick(object? sender, EventArgs eventArgs)
     {
-        if (_disposed || Control.MousePosition != _lastTrayMousePosition)
+        if (_disposed)
         {
             _trayHoverTimer.Stop();
+            HideTrayHoverCard();
             return;
         }
 
-        UpdateTrayTooltip();
+        var curPos = Control.MousePosition;
+        bool useCustom = HardwareSettings.ExperimentalCustomTrayTooltip;
+        bool movedAway = useCustom
+            ? (Math.Abs(curPos.X - _lastTrayMousePosition.X) > 24 || Math.Abs(curPos.Y - _lastTrayMousePosition.Y) > 24)
+            : curPos != _lastTrayMousePosition;
+
+        if (movedAway)
+        {
+            _trayHoverTimer.Stop();
+            HideTrayHoverCard();
+            return;
+        }
+
+        if (useCustom)
+        {
+            _trayHoverCard ??= new TrayHoverCardPopup();
+            _trayHoverCard.UpdateAndShow(DiagnosticsService.CaptureHoverTelemetrySnapshot(), curPos);
+        }
+        else
+        {
+            HideTrayHoverCard();
+            UpdateTrayTooltip();
+        }
         _ = RefreshSensorsAsync();
     }
 
@@ -2666,6 +2717,16 @@ internal sealed class MagicTrayContext : ApplicationContext
     {
         if (_disposed)
             return;
+
+        if (HardwareSettings.ExperimentalCustomTrayTooltip)
+        {
+            if (_tooltipCache.Length > 0)
+            {
+                _tooltipCache = "";
+                _notifyIcon.Text = "";
+            }
+            return;
+        }
 
         var now = Environment.TickCount64;
         if (!force && now - _lastTooltipUpdate < TooltipMinIntervalMilliseconds)
@@ -2722,6 +2783,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (_disposed)
             return;
 
+        HideTrayHoverCard();
         if (eventArgs.Button == MouseButtons.Left)
             ShowCommandPopup(0);
         else if (eventArgs.Button == MouseButtons.Right)
@@ -3504,6 +3566,7 @@ private void HideNativeTooltip()
             _ = _backlightSchedule.RestoreAfterResumeAsync();
             _ = _batteryProtection.RestoreAfterResumeAsync();
             ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
+            _touchpadService.Restart();
             _keepAwake.CancelOnResume();
             ExtendedTools.RemoteWorkMode.ResumeIfActive();
             _ = Task.Run(_micMute.Sync);

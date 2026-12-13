@@ -31,6 +31,18 @@ internal static class GpuOverclockController
     internal static bool IsExtendedOcActive()
         => HardwareSettings.ExperimentalExtendedGpuOc && !SafeModeService.IsSafeMode;
 
+    internal static bool IsUnderclockActive()
+        => HardwareSettings.ExperimentalGpuUnderclockEnabled && !SafeModeService.IsSafeMode;
+
+    internal static int GetEffectiveMinCoreMhz()
+        => IsUnderclockActive() ? HardMinUnderclockCoreMhz : 0;
+
+    internal static int GetEffectiveMinMemMhz()
+        => IsUnderclockActive() ? HardMinUnderclockMemMhz : 0;
+
+    internal static string FormatSignedMhz(int mhz)
+        => mhz > 0 ? $"+{mhz}" : mhz.ToString();
+
     /// <summary>
     /// Разумный экспериментальный предел по серии ноутбучной NVIDIA GPU
     /// (дополнительно ограничивается реальным driverMaxMhz из VBIOS через NVAPI).
@@ -106,6 +118,8 @@ internal static class GpuOverclockController
         public bool MemEditable { get; set; }
         public int CurCoreMhz { get; set; }
         public int CurMemMhz { get; set; }
+        public int MinCoreMhz { get; set; }
+        public int MinMemMhz { get; set; }
         public int MaxCoreMhz { get; set; }
         public int MaxMemMhz { get; set; }
     }
@@ -475,20 +489,23 @@ internal static class GpuOverclockController
                 {
                     var clk = ps.clocks[c];
                     int curMhz = clk.freqDelta_kHz.value / 1000;
+                    int driverMinMhz = Math.Min(0, clk.freqDelta_kHz.min / 1000);
                     int driverMaxMhz = Math.Max(0, clk.freqDelta_kHz.max / 1000);
                     bool domEditable = p0Editable && clk.bIsEditable != 0;
 
                     if (clk.domainId == 0)
                     {
                         caps.CurCoreMhz = curMhz;
+                        caps.MinCoreMhz = Math.Max(GetEffectiveMinCoreMhz(), driverMinMhz);
                         caps.MaxCoreMhz = Math.Min(GetEffectiveMaxCoreMhz(caps.GpuName), driverMaxMhz);
-                        caps.CoreEditable = domEditable && caps.MaxCoreMhz >= CoreStep;
+                        caps.CoreEditable = domEditable && (caps.MaxCoreMhz >= CoreStep || caps.MinCoreMhz <= -CoreStep);
                     }
                     else if (clk.domainId == 4)
                     {
                         caps.CurMemMhz = curMhz;
+                        caps.MinMemMhz = Math.Max(GetEffectiveMinMemMhz(), driverMinMhz);
                         caps.MaxMemMhz = Math.Min(GetEffectiveMaxMemMhz(caps.GpuName), driverMaxMhz);
-                        caps.MemEditable = domEditable && caps.MaxMemMhz >= MemStep;
+                        caps.MemEditable = domEditable && (caps.MaxMemMhz >= MemStep || caps.MinMemMhz <= -MemStep);
                     }
                 }
                 return true;
@@ -520,8 +537,8 @@ internal static class GpuOverclockController
                 {
                     caps = readCaps;
                     LastKnownGpuName = readCaps.GpuName;
-                    LastKnownCoreMhz = readCaps.CoreEditable ? Math.Max(0, readCaps.CurCoreMhz) : 0;
-                    LastKnownMemMhz = readCaps.MemEditable ? Math.Max(0, readCaps.CurMemMhz) : 0;
+                    LastKnownCoreMhz = readCaps.CoreEditable ? Math.Clamp(readCaps.CurCoreMhz, readCaps.MinCoreMhz, readCaps.MaxCoreMhz) : 0;
+                    LastKnownMemMhz = readCaps.MemEditable ? Math.Clamp(readCaps.CurMemMhz, readCaps.MinMemMhz, readCaps.MaxMemMhz) : 0;
                     return true;
                 }
                 AppLog.Info($"NVAPI TryGetCapabilities attempt {attempt + 1} failed: status={st}");
@@ -572,8 +589,8 @@ internal static class GpuOverclockController
                     continue;
                 }
 
-                int clampedCore = caps.CoreEditable ? Math.Clamp(coreMhz, 0, caps.MaxCoreMhz) : 0;
-                int clampedMem = caps.MemEditable ? Math.Clamp(memMhz, 0, caps.MaxMemMhz) : 0;
+                int clampedCore = caps.CoreEditable ? Math.Clamp(coreMhz, caps.MinCoreMhz, caps.MaxCoreMhz) : 0;
+                int clampedMem = caps.MemEditable ? Math.Clamp(memMhz, caps.MinMemMhz, caps.MaxMemMhz) : 0;
 
                 var setPtr = QueryInterface(0x0F4DAE6B);
                 if (setPtr == IntPtr.Zero)
@@ -653,8 +670,8 @@ internal static class GpuOverclockController
             if (!initialized || !TryReadCapabilitiesInSession(out _, out var caps, out _))
                 return false;
 
-            coreMhz = caps.CoreEditable ? Math.Max(0, caps.CurCoreMhz) : 0;
-            memMhz = caps.MemEditable ? Math.Max(0, caps.CurMemMhz) : 0;
+            coreMhz = caps.CoreEditable ? Math.Clamp(caps.CurCoreMhz, caps.MinCoreMhz, caps.MaxCoreMhz) : 0;
+            memMhz = caps.MemEditable ? Math.Clamp(caps.CurMemMhz, caps.MinMemMhz, caps.MaxMemMhz) : 0;
             LastKnownGpuName = caps.GpuName;
             LastKnownCoreMhz = coreMhz;
             LastKnownMemMhz = memMhz;
@@ -700,6 +717,8 @@ internal static class GpuOverclockController
             PendingOcResetOnWake = false;
     }
 
+    internal const int HardMinUnderclockCoreMhz = -300;
+    internal const int HardMinUnderclockMemMhz = -500;
     internal const int HardMaxCoreMhz = 300;
     internal const int HardMaxMemMhz = 1000;
 
@@ -708,12 +727,15 @@ internal static class GpuOverclockController
         string gpuName = GetEffectiveGpuName();
         int safeCore = GetSafeMaxCoreMhz(gpuName);
         int safeMem = GetSafeMaxMemMhz(gpuName);
-        if (LastKnownCoreMhz <= safeCore && LastKnownMemMhz <= safeMem)
+        int minCore = GetEffectiveMinCoreMhz();
+        int minMem = GetEffectiveMinMemMhz();
+        if (LastKnownCoreMhz >= minCore && LastKnownCoreMhz <= safeCore
+            && LastKnownMemMhz >= minMem && LastKnownMemMhz <= safeMem)
             return;
 
         if (GpuController.IsDgpuEnabled())
         {
-            if (TrySetOffsetsWithElevation(Math.Min(LastKnownCoreMhz, safeCore), Math.Min(LastKnownMemMhz, safeMem), out _))
+            if (TrySetOffsetsWithElevation(Math.Clamp(LastKnownCoreMhz, minCore, safeCore), Math.Clamp(LastKnownMemMhz, minMem, safeMem), out _))
                 return;
         }
         MarkPendingOcResetOnWake();
@@ -721,7 +743,12 @@ internal static class GpuOverclockController
     }
 
     internal static bool IsSafeOffsetRequest(int coreMhz, int memMhz)
-        => coreMhz >= 0 && coreMhz <= HardMaxCoreMhz && memMhz >= 0 && memMhz <= HardMaxMemMhz;
+    {
+        int minCore = GetEffectiveMinCoreMhz();
+        int minMem = GetEffectiveMinMemMhz();
+        return coreMhz >= minCore && coreMhz <= HardMaxCoreMhz
+            && memMhz >= minMem && memMhz <= HardMaxMemMhz;
+    }
 
     internal static bool TrySetOffsetsWithElevation(int coreMhz, int memMhz, out int status)
     {
@@ -803,8 +830,8 @@ internal static class GpuOverclockController
         }
 
         bool anyEditable = caps.CoreEditable || caps.MemEditable;
-        int curCore = caps.CoreEditable ? Math.Clamp(caps.CurCoreMhz, 0, caps.MaxCoreMhz) : 0;
-        int curMem = caps.MemEditable ? Math.Clamp(caps.CurMemMhz, 0, caps.MaxMemMhz) : 0;
+        int curCore = caps.CoreEditable ? Math.Clamp(caps.CurCoreMhz, caps.MinCoreMhz, caps.MaxCoreMhz) : 0;
+        int curMem = caps.MemEditable ? Math.Clamp(caps.CurMemMhz, caps.MinMemMhz, caps.MaxMemMhz) : 0;
 
         using var form = new Form
         {
@@ -873,7 +900,7 @@ internal static class GpuOverclockController
 
         var trkCore = new TrackBar
         {
-            Minimum = 0,
+            Minimum = caps.CoreEditable ? caps.MinCoreMhz / CoreStep : 0,
             Maximum = caps.CoreEditable ? caps.MaxCoreMhz / CoreStep : 0,
             Value = caps.CoreEditable ? curCore / CoreStep : 0,
             Enabled = caps.CoreEditable,
@@ -898,8 +925,14 @@ internal static class GpuOverclockController
         {
             if (!caps.CoreEditable) return;
 
-            lblCoreVal.Text = L.T($"+{mhz} МГц", $"+{mhz} MHz", $"+{mhz} MHz");
-            if (mhz <= 0)
+            lblCoreVal.Text = L.T($"{FormatSignedMhz(mhz)} МГц", $"{FormatSignedMhz(mhz)} MHz", $"{FormatSignedMhz(mhz)} MHz");
+            if (mhz < 0)
+            {
+                lblCoreVal.ForeColor = ThemePalette.SuccessColor;
+                lblCoreVal.Font = ThemePalette.BoldFont;
+                lblCoreWarn.Visible = false;
+            }
+            else if (mhz == 0)
             {
                 lblCoreVal.ForeColor = ThemePalette.Current.Foreground;
                 lblCoreVal.Font = ThemePalette.BaseFont;
@@ -948,7 +981,7 @@ internal static class GpuOverclockController
         };
         var trkMem = new TrackBar
         {
-            Minimum = 0,
+            Minimum = caps.MemEditable ? caps.MinMemMhz / MemStep : 0,
             Maximum = caps.MemEditable ? caps.MaxMemMhz / MemStep : 0,
             Value = caps.MemEditable ? curMem / MemStep : 0,
             Enabled = caps.MemEditable,
@@ -1238,7 +1271,7 @@ internal static class GpuOverclockController
                $"核心频率偏移：+{mhz} MHz（上限 +{maxMhz}）");
 
     private static string FormatMem(int mhz, int maxMhz)
-        => L.T($"Частота памяти (Memory): +{mhz} МГц (макс. +{maxMhz})",
-               $"Memory clock offset: +{mhz} MHz (max +{maxMhz})",
-               $"显存频率偏移：+{mhz} MHz（上限 +{maxMhz}）");
+        => L.T($"Частота памяти (Memory): {FormatSignedMhz(mhz)} МГц (макс. +{maxMhz})",
+               $"Memory clock offset: {FormatSignedMhz(mhz)} MHz (max +{maxMhz})",
+               $"显存频率偏移：{FormatSignedMhz(mhz)} MHz（上限 +{maxMhz}）");
 }

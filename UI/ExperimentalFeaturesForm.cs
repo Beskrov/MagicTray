@@ -20,9 +20,11 @@ internal sealed class ExperimentalFeaturesForm : Form
 
     internal static readonly FeatureGroupDef[] GroupTabs =
     [
-        new("desktop_input", "🖥 Системник и ввод", "🖥 Desktop & Input", "🖥 桌面与输入"),
-        new("cooling_display", "🌀 Охлаждение и экран", "🌀 Cooling & Display", "🌀 散热与屏幕"),
-        new("perf_wmi", "⚡ Скорость и WMI", "⚡ Speed & WMI", "⚡ 性能与 WMI"),
+        new("desktop_kvm", "🖥 Док и режим ПК", "🖥 Dock & KVM", "🖥 扩展坞与桌面"),
+        new("input_fn", "⌨ Ввод и жесты", "⌨ Input & Gestures", "⌨ 输入与手势"),
+        new("camera_display", "📷 Камера и экран", "📷 Camera & Display", "📷 相机与屏幕"),
+        new("gpu_cooling", "🎮 GPU и кулеры", "🎮 GPU & Cooling", "🎮 显卡与散热"),
+        new("ui_deck", "🎨 Трей и Пульт", "🎨 Tray & Deck UI", "🎨 托盘与控制台"),
         new("system_office", "🛡 Система и Office", "🛡 System & Office", "🛡 系统与 Office")
     ];
 
@@ -365,6 +367,8 @@ internal sealed class ExperimentalFeaturesForm : Form
         HardwareSettings.ExperimentalCameraBiosSpoofEnabled = false;
         HardwareSettings.ExperimentalCameraBiosTargetModel = null;
         HardwareSettings.ExperimentalExtendedGpuOc = false;
+        HardwareSettings.ExperimentalGpuUnderclockEnabled = false;
+        HardwareSettings.ExperimentalCustomTrayTooltip = false;
         GpuOverclockController.ClampBackToSafeIfActive();
         HardwareSettings.ExperimentalFnTriggersEnabled = false;
         HardwareSettings.ExperimentalFnMultimediaHookEnabled = false;
@@ -409,32 +413,41 @@ internal sealed class ExperimentalFeaturesForm : Form
             string groupId = GroupTabs[_selectedIndex].Id;
             switch (groupId)
             {
-                case "desktop_input":
+                case "desktop_kvm":
                     BuildKvmCard();
+                    break;
+                case "input_fn":
                     BuildExperimentalFnTriggersCard();
-                    if (!hideUnsupported || CameraMuteController.ProbeCameraBiosSpoofDiagnostics().HasMultipinMft)
-                        BuildCameraBiosSpoofCard();
                     BuildTouchpadAutoCard();
                     if (!hideUnsupported || ExperimentalController.IsTouchscreenSupported())
                         BuildTouchscreenCard();
                     break;
-                case "cooling_display":
+                case "camera_display":
+                    if (!hideUnsupported || CameraMuteController.ProbeCameraBiosSpoofDiagnostics().HasMultipinMft)
+                        BuildCameraBiosSpoofCard();
+                    if (!hideUnsupported || hasWmi)
+                    {
+                        BuildBiosBrightnessCard();
+                        BuildLegacyBacklightCard();
+                    }
+                    break;
+                case "gpu_cooling":
                     if (!hideUnsupported || (hasWmi && HardwareSettings.DustCleanSupported == true))
                         BuildDustCleanCard();
                     if (!hideUnsupported || (hasWmi && FanCoolingController.IsCustomCurveFeatureAvailable()))
                         BuildFanCurveCard();
-                    if (!hideUnsupported || hasWmi)
-                        BuildBiosBrightnessCard();
-                    break;
-                case "perf_wmi":
                     if (!hideUnsupported || HardwareCapabilities.Current.HasDiscreteNvidiaGpu)
+                    {
                         BuildExtendedGpuOcCard();
+                        BuildGpuUnderclockCard();
+                    }
                     BuildEcoQoSCard();
-                    if (!hideUnsupported || hasWmi)
-                        BuildLegacyBacklightCard();
+                    break;
+                case "ui_deck":
+                    BuildCustomTrayTooltipCard();
+                    BuildDeckConstructorCard();
                     break;
                 case "system_office":
-                    BuildDeckConstructorCard();
                     BuildVbsHvciCard();
                     BuildOfficeCard();
                     break;
@@ -1626,5 +1639,95 @@ internal sealed class ExperimentalFeaturesForm : Form
         flow.Controls.Add(MakeButton(
             L.T("🎛 Открыть «Конструктор пульта»...", "🎛 Open Deck constructor...", "🎛 打开控制台布局..."),
             () => DeckLayoutSettings.ShowConstructorDialog(this, () => _onChanged?.Invoke())));
+    }
+
+    private void BuildGpuUnderclockCard()
+    {
+        bool hasNvidia = HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
+        string gpuName = GpuOverclockController.GetEffectiveGpuName();
+        if (string.IsNullOrWhiteSpace(gpuName))
+            gpuName = "NVIDIA dGPU";
+
+        bool enabled = HardwareSettings.ExperimentalGpuUnderclockEnabled && !SafeModeService.IsSafeMode;
+        string status = !hasNvidia
+            ? L.T("Дискретная видеокарта NVIDIA не обнаружена на этом ноутбуке.", "No discrete NVIDIA GPU detected on this laptop.", "此机型未检测到 NVIDIA 独立显卡。")
+            : enabled
+                ? L.T($"ВКЛЮЧЕНО ({gpuName}): разрешён андерклок до -300 МГц по ядру / -500 МГц по памяти (проверяется через NVAPI freqDelta.min).",
+                    $"ENABLED ({gpuName}): negative clock offsets enabled down to -300 MHz core / -500 MHz mem (clamped by NVAPI freqDelta.min).",
+                    $"已启用 ({gpuName})：允许核心低至 -300 MHz / 显存低至 -500 MHz 降频偏移（受 NVAPI 最小阈值约束）。")
+                : L.T($"Выключено ({gpuName}): ползунки сдвига частот начинаются от 0 МГц.",
+                    $"Disabled ({gpuName}): clock sliders start at 0 MHz.",
+                    $"已关闭 ({gpuName})：频率滑块默认从 0 MHz 起步。");
+
+        var flow = CreateFeatureCard(
+            L.T("Андерклок dGPU (отрицательный сдвиг частот)", "dGPU Underclock (Negative Clock Offset)", "独立显卡降频（负频率偏移）"),
+            status,
+            !hasNvidia ? "muted" : (enabled ? "accent" : "muted"),
+            L.T("открывает отрицательный диапазон ползунков Core/Memory во вкладке «Графика» и окне разгона (до -300/-500 МГц в рамках NVAPI freqDelta.min) для снижения нагрева и шума в нетребовательных играх.",
+                "unlocks negative Core/Memory offsets down to -300/-500 MHz (clamped by NVAPI freqDelta.min) in the Graphics tab & OC dialog to lower thermals and fan noise in lighter games.",
+                "在“显卡”页与超频窗口中解锁负频率偏移范围（最高可降至 -300/-500 MHz，受 VBIOS 下限限制），有助于降低轻载游戏发热与风扇噪音。"),
+            L.T("слишком агрессивное занижение частот может снизить FPS или вызвать нестабильность драйвера на некоторых VBIOS.",
+                "excessively negative offsets may reduce FPS or cause driver instability on some VBIOS versions.",
+                "过度降频可能导致帧率下降或在部分 VBIOS 上引起驱动不稳定。"));
+
+        if (!hasNvidia)
+            return;
+
+        var cbUnderclock = new CheckBox
+        {
+            Text = L.T("Разрешить отрицательный сдвиг частот dGPU (андерклок)", "Allow negative dGPU clock offsets (underclock)", "允许独立显卡负频率偏移（降频）"),
+            Checked = enabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
+        };
+        cbUnderclock.Click += (_, _) =>
+        {
+            HardwareSettings.ExperimentalGpuUnderclockEnabled = cbUnderclock.Checked;
+            if (!cbUnderclock.Checked)
+                GpuOverclockController.ClampBackToSafeIfActive();
+            _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+        flow.Controls.Add(cbUnderclock);
+    }
+
+    private void BuildCustomTrayTooltipCard()
+    {
+        bool enabled = HardwareSettings.ExperimentalCustomTrayTooltip;
+        string status = enabled
+            ? L.T("ВКЛЮЧЕНО: при наведении на значок в трее открывается расширенная карточка телеметрии.",
+                "ENABLED: hovering the tray icon opens the expanded custom telemetry popup card.",
+                "已启用：悬停托盘图标时显示扩展遥测悬浮卡片。")
+            : L.T("Выключено: используется обновлённая системная подсказка Windows (до 127 символов).",
+                "Disabled: uses the redesigned compact Windows tooltip (up to 127 characters).",
+                "已关闭：使用新版紧凑型系统托盘提示（最多 127 字符）。");
+
+        var flow = CreateFeatureCard(
+            L.T("Кастомная карточка телеметрии при наведении на трей", "Custom Tray Hover Telemetry Card", "自定义托盘悬停遥测卡片"),
+            status,
+            enabled ? "accent" : "muted",
+            L.T("показывает собственное окно MagicTray с темой, полными строками CPU (°C, ГГц, %), dGPU/iGPU, питания и оборотов вентиляторов без ограничения Windows в 127 символов и без пробуждения dGPU из D3cold.",
+                "renders a themed MagicTray popup card with full CPU (°C, GHz, %), dGPU/iGPU, battery and fan lines without Windows' 127-character limit and without waking D3cold dGPU.",
+                "绕过 Windows 127 字符限制，以主题化悬浮卡片完整展示 CPU、dGPU/iGPU、电源与风扇信息，同时保持独显 D3cold 休眠不唤醒。"),
+            L.T("на некоторых конфигурациях панели задач Windows 11/Side-monitors положение или автоскрытие карточки может зависеть от масштабирования.",
+                "positioning or auto-hide behavior may vary slightly across Windows 11 taskbar configurations.",
+                "在部分 Windows 11 任务栏或多屏缩放组合下，卡片位置与自动隐藏可能存在轻微差异。"));
+
+        var cbHover = new CheckBox
+        {
+            Text = L.T("Показывать кастомную карточку вместо системной подсказки трея", "Show custom hover card instead of standard tray tooltip", "使用自定义悬浮卡片替代系统托盘提示"),
+            Checked = enabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
+        };
+        cbHover.Click += (_, _) =>
+        {
+            HardwareSettings.ExperimentalCustomTrayTooltip = cbHover.Checked;
+            _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+        flow.Controls.Add(cbHover);
     }
 }

@@ -119,6 +119,9 @@ internal sealed class SystemProfileService : IDisposable
     private readonly Lock _powerDebounceLock = new();
     private bool _disposed;
 
+    private static volatile string? _activeProfileShortName;
+    internal static string? ActiveProfileShortName => _activeProfileShortName;
+
     internal int ActiveSlot => _activeSlot;
 
     internal event Action? ActiveStateChanged;
@@ -670,6 +673,7 @@ internal sealed class SystemProfileService : IDisposable
     internal void ResetActiveProfile()
     {
         _activeSlot = -1;
+        _activeProfileShortName = null;
         _ = Task.Run(async () =>
         {
             try
@@ -1046,6 +1050,7 @@ internal sealed class SystemProfileService : IDisposable
             LaunchConfiguredApps(p.LaunchApps);
 
             _activeSlot = p.SlotIndex;
+            _activeProfileShortName = FormatShortProfileName(p.Name);
             _updateTrayIcon();
             ActiveStateChanged?.Invoke();
 
@@ -1055,6 +1060,37 @@ internal sealed class SystemProfileService : IDisposable
         {
             AppLog.Error($"Failed to apply profile '{p.Name}'", ex);
         }
+    }
+
+    internal static string FormatShortProfileName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return "";
+
+        string trimmed = name.Trim();
+        if (trimmed.Equals("Стандартный", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("Standard", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("标准", StringComparison.OrdinalIgnoreCase))
+            return L.T("Станд.", "Std.", "标准");
+        if (trimmed.Equals("Тихий", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("Quiet", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("安静", StringComparison.OrdinalIgnoreCase))
+            return L.T("Тихий", "Quiet", "安静");
+        if (trimmed.Equals("Игровой", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("Gaming", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("游戏", StringComparison.OrdinalIgnoreCase))
+            return L.T("Игров.", "Game", "游戏");
+        if (trimmed.Equals("Сбалансированный", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("Balanced", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("均衡", StringComparison.OrdinalIgnoreCase))
+            return L.T("Сбал.", "Bal.", "均衡");
+        if (trimmed.Equals("Максимальный", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("Performance", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("Max", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("极速", StringComparison.OrdinalIgnoreCase))
+            return L.T("Макс.", "Max", "极速");
+
+        return trimmed.Length <= 8 ? trimmed : trimmed[..7] + ".";
     }
 
     private async Task RestoreSuppressedServicesIfAnyAsync()

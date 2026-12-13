@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.5.3",
+            "2026-12-13",
+            () => L.T(
+                "• Новый облик Пульта и трея: для дискретной видеокарты добавлен аналоговый тумблер ON/OFF с зелёной и красной подсветкой, в правую часть шапки Пульта возвращён компактный переключатель автозапуска Windows, переработана системная подсказка при наведении на значок в трее (режим и сокращённый профиль в 1-й строке, отдельные строки CPU с °C/ГГц/% и dGPU или iGPU без пробуждения D3cold), а в «Экспериментальное» добавлена кастомная карточка телеметрии.\r\n" +
+                "• Упрощение Анализатора шума и улучшение «Обведи и найди»: в Анализаторе шума вентиляторов оставлен краткий вердикт и быстрые исправления сверху, а подробная телеметрия, выводы и список процессов убраны под спойлер «Подробности»; в «Обведи и найди» добавлена опция сохранения скриншотов в папку «Снимки экрана» с динамической подписью кнопки.\r\n" +
+                "• Тачпад, андерклок dGPU и структура проекта: усилено переподключение считывателей жестов тачпада после выхода из сна, добавлена обработка жеста громкости по правому краю (0x04), логирование угловых касаний (0x0A) и HID-дамп в отчёт диагностики; в «Экспериментальное» (теперь из 6 тематических групп) добавлен безопасный отрицательный сдвиг частот dGPU (андерклок в рамках NVAPI freqDelta.min), а исходный код разложен по каталогам Core/, Interop/, Hardware/, Services/ и UI/.",
+                "• Control Deck & Tray refresh: replaced the discrete GPU toggle with a backlit ON/OFF analog switch (green ON / red OFF), added a compact Windows autostart toggle button in the Control Deck header, redesigned the compact 127-char tray tooltip (BIOS mode + short profile on line 1, dedicated CPU °C/GHz/% and dGPU/iGPU lines without waking D3cold), and added an experimental custom telemetry hover card.\r\n" +
+                "• Simplified Fan Noise Analyzer & Circle-to-Search screenshot save: Fan Noise Diagnostics now highlights a concise verdict and quick fixes first while tucking detailed telemetry, findings, and process lists behind a collapsible Details spoiler; Circle-to-Search adds an optional checkbox to save crops to the default Screenshots folder.\r\n" +
+                "• Touchpad edge gestures, dGPU underclock & clean architecture: improved sleep/resume recovery retries for touchpad edge readers, added right-edge volume support (0x04), corner tap logging (0x0A), and touchpad HID info in diagnostics export; Experimental Features now organizes cards into 6 thematic groups and introduces optional NVAPI negative dGPU clock offsets (underclocking); and codebase files are cleanly organized into Core/, Interop/, Hardware/, Services/, and UI/.",
+                "• 控制台与托盘提示全面焕新：独立显卡开关升级为带红/绿背光灯效的模拟拨动开关，控制台右上角新增快捷开机自启开关，托盘悬停提示重构为首行展示模式与配置简称、独立展示 CPU（温度/频率/负载）与 dGPU/iGPU（严守 D3cold 不唤醒），并在实验性功能中提供可选悬浮遥测卡片。\r\n" +
+                "• 风扇噪音分析器精简与“圈选搜索”保存截图：噪音分析器顶部聚焦简洁结论与一键修复，详细参数与进程列表收纳至“查看详情”折叠面板；“圈选搜索”新增同步保存至系统截图文件夹选项与动态按钮文案。\r\n" +
+                "• 触控板边缘手势增强、显卡降频与项目架构整理：强化睡眠唤醒后的触控板 HID 重连机制，新增右侧边缘音量手势 (0x04)、角点触摸日志 (0x0A) 及诊断 HID 信息；实验性功能扩展为 6 个主题分组并加入安全的负频率偏移降频（受 NVAPI 最小阈值约束）；源码拆分为 Core/、Interop/、Hardware/、Services/ 与 UI/。")),
+        new(
             "1.5.2",
             "2026-12-13",
             () => L.T(

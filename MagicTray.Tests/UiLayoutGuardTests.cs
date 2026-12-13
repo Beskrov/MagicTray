@@ -499,7 +499,7 @@ public sealed partial class UiLayoutGuardTests
         Assert.NotNull(dir);
         string root = dir!.FullName;
 
-        foreach (string relPath in new[] { "EasterEggForm.cs", "ScreenTranslateService.cs" })
+        foreach (string relPath in new[] { Path.Combine("UI", "EasterEggForm.cs"), Path.Combine("Services", "ScreenTranslateService.cs"), Path.Combine("UI", "ToastPopup.cs"), Path.Combine("UI", "AnalogToggleButton.cs") })
         {
             string fullPath = Path.Combine(root, relPath);
             string[] lines = File.ReadAllLines(fullPath);
@@ -509,7 +509,7 @@ public sealed partial class UiLayoutGuardTests
                 {
                     Assert.Contains("GraphicsUnit.Pixel", lines[i]);
                 }
-                if (relPath == "EasterEggForm.cs")
+                if (Path.GetFileName(relPath) == "EasterEggForm.cs")
                 {
                     Assert.DoesNotContain("Console.Beep", lines[i], StringComparison.Ordinal);
                 }
@@ -528,7 +528,19 @@ public sealed partial class UiLayoutGuardTests
             "TrayCommandPopup.cs"
         };
 
-        foreach (string csFile in Directory.EnumerateFiles(root, "*.cs", SearchOption.TopDirectoryOnly))
+        var appSourceDirs = new[]
+        {
+            root,
+            Path.Combine(root, "Core"),
+            Path.Combine(root, "Interop"),
+            Path.Combine(root, "Hardware"),
+            Path.Combine(root, "Services"),
+            Path.Combine(root, "UI")
+        };
+
+        foreach (string csFile in appSourceDirs
+            .Where(Directory.Exists)
+            .SelectMany(d => Directory.EnumerateFiles(d, "*.cs", SearchOption.TopDirectoryOnly)))
         {
             string name = Path.GetFileName(csFile);
             if (customFormAllowlist.Contains(name))
@@ -731,6 +743,18 @@ public sealed partial class UiLayoutGuardTests
                             trayIssues.Count == 0,
                             $"TrayMenuConstructor overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", trayIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var hoverCard = TrayHoverCardPopup.CreateForLayoutTest())
+                    {
+                        hoverCard.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = hoverCard.Handle;
+                        ThemePalette.EnsureFormFitsContent(hoverCard, workingAreaOverride: wa);
+                        var hoverIssues = ThemePalette.InspectLayoutOverflow(hoverCard);
+                        Assert.True(
+                            hoverIssues.Count == 0,
+                            $"TrayHoverCardPopup overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", hoverIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
 
                     var amdX16PlusProfile = HardwareCapabilities.Classify(new HardwareProbeInput(

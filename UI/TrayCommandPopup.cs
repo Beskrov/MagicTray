@@ -1309,6 +1309,55 @@ internal sealed class TrayCommandPopup : Form
             Invalidate(true);
         };
 
+        bool startupOn = StartupManager.IsEnabled;
+        var btnAutostart = new Button
+        {
+            Text = startupOn ? "🚀✓" : "🚀",
+            Tag = startupOn ? "primary" : null,
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0)
+        };
+        void SyncAutostartBtn(bool enabled)
+        {
+            btnAutostart.Text = enabled ? "🚀✓" : "🚀";
+            btnAutostart.Tag = enabled ? "primary" : null;
+            ThemePalette.Apply(btnAutostart);
+            _tip.SetToolTip(btnAutostart, L.T(
+                enabled
+                    ? "Автозапуск с Windows: ВКЛЮЧЁН (нажмите, чтобы отключить)"
+                    : "Автозапуск с Windows: ВЫКЛЮЧЕН (нажмите, чтобы включить)",
+                enabled
+                    ? "Windows autostart: ENABLED (click to disable)"
+                    : "Windows autostart: DISABLED (click to enable)",
+                enabled
+                    ? "Windows 开机自启：已开启（点击关闭）"
+                    : "Windows 开机自启：已关闭（点击开启）"));
+        }
+        SyncAutostartBtn(startupOn);
+        btnAutostart.Click += (_, _) =>
+        {
+            bool wasEnabled = StartupManager.IsEnabled;
+            bool next = !wasEnabled;
+            StartupManager.SetEnabled(next);
+            bool actual = StartupManager.IsEnabled;
+            SyncAutostartBtn(actual);
+            if (!next && actual)
+            {
+                _notify(L.T(
+                    "Не удалось отключить повышенную задачу автозапуска без прав администратора.",
+                    "Administrator rights are required to disable the elevated startup task.",
+                    "关闭高权限开机自启任务需要管理员权限。"));
+            }
+            else
+            {
+                _notify(actual
+                    ? L.T("Автозапуск MagicTray включён.", "MagicTray autostart enabled.", "MagicTray 开机自启已开启。")
+                    : L.T("Автозапуск MagicTray отключён.", "MagicTray autostart disabled.", "MagicTray 开机自启已关闭。"));
+            }
+        };
+
         var btnClose = new Button
         {
             Text = "✕",
@@ -1318,7 +1367,7 @@ internal sealed class TrayCommandPopup : Form
             Margin = new Padding(0)
         };
         btnClose.Click += (_, _) => Close();
-        rightHdr.Controls.AddRange([_btnUpdate, btnClip, btnAdmin, btnLayout, btnPin, btnTheme, btnClose]);
+        rightHdr.Controls.AddRange([_btnUpdate, btnClip, btnAutostart, btnAdmin, btnLayout, btnPin, btnTheme, btnClose]);
 
         header.Controls.Add(leftHdr, 0, 0);
         header.Controls.Add(rightHdr, 1, 0);
@@ -1794,41 +1843,76 @@ internal sealed class TrayCommandPopup : Form
 
         if (hw.HasDiscreteNvidiaGpu && DeckLayoutSettings.IsVisible("deck_dgpu"))
         {
-            var cbDgpu = new CheckBox
+            bool dgpuInitial = GpuController.IsDgpuEnabled();
+            var dgpuRow = new FlowLayoutPanel
             {
-                Text = L.T("Дискретная видеокарта NVIDIA (dGPU) включена", "NVIDIA discrete GPU (dGPU) enabled", "开启 NVIDIA 独立显卡"),
-                Checked = GpuController.IsDgpuEnabled(),
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
                 AutoSize = true,
                 Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 6)
             };
-            Tip(cbDgpu, L.T(
-                "Зачем: полное аппаратное включение/отключение RTX через BIOS.\nЧто делает: выключение убирает ~10–15 Вт паразитного нагрева в простое и продлевает автономность.",
-                "Why: hardware toggle for NVIDIA RTX via BIOS.\nWhat it does: turning it off cuts ~10–15 W of idle heat/noise and extends battery runtime.",
-                "用途：通过 BIOS 硬开关独立显卡。\n作用：关闭后可减少约 10–15 W 空闲发热与风扇噪音，并显著延长续航。"));
-            cbDgpu.Click += async (_, _) =>
+            var tglDgpu = new AnalogToggleButton
             {
-                bool target = cbDgpu.Checked;
+                Checked = dgpuInitial,
+                OnText = "ON",
+                OffText = "OFF",
+                AccessibleName = L.T("Дискретная видеокарта NVIDIA (dGPU)", "NVIDIA discrete GPU (dGPU)", "NVIDIA 独立显卡 (dGPU)"),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 8, 0)
+            };
+            var lblDgpuCaption = new Label
+            {
+                AutoSize = true,
+                Font = ThemePalette.BoldFont,
+                Margin = ThemePalette.ScalePadding(this, 0, 5, 0, 0)
+            };
+            void SyncDgpuLabel(bool enabled)
+            {
+                lblDgpuCaption.Text = enabled
+                    ? L.T("Дискретная видеокарта NVIDIA (dGPU) — ВКЛ", "NVIDIA discrete GPU (dGPU) — ON", "NVIDIA 独立显卡 (dGPU) — 开启")
+                    : L.T("Дискретная видеокарта NVIDIA (dGPU) — ВЫКЛ", "NVIDIA discrete GPU (dGPU) — OFF", "NVIDIA 独立显卡 (dGPU) — 关闭");
+            }
+            SyncDgpuLabel(dgpuInitial);
+
+            string dgpuTip = L.T(
+                "Зачем: аналоговый аппаратный тумблер RTX через BIOS.\nЧто делает: выключение (красный OFF) убирает ~10–15 Вт паразитного нагрева в простое и продлевает автономность.",
+                "Why: hardware toggle for NVIDIA RTX via BIOS.\nWhat it does: turning it OFF (red) cuts ~10–15 W of idle heat/noise and extends battery runtime.",
+                "用途：通过 BIOS 硬开关独立显卡。\n作用：关闭（红色 OFF）后可减少约 10–15 W 空闲发热与噪音，并延长续航。");
+            Tip(tglDgpu, dgpuTip);
+            Tip(lblDgpuCaption, dgpuTip);
+
+            tglDgpu.Click += async (_, _) =>
+            {
+                bool target = !tglDgpu.Checked;
                 if (!target && GpuController.HasMonitorOnNvidia())
                 {
-                    cbDgpu.Checked = true;
+                    tglDgpu.Checked = true;
+                    SyncDgpuLabel(true);
                     RunModalChild(() => MessageBox.Show(this, L.T("Нельзя отключить NVIDIA: к видеокарте подключён активный монитор.", "Cannot disable NVIDIA: active monitor connected.", "无法关闭 NVIDIA：有外接显示器正连接。"), "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Warning));
                     return;
                 }
-                cbDgpu.Enabled = false;
+                tglDgpu.Enabled = false;
                 bool ok = false;
                 using (SuppressAutoCloseScope(postGraceMs: 3000, restoreFocusOnExit: true))
                 {
                     await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunDgpuTaskAsync(target), "--set-dgpu", target.ToString(), L.T("Не удалось переключить dGPU.", "Failed to switch dGPU.", "无法切换独立显卡。"), () =>
                     {
                         ok = true;
+                        HardwareSettings.ManualDgpuDisabled = !target;
                         GpuController.InvalidateDgpuStateCache();
                         _notify(target ? L.T("dGPU включена", "dGPU enabled", "独立显卡已开启") : L.T("dGPU отключена", "dGPU disabled", "独立显卡已关闭"));
                     });
                 }
-                if (!ok) cbDgpu.Checked = !target;
-                cbDgpu.Enabled = true;
+                if (ok)
+                {
+                    tglDgpu.Checked = target;
+                    SyncDgpuLabel(target);
+                    _syncGraphicsTabUi?.Invoke();
+                }
+                tglDgpu.Enabled = true;
             };
-            perfControls.Add(cbDgpu);
+
+            dgpuRow.Controls.AddRange([tglDgpu, lblDgpuCaption]);
+            perfControls.Add(dgpuRow);
         }
 
         var rates = GpuController.GetSupportedRefreshRates();
@@ -2290,6 +2374,10 @@ internal sealed class TrayCommandPopup : Form
 
             const int coreStep = 15;
             const int memStep = 25;
+            int minCore = GpuOverclockController.GetEffectiveMinCoreMhz();
+            int minMem = GpuOverclockController.GetEffectiveMinMemMhz();
+            int minCoreSteps = minCore / coreStep;
+            int minMemSteps = minMem / memStep;
             int maxCoreSteps = Math.Max(1, maxCore / coreStep);
             int maxMemSteps = Math.Max(1, maxMem / memStep);
             int cardInnerW = GetCardInnerWidth();
@@ -2318,9 +2406,9 @@ internal sealed class TrayCommandPopup : Form
             coreTrackGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             var trkCore = new TrackBar
             {
-                Minimum = 0,
+                Minimum = minCoreSteps,
                 Maximum = maxCoreSteps,
-                Value = Math.Clamp(GpuOverclockController.LastKnownCoreMhz / coreStep, 0, maxCoreSteps),
+                Value = Math.Clamp(GpuOverclockController.LastKnownCoreMhz / coreStep, minCoreSteps, maxCoreSteps),
                 TickFrequency = 1,
                 LargeChange = Math.Max(2, maxCoreSteps / 3),
                 AutoSize = false,
@@ -2328,7 +2416,7 @@ internal sealed class TrayCommandPopup : Form
                 Enabled = dgpuOn,
                 Margin = new Padding(4, 0, 4, 0)
             };
-            coreTrackGrid.Controls.Add(new Label { Text = "0", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            coreTrackGrid.Controls.Add(new Label { Text = $"{minCore}", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
             coreTrackGrid.Controls.Add(trkCore, 1, 0);
             coreTrackGrid.Controls.Add(new Label { Text = $"+{maxCore}", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Right }, 2, 0);
 
@@ -2345,9 +2433,9 @@ internal sealed class TrayCommandPopup : Form
             memTrackGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             var trkMem = new TrackBar
             {
-                Minimum = 0,
+                Minimum = minMemSteps,
                 Maximum = maxMemSteps,
-                Value = Math.Clamp(GpuOverclockController.LastKnownMemMhz / memStep, 0, maxMemSteps),
+                Value = Math.Clamp(GpuOverclockController.LastKnownMemMhz / memStep, minMemSteps, maxMemSteps),
                 TickFrequency = 1,
                 LargeChange = Math.Max(2, maxMemSteps / 3),
                 AutoSize = false,
@@ -2355,7 +2443,7 @@ internal sealed class TrayCommandPopup : Form
                 Enabled = dgpuOn,
                 Margin = new Padding(4, 0, 4, 0)
             };
-            memTrackGrid.Controls.Add(new Label { Text = "0", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            memTrackGrid.Controls.Add(new Label { Text = $"{minMem}", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
             memTrackGrid.Controls.Add(trkMem, 1, 0);
             memTrackGrid.Controls.Add(new Label { Text = $"+{maxMem}", Tag = "muted", Font = ThemePalette.SmallFont, AutoSize = true, Anchor = AnchorStyles.Right }, 2, 0);
 
@@ -2395,10 +2483,16 @@ internal sealed class TrayCommandPopup : Form
             {
                 int c = trkCore.Value * coreStep;
                 int m = trkMem.Value * memStep;
-                lblCoreVal.Text = $"+{c} " + L.T("МГц", "MHz", "MHz");
-                lblMemVal.Text = $"+{m} " + L.T("МГц", "MHz", "MHz");
+                lblCoreVal.Text = $"{GpuOverclockController.FormatSignedMhz(c)} " + L.T("МГц", "MHz", "MHz");
+                lblMemVal.Text = $"{GpuOverclockController.FormatSignedMhz(m)} " + L.T("МГц", "MHz", "MHz");
 
-                if (c <= 0 && m <= 0)
+                if (c < 0 || m < 0)
+                {
+                    lblCoreVal.ForeColor = ThemePalette.SuccessColor;
+                    lblZone.Text = L.T("● Андерклок", "● Underclock", "● 降频省电");
+                    lblZone.ForeColor = ThemePalette.SuccessColor;
+                }
+                else if (c == 0 && m == 0)
                 {
                     lblCoreVal.ForeColor = ThemePalette.Current.MutedForeground;
                     lblZone.Text = L.T("Сток", "Stock", "默认");
@@ -2449,8 +2543,8 @@ internal sealed class TrayCommandPopup : Form
             {
                 if (IsDisposed) return;
                 bool on = GpuController.IsDgpuEnabled();
-                int targetCoreStep = Math.Clamp(GpuOverclockController.LastKnownCoreMhz / coreStep, 0, maxCoreSteps);
-                int targetMemStep = Math.Clamp(GpuOverclockController.LastKnownMemMhz / memStep, 0, maxMemSteps);
+                int targetCoreStep = Math.Clamp(GpuOverclockController.LastKnownCoreMhz / coreStep, minCoreSteps, maxCoreSteps);
+                int targetMemStep = Math.Clamp(GpuOverclockController.LastKnownMemMhz / memStep, minMemSteps, maxMemSteps);
                 trkCore.Enabled = on;
                 trkMem.Enabled = on;
                 btnPresetStock.Enabled = on;

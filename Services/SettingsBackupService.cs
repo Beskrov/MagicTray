@@ -1032,6 +1032,7 @@ internal static partial class SettingsBackupService
 
             sb.AppendLine($"PrivilegedTask: {PrivilegedHardware.GetTaskDiagnosticStatus()}");
             sb.AppendLine($"NvidiaService: {GpuController.GetNvidiaServiceDiagnosticStatus()}");
+            sb.AppendLine($"TouchpadHid: {TouchpadVendorLink.BuildTouchpadHidDiagnosticDump()}");
         }
 
         try

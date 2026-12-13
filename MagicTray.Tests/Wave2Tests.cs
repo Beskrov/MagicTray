@@ -375,7 +375,7 @@ public class Wave2Tests
         string? updaterPath = null;
         while (dir is not null)
         {
-            string candidate = Path.Combine(dir.FullName, "ApplicationUpdateService.cs");
+            string candidate = Path.Combine(dir.FullName, "Services", "ApplicationUpdateService.cs");
             if (File.Exists(candidate) && File.Exists(Path.Combine(dir.FullName, "MagicTray.csproj")))
             {
                 updaterPath = candidate;

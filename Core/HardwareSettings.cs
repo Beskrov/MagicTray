@@ -127,6 +127,9 @@ internal static class HardwareSettings
     private const string PreferredBuildFlavorValue = "PreferredBuildFlavor";
     private const string ManualDgpuDisabledValue = "ManualDgpuDisabled";
     private const string ElevatedStartupTaskEnabledValue = "ElevatedStartupTaskEnabled";
+    private const string CircleSearchSaveImageToScreenshotsValue = "CircleSearchSaveImageToScreenshots";
+    private const string ExperimentalCustomTrayTooltipValue = "ExperimentalCustomTrayTooltip";
+    private const string ExperimentalGpuUnderclockEnabledValue = "ExperimentalGpuUnderclockEnabled";
 
     internal readonly record struct AutoBatteryRestoreSnapshot(
         bool DisabledDgpu,
@@ -1075,6 +1078,24 @@ internal static class HardwareSettings
         set => WriteInt(ElevatedStartupTaskEnabledValue, value ? 1 : 0);
     }
 
+    internal static bool CircleSearchSaveImageToScreenshots
+    {
+        get => ReadInt(CircleSearchSaveImageToScreenshotsValue) is { } v && v != 0;
+        set => WriteInt(CircleSearchSaveImageToScreenshotsValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalCustomTrayTooltip
+    {
+        get => ReadInt(ExperimentalCustomTrayTooltipValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalCustomTrayTooltipValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalGpuUnderclockEnabled
+    {
+        get => ReadInt(ExperimentalGpuUnderclockEnabledValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalGpuUnderclockEnabledValue, value ? 1 : 0);
+    }
+
     internal static bool HasAnyExperimentalFeatureEnabled()
         => KvmStationEnabled
            || KvmWakeScheduleEnabled
@@ -1088,8 +1109,10 @@ internal static class HardwareSettings
            || ExperimentalBiosBrightnessFallback
            || ExperimentalCameraBiosSpoofEnabled
            || ExperimentalExtendedGpuOc
+           || ExperimentalGpuUnderclockEnabled
            || ExperimentalFnTriggersEnabled
-           || ExperimentalFnMultimediaHookEnabled;
+           || ExperimentalFnMultimediaHookEnabled
+           || ExperimentalCustomTrayTooltip;
 
     private static string? ReadString(string name)
     {
