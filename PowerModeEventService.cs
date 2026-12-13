@@ -4,6 +4,8 @@ namespace MagicTray;
 
 internal sealed class PowerModeEventService : IDisposable
 {
+    private const uint TouchpadOnCode = 0x283;
+    private const uint TouchpadOffCode = 0x2A3;
     private const uint MicMuteKeyCode = 0x287;
     private const uint CameraKeyCode = 0x288;
     private const uint WifiKeyCode = 0x289;
@@ -14,8 +16,11 @@ internal sealed class PowerModeEventService : IDisposable
     private const uint UsbCNoVideoCode = 0x294;
     private const uint WeakChargerCode = 0x296;
     private const uint PowerSwitchFailedCode = 0x2A5;
+    private const uint RefreshRateKeyCode = 0x2A7;
+    private const uint BacklightAutoCode = 0x2B4;
     private const uint LegacyCameraOnCode = 0x2BC;
     private const uint LegacyCameraOffCode = 0x2BD;
+    private const uint LegacyRefreshRateKeyCode = 0x2C0;
     private const uint ThunderboltPdErrorCode = 0x2C2;
     private const uint MagneticCameraDetachedCode = 0x2E0;
     private const uint MagneticCameraAttachedCode = 0x2E1;
@@ -35,6 +40,10 @@ internal sealed class PowerModeEventService : IDisposable
     private readonly Action _onCameraKey;
     private readonly Action? _onWifiKey;
     private readonly Action<string>? _onFirmwareAlert;
+    private readonly Action<string, ToastIconKind>? _onFirmwareHudAlert;
+    private readonly Action<bool>? _onTouchpadKey;
+    private readonly Action? _onRefreshRateKey;
+    private readonly Action? _onBacklightAutoKey;
     private readonly Func<bool>? _shouldIgnoreBacklightEvent;
     private readonly Func<bool>? _shouldYieldFirmwareHotkeys;
     private readonly Func<bool>? _shouldYieldStandaloneOsdEvents;
@@ -51,6 +60,9 @@ internal sealed class PowerModeEventService : IDisposable
     private long _lastF10KeyTime = -HotkeyDebounceMilliseconds;
     private long _lastF11KeyTime = -HotkeyDebounceMilliseconds;
     private long _lastAlertTime = -HotkeyDebounceMilliseconds;
+    private long _lastRefreshKeyTime = -HotkeyDebounceMilliseconds;
+    private long _lastTouchpadKeyTime = -HotkeyDebounceMilliseconds;
+    private uint _lastTouchpadCode;
     private volatile bool _currentState = HardwareSettings.PerformanceModeActive;
 
     internal PowerModeEventService(
@@ -65,7 +77,11 @@ internal sealed class PowerModeEventService : IDisposable
         Func<bool>? shouldYieldFirmwareHotkeys = null,
         Action? onPowerSwitchRejected = null,
         Func<bool>? shouldYieldStandaloneOsdEvents = null,
-        Action? onStandaloneOsdCameraSync = null)
+        Action? onStandaloneOsdCameraSync = null,
+        Action<bool>? onTouchpadKey = null,
+        Action? onRefreshRateKey = null,
+        Action? onBacklightAutoKey = null,
+        Action<string, ToastIconKind>? onFirmwareHudAlert = null)
     {
         _onModeChanged = onModeChanged;
         _onBacklightChanged = onBacklightChanged;
@@ -79,6 +95,45 @@ internal sealed class PowerModeEventService : IDisposable
         _onPowerSwitchRejected = onPowerSwitchRejected;
         _shouldYieldStandaloneOsdEvents = shouldYieldStandaloneOsdEvents;
         _onStandaloneOsdCameraSync = onStandaloneOsdCameraSync;
+        _onTouchpadKey = onTouchpadKey;
+        _onRefreshRateKey = onRefreshRateKey;
+        _onBacklightAutoKey = onBacklightAutoKey;
+        _onFirmwareHudAlert = onFirmwareHudAlert;
+    }
+
+    internal static bool TryResolveTouchpadEvent(uint code, out bool enabled)
+    {
+        switch (code)
+        {
+            case TouchpadOnCode:
+                enabled = true;
+                return true;
+            case TouchpadOffCode:
+                enabled = false;
+                return true;
+            default:
+                enabled = false;
+                return false;
+        }
+    }
+
+    internal static ToastIconKind ResolveFirmwareAlertIcon(uint code) => code switch
+    {
+        WinLockOnCode => ToastIconKind.WinLockOn,
+        WinLockOffCode => ToastIconKind.WinLockOff,
+        LegacyCameraOnCode or MagneticCameraAttachedCode => ToastIconKind.CameraOn,
+        LegacyCameraOffCode or MagneticCameraDetachedCode => ToastIconKind.CameraOff,
+        PowerSwitchFailedCode => ToastIconKind.PowerWarning,
+        WeakChargerCode or UsbCNoVideoCode or UsbCPdErrorCode or ThunderboltPdErrorCode => ToastIconKind.Warning,
+        _ => ToastIconKind.None
+    };
+
+    private void NotifyFirmwareAlert(uint code, string message)
+    {
+        if (_onFirmwareHudAlert is not null)
+            _onFirmwareHudAlert(message, ResolveFirmwareAlertIcon(code));
+        else
+            _onFirmwareAlert?.Invoke(message);
     }
 
     internal static string? DescribeFirmwareAlert(uint code) => code switch
@@ -201,14 +256,14 @@ internal sealed class PowerModeEventService : IDisposable
             _currentState = false;
             _onPowerSwitchRejected?.Invoke();
             if (Accept(ref _lastAlertTime) && DescribeFirmwareAlert(code) is { } rejectMessage)
-                _onFirmwareAlert?.Invoke(rejectMessage);
+                NotifyFirmwareAlert(code, rejectMessage);
             return;
         }
 
         if (DescribeFirmwareAlert(code) is { } alertMessage)
         {
             if (Accept(ref _lastAlertTime))
-                _onFirmwareAlert?.Invoke(alertMessage);
+                NotifyFirmwareAlert(code, alertMessage);
             return;
         }
 
@@ -251,24 +306,77 @@ internal sealed class PowerModeEventService : IDisposable
             return;
         }
 
-        if (HardwareSettings.ExperimentalLegacyBacklightWmi && !SafeModeService.IsSafeMode)
+        if (TryResolveTouchpadEvent(code, out bool touchpadEnabled)
+            && !PcManagerCompatService.ShouldYieldFirmwareHotkeys()
+            && !PcManagerCompatService.IsBackgroundOsdRunning())
         {
-            if (code == 0x2B4)
+            long nowTp = Environment.TickCount64;
+            bool duplicate = _lastTouchpadCode == code && nowTp - Interlocked.Read(ref _lastTouchpadKeyTime) < 250;
+            _lastTouchpadCode = code;
+            Interlocked.Exchange(ref _lastTouchpadKeyTime, nowTp);
+            if (!duplicate)
             {
-                if (!PcManagerCompatService.IsBackgroundOsdRunning())
-                    _onFirmwareAlert?.Invoke(L.T("Подсветка клавиатуры: Авторежим BIOS", "Keyboard backlight: BIOS Auto", "键盘背光：BIOS 自动"));
-                return;
+                if (_onTouchpadKey is not null)
+                {
+                    _onTouchpadKey(touchpadEnabled);
+                }
+                else
+                {
+                    string fallbackMsg = touchpadEnabled
+                        ? L.T("Тачпад включён", "Touchpad enabled", "触控板已开启")
+                        : L.T("Тачпад выключен", "Touchpad disabled", "触控板已关闭");
+                    if (_onFirmwareHudAlert is not null)
+                        _onFirmwareHudAlert(fallbackMsg, touchpadEnabled ? ToastIconKind.TouchpadOn : ToastIconKind.TouchpadOff);
+                    else
+                        _onFirmwareAlert?.Invoke(fallbackMsg);
+                }
             }
-            if (code is 0x283 or 0x2A3 && !PcManagerCompatService.IsBackgroundOsdRunning())
+            return;
+        }
+
+        if (code == BacklightAutoCode)
+        {
+            if (_shouldIgnoreBacklightEvent?.Invoke() == true)
+                return;
+
+            if (!PcManagerCompatService.IsBackgroundOsdRunning())
             {
-                _onFirmwareAlert?.Invoke(L.T("Тачпад переключён (клавиша ноутбука)", "Touchpad toggled (laptop hotkey)", "触控板已切换（快捷键）"));
-                return;
+                if (_onBacklightAutoKey is not null)
+                {
+                    _onBacklightAutoKey();
+                }
+                else
+                {
+                    string autoMsg = L.T("Подсветка клавиатуры: Авторежим BIOS", "Keyboard backlight: BIOS Auto", "键盘背光：BIOS 自动");
+                    if (_onFirmwareHudAlert is not null)
+                        _onFirmwareHudAlert(autoMsg, ToastIconKind.BacklightAuto);
+                    else if (HardwareSettings.ExperimentalLegacyBacklightWmi && !SafeModeService.IsSafeMode)
+                        _onFirmwareAlert?.Invoke(autoMsg);
+                }
             }
-            if (code == 0x2C0 && !PcManagerCompatService.IsBackgroundOsdRunning())
+            return;
+        }
+
+        if (code is RefreshRateKeyCode or LegacyRefreshRateKeyCode)
+        {
+            if (!PcManagerCompatService.ShouldYieldFirmwareHotkeys()
+                && !PcManagerCompatService.IsBackgroundOsdRunning()
+                && Accept(ref _lastRefreshKeyTime))
             {
-                _onFirmwareAlert?.Invoke(L.T("Переключение частоты экрана (Fn + R)", "Display refresh rate toggle (Fn + R)", "屏幕刷新率切换 (Fn + R)"));
-                return;
+                if (_onRefreshRateKey is not null)
+                {
+                    _onRefreshRateKey();
+                }
+                else if (HardwareSettings.ExperimentalLegacyBacklightWmi && !SafeModeService.IsSafeMode)
+                {
+                    string rrMsg = L.T("Переключение частоты экрана (Fn + R)", "Display refresh rate toggle (Fn + R)", "屏幕刷新率切换 (Fn + R)");
+                    if (_onFirmwareHudAlert is not null)
+                        _onFirmwareHudAlert(rrMsg, ToastIconKind.RefreshRate);
+                    else
+                        _onFirmwareAlert?.Invoke(rrMsg);
+                }
             }
+            return;
         }
 
         if (code == 0x2A8)

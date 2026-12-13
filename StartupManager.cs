@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -19,6 +20,7 @@ internal static class StartupManager
 {
     private const string RegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "MagicTray";
+    private const string ElevatedStartupTaskName = "MagicTray Elevated Startup";
     private const string NotifyIconSettingsPath = @"Control Panel\NotifyIconSettings";
     private const string ProgramFilesX64Guid = "{6D809377-6AF0-444B-8957-A3773F02200E}";
     private const string ProgramFilesX86Guid = "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}";
@@ -36,8 +38,194 @@ internal static class StartupManager
         get
         {
             using var key = Registry.CurrentUser.OpenSubKey(RegistryPath);
-            return key?.GetValue(ValueName) is string || File.Exists(LegacyShortcutPath);
+            return key?.GetValue(ValueName) is string
+                || File.Exists(LegacyShortcutPath)
+                || IsElevatedStartupTaskInstalled();
         }
+    }
+
+    internal static bool IsElevatedStartupTaskInstalled()
+    {
+        dynamic? service = null;
+        dynamic? folder = null;
+        dynamic? task = null;
+        try
+        {
+            var serviceType = Type.GetTypeFromProgID("Schedule.Service");
+            if (serviceType is null)
+                return false;
+            service = Activator.CreateInstance(serviceType)!;
+            service.Connect();
+            folder = service.GetFolder("\\");
+            task = folder.GetTask(ElevatedStartupTaskName);
+            return Convert.ToBoolean(task.Enabled);
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (task is not null && Marshal.IsComObject(task)) Marshal.FinalReleaseComObject(task);
+            if (folder is not null && Marshal.IsComObject(folder)) Marshal.FinalReleaseComObject(folder);
+            if (service is not null && Marshal.IsComObject(service)) Marshal.FinalReleaseComObject(service);
+        }
+    }
+
+    internal static bool SetElevatedStartupTask(bool enabled)
+    {
+        dynamic? service = null;
+        dynamic? folder = null;
+        dynamic? definition = null;
+        dynamic? trigger = null;
+        dynamic? action = null;
+        try
+        {
+            var serviceType = Type.GetTypeFromProgID("Schedule.Service")
+                ?? throw new InvalidOperationException("Windows Task Scheduler is unavailable.");
+            service = Activator.CreateInstance(serviceType)!;
+            service.Connect();
+            folder = service.GetFolder("\\");
+
+            if (!enabled)
+            {
+                bool wasInstalled = false;
+                try
+                {
+                    var existing = folder.GetTask(ElevatedStartupTaskName);
+                    if (existing is not null && Marshal.IsComObject(existing))
+                        Marshal.FinalReleaseComObject(existing);
+                    wasInstalled = true;
+                }
+                catch { }
+                try { folder.DeleteTask(ElevatedStartupTaskName, 0); } catch { }
+                HardwareSettings.ElevatedStartupTaskEnabled = false;
+                if (wasInstalled)
+                {
+                    string? exe = Environment.ProcessPath;
+                    if (!string.IsNullOrWhiteSpace(exe) && !IsTemporaryOrDownloadsPath(exe))
+                    {
+                        using var key = Registry.CurrentUser.CreateSubKey(RegistryPath, true);
+                        key?.SetValue(ValueName, $"\"{exe}\"");
+                    }
+                }
+                return true;
+            }
+
+            string executable = Environment.ProcessPath
+                ?? throw new InvalidOperationException("Could not determine MagicTray.exe path.");
+            definition = service.NewTask(0);
+            definition.RegistrationInfo.Description = "MagicTray elevated autostart without UAC";
+            definition.Principal.UserId = WindowsIdentity.GetCurrent().Name;
+            definition.Principal.LogonType = 3; // InteractiveToken
+            definition.Principal.RunLevel = 1;  // Highest
+            definition.Settings.Enabled = true;
+            definition.Settings.AllowDemandStart = true;
+            definition.Settings.DisallowStartIfOnBatteries = false;
+            definition.Settings.StopIfGoingOnBatteries = false;
+            definition.Settings.ExecutionTimeLimit = "PT0S";
+            definition.Settings.MultipleInstances = 2; // IgnoreNew
+            definition.Settings.RestartCount = 3;
+            definition.Settings.RestartInterval = "PT1M";
+
+            trigger = definition.Triggers.Create(9); // TASK_TRIGGER_LOGON
+            trigger.UserId = WindowsIdentity.GetCurrent().Name;
+
+            action = definition.Actions.Create(0);
+            action.Path = executable;
+
+            folder.RegisterTaskDefinition(ElevatedStartupTaskName, definition, 6, null, null, 3, null);
+            HardwareSettings.ElevatedStartupTaskEnabled = true;
+
+            // Удаляем обычный Run и ярлык, чтобы при входе не запускались две копии.
+            try
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(RegistryPath, true);
+                key?.DeleteValue(ValueName, false);
+                if (File.Exists(LegacyShortcutPath))
+                    File.Delete(LegacyShortcutPath);
+            }
+            catch { }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"StartupManager.SetElevatedStartupTask({enabled}) failed", ex);
+            return false;
+        }
+        finally
+        {
+            if (action is not null && Marshal.IsComObject(action)) Marshal.FinalReleaseComObject(action);
+            if (trigger is not null && Marshal.IsComObject(trigger)) Marshal.FinalReleaseComObject(trigger);
+            if (definition is not null && Marshal.IsComObject(definition)) Marshal.FinalReleaseComObject(definition);
+            if (folder is not null && Marshal.IsComObject(folder)) Marshal.FinalReleaseComObject(folder);
+            if (service is not null && Marshal.IsComObject(service)) Marshal.FinalReleaseComObject(service);
+        }
+    }
+
+    internal static void LaunchNonElevated(string target, string? arguments = null)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+            return;
+
+        if (ExtendedTools.IsAdmin())
+        {
+            try
+            {
+                var shellWindowsType = Type.GetTypeFromProgID("Shell.Application");
+                if (shellWindowsType is not null)
+                {
+                    dynamic? shell = null;
+                    try
+                    {
+                        // Через explorer/ShellWindows: ShellExecute выполняется в контексте оболочки рабочего стола.
+                        var windowsType = Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"));
+                        if (windowsType is not null)
+                        {
+                            dynamic? shellWindows = Activator.CreateInstance(windowsType);
+                            try
+                            {
+                                dynamic? desktopWindow = shellWindows?.FindWindowSW(0, Type.Missing, 8 /* SWC_DESKTOP */, out int _, 1 /* SWFO_NEEDDISPATCH */);
+                                if (desktopWindow is not null)
+                                {
+                                    dynamic? doc = desktopWindow.Document;
+                                    dynamic? app = doc?.Application;
+                                    if (app is not null)
+                                    {
+                                        app.ShellExecute(target, arguments ?? string.Empty, string.Empty, "open", 1);
+                                        return;
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                if (shellWindows is not null && Marshal.IsComObject(shellWindows))
+                                    Marshal.FinalReleaseComObject(shellWindows);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (shell is not null && Marshal.IsComObject(shell))
+                            Marshal.FinalReleaseComObject(shell);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Info($"LaunchNonElevated COM fallback for '{target}': {ex.Message}");
+            }
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo(target) { UseShellExecute = true };
+            if (!string.IsNullOrWhiteSpace(arguments))
+                psi.Arguments = arguments;
+            Process.Start(psi);
+        }
+        catch { }
     }
 
     internal static bool IsTemporaryOrDownloadsPath(string? path)
@@ -166,6 +354,8 @@ internal static class StartupManager
         {
             key.DeleteValue(ValueName, false);
             File.Delete(LegacyShortcutPath);
+            if (IsElevatedStartupTaskInstalled())
+                SetElevatedStartupTask(false);
         }
     }
 

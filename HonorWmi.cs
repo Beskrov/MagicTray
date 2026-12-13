@@ -88,9 +88,11 @@ internal sealed class HonorWmiSession : IDisposable
 
         var scope = new ManagementScope(@"\\.\root\wmi");
         scope.Options.EnablePrivileges = true;
+        scope.Options.Timeout = TimeSpan.FromSeconds(10);
         scope.Connect();
 
-        using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM OemWMIMethod"));
+        var enumOptions = new System.Management.EnumerationOptions { Timeout = TimeSpan.FromSeconds(10) };
+        using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM OemWMIMethod"), enumOptions);
         using var instances = searcher.Get();
         return _instance = SelectInstance(instances.Cast<ManagementObject>())
             ?? throw new InvalidOperationException(L.T(
@@ -112,7 +114,8 @@ internal sealed class HonorWmiSession : IDisposable
                 var input = new byte[64];
                 BitConverter.GetBytes(command).CopyTo(input, 0);
                 parameters["u8Input"] = input;
-                using var result = instance.InvokeMethod("OemWMIfun", parameters, null);
+                var invokeOptions = new InvokeMethodOptions(null, TimeSpan.FromSeconds(10));
+                using var result = instance.InvokeMethod("OemWMIfun", parameters, invokeOptions);
                 var output = (byte[]?)result?["u8Output"]
                     ?? throw new InvalidOperationException(L.T(
                         "BIOS не вернул ответ.",

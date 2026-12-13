@@ -77,9 +77,10 @@ internal sealed class MagicTrayContext : ApplicationContext
         bool autoEnabledDrrOnBattery = false,
         bool? previousAdaptiveBrightness = null,
         int previousBrightness = -1,
-        int currentBrightness = -1)
+        int currentBrightness = -1,
+        bool manualDgpuDisabled = false)
     {
-        bool enableDgpu = hasDiscreteGpu && autoDisabledDgpuOnBattery && !isDgpuCurrentlyEnabled;
+        bool enableDgpu = !manualDgpuDisabled && hasDiscreteGpu && autoDisabledDgpuOnBattery && !isDgpuCurrentlyEnabled;
         int targetHz = previousRefreshHz > 0 && previousRefreshHz != currentRefreshHz
             ? previousRefreshHz
             : 0;
@@ -231,6 +232,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         _hidNotification = NativeMethods.RegisterHidDeviceNotification(_window.Handle);
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         _displayNotification = NativeMethods.RegisterPowerSettingNotification(
             _window.Handle, NativeMethods.GuidConsoleDisplayState, NativeMethods.DeviceNotifyWindowHandle);
         _lidNotification = NativeMethods.RegisterPowerSettingNotification(
@@ -242,8 +244,10 @@ internal sealed class MagicTrayContext : ApplicationContext
         _backlightSchedule.Start();
         _ = Task.Run(StartHardwareServices);
         if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
-            && GpuController.AutoPowerModeEnabled
-            && HasPendingAutoAcRestore())
+            && GpuController.ShouldAllowAutoAcDgpuRestore(
+                HardwareSettings.ManualDgpuDisabled,
+                GpuController.AutoPowerModeEnabled,
+                HasPendingAutoAcRestore()))
         {
             SchedulePowerLineEvaluation();
         }
@@ -299,6 +303,15 @@ internal sealed class MagicTrayContext : ApplicationContext
             TouchpadHapticsController.Reapply();
             TouchpadGesturesController.Reapply();
         }
+        if (!ExtendedTools.IsAdmin() && HardwareCapabilities.Current.HasHonorWmi)
+        {
+            // Объединяем стартовую выдачу прав и первичное чтение датчиков в один пакетный вызов,
+            // чтобы на новой системе не появлялись два окна UAC подряд.
+            var batchRequestId = Guid.NewGuid().ToString("N");
+            if (PrivilegedHardware.TryRunStartupBatchTask(batchRequestId, Elevation.UnlessDeclined))
+                Interlocked.Exchange(ref _lastSensorRefresh, Environment.TickCount64);
+        }
+
         // Индикатор микрофона прошивка не восстанавливает: после перезагрузки
         // он мог остаться включённым при живом микрофоне.
         _micMute.Sync();
@@ -317,7 +330,11 @@ internal sealed class MagicTrayContext : ApplicationContext
                 PcManagerCompatService.ShouldYieldFirmwareHotkeys,
                 HandlePowerSwitchRejected,
                 () => PcManagerCompatService.IsBackgroundOsdRunning(),
-                HandleStandaloneOsdCameraSync);
+                HandleStandaloneOsdCameraSync,
+                onTouchpadKey: HandleTouchpadKeyFromFirmware,
+                onRefreshRateKey: HandleRefreshRateKeyFromFirmware,
+                onBacklightAutoKey: HandleBacklightAutoFromFirmware,
+                onFirmwareHudAlert: ShowHudAlert);
             events.Start();
             _powerModeEvents = events;
             // Приложение могло закрыться, пока служба поднималась.
@@ -356,6 +373,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                 _ = PrivilegedHardware.TryRunKvmHibernateTaskAsync(true, Elevation.Never);
             if (HardwareSettings.AutoDisableTouchpadOnMouse)
                 _ = SyncExperimentalTouchpadOnMouseAsync();
+            if (HardwareSettings.ManualDgpuDisabled)
+                _ = ReapplyManualDgpuDisableAfterBootAsync();
         }
 
         _ = RefreshSensorsAsync();
@@ -477,6 +496,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                 NativeMethods.DestroyWindow(_tooltipHandle);
             Microsoft.Win32.SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             if (_displayNotification != IntPtr.Zero)
             {
                 NativeMethods.UnregisterPowerSettingNotification(_displayNotification);
@@ -1950,12 +1970,20 @@ internal sealed class MagicTrayContext : ApplicationContext
         TrayCommandPopup.NotifyBiosPowerModeSynced();
         if (showCornerHudIfNoOsd && !PcManagerCompatService.IsBackgroundOsdRunning())
         {
-            string modeLabel = HardwareSettings.HunterModeActive
-                ? L.T("Режим питания: HUNTER", "Power mode: HUNTER", "性能模式：HUNTER")
+            var modeIcon = HardwareSettings.HunterModeActive
+                ? ToastIconKind.PowerHunter
                 : enabled
-                    ? L.T("Режим питания: Производительный", "Power mode: Performance", "性能模式：高能")
-                    : L.T("Режим питания: Умный", "Power mode: Smart", "性能模式：智能");
-            ShowGpuBalloon(modeLabel);
+                    ? ToastIconKind.PowerPerformance
+                    : ToastIconKind.PowerSmart;
+            string modeValue = HardwareSettings.HunterModeActive
+                ? L.T("HUNTER", "HUNTER", "HUNTER")
+                : enabled
+                    ? L.T("Производительный", "Performance", "高能")
+                    : L.T("Умный", "Smart", "智能");
+            ShowNotification(
+                L.T("Режим питания", "Power mode", "性能模式"),
+                modeValue,
+                modeIcon);
         }
     }
 
@@ -2085,9 +2113,14 @@ internal sealed class MagicTrayContext : ApplicationContext
             _lastAutoDisabledTouchpadState = !wantTouchpadEnabled;
             if (!_disposed && (!wantTouchpadEnabled || wasAutoDisabled))
             {
-                ShowGpuBalloon(wantTouchpadEnabled
-                    ? L.T("Тачпад включён (внешняя мышь отключена).", "Touchpad enabled (external mouse disconnected).", "触控板已启用（已断开外接鼠标）。")
-                    : L.T("Тачпад отключён (подключена внешняя мышь).", "Touchpad disabled (external mouse connected).", "触控板已禁用（已连接外接鼠标）。"));
+                ShowNotification(
+                    wantTouchpadEnabled
+                        ? L.T("Тачпад включён", "Touchpad enabled", "触控板已启用")
+                        : L.T("Тачпад отключён", "Touchpad disabled", "触控板已禁用"),
+                    wantTouchpadEnabled
+                        ? L.T("Внешняя мышь отключена.", "External mouse disconnected.", "已断开外接鼠标。")
+                        : L.T("Подключена внешняя мышь.", "External mouse connected.", "已连接外接鼠标。"),
+                    wantTouchpadEnabled ? ToastIconKind.TouchpadOn : ToastIconKind.TouchpadOff);
             }
         }
     }
@@ -2139,6 +2172,7 @@ internal sealed class MagicTrayContext : ApplicationContext
             _ = _backlightSchedule.RestoreAfterResumeAsync();
         }
         _ = _batteryProtection.RestoreAfterResumeAsync();
+        ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
         if (!PcManagerCompatService.ShouldYieldFirmwareHotkeys())
         {
             TouchpadHapticsController.Reapply();
@@ -2175,13 +2209,16 @@ internal sealed class MagicTrayContext : ApplicationContext
                     _ = KeyboardBacklightMenu.SyncHardwareTimeoutSilentlyAsync();
                 if (!PcManagerCompatService.IsBackgroundOsdRunning())
                 {
-                    string kbLabel = level switch
+                    var (kbVal, kbIcon) = level switch
                     {
-                        KeyboardBacklightLevel.High => L.T("Подсветка клавиатуры: Сильная", "Keyboard backlight: High", "键盘背光：高"),
-                        KeyboardBacklightLevel.Low => L.T("Подсветка клавиатуры: Слабая", "Keyboard backlight: Low", "键盘背光：低"),
-                        _ => L.T("Подсветка клавиатуры: Выкл", "Keyboard backlight: Off", "键盘背光：关")
+                        KeyboardBacklightLevel.High => (L.T("Сильная", "High", "高"), ToastIconKind.BacklightHigh),
+                        KeyboardBacklightLevel.Low => (L.T("Слабая", "Low", "低"), ToastIconKind.BacklightLow),
+                        _ => (L.T("Выкл", "Off", "关"), ToastIconKind.BacklightOff)
                     };
-                    ShowGpuBalloon(kbLabel);
+                    ShowNotification(
+                        L.T("Подсветка клавиатуры", "Keyboard backlight", "键盘背光"),
+                        kbVal,
+                        kbIcon);
                 }
             });
         }
@@ -2221,7 +2258,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                     "应用程序听不到声音。")
                 : L.T("Звук снова доступен приложениям.",
                     "Sound is available to apps again.",
-                    "应用程序可以再次获取声音。"));
+                    "应用程序可以再次获取声音。"),
+            muted ? ToastIconKind.MicOff : ToastIconKind.MicOn);
     }
 
     private int _cameraManualToggleInFlight;
@@ -2257,14 +2295,15 @@ internal sealed class MagicTrayContext : ApplicationContext
     private int _cameraOsdSyncInFlight;
     private int _cameraOsdSyncPending;
 
-    // Пассивная синхронизация аппаратного PnP-состояния камеры (SetupAPI DICS_DISABLE/ENABLE)
-    // и временной подмены модели BIOS после того, как автономный HONOR OSD обработал F8 и обновил CameraStatus.
+    // Пассивная синхронизация аппаратного PnP-состояния камеры (SetupAPI DICS_DISABLE/ENABLE),
+    // временной подмены модели BIOS или мягкой приватности Windows после того, как автономный HONOR OSD обработал F8 и обновил CameraStatus.
     // Не меняет CameraStatus и не дублирует иконку OSD; при быстрых повторных кликах сворачивает очередь к финальному состоянию.
     private void HandleStandaloneOsdCameraSync()
     {
         bool hardPnp = CameraMuteController.ShouldUseHardPnpDisable();
         bool biosSpoof = CameraMuteController.ShouldUseCameraBiosSpoof();
-        if (_disposed || (!hardPnp && !biosSpoof))
+        bool privacyOsdSync = CameraMuteController.ShouldSyncWindowsPrivacyWithOsd();
+        if (_disposed || (!hardPnp && !biosSpoof && !privacyOsdSync))
             return;
 
         Interlocked.Exchange(ref _cameraOsdSyncPending, 1);
@@ -2309,6 +2348,11 @@ internal sealed class MagicTrayContext : ApplicationContext
                             ok = await PrivilegedHardware.TryRunSyncCameraBiosSpoofTaskAsync(wantOff, Elevation.UnlessDeclined).ConfigureAwait(false);
                         AppLog.Info($"Synced Camera BIOS model spoof with HONOR OSD (CameraStatus={after.Value}, off={wantOff}, ok={ok})");
                     }
+                    else if (CameraMuteController.ShouldSyncWindowsPrivacyWithOsd())
+                    {
+                        bool ok = CameraMuteController.TrySetWindowsPrivacyCameraDenied(wantOff);
+                        AppLog.Info($"Synced Camera Windows Privacy soft mute with HONOR OSD (CameraStatus={after.Value}, off={wantOff}, ok={ok})");
+                    }
 
                     // Если за время переключения HONOR OSD успел сменить CameraStatus обратно,
                     // сразу делаем финальную досинхронизацию к актуальному состоянию.
@@ -2336,26 +2380,36 @@ internal sealed class MagicTrayContext : ApplicationContext
     /// </summary>
     private void ShowCameraNotification(bool off)
     {
-        bool hardPnp = CameraMuteController.ShouldUseHardPnpDisable();
+        var mode = CameraMuteController.GetActiveCameraMuteMode();
         ShowNotification(
             off
                 ? L.T("Камера выключена", "Camera is off", "摄像头已关闭")
                 : L.T("Камера включена", "Camera is on", "摄像头已开启"),
-            hardPnp
-                ? (off
+            mode switch
+            {
+                CameraMuteController.CameraMuteMode.HardPnp => off
                     ? L.T("Камера аппаратно отключена в системе (PnP).",
                         "Camera device disabled in Windows (PnP).",
                         "摄像头已在系统层硬件禁用 (PnP)。")
                     : L.T("Камера снова активна.",
                         "Camera device is active again.",
-                        "摄像头已重新启用。"))
-                : (off
+                        "摄像头已重新启用。"),
+                CameraMuteController.CameraMuteMode.WindowsPrivacy => off
+                    ? L.T("Доступ к камере заблокирован (приватность Windows, мягкий режим).",
+                        "Camera access blocked (Windows Privacy soft mode).",
+                        "已通过 Windows 隐私设置柔和拦截摄像头访问。")
+                    : L.T("Доступ к камере снова разрешён.",
+                        "Camera access is allowed again.",
+                        "已恢复应用程序访问摄像头。"),
+                _ => off
                     ? L.T("Приложения получают чёрный кадр.",
                         "Apps receive a black frame.",
                         "应用程序只会收到黑屏画面。")
                     : L.T("Изображение снова доступно приложениям.",
                         "Video is available to apps again.",
-                        "应用程序可以再次获取画面。")));
+                        "应用程序可以再次获取画面。")
+            },
+            off ? ToastIconKind.CameraOff : ToastIconKind.CameraOn);
     }
 
     // Клавиша F9 (WMI 0x289 = KEY_WLAN).
@@ -2375,9 +2429,14 @@ internal sealed class MagicTrayContext : ApplicationContext
 
             if (WifiToggleController.Toggle() is { } enabled)
             {
-                ShowGpuBalloon(enabled
-                    ? L.T("Wi-Fi включён.", "Wi-Fi enabled.", "Wi-Fi 已开启。")
-                    : L.T("Wi-Fi выключен.", "Wi-Fi disabled.", "Wi-Fi 已关闭。"));
+                ShowNotification(
+                    enabled
+                        ? L.T("Wi-Fi включён", "Wi-Fi enabled", "Wi-Fi 已开启")
+                        : L.T("Wi-Fi выключен", "Wi-Fi disabled", "Wi-Fi 已关闭"),
+                    enabled
+                        ? L.T("Беспроводная сеть активна.", "Wireless adapter is active.", "无线网络适配器已启用。")
+                        : L.T("Беспроводной адаптер отключён.", "Wireless adapter disabled.", "无线网络适配器已关闭。"),
+                    enabled ? ToastIconKind.WifiOn : ToastIconKind.WifiOff);
             }
         });
     }
@@ -2424,6 +2483,68 @@ internal sealed class MagicTrayContext : ApplicationContext
         }
     }
 
+    private void HandleTouchpadKeyFromFirmware(bool enabled)
+    {
+        if (_disposed)
+            return;
+
+        ShowNotification(
+            enabled
+                ? L.T("Тачпад включён", "Touchpad enabled", "触控板已开启")
+                : L.T("Тачпад выключен", "Touchpad disabled", "触控板已关闭"),
+            enabled
+                ? L.T("Сенсорная панель активна.", "Touchpad is active.", "触控板已恢复工作。")
+                : L.T("Сенсорная панель заблокирована.", "Touchpad is locked.", "触控板已暂时锁定。"),
+            enabled ? ToastIconKind.TouchpadOn : ToastIconKind.TouchpadOff);
+    }
+
+    private void HandleBacklightAutoFromFirmware()
+    {
+        if (_disposed)
+            return;
+
+        ShowNotification(
+            L.T("Подсветка клавиатуры", "Keyboard backlight", "键盘背光"),
+            L.T("Авторежим BIOS", "BIOS Auto", "BIOS 自动"),
+            ToastIconKind.BacklightAuto);
+    }
+
+    private void HandleRefreshRateKeyFromFirmware()
+    {
+        if (_disposed)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            int beforeHz = GpuController.GetCurrentRefreshRate();
+            await Task.Delay(70).ConfigureAwait(false);
+            if (_disposed)
+                return;
+
+            int afterHz = GpuController.GetCurrentRefreshRate();
+            if (afterHz == beforeHz)
+            {
+                var rates = GpuController.GetSupportedRefreshRates();
+                if (rates.Count > 1)
+                {
+                    int idx = rates.ToList().FindIndex(r => r == beforeHz);
+                    int nextHz = rates[(idx + 1) % rates.Count];
+                    int applied = GpuController.SetDisplayRefreshRateExact(nextHz);
+                    if (applied > 0)
+                        afterHz = applied;
+                }
+            }
+
+            if (afterHz > 0)
+            {
+                ShowNotification(
+                    L.T("Частота экрана", "Refresh rate", "屏幕刷新率"),
+                    $"{afterHz} " + L.T("Гц", "Hz", "Hz"),
+                    ToastIconKind.RefreshRate);
+            }
+        });
+    }
+
     // Ручное переключение Wi-Fi (хоткей wifi_toggle).
     private void HandleWifiKey()
     {
@@ -2434,9 +2555,14 @@ internal sealed class MagicTrayContext : ApplicationContext
         {
             if (WifiToggleController.Toggle() is { } enabled)
             {
-                ShowGpuBalloon(enabled
-                    ? L.T("Wi-Fi включён.", "Wi-Fi enabled.", "Wi-Fi 已开启。")
-                    : L.T("Wi-Fi выключен.", "Wi-Fi disabled.", "Wi-Fi 已关闭。"));
+                ShowNotification(
+                    enabled
+                        ? L.T("Wi-Fi включён", "Wi-Fi enabled", "Wi-Fi 已开启")
+                        : L.T("Wi-Fi выключен", "Wi-Fi disabled", "Wi-Fi 已关闭"),
+                    enabled
+                        ? L.T("Беспроводная сеть активна.", "Wireless adapter is active.", "无线网络适配器已启用。")
+                        : L.T("Беспроводной адаптер отключён.", "Wireless adapter disabled.", "无线网络适配器已关闭。"),
+                    enabled ? ToastIconKind.WifiOn : ToastIconKind.WifiOff);
             }
         });
     }
@@ -2463,6 +2589,9 @@ internal sealed class MagicTrayContext : ApplicationContext
 
     // Компактное всплывающее уведомление в углу (не блокирует Пульт и не копится в очереди Windows).
     private void ShowNotification(string title, string text)
+        => ShowNotification(title, text, ToastIconKind.None);
+
+    private void ShowNotification(string title, string text, ToastIconKind icon, Color? accentOverride = null)
     {
         if (_disposed || _uiDispatcher.IsDisposed)
             return;
@@ -2474,12 +2603,28 @@ internal sealed class MagicTrayContext : ApplicationContext
                 if (_disposed)
                     return;
 
-                ToastPopup.Show(title, text, ToastPopup.ComputeQuickDurationMs(text));
+                ToastPopup.Show(title, text, icon, accentOverride, ToastPopup.ComputeQuickDurationMs(text));
             });
         }
         catch (InvalidOperationException)
         {
         }
+    }
+
+    private void ShowHudAlert(string text, ToastIconKind icon)
+    {
+        if (_disposed || _uiDispatcher.IsDisposed)
+            return;
+
+        if (_uiDispatcher.InvokeRequired)
+        {
+            try { _uiDispatcher.BeginInvoke(() => ShowHudAlert(text, icon)); }
+            catch (InvalidOperationException) { }
+            return;
+        }
+
+        try { ToastPopup.Show("MagicTray", text, icon, null, ToastPopup.ComputeQuickDurationMs(text)); }
+        catch { }
     }
 
     private void OnTrayIconMouseMove(object? sender, MouseEventArgs eventArgs)
@@ -2863,6 +3008,8 @@ private void HideNativeTooltip()
 
         void OnDgpuApplied()
         {
+            if (interactive)
+                HardwareSettings.ManualDgpuDisabled = !enable;
             if (!interactive && !enable)
                 _autoDisabledDgpuOnBattery = true;
             else if (enable)
@@ -3218,7 +3365,8 @@ private void HideNativeTooltip()
                 _autoEnabledDrrOnBattery,
                 _autoPreviousAdaptiveBrightness,
                 _autoPreviousBrightness,
-                curBrightness);
+                curBrightness,
+                HardwareSettings.ManualDgpuDisabled);
             // Не сбрасываем флаг dGPU и целевые Гц до фактического завершения восстановления.
             _autoDisabledDgpuOnBattery = plan.ShouldEnableDgpu;
             _autoPreviousRefreshHz = plan.TargetRefreshHz;
@@ -3355,6 +3503,7 @@ private void HideNativeTooltip()
             Interlocked.Exchange(ref _suppressBacklightEventsUntil, Environment.TickCount64 + ResumeSettleMilliseconds);
             _ = _backlightSchedule.RestoreAfterResumeAsync();
             _ = _batteryProtection.RestoreAfterResumeAsync();
+            ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
             _keepAwake.CancelOnResume();
             ExtendedTools.RemoteWorkMode.ResumeIfActive();
             _ = Task.Run(_micMute.Sync);
@@ -3644,9 +3793,12 @@ private void HideNativeTooltip()
                         () =>
                         {
                             HardwareSettings.FnLockEnabled = nextFn;
-                            ShowGpuBalloon(nextFn
-                                ? L.T("Fn-Lock: стандартные F1–F12.", "Fn-Lock: standard F1–F12.", "Fn 锁定：标准 F1–F12。")
-                                : L.T("Fn-Lock: мультимедиа клавиши.", "Fn-Lock: media keys.", "Fn 锁定：多媒体键。"));
+                            ShowNotification(
+                                L.T("Fn-Lock", "Fn-Lock", "Fn 锁定"),
+                                nextFn
+                                    ? L.T("Стандартные клавиши F1–F12.", "Standard F1–F12 keys.", "标准 F1–F12 功能键。")
+                                    : L.T("Мультимедиа-клавиши.", "Media keys priority.", "多媒体键优先。"),
+                                nextFn ? ToastIconKind.FnLockOn : ToastIconKind.FnLockOff);
                         });
                 }
                 break;
@@ -4082,6 +4234,54 @@ private void HideNativeTooltip()
         {
             AppLog.Error("Experimental quick action failed", ex);
             ShowGpuBalloon(failMsg);
+        }
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (!_disposed)
+            ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
+    }
+
+    private async Task ReapplyManualDgpuDisableAfterBootAsync()
+    {
+        try
+        {
+            await Task.Delay(10_000).ConfigureAwait(false);
+            if (_disposed || !HardwareSettings.ManualDgpuDisabled || SafeModeService.IsSafeMode)
+                return;
+
+            bool hasDgpu = GpuController.HasDiscreteGpu();
+            bool dgpuEnabled = hasDgpu && GpuController.IsDgpuEnabled(bypassCache: true);
+            bool hasMonitor = hasDgpu && GpuController.HasMonitorOnNvidia();
+            bool hunter = HardwareSettings.HunterModeActive;
+            int activeApps = dgpuEnabled ? GpuController.GetActiveGpuProcessInfos().Count : 0;
+
+            if (!GpuController.ShouldReapplyManualDgpuDisableOnStartup(
+                    HardwareSettings.ManualDgpuDisabled,
+                    hasDgpu,
+                    dgpuEnabled,
+                    hasMonitor,
+                    hunter,
+                    activeApps))
+            {
+                return;
+            }
+
+            bool ok = ExtendedTools.IsAdmin()
+                ? GpuController.SetDgpuStateDirect(false)
+                : await PrivilegedHardware.TryRunDgpuTaskAsync(false, Elevation.Never).ConfigureAwait(false);
+            if (ok && !_disposed)
+            {
+                GpuController.InvalidateDgpuStateCache();
+                AppLog.Info("Startup: reapplied saved manual dGPU disable state.");
+                if (!_uiDispatcher.IsDisposed)
+                    _uiDispatcher.BeginInvoke(() => UpdateTrayTooltip(force: true));
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Startup manual dGPU disable reapply failed", ex);
         }
     }
 

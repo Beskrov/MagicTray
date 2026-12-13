@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace MagicTray;
 
@@ -72,6 +74,7 @@ internal static class PrivilegedHardware
             definition.Settings.DisallowStartIfOnBatteries = false;
             definition.Settings.StopIfGoingOnBatteries = false;
             definition.Settings.ExecutionTimeLimit = "PT1M";
+            definition.Settings.MultipleInstances = 1; // TASK_INSTANCES_QUEUE: не терять параллельные вызовы
             if (HardwareSettings.WmiWorkerEcoQoSOptOut && !SafeModeService.IsSafeMode)
                 definition.Settings.Priority = 5; // Normal priority (default 7 = below normal)
 
@@ -108,14 +111,21 @@ internal static class PrivilegedHardware
             definition = task.Definition;
             action = definition.Actions.Item(1);
             var executablePath = Convert.ToString(action.Path);
-            _tasksVerified = !string.IsNullOrWhiteSpace(executablePath)
+            var taskUserId = Convert.ToString(definition.Principal.UserId);
+            var currentIdentity = WindowsIdentity.GetCurrent();
+            bool ownerMatches = DoesTaskOwnerMatch(taskUserId, currentIdentity.Name, currentIdentity.User?.Value);
+            bool matchesExe = !string.IsNullOrWhiteSpace(executablePath)
                 && File.Exists(executablePath)
                 && string.Equals(Path.GetFullPath(executablePath), Path.GetFullPath(GetExecutablePath()), StringComparison.OrdinalIgnoreCase)
                 && string.Equals(Convert.ToString(action.Arguments)?.Trim(), "--run-pending-hardware-command", StringComparison.Ordinal);
+            _tasksVerified = matchesExe && ownerMatches;
+            if (!_tasksVerified)
+                AppLog.Info($"PrivilegedHardware: task verification mismatch (matchesExe={matchesExe}, ownerMatches={ownerMatches}, taskUser='{taskUserId}')");
             return _tasksVerified;
         }
-        catch
+        catch (Exception ex)
         {
+            AppLog.Info($"PrivilegedHardware: AreTasksAvailable failed: {ex.GetType().Name}: {ex.Message}");
             return false;
         }
         finally
@@ -151,6 +161,12 @@ internal static class PrivilegedHardware
     internal static bool TryRunGrantBrightnessAccessTask()
         => TryRunTask(Elevation.UnlessDeclined, "--grant-brightness-access", "1");
 
+    internal static bool TryRunStartupBatchTask(string requestId, Elevation elevation = Elevation.UnlessDeclined)
+        => TryRunTask(elevation, "--startup-batch", requestId);
+
+    internal static Task<bool> TryRunElevatedStartupTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-elevated-startup", enabled.ToString()));
+
     internal static bool TryRunCameraTask(bool off)
         => TryRunTask(Elevation.Interactive, "--apply-camera-off", off.ToString());
 
@@ -180,6 +196,9 @@ internal static class PrivilegedHardware
 
     internal static Task<bool> TryRunSyncCameraBiosSpoofTaskAsync(bool wantOff, Elevation elevation = Elevation.UnlessDeclined)
         => Task.Run(() => TryRunTask(elevation, "--apply-camera-bios-sync", wantOff.ToString()));
+
+    internal static bool TryRunCameraBiosTestTask(string modelOrRestore, Elevation elevation = Elevation.Interactive)
+        => TryRunTask(elevation, "--apply-camera-bios-test", modelOrRestore);
 
     internal static Task<bool> TryRunBacklightTaskAsync(
         KeyboardBacklightLevel level, Elevation elevation = Elevation.Interactive)
@@ -271,14 +290,57 @@ internal static class PrivilegedHardware
             5000);
     }
 
+    private const uint RegNotifyChangeLastSet = 0x00000004;
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern int RegNotifyChangeKeyValue(
+        SafeRegistryHandle hKey,
+        bool bWatchSubtree,
+        uint dwNotifyFilter,
+        SafeWaitHandle hEvent,
+        bool fAsynchronous);
+
     /// <summary>
-    /// Ждёт результата привилегированного экземпляра. Пауза начинается с пяти
-    /// миллисекунд и растёт до пятидесяти: обычный ответ приходит почти сразу,
-    /// и фиксированный шаг в 50 мс заметно задерживал бы применение настройки.
+    /// Ждёт результата привилегированного экземпляра по событию изменения ключа
+    /// реестра (<c>RegNotifyChangeKeyValue</c>) без постоянного опроса в цикле.
+    /// При недоступности ключа падает обратно на короткий backoff-опрос.
     /// </summary>
     private static bool WaitFor(Func<bool> completed, int timeoutMilliseconds)
     {
+        if (completed())
+            return true;
+
         var deadline = Environment.TickCount64 + timeoutMilliseconds;
+        try
+        {
+            using var changedEvent = new AutoResetEvent(false);
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\MagicTray", writable: false);
+            if (key is not null)
+            {
+                while (true)
+                {
+                    int rc = RegNotifyChangeKeyValue(key.Handle, false, RegNotifyChangeLastSet, changedEvent.SafeWaitHandle, true);
+                    if (completed())
+                        return true;
+                    if (rc != 0)
+                        break;
+
+                    long remainingMs = deadline - Environment.TickCount64;
+                    if (remainingMs <= 0)
+                        return false;
+
+                    changedEvent.WaitOne((int)Math.Min(remainingMs, int.MaxValue));
+                    if (completed())
+                        return true;
+                    if (Environment.TickCount64 >= deadline)
+                        return false;
+                }
+            }
+        }
+        catch
+        {
+        }
+
         var delay = 5;
         while (true)
         {
@@ -351,13 +413,16 @@ internal static class PrivilegedHardware
         or "--apply-camera-pnp"
         or "--apply-camera-bios-restore"
         or "--apply-camera-bios-sync"
+        or "--apply-camera-bios-test"
         or "--apply-touchpad-enabled"
         or "--apply-touchscreen-disabled"
         or "--apply-vbs-hvci"
         or "--apply-kvm-hibernate"
         or "--apply-fan-full-speed"
+        or "--apply-elevated-startup"
         or "--grant-brightness-access"
         or "--grant-camera-access"
+        or "--startup-batch"
         or "--read-sensors" => true,
         _ => false
     };
@@ -414,6 +479,8 @@ internal static class PrivilegedHardware
                 return CameraMuteController.TryRestoreSavedCameraBiosModel();
             case "--apply-camera-bios-sync" when bool.TryParse(value, out var cameraSpoofOff):
                 return CameraMuteController.TrySyncBiosSpoofForOsdState(cameraSpoofOff);
+            case "--apply-camera-bios-test":
+                return CameraMuteController.TryApplyCameraBiosTestModel(value);
             case "--apply-touchpad-enabled" when bool.TryParse(value, out var tpEn):
                 return ExperimentalController.SetTouchpadEnabledDirect(tpEn);
             case "--apply-touchscreen-disabled" when bool.TryParse(value, out var tsDis):
@@ -425,6 +492,8 @@ internal static class PrivilegedHardware
             case "--apply-fan-full-speed" when bool.TryParse(value, out var fanFull):
                 FanCoolingController.SetFullSpeedEnabled(fanFull);
                 return true;
+            case "--apply-elevated-startup" when bool.TryParse(value, out var elevatedStartup):
+                return StartupManager.SetElevatedStartupTask(elevatedStartup);
             case "--apply-idle-services":
                 return IdleTriggerService.RunCli(value) == 0;
             case "--apply-gpu-oc":
@@ -435,12 +504,48 @@ internal static class PrivilegedHardware
             case "--grant-camera-access":
                 CameraMuteController.GrantAccess();
                 return true;
+            case "--startup-batch":
+                return ExecuteStartupBatch(value);
             case "--read-sensors":
                 HardwareSensorController.ReadAndStore(value);
                 return true;
             default:
                 return false;
         }
+    }
+
+    internal static bool ExecuteStartupBatch(string? requestId)
+    {
+        try { HonorAcpiDirect.GrantAccess(); } catch (Exception ex) { AppLog.Info($"StartupBatch: brightness ACL skipped: {ex.Message}"); }
+        try { CameraMuteController.GrantAccess(); } catch (Exception ex) { AppLog.Info($"StartupBatch: camera ACL skipped: {ex.Message}"); }
+        if (!string.IsNullOrWhiteSpace(requestId))
+        {
+            try { HardwareSensorController.ReadAndStore(requestId); }
+            catch (Exception ex) { AppLog.Info($"StartupBatch: initial sensor read skipped: {ex.Message}"); }
+        }
+        return true;
+    }
+
+    internal static bool DoesTaskOwnerMatch(string? taskUserId, string? currentUserName, string? currentUserSid)
+    {
+        if (string.IsNullOrWhiteSpace(taskUserId))
+            return true;
+
+        string trimmed = taskUserId.Trim();
+        if (!string.IsNullOrWhiteSpace(currentUserSid)
+            && trimmed.Equals(currentUserSid.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrWhiteSpace(currentUserName)
+            && trimmed.Equals(currentUserName.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        static string BareUser(string s)
+        {
+            int slash = s.LastIndexOf('\\');
+            return slash >= 0 && slash + 1 < s.Length ? s[(slash + 1)..] : s;
+        }
+        return !string.IsNullOrWhiteSpace(currentUserName)
+            && BareUser(trimmed).Equals(BareUser(currentUserName.Trim()), StringComparison.OrdinalIgnoreCase);
     }
 
     internal static bool TryParseBacklightState(string? value, out KeyboardBacklightLevel level, out ushort seconds)
@@ -565,7 +670,11 @@ internal static class PrivilegedHardware
             UseShellExecute = true,
             Verb = "runas"
         };
-        startInfo.ArgumentList.Add(argument.Replace("--apply-", "--set-", StringComparison.Ordinal));
+        startInfo.ArgumentList.Add(argument switch
+        {
+            "--startup-batch" => "--startup-batch",
+            _ => argument.Replace("--apply-", "--set-", StringComparison.Ordinal)
+        });
         startInfo.ArgumentList.Add(value);
 
         try
@@ -645,11 +754,14 @@ internal static class PrivilegedHardware
             definition = task.Definition;
             action = definition.Actions.Item(1);
             var executablePath = Convert.ToString(action.Path);
+            var taskUserId = Convert.ToString(definition.Principal.UserId);
+            var currentIdentity = WindowsIdentity.GetCurrent();
+            bool ownerMatches = DoesTaskOwnerMatch(taskUserId, currentIdentity.Name, currentIdentity.User?.Value);
             bool matchesExe = !string.IsNullOrWhiteSpace(executablePath)
                 && File.Exists(executablePath)
                 && string.Equals(Path.GetFullPath(executablePath), Path.GetFullPath(GetExecutablePath()), StringComparison.OrdinalIgnoreCase)
                 && string.Equals(Convert.ToString(action.Arguments)?.Trim(), "--run-pending-hardware-command", StringComparison.Ordinal);
-            return $"Installed=True, Enabled={enabled}, State={state}, MatchesExe={matchesExe}";
+            return $"Installed=True, Enabled={enabled}, State={state}, MatchesExe={matchesExe}, OwnerMatches={ownerMatches}";
         }
         catch (FileNotFoundException)
         {
@@ -659,9 +771,9 @@ internal static class PrivilegedHardware
         {
             return "Installed=False";
         }
-        catch
+        catch (Exception ex)
         {
-            return "Unavailable";
+            return $"Unavailable ({ex.GetType().Name}: 0x{ex.HResult:X})";
         }
         finally
         {

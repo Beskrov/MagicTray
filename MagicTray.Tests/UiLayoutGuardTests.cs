@@ -473,6 +473,18 @@ public sealed partial class UiLayoutGuardTests
                         Assert.True(toast.Width <= wa.Width, $"[{lang}] Toast width {toast.Width} exceeded {wa.Width}");
                         Assert.True(toast.Height <= wa.Height, $"[{lang}] Toast height {toast.Height} exceeded {wa.Height}");
                     }
+
+                    using var iconToast = ToastPopup.CreateForLayoutTest(longTitle, longBody, isProgressMode: false, progressPercent: null, icon: ToastIconKind.TouchpadOff);
+                    iconToast.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                    _ = iconToast.Handle;
+                    iconToast.PerformLayout();
+                    var iconIssues = ThemePalette.InspectLayoutOverflow(iconToast);
+                    Assert.True(
+                        iconIssues.Count == 0,
+                        $"ToastPopup(icon) overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                        + string.Join("\n", iconIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    Assert.True(iconToast.Width <= wa.Width);
+                    Assert.True(iconToast.Height <= wa.Height);
                 }
             });
         });
@@ -683,6 +695,18 @@ public sealed partial class UiLayoutGuardTests
                             compatIssues.Count == 0,
                             $"PcManagerCompat overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", compatIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var aboutDlg = ExtendedTools.BuildInfoAndHelpFormForTest())
+                    {
+                        aboutDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = aboutDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(aboutDlg, workingAreaOverride: wa);
+                        var aboutIssues = ThemePalette.InspectLayoutOverflow(aboutDlg);
+                        Assert.True(
+                            aboutIssues.Count == 0,
+                            $"InfoAndHelp overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", aboutIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
 
                     using (var kbHub = HubDialogs.BuildKeyboardHubFormForTest())
@@ -953,6 +977,19 @@ public sealed partial class UiLayoutGuardTests
                             apMgrIssues.Count == 0,
                             $"AppProfileManager overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", apMgrIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var camDlg = CameraSoftMuteSelfTest.BuildTestDialogForTest())
+                    {
+                        camDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = camDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(camDlg, workingAreaOverride: wa);
+
+                        var camIssues = ThemePalette.InspectLayoutOverflow(camDlg);
+                        Assert.True(
+                            camIssues.Count == 0,
+                            $"CameraSoftMuteTestDialog overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", camIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
                 }
             });

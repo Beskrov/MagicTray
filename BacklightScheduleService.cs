@@ -6,6 +6,7 @@ internal sealed class BacklightScheduleService : IDisposable
     private readonly System.Threading.Timer _timer;
     private DateTime? _manualOverrideUntil;
     private volatile bool _isLidClosed;
+    private int _resumeRestoreInFlight;
     private bool _disposed;
 
     internal BacklightScheduleService()
@@ -28,42 +29,65 @@ internal sealed class BacklightScheduleService : IDisposable
 
     internal async Task RestoreAfterResumeAsync()
     {
-        if (_disposed)
+        if (_disposed || Interlocked.CompareExchange(ref _resumeRestoreInFlight, 1, 0) != 0)
             return;
 
-        // Resume events from the firmware must not count as a manual override.
-        _manualOverrideUntil = null;
-        var level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed);
-
-        // The firmware may reset the backlight a few times while the machine
-        // finishes waking, so re-apply the target level several times.
-        // Level and timeout travel as one privileged command: every separate
-        // command would start one more privileged instance of the app.
-        var restored = false;
-        for (var attempt = 0; attempt < 3 && !_disposed; attempt++)
+        try
         {
-            await Task.Delay(2000);
-            if (_disposed)
-                return;
+            // Resume events from the firmware must not count as a manual override.
+            _manualOverrideUntil = null;
+            var level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed);
 
-            level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed);
-            try
+            // The firmware may reset the backlight a few times while the machine
+            // finishes waking, so re-apply the target level several times.
+            // Level and timeout travel as one privileged command: every separate
+            // command would start one more privileged instance of the app.
+            var restored = false;
+            var abortedOnFailure = false;
+            for (var attempt = 0; attempt < 3 && !_disposed; attempt++)
             {
-                ushort hwTimeout = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
-                    HardwareSettings.KeyboardBacklightTimeout,
-                    HardwareSettings.SmartBacklightMouseWake);
-                restored |= await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(level, hwTimeout);
+                await Task.Delay(2000);
+                if (_disposed)
+                    return;
+
+                level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed);
+                try
+                {
+                    ushort hwTimeout = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
+                        HardwareSettings.KeyboardBacklightTimeout,
+                        HardwareSettings.SmartBacklightMouseWake);
+                    bool ok = await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(level, hwTimeout);
+                    restored |= ok;
+                    if (!ok)
+                    {
+                        abortedOnFailure = true;
+                        break;
+                    }
+                }
+                catch (PrivilegedCommandException exception)
+                {
+                    AppLog.Error("Backlight restore after resume rejected by BIOS", exception);
+                    abortedOnFailure = true;
+                    break;
+                }
+                catch (Exception exception)
+                {
+                    AppLog.Error("Backlight restore after resume failed", exception);
+                    abortedOnFailure = true;
+                    break;
+                }
             }
-            catch (Exception exception)
-            {
-                AppLog.Error("Backlight restore after resume failed", exception);
-            }
+
+            if (restored)
+                HardwareSettings.KeyboardBacklight = level;
+            _manualOverrideUntil = null;
+            if (!abortedOnFailure)
+                await ApplyIfNeededAsync(force: true);
         }
-
-        if (restored)
-            HardwareSettings.KeyboardBacklight = level;
-        _manualOverrideUntil = null;
-        await ApplyIfNeededAsync(force: true);
+        finally
+        {
+            Interlocked.Exchange(ref _resumeRestoreInFlight, 0);
+        }
     }
 
     private static KeyboardBacklightLevel DesiredLevel(DateTime now)

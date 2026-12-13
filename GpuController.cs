@@ -813,6 +813,26 @@ internal static class GpuController
     internal static bool ShouldSkipRedundantDgpuToggle(bool targetEnable, bool currentlyEnabled)
         => targetEnable == currentlyEnabled;
 
+    internal static bool ShouldReapplyManualDgpuDisableOnStartup(
+        bool manualDgpuDisabled,
+        bool hasDiscreteGpu,
+        bool dgpuCurrentlyEnabled,
+        bool hasMonitorOnNvidia,
+        bool hunterActive,
+        int active3DAppsCount)
+        => manualDgpuDisabled
+            && hasDiscreteGpu
+            && dgpuCurrentlyEnabled
+            && !hasMonitorOnNvidia
+            && !hunterActive
+            && active3DAppsCount == 0;
+
+    internal static bool ShouldAllowAutoAcDgpuRestore(
+        bool manualDgpuDisabled,
+        bool autoPowerModeEnabled,
+        bool hasPendingAutoAcRestore)
+        => !manualDgpuDisabled && autoPowerModeEnabled && hasPendingAutoAcRestore;
+
     internal static bool CanSafelyTerminateGpuProcess(string? processName, int pid)
     {
         if (pid <= 4 || pid == Environment.ProcessId || string.IsNullOrWhiteSpace(processName))
@@ -1118,6 +1138,17 @@ internal static class GpuController
     {
         InvalidateDgpuStateCache();
         if (enable && IsDgpuEnabled(bypassCache: true)) return true;
+        if (!enable && HardwareSettings.HunterModeActive)
+        {
+            AppLog.Info("SetDgpuStateDirect(false): skipped (HUNTER mode is active)");
+            string hunterMsg = L.T(
+                "Нельзя отключить dGPU: активен режим HUNTER.",
+                "Cannot disable dGPU while HUNTER mode is active.",
+                "无法关闭独显：当前处于 HUNTER 模式。");
+            if (UiInvoke != null) UiInvoke(() => NotifyCallback?.Invoke(hunterMsg));
+            else NotifyCallback?.Invoke(hunterMsg);
+            return false;
+        }
         if (!enable && HasMonitorOnNvidia())
         {
             AppLog.Info("SetDgpuStateDirect(false): skipped (active monitor connected to NVIDIA)");
@@ -2857,7 +2888,10 @@ internal static class GpuController
         using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
             rc = ChangeDisplaySettingsEx(dev, ref current, IntPtr.Zero, 0x00000001, IntPtr.Zero);
         if (rc == 0)
+        {
+            ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
             return true;
+        }
 
         int fallbackRc = rc;
         var probe = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
@@ -2872,7 +2906,10 @@ internal static class GpuController
                 using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
                     fallbackRc = ChangeDisplaySettingsEx(dev, ref probe, IntPtr.Zero, 0x00000001, IntPtr.Zero);
                 if (fallbackRc == 0)
+                {
+                    ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
                     return true;
+                }
                 break;
             }
         }

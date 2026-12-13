@@ -549,7 +549,13 @@ internal sealed class DriverManagerForm : Form
             var applicationCheck = check.Application;
             if (!result.IsComplete)
             {
-                _statusLabel.Text = L.T("Сервер HONOR не ответил, попробуйте позже", "HONOR server did not respond, try again later", "荣耀服务器无响应，请稍后再试");
+                string detailSuffix = string.IsNullOrWhiteSpace(result.FailureDetails)
+                    ? string.Empty
+                    : $" ({result.FailureDetails})";
+                _statusLabel.Text = L.T(
+                    $"Сервер HONOR не ответил{detailSuffix} — попробуйте позже или проверьте «Копировать диагностику»",
+                    $"HONOR server did not respond{detailSuffix} — try again later or check \"Copy diagnostics\"",
+                    $"荣耀服务器无响应{detailSuffix} — 请稍后再试或查看诊断日志");
                 _statusLabel.ForeColor = _updateColor;
                 return;
             }

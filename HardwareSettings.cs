@@ -125,6 +125,8 @@ internal static class HardwareSettings
     private const string DeckHiddenSectionsValue = "DeckHiddenSections";
     private const string DeckPinnedActionsValue = "DeckPinnedActions";
     private const string PreferredBuildFlavorValue = "PreferredBuildFlavor";
+    private const string ManualDgpuDisabledValue = "ManualDgpuDisabled";
+    private const string ElevatedStartupTaskEnabledValue = "ElevatedStartupTaskEnabled";
 
     internal readonly record struct AutoBatteryRestoreSnapshot(
         bool DisabledDgpu,
@@ -1059,6 +1061,18 @@ internal static class HardwareSettings
     {
         get => ReadString(PreferredBuildFlavorValue);
         set => WriteString(PreferredBuildFlavorValue, value);
+    }
+
+    internal static bool ManualDgpuDisabled
+    {
+        get => ReadInt(ManualDgpuDisabledValue) is { } v && v != 0;
+        set => WriteInt(ManualDgpuDisabledValue, value ? 1 : 0);
+    }
+
+    internal static bool ElevatedStartupTaskEnabled
+    {
+        get => ReadInt(ElevatedStartupTaskEnabledValue) is { } v && v != 0;
+        set => WriteInt(ElevatedStartupTaskEnabledValue, value ? 1 : 0);
     }
 
     internal static bool HasAnyExperimentalFeatureEnabled()

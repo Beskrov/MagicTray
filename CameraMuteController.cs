@@ -37,6 +37,7 @@ internal static class CameraMuteController
     private const string BiosProductNameValue = "SystemProductName";
     private const string WindowsWebcamConsentPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
     private const string WindowsWebcamNonPackagedPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged";
+    private const string MultipinMftClsid = "{0E313280-3169-4F41-A329-9E854169634F}";
 
     internal enum CameraMuteMode
     {
@@ -46,7 +47,7 @@ internal static class CameraMuteController
         WindowsPrivacy
     }
 
-    internal static bool UsesWindowsPrivacyFallback => !HasHonorCameraMftDriver();
+    internal static bool UsesWindowsPrivacyFallback => GetActiveCameraMuteMode() == CameraMuteMode.WindowsPrivacy;
 
     private static readonly string[] MultipinAllowlistedModels =
     [
@@ -62,6 +63,8 @@ internal static class CameraMuteController
     private static IReadOnlyList<string>? _cachedDiscoveredModels;
     private static string? _cachedRealSmbiosProduct;
     private static bool _realSmbiosProbed;
+    private static bool _multipinBoundProbed;
+    private static bool? _cachedMultipinBound;
 
     internal sealed record CameraBiosSpoofDiagnostics(
         bool HasMultipinMft,
@@ -304,7 +307,9 @@ internal static class CameraMuteController
         bool hardPnpEnabled,
         string? systemProductName,
         bool hasAsvidMft = false,
-        CameraMuteMode? resolvedMode = null)
+        CameraMuteMode? resolvedMode = null,
+        bool biosSpoofActive = false,
+        string? biosSpoofTarget = null)
     {
         string driver = hasSonixMft && hasMultipinMft ? "Sonix+Multipin"
             : hasMultipinMft ? "multipinmft"
@@ -318,9 +323,22 @@ internal static class CameraMuteController
         {
             bool match = IsMultipinModelAllowlisted(systemProductName);
             string modelText = string.IsNullOrWhiteSpace(systemProductName) ? "?" : systemProductName.Trim();
-            modelNote = match
-                ? $", MultipinModelOk=True ({modelText})"
-                : $", MultipinModelOk=False ({modelText}; soft mute skipped by driver)";
+            if (match)
+            {
+                modelNote = $", MultipinModelOk=True ({modelText})";
+            }
+            else if (biosSpoofActive && !string.IsNullOrWhiteSpace(biosSpoofTarget))
+            {
+                modelNote = $", MultipinModelOk=False ({modelText}; soft MFT via {biosSpoofTarget})";
+            }
+            else if (resolvedMode == CameraMuteMode.WindowsPrivacy)
+            {
+                modelNote = $", MultipinModelOk=False ({modelText}; WindowsPrivacy soft fallback)";
+            }
+            else
+            {
+                modelNote = $", MultipinModelOk=False ({modelText}; soft mute skipped by driver)";
+            }
         }
 
         return $"Driver={driver}{modeNote}, StudioEffects={studioEffectsActive}, HardPnp={hardPnpEnabled}{modelNote}";
@@ -343,6 +361,8 @@ internal static class CameraMuteController
         bool hasAsvid = HasAsvidCameraMftDriver() || HasHuaweiAsVidRegistryDriver() || HasHonorAsVidRegistryDriver();
         bool hardPnp = ShouldUseHardPnpDisable();
         var mode = GetActiveCameraMuteMode();
+        bool biosSpoof = ShouldUseCameraBiosSpoof();
+        string? spoofTarget = biosSpoof ? ResolveTargetBiosSpoofModel() : null;
 
         return DescribeCameraDiagnosticStatus(
             hasSonix,
@@ -351,8 +371,129 @@ internal static class CameraMuteController
             hardPnp,
             productName,
             hasAsvid,
-            mode);
+            mode,
+            biosSpoof,
+            spoofTarget);
     }
+
+    /// <summary>
+    /// Проверяет, привязан ли CLSID multipinmft.dll к активному интерфейсу камеры в реестре DeviceClasses.
+    /// </summary>
+    internal static bool? IsMultipinBoundToCameraInterface()
+    {
+        if (_multipinBoundProbed)
+            return _cachedMultipinBound;
+
+        try
+        {
+            using var devClasses = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\DeviceClasses\{e5323777-f976-4f5b-9b55-b94699c46e44}");
+            if (devClasses is null)
+            {
+                _cachedMultipinBound = null;
+                _multipinBoundProbed = true;
+                return null;
+            }
+
+            bool anyCameraParam = false;
+            foreach (var iface in devClasses.GetSubKeyNames())
+            {
+                try
+                {
+                    using var dp = devClasses.OpenSubKey($@"{iface}\#GLOBAL\Device Parameters");
+                    if (dp is null)
+                        continue;
+
+                    anyCameraParam = true;
+                    if (dp.GetValue("CameraDeviceMftCLSIDChain") is string[] chain
+                        && chain.Any(c => string.Equals(c?.Trim(), MultipinMftClsid, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        _cachedMultipinBound = true;
+                        _multipinBoundProbed = true;
+                        return true;
+                    }
+
+                    if (dp.GetValue("CameraDeviceMftCLSIDChain") is string chainSingle
+                        && chainSingle.Contains(MultipinMftClsid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _cachedMultipinBound = true;
+                        _multipinBoundProbed = true;
+                        return true;
+                    }
+
+                    if (dp.GetValue("CameraDeviceMftClsid") is string clsid
+                        && string.Equals(clsid.Trim(), MultipinMftClsid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _cachedMultipinBound = true;
+                        _multipinBoundProbed = true;
+                        return true;
+                    }
+                }
+                catch { }
+            }
+
+            _cachedMultipinBound = anyCameraParam ? false : null;
+            _multipinBoundProbed = true;
+            return _cachedMultipinBound;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool CanDriverMftSoftMuteWork(
+        bool hasSonixMft,
+        bool hasAsvidMft,
+        bool hasHuaweiAsVidKey,
+        bool hasHonorAsVidKey,
+        bool hasMultipinMft,
+        bool? multipinBoundToCamera,
+        bool multipinModelAllowlisted,
+        bool biosSpoofActiveWithAllowlistedTarget)
+    {
+        if (hasSonixMft || hasAsvidMft || hasHuaweiAsVidKey)
+            return true;
+
+        if (hasMultipinMft)
+        {
+            if (multipinBoundToCamera == false)
+                return false;
+            return multipinModelAllowlisted || biosSpoofActiveWithAllowlistedTarget;
+        }
+
+        return hasHonorAsVidKey;
+    }
+
+    internal static bool IsDriverMftSoftMuteActive()
+    {
+        bool hasSonix = HasSonixCameraMftDriver();
+        bool hasAsvid = HasAsvidCameraMftDriver();
+        bool hasHuaweiKey = HasHuaweiAsVidRegistryDriver();
+        bool hasHonorKey = HasHonorAsVidRegistryDriver();
+        bool hasMultipin = HasMultipinCameraMftDriver();
+
+        bool? bound = hasMultipin ? IsMultipinBoundToCameraInterface() : null;
+        bool modelOk = !hasMultipin || IsMultipinModelAllowlisted(ReadCurrentBiosProductName());
+        string? spoofTarget = ShouldUseCameraBiosSpoof() ? ResolveTargetBiosSpoofModel() : null;
+        bool spoofOk = !string.IsNullOrWhiteSpace(spoofTarget) && IsMultipinModelAllowlisted(spoofTarget);
+
+        return CanDriverMftSoftMuteWork(
+            hasSonix,
+            hasAsvid,
+            hasHuaweiKey,
+            hasHonorKey,
+            hasMultipin,
+            bound,
+            modelOk,
+            spoofOk);
+    }
+
+    internal static bool ShouldSyncWindowsPrivacyWithOsd()
+        => !ShouldUseHardPnpDisable()
+           && !ShouldUseCameraBiosSpoof()
+           && HasMultipinCameraMftDriver()
+           && !IsDriverMftSoftMuteActive();
 
     internal static bool HasSonixCameraMftDriver()
     {
@@ -543,10 +684,14 @@ internal static class CameraMuteController
         LaptopVendor vendor,
         bool hasHonorAsVidKey,
         bool hasHuaweiAsVidKey,
-        bool hasMftDll)
+        bool hasMftDll,
+        bool driverMftSoftMuteWorks = true)
     {
         if (hardPnpEnabled && hasCameraPnpDevice)
             return CameraMuteMode.HardPnp;
+
+        if (!driverMftSoftMuteWorks)
+            return CameraMuteMode.WindowsPrivacy;
 
         var paths = ResolveActiveAsVidSettingsPaths(vendor, hasHonorAsVidKey, hasHuaweiAsVidKey, hasMftDll);
         if (paths.Count == 0)
@@ -564,7 +709,8 @@ internal static class CameraMuteController
             HardwareCapabilities.Current.Vendor,
             HasHonorAsVidRegistryDriver(),
             HasHuaweiAsVidRegistryDriver(),
-            HasAnyKnownMftDll());
+            HasAnyKnownMftDll(),
+            IsDriverMftSoftMuteActive());
 
     /// <summary>
     /// Проверяет, действительно ли установлен драйвер HONOR / HUAWEI Camera MFT
@@ -600,10 +746,17 @@ internal static class CameraMuteController
         try
         {
             string targetVal = denied ? "Deny" : "Allow";
+            long nowFileTime = DateTime.UtcNow.ToFileTimeUtc();
             using (var key = Registry.CurrentUser.CreateSubKey(WindowsWebcamConsentPath, true))
+            {
                 key?.SetValue("Value", targetVal, RegistryValueKind.String);
+                key?.SetValue("LastSetTime", nowFileTime, RegistryValueKind.QWord);
+            }
             using (var nonPkg = Registry.CurrentUser.CreateSubKey(WindowsWebcamNonPackagedPath, true))
+            {
                 nonPkg?.SetValue("Value", targetVal, RegistryValueKind.String);
+                nonPkg?.SetValue("LastSetTime", nowFileTime, RegistryValueKind.QWord);
+            }
             return true;
         }
         catch (Exception exception)
@@ -896,10 +1049,10 @@ internal static class CameraMuteController
     {
         bool useHardPnp = ShouldUseHardPnpDisable();
         bool? pnpDisabled = useHardPnp ? TryGetCameraPnpDisabledState() : null;
-        bool hasMft = HasHonorCameraMftDriver();
+        bool useDriverMft = !pnpDisabled.HasValue && IsDriverMftSoftMuteActive();
         bool privacyDenied = pnpDisabled.HasValue ? false : IsWindowsPrivacyCameraDenied();
-        int? rawStatus = (!pnpDisabled.HasValue && hasMft) ? ReadHonorCameraStatusRaw() : null;
-        return ResolveCameraOffState(pnpDisabled, hasMft, rawStatus, privacyDenied);
+        int? rawStatus = useDriverMft ? ReadHonorCameraStatusRaw() : null;
+        return ResolveCameraOffState(pnpDisabled, useDriverMft, rawStatus, privacyDenied);
     }
 
     /// <summary>
@@ -909,6 +1062,9 @@ internal static class CameraMuteController
     {
         if (ShouldUseHardPnpDisable() && TryGetCameraPnpDisabledState().HasValue)
             return ExtendedTools.IsAdmin();
+
+        if (!IsDriverMftSoftMuteActive())
+            return true;
 
         var paths = ResolveActiveAsVidSettingsPaths();
         if (paths.Count == 0)
@@ -936,10 +1092,110 @@ internal static class CameraMuteController
         return biosKey is not null;
     }
 
+    internal static bool TryWriteCameraStatusOnlyDirect(bool off)
+    {
+        var paths = ResolveActiveAsVidSettingsPaths();
+        if (paths.Count == 0)
+            return false;
+
+        var keys = new List<RegistryKey>(paths.Count);
+        try
+        {
+            foreach (string settingsPath in paths)
+            {
+                var key = OpenForWrite(settingsPath);
+                if (key is null)
+                    return false;
+                keys.Add(key);
+            }
+
+            foreach (var key in keys)
+                key.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Could not write CameraStatus during self-test", ex);
+            return false;
+        }
+        finally
+        {
+            foreach (var key in keys)
+                key.Dispose();
+        }
+    }
+
+    internal static string? ResolveBestMultipinTestTargetModel()
+    {
+        var available = DiscoverMultipinAllowlistedModels();
+        string? configured = ResolveTargetBiosSpoofModel();
+        if (!string.IsNullOrWhiteSpace(configured) && IsMultipinModelAllowlisted(configured, available))
+            return configured.Trim();
+
+        string? recommended = ResolveRecommendedMultipinModel(ReadRealSmbiosProductName(), available);
+        if (!string.IsNullOrWhiteSpace(recommended) && IsMultipinModelAllowlisted(recommended, available))
+            return recommended;
+
+        return available.FirstOrDefault();
+    }
+
+    internal static bool TryApplyCameraBiosTestModel(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        string target = value.Trim();
+        if (string.Equals(target, "RESTORE", StringComparison.OrdinalIgnoreCase))
+            return TryRestoreSavedCameraBiosModel();
+
+        if (!IsMultipinModelAllowlisted(target))
+            return false;
+
+        string current = ReadCurrentBiosProductName();
+        if (string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        using var biosKey = OpenBiosProductNameForWrite();
+        if (biosKey is null)
+            return false;
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(current)
+                && string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel))
+            {
+                HardwareSettings.ExperimentalCameraBiosSavedModel = current;
+            }
+            biosKey.SetValue(BiosProductNameValue, target, RegistryValueKind.String);
+            AppLog.Info($"Camera soft-mute self-test set temporary BIOS SystemProductName: '{current}' -> '{target}'");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Could not write temporary BIOS SystemProductName during camera self-test", ex);
+            return false;
+        }
+    }
+
+    private static void TrySyncCameraStatusBestEffort(bool off)
+    {
+        foreach (string settingsPath in ResolveActiveAsVidSettingsPaths())
+        {
+            try
+            {
+                using var key = OpenForWrite(settingsPath);
+                key?.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
+            }
+            catch
+            {
+            }
+        }
+    }
+
     /// <summary>
     /// Прямая запись из текущего процесса: в жёстком PnP-режиме требует прав администратора (иначе уходит
-    /// в фоновую задачу); на ноутбуках с HONOR/HUAWEI MFT пишет CameraStatus (и при включённой опции — временное имя модели BIOS);
-    /// на остальных ноутбуках переключает системный тумблер приватности камеры Windows (HKCU ConsentStore).
+    /// в фоновую задачу); на ноутбуках с работающим HONOR/HUAWEI MFT пишет CameraStatus (и при включённой опции — временное имя модели BIOS);
+    /// на остальных ноутбуках и моделях, пропускаемых драйвером multipinmft, переключает системный тумблер приватности камеры Windows (HKCU ConsentStore).
     /// </summary>
     internal static bool TrySetCameraOff(bool off)
     {
@@ -950,6 +1206,14 @@ internal static class CameraMuteController
                 return false;
             SetCameraOff(off);
             return true;
+        }
+
+        if (!IsDriverMftSoftMuteActive())
+        {
+            bool privacyOk = TrySetWindowsPrivacyCameraDenied(off);
+            if (privacyOk)
+                TrySyncCameraStatusBestEffort(off);
+            return privacyOk;
         }
 
         var paths = ResolveActiveAsVidSettingsPaths();
@@ -975,6 +1239,10 @@ internal static class CameraMuteController
 
             foreach (var key in keys)
                 key.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
+
+            if (!off && IsWindowsPrivacyCameraDenied())
+                _ = TrySetWindowsPrivacyCameraDenied(false);
+
             return true;
         }
         catch (Exception exception)
@@ -1139,6 +1407,22 @@ internal static class CameraMuteController
         bool hardPnp = ShouldUseHardPnpDisable();
         bool pnpOk = (hardPnp || (!off && TryGetCameraPnpDisabledState() == true)) && SetCameraPnpDisabled(off);
         var paths = ResolveActiveAsVidSettingsPaths();
+        if (!hardPnp && !IsDriverMftSoftMuteActive())
+        {
+            bool privacyOk = TrySetWindowsPrivacyCameraDenied(off);
+            foreach (string settingsPath in paths)
+            {
+                try
+                {
+                    using var key = Registry.LocalMachine.CreateSubKey(settingsPath, true);
+                    key?.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
+                }
+                catch { }
+            }
+            if (privacyOk)
+                return;
+        }
+
         if (paths.Count > 0)
         {
             if (!hardPnp && ShouldUseCameraBiosSpoof())
@@ -1160,6 +1444,9 @@ internal static class CameraMuteController
                     AppLog.Error($"Could not write CameraStatus ({settingsPath})", ex);
                 }
             }
+
+            if (!hardPnp && !off && IsWindowsPrivacyCameraDenied())
+                _ = TrySetWindowsPrivacyCameraDenied(false);
 
             if (!anyWritten && !pnpOk && lastEx is not null)
                 throw lastEx;

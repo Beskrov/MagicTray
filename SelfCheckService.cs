@@ -69,7 +69,8 @@ internal sealed record SelfCheckSnapshot(
     IReadOnlyList<string> Errors,
     LaptopVendor Vendor = LaptopVendor.Generic,
     string DisplayDetails = "",
-    string CameraSummary = "");
+    string CameraSummary = "",
+    string PrivilegedTaskStatus = "");
 
 /// <summary>
 /// Пассивная CLI-самодиагностика без создания окна/иконки трея, захвата SingleInstance,
@@ -262,6 +263,7 @@ internal static class SelfCheckService
             () => HardwareSettings.PcManagerCompatMode);
         bool yieldFn = PcManagerCompatService.ShouldYieldForMode(compatMode, competing.Detected);
         string cameraSummary = Probe("Camera.Status", errors, "", CameraMuteController.GetCameraDiagnosticSummary);
+        string privTaskStatus = Probe("App.PrivilegedTask", errors, "Unknown", PrivilegedHardware.GetTaskDiagnosticStatus);
 
         sw.Stop();
 
@@ -324,7 +326,8 @@ internal static class SelfCheckService
             Errors: errors,
             Vendor: profile?.Vendor ?? LaptopVendor.Generic,
             DisplayDetails: displayDetails,
-            CameraSummary: cameraSummary);
+            CameraSummary: cameraSummary,
+            PrivilegedTaskStatus: privTaskStatus);
     }
 
     internal static string FormatReport(SelfCheckSnapshot s)
@@ -343,6 +346,8 @@ internal static class SelfCheckService
         sb.AppendLine($"StartupPathTransient={s.StartupPathTransient}");
         sb.AppendLine($"StartupTargetPath={(string.IsNullOrWhiteSpace(s.StartupTargetPath) ? "None" : s.StartupTargetPath)}");
         sb.AppendLine($"StartupMatchesCurrentExe={s.StartupMatchesCurrentExe}");
+        if (!string.IsNullOrWhiteSpace(s.PrivilegedTaskStatus))
+            sb.AppendLine($"PrivilegedTask={s.PrivilegedTaskStatus}");
         sb.AppendLine($"OtherMagicTrayProcesses={s.OtherMagicTrayProcesses}");
         sb.AppendLine($"LogFile={s.LogPath} (Exists={s.LogExists}, SizeBytes={s.LogSizeBytes})");
 

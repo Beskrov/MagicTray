@@ -43,7 +43,8 @@ internal sealed record DriverCheckResult(
     IReadOnlyDictionary<int, string> AvailableVersions,
     bool IsComplete = true,
     bool CatalogMatched = true,
-    string? MatchedCatalogDescription = null);
+    string? MatchedCatalogDescription = null,
+    string? FailureDetails = null);
 
 internal sealed partial class DriverUpdateService
 {
@@ -99,6 +100,7 @@ internal sealed partial class DriverUpdateService
         return MatchesHostOrSubdomain(trimmed, "service.hihonor.com")
             || MatchesHostOrSubdomain(trimmed, "honor.com")
             || MatchesHostOrSubdomain(trimmed, "hihonorcloud.com")
+            || MatchesHostOrSubdomain(trimmed, "hihonorcdn.com")
             || MatchesHostOrSubdomain(trimmed, "huawei.com")
             || MatchesHostOrSubdomain(trimmed, "hicloud.com")
             || MatchesHostOrSubdomain(trimmed, "dbankcloud.com")
@@ -194,13 +196,18 @@ internal sealed partial class DriverUpdateService
             request, serverRequestComponents, platformUrls, cancellationToken);
         var availableApiUpdates = await FilterAvailableDownloadsAsync(apiUpdates, cancellationToken);
         var platformHasMissingDownloads = availableApiUpdates.Count < apiUpdates.Count;
-        bool skipHonorCatalog = vendor == LaptopVendor.Huawei
-            || (!platformHasMissingDownloads && (availableApiUpdates.Count > 0 || apiVersions.Count > 0));
-        var (siteComponents, siteUpdates, siteVersions, siteCheckComplete, siteCatalogMatched, siteMatchedDescription) = skipHonorCatalog
+        bool skipHonorCatalog = ShouldSkipSupportCatalog(
+            vendor,
+            platformHasMissingDownloads,
+            serverRequestComponents,
+            availableApiUpdates,
+            apiVersions);
+        var (siteComponents, siteUpdates, siteVersions, siteCheckComplete, siteCatalogMatched, siteMatchedDescription, siteFailureDetails) = skipHonorCatalog
             ? (Array.Empty<DriverComponent>(), Array.Empty<DriverUpdate>(),
                 (IReadOnlyDictionary<int, string>)new Dictionary<int, string>(),
                 true,
                 availableApiUpdates.Count > 0 || apiVersions.Count > 0,
+                (string?)null,
                 (string?)null)
             : await CheckSupportSiteAsync(machine, serverRequestComponents, cancellationToken);
         var availableSiteUpdates = await FilterAvailableDownloadsAsync(siteUpdates, cancellationToken);
@@ -233,7 +240,61 @@ internal sealed partial class DriverUpdateService
             + $"{updates.Count(update => update.IsUpdate)} update(s), "
             + $"{updates.Count} package(s)");
         var catalogMatched = availableApiUpdates.Count > 0 || apiVersions.Count > 0 || siteCatalogMatched;
-        return new DriverCheckResult(components, updates, availableVersions, siteCheckComplete, catalogMatched, siteMatchedDescription);
+        bool isComplete = siteCheckComplete || availableApiUpdates.Count > 0 || apiVersions.Count > 0;
+        return new DriverCheckResult(components, updates, availableVersions, isComplete, catalogMatched, siteMatchedDescription, isComplete ? null : siteFailureDetails);
+    }
+
+    internal static bool ShouldSkipSupportCatalog(
+        LaptopVendor vendor,
+        bool platformHasMissingDownloads,
+        IReadOnlyList<DriverComponent> serverRequestComponents,
+        IReadOnlyList<DriverUpdate> availableApiUpdates,
+        IReadOnlyDictionary<int, string> apiVersions)
+    {
+        if (vendor == LaptopVendor.Huawei)
+            return true;
+        if (platformHasMissingDownloads)
+            return false;
+        if (availableApiUpdates.Count == 0 && apiVersions.Count == 0)
+            return false;
+        if (!serverRequestComponents.Any(component => component.Id == 23))
+            return true;
+
+        return apiVersions.ContainsKey(23)
+            || availableApiUpdates.Any(update => update.Component.Id == 23);
+    }
+
+    internal static string FormatNetworkFailureReason(Exception exception)
+    {
+        var current = exception is AggregateException agg && agg.InnerException is not null
+            ? agg.InnerException
+            : exception;
+
+        if (current is OperationCanceledException or TimeoutException)
+            return "Timeout";
+
+        for (var walk = current; walk is not null; walk = walk.InnerException)
+        {
+            if (walk is System.Net.Sockets.SocketException socketEx)
+            {
+                return socketEx.SocketErrorCode is System.Net.Sockets.SocketError.HostNotFound
+                    or System.Net.Sockets.SocketError.TryAgain
+                    or System.Net.Sockets.SocketError.NoData
+                    ? $"DNS ({socketEx.SocketErrorCode})"
+                    : $"Socket ({socketEx.SocketErrorCode})";
+            }
+            if (walk is System.Security.Authentication.AuthenticationException authEx)
+                return $"TLS ({authEx.Message})";
+        }
+
+        if (current is HttpRequestException httpEx)
+        {
+            if (httpEx.StatusCode is { } statusCode)
+                return $"HTTP {(int)statusCode} ({statusCode})";
+            return $"HTTP ({httpEx.HttpRequestError}): {httpEx.Message}";
+        }
+
+        return $"{current.GetType().Name}: {current.Message}";
     }
 
     private static async Task<IReadOnlyList<DriverUpdate>> FilterAvailableDownloadsAsync(
@@ -313,11 +374,11 @@ internal sealed partial class DriverUpdateService
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                AppLog.Info($"Update platform request timed out for {checkUrl}");
+                AppLog.Error($"Update platform request timed out for {new Uri(checkUrl).Host} (Timeout 10s)");
             }
             catch (Exception exception)
             {
-                AppLog.Info($"Update platform request failed for {checkUrl}: {exception.Message}");
+                AppLog.Error($"Update platform request failed for {new Uri(checkUrl).Host}: {FormatNetworkFailureReason(exception)}", exception);
             }
         }
 
@@ -1137,70 +1198,52 @@ internal sealed partial class DriverUpdateService
         IReadOnlyDictionary<int, string> AvailableVersions,
         bool IsComplete,
         bool CatalogMatched,
-        string? MatchedCatalogDescription)> CheckSupportSiteAsync(
+        string? MatchedCatalogDescription,
+        string? FailureDetails)> CheckSupportSiteAsync(
         MachineIdentity machine,
         IReadOnlyList<DriverComponent> components,
         CancellationToken cancellationToken)
     {
         var hadFailure = false;
+        string? lastFailureDetail = null;
         var knownOfferings = KnownSupportOfferings(machine);
-        // ReadSupportPackagesAsync uses the same canonical catalog/package
-        // endpoints for a known offering, so retrying it once per regional
-        // product-tree endpoint only repeats an identical request.
-        var endpoints = knownOfferings.Count > 0 ? SupportEndpoints.Take(1) : SupportEndpoints;
-        // Сервер каталога иногда подвисает на минуту-другую. С одним сервером
-        // запасного нет, поэтому сорвавшийся запрос повторяется один раз;
-        // при нескольких запасным служит следующий регион.
-        var attempts = knownOfferings.Count > 0 ? 2 : 1;
-        foreach (var endpoint in endpoints)
+        // Если для известного offering региональный маршрут отказал, переходим к запасному региону.
+        foreach (var endpoint in SupportEndpoints)
         {
-            for (var attempt = 1; attempt <= attempts; attempt++)
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            try
             {
-                var last = attempt == attempts;
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                try
-                {
-                    // HONOR's product-tree lookup is by far the slowest part of the
-                    // check and occasionally stalls.  Prefer a verified model to
-                    // offering mapping when one is available; package metadata is
-                    // still fetched live from the official catalog.
-                    var (offerings, matchedDescription) = knownOfferings.Count > 0
-                        ? (knownOfferings, KnownSupportDescription(machine))
-                        : await ResolveSupportOfferingsAsync(endpoint, machine, timeout.Token);
-                    if (offerings.Count == 0)
-                        break;
+                var (offerings, matchedDescription) = knownOfferings.Count > 0
+                    ? (knownOfferings, KnownSupportDescription(machine))
+                    : await ResolveSupportOfferingsAsync(endpoint, machine, timeout.Token);
+                if (offerings.Count == 0)
+                    continue;
 
-                    var result = await ReadSupportPackagesAsync(
-                        endpoint, offerings, components, timeout.Token);
-                    if (result.Updates.Count > 0)
-                    {
-                        AppLog.Info($"Official HONOR support matched {string.Join(',', offerings)} "
-                            + $"({matchedDescription ?? machine.DeviceName}); {result.Updates.Count} package(s)");
-                        return (result.Components, result.Updates, result.AvailableVersions, true, true, matchedDescription);
-                    }
-                    break;
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                var result = await ReadSupportPackagesAsync(
+                    endpoint, offerings, components, timeout.Token);
+                if (result.Updates.Count > 0)
                 {
-                    AppLog.Info($"HONOR support catalog {endpoint.CountryCode} timed out"
-                        + (last ? string.Empty : "; retrying"));
-                    hadFailure |= last;
+                    AppLog.Info($"Official HONOR support matched {string.Join(',', offerings)} "
+                        + $"({matchedDescription ?? machine.DeviceName}, via {endpoint.CountryCode}); {result.Updates.Count} package(s)");
+                    return (result.Components, result.Updates, result.AvailableVersions, true, true, matchedDescription, null);
                 }
-                catch (Exception exception) when (!last && exception is HttpRequestException or IOException)
-                {
-                    AppLog.Info($"HONOR support catalog {endpoint.CountryCode} failed; retrying: {exception.Message}");
-                }
-                catch (Exception exception)
-                {
-                    AppLog.Error($"HONOR support catalog {endpoint.CountryCode} failed", exception);
-                    hadFailure = true;
-                    break;
-                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                lastFailureDetail = $"{endpoint.CountryCode} ({new Uri(endpoint.ApiUrl).Host}): Timeout";
+                AppLog.Error($"HONOR support catalog {lastFailureDetail}");
+                hadFailure = true;
+            }
+            catch (Exception exception)
+            {
+                lastFailureDetail = $"{endpoint.CountryCode} ({new Uri(endpoint.ApiUrl).Host}): {FormatNetworkFailureReason(exception)}";
+                AppLog.Error($"HONOR support catalog {lastFailureDetail}", exception);
+                hadFailure = true;
             }
         }
         AppLog.Info($"Official HONOR support has no catalog match for {machine.DeviceName}/{machine.CVersion}");
-        return ([], [], new Dictionary<int, string>(), !hadFailure, false, null);
+        return ([], [], new Dictionary<int, string>(), !hadFailure, false, null, hadFailure ? lastFailureDetail : null);
     }
 
     // A verified model to offering shortcut for the machine this project is
@@ -1509,6 +1552,38 @@ internal sealed partial class DriverUpdateService
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+    internal static bool TryGetSupportCatalogList(JsonElement root, out JsonElement catalogList)
+    {
+        catalogList = default;
+        return root.TryGetProperty("responseData", out var data)
+            && data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("catalogList", out catalogList)
+            && catalogList.ValueKind == JsonValueKind.Array
+            && catalogList.GetArrayLength() > 0;
+    }
+
+    internal static bool TryGetSupportPolicyDetails(JsonElement root, out JsonElement details)
+    {
+        details = default;
+        return root.TryGetProperty("responseData", out var data)
+            && data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("detailList", out details)
+            && details.ValueKind == JsonValueKind.Array;
+    }
+
+    private static List<SupportEndpoint> BuildUniqueEndpoints(params SupportEndpoint[] candidates)
+    {
+        var list = new List<SupportEndpoint>(candidates.Length);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in candidates)
+        {
+            string key = $"{candidate.ApiUrl}|{candidate.MinimalParameters}";
+            if (seen.Add(key))
+                list.Add(candidate);
+        }
+        return list;
+    }
+
     private static async Task<(
         IReadOnlyList<DriverComponent> Components,
         IReadOnlyList<DriverUpdate> Updates,
@@ -1518,28 +1593,51 @@ internal sealed partial class DriverUpdateService
         IReadOnlyList<DriverComponent> installedComponents,
         CancellationToken cancellationToken)
     {
-        var catalogEndpoint = SupportEndpoints[0];
-        var packageEndpoint = ChinesePackageEndpoint;
         var byId = installedComponents.ToDictionary(component => component.Id);
         var discovered = new Dictionary<int, DriverComponent>();
         var updates = new List<DriverUpdate>();
         var versions = new Dictionary<int, string>();
         foreach (var offeringCode in offeringCodes)
         {
-            using var catalogDocument = await GetSupportJsonAsync(catalogEndpoint,
-                "/knowledgeBase/getKnowCatalog/1000",
-                new Dictionary<string, string>
+            var catalogParams = new Dictionary<string, string>
+            {
+                ["knowTypeId"] = "63",
+                ["orderType"] = "1",
+                ["page"] = "1",
+                ["pageSize"] = "100",
+                ["offeringCode"] = offeringCode,
+                ["cflag"] = "1"
+            };
+            JsonDocument? matchedCatalogDoc = null;
+            JsonElement? matchedCatalogList = null;
+            Exception? lastCatalogEx = null;
+            foreach (var candidate in BuildUniqueEndpoints(SupportEndpoints[0], SupportEndpoints[1], endpoint))
+            {
+                try
                 {
-                    ["knowTypeId"] = "63",
-                    ["orderType"] = "1",
-                    ["page"] = "1",
-                    ["pageSize"] = "100",
-                    ["offeringCode"] = offeringCode,
-                    ["cflag"] = "1"
-                }, cancellationToken);
-            if (!catalogDocument.RootElement.TryGetProperty("responseData", out var catalogData)
-                || !catalogData.TryGetProperty("catalogList", out var catalogList))
+                    var doc = await GetSupportJsonAsync(candidate,
+                        "/knowledgeBase/getKnowCatalog/1000", catalogParams, cancellationToken);
+                    if (TryGetSupportCatalogList(doc.RootElement, out var list))
+                    {
+                        matchedCatalogDoc = doc;
+                        matchedCatalogList = list;
+                        lastCatalogEx = null;
+                        break;
+                    }
+                    doc.Dispose();
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    lastCatalogEx = ex;
+                }
+            }
+            using var ownedCatalogDocument = matchedCatalogDoc;
+            if (matchedCatalogList is not { } catalogList)
+            {
+                if (lastCatalogEx is not null)
+                    throw lastCatalogEx;
                 continue;
+            }
 
             var categories = catalogList.EnumerateArray()
                 .Select(category => new SupportCategory(
@@ -1554,36 +1652,48 @@ internal sealed partial class DriverUpdateService
                 await requestSlots.WaitAsync(cancellationToken);
                 try
                 {
-                    using var policyDocument = await GetSupportJsonAsync(packageEndpoint,
-                        "/knowledgeBase/getServicePolicy/1000",
-                        new Dictionary<string, string>
+                    var policyParams = new Dictionary<string, string>
+                    {
+                        ["knowTypeId"] = category.Id,
+                        ["orderType"] = "1",
+                        ["page"] = "1",
+                        ["pageSize"] = "999",
+                        ["offeringCode"] = offeringCode,
+                        ["driverDown"] = "true",
+                        ["cflag"] = "1"
+                    };
+                    foreach (var candidate in BuildUniqueEndpoints(
+                        ChinesePackageEndpoint, ChinesePackageBackupEndpoint, SupportEndpoints[0], endpoint))
+                    {
+                        try
                         {
-                            ["knowTypeId"] = category.Id,
-                            ["orderType"] = "1",
-                            ["page"] = "1",
-                            ["pageSize"] = "999",
-                            ["offeringCode"] = offeringCode,
-                            ["driverDown"] = "true",
-                            ["cflag"] = "1"
-                        }, cancellationToken);
-                    if (!policyDocument.RootElement.TryGetProperty("responseData", out var data)
-                        || !data.TryGetProperty("detailList", out var details))
-                        return Array.Empty<SupportPackage>();
-                    return details.EnumerateArray()
-                        .Select(item =>
+                            using var policyDocument = await GetSupportJsonAsync(candidate,
+                                "/knowledgeBase/getServicePolicy/1000", policyParams, cancellationToken);
+                            if (!TryGetSupportPolicyDetails(policyDocument.RootElement, out var details))
+                                continue;
+
+                            return details.EnumerateArray()
+                                .Select(item =>
+                                {
+                                    var title = Text(item, "resourceTitle") ?? category.Name;
+                                    var rawVersion = Text(item, "versionNumber") ?? string.Empty;
+                                    return new SupportPackage(
+                                        title,
+                                        rawVersion,
+                                        ExtractSupportVersion(rawVersion, title),
+                                        Text(item, "downloadUrl") ?? string.Empty,
+                                        Text(item, "updateTime"), category.Id, category.Name);
+                                })
+                                .Where(package => !string.IsNullOrWhiteSpace(package.Version)
+                                    && !string.IsNullOrWhiteSpace(package.Url))
+                                .ToArray();
+                        }
+                        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                         {
-                            var title = Text(item, "resourceTitle") ?? category.Name;
-                            var rawVersion = Text(item, "versionNumber") ?? string.Empty;
-                            return new SupportPackage(
-                                title,
-                                rawVersion,
-                                ExtractSupportVersion(rawVersion, title),
-                                Text(item, "downloadUrl") ?? string.Empty,
-                                Text(item, "updateTime"), category.Id, category.Name);
-                        })
-                        .Where(package => !string.IsNullOrWhiteSpace(package.Version)
-                            && !string.IsNullOrWhiteSpace(package.Url))
-                        .ToArray();
+                            AppLog.Info($"Support policy fallback from {candidate.CountryCode} ({new Uri(candidate.ApiUrl).Host}): {FormatNetworkFailureReason(ex)}");
+                        }
+                    }
+                    return Array.Empty<SupportPackage>();
                 }
                 finally
                 {
@@ -2011,6 +2121,7 @@ internal sealed partial class DriverUpdateService
         var extension = Path.GetExtension(builder.Path);
         if (string.IsNullOrWhiteSpace(extension)
             && (MatchesHostOrSubdomain(builder.Host, "hihonorcloud.com")
+                || MatchesHostOrSubdomain(builder.Host, "hihonorcdn.com")
                 || MatchesHostOrSubdomain(builder.Host, "hicloud.com")
                 || MatchesHostOrSubdomain(builder.Host, "dbankcloud.com")
                 || MatchesHostOrSubdomain(builder.Host, "dbankcloud.ru")
@@ -2263,11 +2374,16 @@ internal sealed partial class DriverUpdateService
     [
         new("https://selfservice-ap.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "UZ", "ru", "ru_UZ_X"),
         new("https://selfservice-eu.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "GB", "en", "en_GB_X"),
-        new("https://selfservice-cn.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "CN", "zh_cn", "zh_CN_X")
+        new("https://selfservice-cn.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "CN", "zh_cn", "zh_CN_X"),
+        new("https://selfservice-cn.hihonor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "CN", "zh_cn", "zh_CN_X")
     ];
 
     private static readonly SupportEndpoint ChinesePackageEndpoint = new(
         "https://selfservice-cn.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN",
+        "CN", "zh-cn", string.Empty, MinimalParameters: true);
+
+    private static readonly SupportEndpoint ChinesePackageBackupEndpoint = new(
+        "https://selfservice-cn.hihonor.com/ccpcmd/services/dispatch/secured/CCPC/EN",
         "CN", "zh-cn", string.Empty, MinimalParameters: true);
 
     private static readonly CatalogItem[] ComponentCatalog =

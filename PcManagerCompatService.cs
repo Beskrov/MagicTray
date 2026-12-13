@@ -243,6 +243,35 @@ internal static class PcManagerCompatService
         }
     }
 
+    internal static bool IsOptionalVendorUtilityDisplayName(string? displayName, string? publisher)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+            return false;
+
+        string name = displayName.Trim();
+        string pub = publisher?.Trim() ?? string.Empty;
+        bool isVendorPub = pub.Contains("Honor", StringComparison.OrdinalIgnoreCase)
+            || pub.Contains("Huawei", StringComparison.OrdinalIgnoreCase)
+            || pub.Contains("荣耀", StringComparison.Ordinal)
+            || pub.Contains("华为", StringComparison.Ordinal);
+
+        if (name.Contains("HUNTERCAMP", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("MagicAnimation", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("PCMagicAI", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (isVendorPub && (name.Contains("YOYO", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Magic Animation", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("QAXDefender", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
     internal static IReadOnlyList<ConflictingSoftwareItem> DetectConflictingSoftwareItems()
     {
         var items = new List<ConflictingSoftwareItem>();
@@ -256,6 +285,7 @@ internal static class PcManagerCompatService
 
         (string Name, string? Version, string? Uninstall)? pcManagerEntry = null;
         (string Name, string? Version, string? Uninstall)? osdEntry = null;
+        var extraOptionalEntries = new List<(string Name, string? Version, string? Uninstall)>();
 
         string[] uninstallRoots =
         [
@@ -284,6 +314,12 @@ internal static class PcManagerCompatService
                             pcManagerEntry = (dn!.Trim(), ver?.Trim(), uninst?.Trim());
                         else if (osdEntry is null && IsOsdDisplayName(dn, pub, hasOsdServiceOrDir))
                             osdEntry = (dn!.Trim(), ver?.Trim(), uninst?.Trim());
+                        else if (IsOptionalVendorUtilityDisplayName(dn, pub))
+                        {
+                            string cleanDn = dn!.Trim();
+                            if (!extraOptionalEntries.Any(e => e.Name.Equals(cleanDn, StringComparison.OrdinalIgnoreCase)))
+                                extraOptionalEntries.Add((cleanDn, ver?.Trim(), uninst?.Trim()));
+                        }
                     }
                 }
                 catch
@@ -340,6 +376,21 @@ internal static class PcManagerCompatService
                 status,
                 osdEntry?.Uninstall,
                 "OSDServer"));
+        }
+
+        foreach (var extra in extraOptionalEntries)
+        {
+            items.Add(new ConflictingSoftwareItem(
+                "optional_" + extra.Name,
+                extra.Name,
+                extra.Version,
+                L.T("Дополнительный фирменный модуль HONOR (можно безопасно удалить, драйверы и звук не затронутся).",
+                    "Optional HONOR software module (safe to uninstall; hardware drivers and audio remain intact).",
+                    "可选 HONOR 官方附加组件（可安全卸载，不影响硬件驱动与音效）。"),
+                false,
+                L.T("Установлен в системе (необязательный модуль)", "Installed (optional module)", "已安装（可选模块）"),
+                extra.Uninstall,
+                null));
         }
 
         return items;
@@ -980,6 +1031,56 @@ internal static class PcManagerCompatService
 
         RebuildConflictsList(rescan: false);
         bodyFlow.Controls.Add(conflictsHost);
+
+        var keepCard = new Panel
+        {
+            Tag = "card",
+            BorderStyle = BorderStyle.FixedSingle,
+            Width = contentW - ThemePalette.Scale(dlg, 10),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(dlg, 8, 6, 8, 6),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+        };
+        var keepStack = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+        int keepInnerW = keepCard.Width - ThemePalette.Scale(dlg, 20);
+        keepStack.Controls.Add(new Label
+        {
+            Text = L.T("Что НЕ нужно удалять (важно оставить в системе):", "What to KEEP (do not uninstall):", "建议保留的重要组件（请勿卸载）："),
+            Font = ThemePalette.SmallBoldFont,
+            Tag = "accent",
+            AutoSize = true,
+            MaximumSize = new Size(keepInnerW, 0),
+            Margin = new Padding(0, 0, 0, 3)
+        });
+        keepStack.Controls.Add(new Label
+        {
+            Text = L.T(
+                "• Драйверы чипсета, Intel DTT, NVIDIA/AMD/Intel графики, камеры, тачпада и Wi-Fi;\n" +
+                "• Аудио-компоненты и службы: Honor/Histen/Nahimic APO, Fortemedia (FMAPOService) и папку C:\\ProgramData\\HonorEffect;\n" +
+                "• Установленные цветовые профили (.icc/.icm) в Windows\\System32\\spool\\drivers\\color.",
+                "• Chipset, Intel DTT, NVIDIA/AMD/Intel graphics, camera, touchpad, and Wi-Fi drivers;\n" +
+                "• Audio effects & services: Honor/Histen/Nahimic APO, Fortemedia (FMAPOService), and C:\\ProgramData\\HonorEffect;\n" +
+                "• Display color profiles (.icc/.icm) in Windows\\System32\\spool\\drivers\\color.",
+                "• 芯片组、Intel DTT、NVIDIA/AMD/Intel 显卡、摄像头、触控板与无线网卡驱动；\n" +
+                "• 音频组件与服务：Honor/Histen/Nahimic APO、Fortemedia (FMAPOService) 及 C:\\ProgramData\\HonorEffect；\n" +
+                "• Windows\\System32\\spool\\drivers\\color 中的屏幕校色配置文件 (.icc/.icm)。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(keepInnerW, 0),
+            Margin = new Padding(0)
+        });
+        keepCard.Controls.Add(keepStack);
+        bodyFlow.Controls.Add(keepCard);
 
         int btnW = contentW - ThemePalette.Scale(dlg, 10);
         Button MakeChoiceButton(string text, PcManagerCompatMode targetMode, string notifyText, string? tag = null)

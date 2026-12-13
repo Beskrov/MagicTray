@@ -434,6 +434,7 @@ internal sealed class ExperimentalFeaturesForm : Form
                         BuildLegacyBacklightCard();
                     break;
                 case "system_office":
+                    BuildDeckConstructorCard();
                     BuildVbsHvciCard();
                     BuildOfficeCard();
                     break;
@@ -697,9 +698,9 @@ internal sealed class ExperimentalFeaturesForm : Form
         else
         {
             statusText = L.T(
-                $"Автопроверка: в BIOS указано «{curBios}», драйвер не глушит камеру • Рекомендуемое имя: {recText} (реальное: {realSmbios}).",
-                $"Auto-check: BIOS reports \"{curBios}\", soft mute skipped by driver • Recommended: {recText} (hardware: {realSmbios}).",
-                $"自动检测：BIOS 显示为“{curBios}”，驱动将跳过黑屏遮罩 • 推荐名称：{recText}（实际机型：{realSmbios}）。");
+                $"Автопроверка: в BIOS указано «{curBios}» (мягкий режим работает через приватность Windows) • Для чёрного кадра драйвера: {recText} (реальное: {realSmbios}).",
+                $"Auto-check: BIOS reports \"{curBios}\" (soft mute uses Windows Privacy) • For driver black frame: {recText} (hardware: {realSmbios}).",
+                $"自动检测：BIOS 为“{curBios}”（柔和模式已自动使用 Windows 隐私拦截）• 如需驱动黑屏：{recText}（实际机型：{realSmbios}）。");
             statusTag = "warning";
         }
 
@@ -710,9 +711,9 @@ internal sealed class ExperimentalFeaturesForm : Form
             L.T("при выключении камеры (Fn+F8) временно записывает выбранное имя в HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS → SystemProductName, чтобы драйвер HONOR корректно гасил кадр, а при включении камеры сразу возвращает прежнее имя (например, при маскировке под Samsung).",
                 "when muting the camera (Fn+F8), temporarily writes the selected model name to HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS → SystemProductName so HONOR's camera MFT blanks frames, and restores your previous value (e.g. Samsung spoof) on unmute.",
                 "在通过 Fn+F8 关闭摄像头时，临时将所选机型名写入 HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS → SystemProductName，使驱动正常黑屏；重新开启时自动恢复原机型名。"),
-            L.T("нужно ТОЛЬКО если модель в BIOS подменена (обычным пользователям HONOR оставлять выключенным). Пока камера выключена, сторонние утилиты увидят временное имя вместо подменённого; остальные поля (производитель, плата, SystemInformation) не меняются.",
-                "ONLY needed if your BIOS model name is spoofed (regular HONOR users should leave it off). While muted, apps reading HARDWARE\\DESCRIPTION\\System\\BIOS see the temporary model; other fields stay untouched.",
-                "仅在修改过 BIOS 机型名时需要（普通 HONOR 用户保持关闭即可）。摄像头关闭期间该项显示为所选机型名，其余字段不受影响。"));
+            L.T("нужно, если модель в BIOS подменена (например, под Samsung) или ваша модель HONOR (например, FRI-HXX) не входит в список multipinmft.dll, а вам нужен именно чёрный кадр драйвера вместо приватности Windows. Пока камера выключена, сторонние утилиты увидят временное имя вместо прежнего; остальные поля (производитель, плата, SystemInformation) не меняются.",
+                "useful if your BIOS model name is spoofed or your HONOR model (e.g. FRI-HXX) is not in multipinmft.dll's allowlist and you prefer driver black-frame mute over automatic Windows Privacy. While muted, apps reading HARDWARE\\DESCRIPTION\\System\\BIOS see the temporary model; other fields stay untouched.",
+                "适用于修改过 BIOS 机型名或未列入 multipinmft.dll 白名单的 HONOR 机型（如 FRI-HXX），且您更希望使用驱动黑屏替代自动的 Windows 隐私拦截。关闭期间仅该项显示临时机型名，其余字段不变。"));
 
         var cbEnable = new CheckBox
         {
@@ -825,8 +826,26 @@ internal sealed class ExperimentalFeaturesForm : Form
             _onChanged?.Invoke();
         };
 
+        var btnTestSoftMute = new Button
+        {
+            Text = L.T("Проверить (3 сек)…", "Test (3s)...", "检测 (3秒)..."),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 1, 0, 0)
+        };
+        btnTestSoftMute.Click += (_, _) => CameraSoftMuteSelfTest.ShowInteractiveDialog(
+            this,
+            () =>
+            {
+                RenderCurrentGroup();
+                ThemePalette.Apply(_rightHost);
+                _onChanged?.Invoke();
+            });
+
         modelFlow.Controls.Add(lblModel);
         modelFlow.Controls.Add(cmbModel);
+        modelFlow.Controls.Add(btnTestSoftMute);
         flow.Controls.Add(cbEnable);
         flow.Controls.Add(modelFlow);
     }
@@ -929,9 +948,9 @@ internal sealed class ExperimentalFeaturesForm : Form
             L.T("отслеживает внешние мыши через Raw Input (исключая встроенный I2C/ACPI тачпад) и отключает тачпад через WMI 0x02 0x10 или HID (000D:0005).",
                 "detects external mice via Raw Input (ignoring built-in I2C/ACPI touchpads) and disables touchpad via WMI 0x02 0x10 or HID.",
                 "检测外接鼠标并通过 WMI 或 HID 自动关闭内置触控板。"),
-            L.T("при сбое команды BIOS используется HID-отключение (требует прав администратора/задачи); всегда можно вернуть кнопками ниже.",
-                "uses HID fallback if WMI ignores command (requires admin task); reversible below.",
-                "若固件不支持 WMI 将使用 HID 禁用（需要管理员任务）。"));
+            L.T("при сбое команды BIOS используется HID-отключение (требует прав администратора/задачи); всегда можно вернуть кнопками ниже. Уведомления видны на рабочем столе и в Borderless, но перекрываются играми в Exclusive Fullscreen.",
+                "uses HID fallback if WMI ignores command (requires admin task); reversible below. Toast notifications appear on desktop and in Borderless windows, but Windows hides TopMost toasts over Exclusive Fullscreen games.",
+                "若固件不支持 WMI 将使用 HID 禁用（需要管理员任务）。触控板提示弹窗可在桌面和无边框窗口显示，但会被独占全屏（Exclusive Fullscreen）游戏遮挡。"));
 
         var cbAutoTp = new CheckBox
         {
@@ -951,7 +970,11 @@ internal sealed class ExperimentalFeaturesForm : Form
                 "--set-touchpad-enabled",
                 shouldBeEnabled.ToString(),
                 L.T("Не удалось переключить тачпад.", "Failed to toggle touchpad.", "无法切换触控板。"),
-                () => { });
+                () => _notify(target
+                    ? (shouldBeEnabled
+                        ? L.T("Автоотключение тачпада от мыши: ВКЛ (внешняя мышь не подключена).", "Touchpad auto-disable on mouse: ON (no external mouse connected).", "外接鼠标自动禁用触控板：已开启（当前未连接外接鼠标）。")
+                        : L.T("Автоотключение тачпада от мыши: ВКЛ (тачпад отключён).", "Touchpad auto-disable on mouse: ON (touchpad disabled).", "外接鼠标自动禁用触控板：已开启（触控板已禁用）。"))
+                    : L.T("Автоотключение тачпада от мыши: ВЫКЛ (тачпад включён).", "Touchpad auto-disable on mouse: OFF (touchpad enabled).", "外接鼠标自动禁用触控板：已关闭（触控板已启用）。")));
         };
         flow.Controls.Add(cbAutoTp);
 
@@ -1583,5 +1606,25 @@ internal sealed class ExperimentalFeaturesForm : Form
             L.T("Восстановить OEM-лицензию Office...", "Repair Office OEM license...", "修复 Office OEM 许可证..."),
             () => ExtendedTools.OfficeLicenseFixer.RunInteractive(),
             tag: "danger"));
+    }
+
+    private void BuildDeckConstructorCard()
+    {
+        var flow = CreateFeatureCard(
+            L.T("Конструктор пульта", "Control Deck Constructor", "控制台布局设置"),
+            L.T("Перенесено из «Сервиса» на доработку раскладки и закрепляемых действий.",
+                "Moved from Tools while layout and pinned actions are being refined.",
+                "已从工具页移入此分组，布局与快捷功能正在完善中。"),
+            "muted",
+            L.T("позволяет скрывать стандартные карточки первой вкладки «Пульт» и закреплять быстрые действия из каталога.",
+                "lets you hide default cards on the first Deck tab and pin quick actions from the catalog.",
+                "可隐藏首页控制台默认卡片，并从目录固定常用快捷操作。"),
+            L.T("часть закрепляемых действий и раскладка при нестандартном DPI пока работают нестабильно.",
+                "some pinned actions and layouts at certain DPI scales may behave inconsistently.",
+                "部分快捷操作与特定 DPI 缩放下的排版可能尚不稳定。"));
+
+        flow.Controls.Add(MakeButton(
+            L.T("🎛 Открыть «Конструктор пульта»...", "🎛 Open Deck constructor...", "🎛 打开控制台布局..."),
+            () => DeckLayoutSettings.ShowConstructorDialog(this, () => _onChanged?.Invoke())));
     }
 }

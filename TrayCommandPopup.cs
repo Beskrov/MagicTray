@@ -3383,12 +3383,12 @@ internal sealed class TrayCommandPopup : Form
                 Margin = ThemePalette.ScalePadding(this, 0, honorFnContext ? 0 : 6, 0, 6)
             };
             Tip(cbHardCameraPnp, L.T(
-                "• Выкл (по умолчанию, мягкий режим): автоматически выбирает мягкий режим (флаг CameraStatus на HONOR / HUAWEI или системный переключатель приватности Windows на других ноутбуках), без сброса устройства — активные звонки и приложения не зависают и не вылетают.\n" +
-                "• Вкл (PnP): полностью отключает устройство камеры в Windows — универсально работает на любом ноутбуке; включайте вручную, если в отдельных программах (например, со Studio Effects или в уже открытом звонке) мягкий режим не гасит изображение (видео замирает или приложение может закрыться).",
-                "• Off (default, soft mode): auto-detects soft mute (HONOR / HUAWEI CameraStatus driver flag or Windows camera privacy switch on other laptops) without resetting the device, so active calls never freeze or crash.\n" +
-                "• On (PnP): disables the camera hardware device in Windows — works universally on any laptop; enable manually if soft mode doesn't blank video in specific apps or Studio Effects (active calls may freeze or close).",
-                "• 关闭（默认，柔和模式）：自动选择柔和模式（HONOR / HUAWEI 驱动 CameraStatus 标志或其他笔记本的 Windows 隐私开关），不重置硬件设备，避免通话或软件崩溃。\n" +
-                "• 开启 (PnP)：在 Windows 系统层硬件禁用摄像头 — 适用于所有品牌笔记本；仅当柔和模式在部分应用或 Studio Effects 中无法黑屏时手动开启（通话中可能导致画面定格或软件闪退）。"));
+                "• Выкл (по умолчанию, мягкий режим): автоматически выбирает рабочий мягкий способ (чёрный кадр драйвера HONOR / HUAWEI или системную приватность Windows, если драйвер пропускает модель), не отключая само устройство — активные звонки и приложения не зависают и не вылетают.\n" +
+                "• Вкл (PnP): полностью отключает устройство камеры в Windows — крайний вариант только на случай, если нужна полная аппаратная блокировка (активные звонки могут зависнуть или закрыться).",
+                "• Off (default, soft mode): automatically uses a working soft mute (HONOR / HUAWEI driver black frame or Windows camera privacy whenever the driver skips a model), keeping the hardware device connected so calls never freeze or crash.\n" +
+                "• On (PnP): disables the camera hardware device in Windows — last-resort option only if you explicitly want hardware-level disconnect (active calls may freeze or close).",
+                "• 关闭（默认，柔和模式）：自动选择可用的柔和拦截方式（HONOR / HUAWEI 驱动黑屏，或当驱动跳过当前机型时自动改用 Windows 隐私拦截），不断开硬件设备，避免通话或软件崩溃。\n" +
+                "• 开启 (PnP)：在 Windows 系统层硬件禁用摄像头 — 仅在需要彻底断开硬件设备时作为兜底选择（通话中可能导致画面定格或软件闪退）。"));
             cbHardCameraPnp.Click += async (_, _) =>
             {
                 bool enableHard = cbHardCameraPnp.Checked;
@@ -3436,6 +3436,42 @@ internal sealed class TrayCommandPopup : Form
                     : L.T("Камера: мягкий режим автоопределения.", "Camera: soft auto-detected mode.", "摄像头：已切换为柔和自动模式。"));
             };
             return cbHardCameraPnp;
+        }
+
+        FlowLayoutPanel? BuildCameraControlRow(bool honorFnContext)
+        {
+            if (BuildHardCameraPnpCheckbox(honorFnContext) is not { } cbHard)
+                return null;
+
+            cbHard.Margin = ThemePalette.ScalePadding(this, 0, 4, 10, 4);
+            var camRow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                AutoSize = true,
+                MaximumSize = new Size(cardInnerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, honorFnContext ? 0 : 4, 0, 2)
+            };
+
+            var btnTestCamera = new Button
+            {
+                Text = L.T("Проверить мягкое отключение…", "Test soft mute...", "检测柔和关闭..."),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
+                Margin = ThemePalette.ScalePadding(this, 0, 1, 0, 2)
+            };
+            Tip(btnTestCamera, L.T(
+                "Кратковременно (2–4 сек) открывает камеру локально, проверяет чёрный кадр драйвера, временную подмену имени BIOS и системную приватность Windows, а затем сразу возвращает настройки на место.",
+                "Briefly (2–4 s) opens the camera locally to verify driver black frame, temporary BIOS model assist, and Windows Privacy without saving video, then restores all settings.",
+                "本地短暂打开摄像头（2–4 秒）依次检测驱动黑屏、临时 BIOS 机型辅助与 Windows 隐私拦截（不保存画面），并自动恢复所有设置。"));
+            btnTestCamera.Click += (_, _) => RunModalChild(
+                () => CameraSoftMuteSelfTest.ShowInteractiveDialog(this, () => _syncHotkeysTabUi?.Invoke()),
+                hideWhileOpen: true);
+
+            camRow.Controls.Add(cbHard);
+            camRow.Controls.Add(btnTestCamera);
+            return camRow;
         }
 
         // 2. Клавиши HONOR / HUAWEI (Fn) — сразу над пользовательскими, чтобы не терялись при длинном списке
@@ -3505,6 +3541,12 @@ internal sealed class TrayCommandPopup : Form
                         {
                             applied = true;
                             HardwareSettings.FnLockEnabled = target;
+                            ToastPopup.Show(
+                                L.T("Fn-Lock", "Fn-Lock", "Fn 锁定"),
+                                target
+                                    ? L.T("Стандартные клавиши F1–F12.", "Standard F1–F12 keys.", "标准 F1–F12 功能键。")
+                                    : L.T("Мультимедиа-клавиши.", "Media keys priority.", "多媒体键优先。"),
+                                target ? ToastIconKind.FnLockOn : ToastIconKind.FnLockOff);
                         });
                     if (!applied)
                         cbFnLock.Checked = !target;
@@ -3512,8 +3554,27 @@ internal sealed class TrayCommandPopup : Form
                 fnControls.Add(cbFnLock);
             }
 
-            if (BuildHardCameraPnpCheckbox(honorFnContext: true) is { } cbHardHonor)
-                fnControls.Add(cbHardHonor);
+            if (BuildCameraControlRow(honorFnContext: true) is { } camRowHonor)
+            {
+                fnControls.Add(camRowHonor);
+                if (!CameraMuteController.ShouldUseHardPnpDisable()
+                    && CameraMuteController.HasMultipinCameraMftDriver()
+                    && CameraMuteController.GetActiveCameraMuteMode() == CameraMuteController.CameraMuteMode.WindowsPrivacy)
+                {
+                    fnControls.Add(new Label
+                    {
+                        Text = L.T(
+                            "Мягкий режим камеры: активна приватность Windows (без отключения устройства). Для чёрного кадра драйвера на этой модели см. «Экспериментальное».",
+                            "Soft camera mute: using Windows Privacy automatically (device stays connected). For driver black-frame mode on this model, see Experimental.",
+                            "柔和摄像头静音：已自动切换为 Windows 隐私拦截（不断开硬件设备）。如需驱动黑屏模式，请查看“实验性功能”。"),
+                        Font = ThemePalette.SmallFont,
+                        Tag = "muted",
+                        AutoSize = true,
+                        MaximumSize = new Size(cardInnerW, 0),
+                        Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+                    });
+                }
+            }
 
             var lblQuickLaptopHotkeys = new Label
             {
@@ -3592,8 +3653,27 @@ internal sealed class TrayCommandPopup : Form
                     MaximumSize = new Size(cardInnerW, 0)
                 }
             };
-            if (BuildHardCameraPnpCheckbox(honorFnContext: false) is { } cbHardGeneric)
-                genericFnControls.Add(cbHardGeneric);
+            if (BuildCameraControlRow(honorFnContext: false) is { } camRowGeneric)
+            {
+                genericFnControls.Add(camRowGeneric);
+                if (!CameraMuteController.ShouldUseHardPnpDisable()
+                    && CameraMuteController.HasMultipinCameraMftDriver()
+                    && CameraMuteController.GetActiveCameraMuteMode() == CameraMuteController.CameraMuteMode.WindowsPrivacy)
+                {
+                    genericFnControls.Add(new Label
+                    {
+                        Text = L.T(
+                            "Мягкий режим камеры: активна приватность Windows (без отключения устройства).",
+                            "Soft camera mute: using Windows Privacy automatically (device stays connected).",
+                            "柔和摄像头静音：已自动切换为 Windows 隐私拦截（不断开硬件设备）。"),
+                        Font = ThemePalette.SmallFont,
+                        Tag = "muted",
+                        AutoSize = true,
+                        MaximumSize = new Size(cardInnerW, 0),
+                        Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4)
+                    });
+                }
+            }
 
             stack.Controls.Add(MakeCard(
                 L.T("Клавиши Fn и камера", "Fn Keys & Camera", "Fn 快捷键与摄像头"),
@@ -3973,7 +4053,6 @@ internal sealed class TrayCommandPopup : Form
                 _openDrivers();
             }, tip: L.T($"Проверка и скачивание актуальных драйверов и BIOS с серверов {hw.VendorBrandName}.", $"Check and download official {hw.VendorBrandName} drivers and BIOS updates.", $"从 {hw.VendorBrandName} 服务器检查并下载驱动与 BIOS 更新。"));
         }
-        AddTool($"🎛 {L.T("Конструктор пульта...", "Deck constructor...", "控制台布局...")}", () => RunModalChild(() => DeckLayoutSettings.ShowConstructorDialog(this, RebuildDeckTab), hideWhileOpen: false), tip: L.T("Настроить, какие карточки видны на первой вкладке «Пульт».", "Choose which cards are shown on the first Deck tab.", "自定义首页控制台显示哪些卡片。"));
         AddTool($"☰ {L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局...")}", () => RunStandaloneModal(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
         AddTool($"🌀 {L.T("Анализатор шума вентиляторов...", "Fan noise analyzer...", "风扇噪音分析器...")}", () => RunStandaloneModal(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Находит причины нагрева и шума в простое: фоновую нагрузку CPU, опросы видеокарты (D0/D3), быструю зарядку и агрессивный Turbo Boost.", "Diagnoses idle fan noise and heat: hidden CPU load, dGPU polling loops (D0/D3), fast charging heat, and Turbo Boost spikes.", "诊断空闲风扇噪音与发热原因：后台 CPU 占用、独显唤醒循环 (D0/D3)、快充发热与睿频峰值。"));
         AddTool($"🧪 {L.T("Экспериментальное...", "Experimental...", "实验性功能...")}",

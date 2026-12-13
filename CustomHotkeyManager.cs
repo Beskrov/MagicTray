@@ -623,29 +623,29 @@ internal static class CustomHotkeyManager
                         if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
                             !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                             url = "https://" + url;
-                        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                        StartupManager.LaunchNonElevated(url);
                     }
                     return true;
                 case "win_volume_mixer":
-                    Process.Start(new ProcessStartInfo("ms-settings:apps-volume") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("ms-settings:apps-volume");
                     return true;
                 case "win_bluetooth":
-                    Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("ms-settings:bluetooth");
                     return true;
                 case "win_sound":
-                    Process.Start(new ProcessStartInfo("ms-settings:sound") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("ms-settings:sound");
                     return true;
                 case "win_nightlight":
-                    Process.Start(new ProcessStartInfo("ms-settings:nightlight") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("ms-settings:nightlight");
                     return true;
                 case "win_hdr":
-                    Process.Start(new ProcessStartInfo("ms-settings:display-advancedgraphics") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("ms-settings:display-advancedgraphics");
                     return true;
                 case "win_clear_clipboard":
                     Clipboard.Clear();
                     return true;
                 case "win_snip":
-                    Process.Start(new ProcessStartInfo("ms-screenclip:") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("ms-screenclip:");
                     return true;
                 case "win_screenshot_clip":
                     var bounds = SystemInformation.VirtualScreen;
@@ -657,7 +657,7 @@ internal static class CustomHotkeyManager
                     }
                     return true;
                 case "win_calc":
-                    Process.Start(new ProcessStartInfo("calc.exe") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("calc.exe");
                     return true;
                 case "win_sleep":
                     Application.SetSuspendState(PowerState.Suspend, false, false);
@@ -669,19 +669,19 @@ internal static class CustomHotkeyManager
                     ToggleForegroundAlwaysOnTop();
                     return true;
                 case "win_apps_features":
-                    Process.Start(new ProcessStartInfo("ms-settings:appsfeatures") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("ms-settings:appsfeatures");
                     return true;
                 case "win_appwiz":
-                    Process.Start(new ProcessStartInfo("appwiz.cpl") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("appwiz.cpl");
                     return true;
                 case "win_devmgmt":
-                    Process.Start(new ProcessStartInfo("devmgmt.msc") { UseShellExecute = true });
+                    StartupManager.LaunchNonElevated("devmgmt.msc");
                     return true;
                 case "win_downloads_folder":
                 {
                     string dl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
                     if (Directory.Exists(dl))
-                        Process.Start(new ProcessStartInfo(dl) { UseShellExecute = true });
+                        StartupManager.LaunchNonElevated(dl);
                     return true;
                 }
                 case "win_empty_recycle_bin":
@@ -689,7 +689,7 @@ internal static class CustomHotkeyManager
                     return true;
                 case "run_exe":
                     if (!string.IsNullOrWhiteSpace(entry.ExePath) && File.Exists(entry.ExePath))
-                        Process.Start(new ProcessStartInfo(entry.ExePath) { UseShellExecute = true });
+                        StartupManager.LaunchNonElevated(entry.ExePath);
                     return true;
                 default:
                     return false;

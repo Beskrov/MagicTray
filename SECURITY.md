@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | ------- | --------- |
-| `1.0.x` | Yes       |
+| `1.5.x` | Yes       |
 
 ## Reporting a Vulnerability
 Please report suspected security vulnerabilities or binary-integrity concerns **privately** rather than opening a public issue:

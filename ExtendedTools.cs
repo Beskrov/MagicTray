@@ -882,6 +882,9 @@ internal static class ExtendedTools
         [DllImport("mscms.dll", CharSet = CharSet.Unicode)]
         private static extern int ColorProfileAddDisplayAssociation(int scope, string profile, AdapterId adapter, uint sourceId, int setAsDefault, int advancedColor);
 
+        [DllImport("mscms.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool InstallColorProfileW(string? pMachineName, string pProfileName);
+
         private const uint ClassMonitor = 0x6D6E7472u; // 'mntr'
 
         [DllImport("mscms.dll", CharSet = CharSet.Unicode)]
@@ -897,6 +900,8 @@ internal static class ExtendedTools
             }
             catch { }
         }
+
+        private const string CustomColorProfileRegValue = "DisplayCustomColorProfile";
 
         public static DisplayColorPreset CurrentPreset
         {
@@ -916,6 +921,36 @@ internal static class ExtendedTools
                 {
                     using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
                     key?.SetValue("DisplayColorPreset", (int)value, RegistryValueKind.DWord);
+                    key?.DeleteValue(CustomColorProfileRegValue, false);
+                }
+                catch { }
+            }
+        }
+
+        private static string? SavedCustomProfileName
+        {
+            get
+            {
+                try
+                {
+                    using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
+                    string? v = key?.GetValue(CustomColorProfileRegValue) as string;
+                    return string.IsNullOrWhiteSpace(v) ? null : v.Trim();
+                }
+                catch { return null; }
+            }
+            set
+            {
+                try
+                {
+                    using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
+                    if (string.IsNullOrWhiteSpace(value))
+                        key?.DeleteValue(CustomColorProfileRegValue, false);
+                    else
+                    {
+                        key?.SetValue(CustomColorProfileRegValue, value.Trim(), RegistryValueKind.String);
+                        key?.DeleteValue("DisplayColorPreset", false);
+                    }
                 }
                 catch { }
             }
@@ -929,6 +964,59 @@ internal static class ExtendedTools
                 return key?.GetValue("DisplayColorPreset") is not null;
             }
             catch { return false; }
+        }
+
+        internal enum SavedColorRestoreKind
+        {
+            None = 0,
+            CustomProfile = 1,
+            Preset = 2
+        }
+
+        internal static SavedColorRestoreKind ResolveSavedColorRestoreTarget(
+            string? savedCustomProfile,
+            bool customFileExists,
+            bool hasSavedPreset)
+        {
+            if (!string.IsNullOrWhiteSpace(savedCustomProfile) && customFileExists)
+                return SavedColorRestoreKind.CustomProfile;
+            if (hasSavedPreset)
+                return SavedColorRestoreKind.Preset;
+            return SavedColorRestoreKind.None;
+        }
+
+        private static readonly Lock ColorReapplyLock = new();
+        private static CancellationTokenSource? _colorReapplyCts;
+
+        public static void ScheduleReapplyAfterDisplayChange(int delayMs = 1000)
+        {
+            string? savedCustom = SavedCustomProfileName;
+            bool customExists = !string.IsNullOrWhiteSpace(savedCustom) && File.Exists(Path.Combine(ColorDirectory, savedCustom));
+            if (ResolveSavedColorRestoreTarget(savedCustom, customExists, HasSavedPreset()) == SavedColorRestoreKind.None)
+                return;
+
+            CancellationTokenSource cts;
+            lock (ColorReapplyLock)
+            {
+                _colorReapplyCts?.Cancel();
+                _colorReapplyCts?.Dispose();
+                cts = new CancellationTokenSource();
+                _colorReapplyCts = cts;
+            }
+
+            _ = Task.Delay(Math.Max(100, delayMs), cts.Token).ContinueWith(t =>
+            {
+                if (!t.IsCompletedSuccessfully || cts.IsCancellationRequested)
+                    return;
+                try
+                {
+                    RestoreSavedCore();
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("DisplayColorManager reapply after display change failed", ex);
+                }
+            }, TaskScheduler.Default);
         }
 
         internal static bool SupportsBuiltInPresets(bool isBuiltInPresetPanel, bool hasIntelControlLib)
@@ -984,8 +1072,26 @@ internal static class ExtendedTools
 
         public static void RestoreSavedIfNeeded()
         {
-            if (!HasSavedPreset()) return;
-            _ = Task.Run(() => Apply(CurrentPreset, silent: true));
+            string? savedCustom = SavedCustomProfileName;
+            bool customExists = !string.IsNullOrWhiteSpace(savedCustom) && File.Exists(Path.Combine(ColorDirectory, savedCustom));
+            if (ResolveSavedColorRestoreTarget(savedCustom, customExists, HasSavedPreset()) == SavedColorRestoreKind.None)
+                return;
+            _ = Task.Run(RestoreSavedCore);
+        }
+
+        private static void RestoreSavedCore()
+        {
+            string? savedCustom = SavedCustomProfileName;
+            bool customExists = !string.IsNullOrWhiteSpace(savedCustom) && File.Exists(Path.Combine(ColorDirectory, savedCustom));
+            switch (ResolveSavedColorRestoreTarget(savedCustom, customExists, HasSavedPreset()))
+            {
+                case SavedColorRestoreKind.CustomProfile when !string.IsNullOrWhiteSpace(savedCustom):
+                    ApplyCustomProfile(savedCustom, isEmbedded: false, silent: true);
+                    break;
+                case SavedColorRestoreKind.Preset:
+                    Apply(CurrentPreset, silent: true);
+                    break;
+            }
         }
 
         public static void Apply(DisplayColorPreset preset, bool silent = false)
@@ -1030,7 +1136,9 @@ internal static class ExtendedTools
 
                 TryEnablePerUserProfiles(panel);
                 int hrUser = CallMscms(() => ColorProfileAddDisplayAssociation(1, iccName, panel.Adapter, panel.SourceId, 1, 0));
-                int hrSys = CallMscms(() => ColorProfileAddDisplayAssociation(0, iccName, panel.Adapter, panel.SourceId, 1, 0));
+                int hrSys = (IsAdmin() || hrUser != 0)
+                    ? CallMscms(() => ColorProfileAddDisplayAssociation(0, iccName, panel.Adapter, panel.SourceId, 1, 0))
+                    : -1;
 
                 if (hrUser == 0 || hrSys == 0)
                 {
@@ -1085,7 +1193,12 @@ internal static class ExtendedTools
             catch { return unchecked((int)0x80004001); }
         }
 
-        public static string? CurrentCustomProfile { get; private set; }
+        private static string? _currentCustomProfile = SavedCustomProfileName;
+        public static string? CurrentCustomProfile
+        {
+            get => _currentCustomProfile;
+            private set => _currentCustomProfile = value;
+        }
 
         private static string UserProfilesListPath => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -1300,12 +1413,16 @@ internal static class ExtendedTools
             }
 
             TryEnablePerUserProfiles(panel);
+            try { _ = InstallColorProfileW(null, targetPath); } catch { }
             int hrUser = CallMscms(() => ColorProfileAddDisplayAssociation(1, fileName, panel.Adapter, panel.SourceId, 1, 0));
-            int hrSys  = CallMscms(() => ColorProfileAddDisplayAssociation(0, fileName, panel.Adapter, panel.SourceId, 1, 0));
+            int hrSys = (IsAdmin() || hrUser != 0)
+                ? CallMscms(() => ColorProfileAddDisplayAssociation(0, fileName, panel.Adapter, panel.SourceId, 1, 0))
+                : -1;
 
             if (hrUser == 0 || hrSys == 0)
             {
                 CurrentCustomProfile = fileName;
+                SavedCustomProfileName = fileName;
                 if (!silent) Notify(L.T($"Профиль применён: {fileName}", $"Profile applied: {fileName}", $"已应用配置文件：{fileName}"));
             }
             else if (!silent)
@@ -1331,6 +1448,7 @@ internal static class ExtendedTools
             {
                 if (!string.Equals(dlg.FileName, targetPath, StringComparison.OrdinalIgnoreCase))
                     File.Copy(dlg.FileName, targetPath, true);
+                _ = InstallColorProfileW(null, targetPath);
             }
             catch (UnauthorizedAccessException)
             {
@@ -1362,7 +1480,10 @@ internal static class ExtendedTools
             list.RemoveAll(x => string.Equals(x, fileName, StringComparison.OrdinalIgnoreCase));
             SaveUserProfiles(list);
             if (string.Equals(CurrentCustomProfile, fileName, StringComparison.OrdinalIgnoreCase))
+            {
                 CurrentCustomProfile = null;
+                SavedCustomProfileName = null;
+            }
             Notify(L.T($"Профиль удалён из списка: {fileName}", $"Profile removed from list: {fileName}", $"已从列表移除配置文件：{fileName}"));
         }
         public static bool ExtractEmbeddedProfile(string fileName, string destinationPath)
@@ -1999,6 +2120,18 @@ internal static class ExtendedTools
             return;
         }
 
+        var form = BuildInfoAndHelpFormCore(forTest: false);
+        _infoAndHelpForm = form;
+        form.Show();
+        form.Activate();
+        form.BringToFront();
+    }
+
+    internal static InfoAndHelpForm BuildInfoAndHelpFormForTest() => BuildInfoAndHelpFormCore(forTest: true);
+
+    private static InfoAndHelpForm BuildInfoAndHelpFormCore(bool forTest)
+    {
+
         var health = BatteryHealthReader.Read();
         var live = BatteryHealthReader.ReadLiveStatus();
         var curLimitMode = HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Disabled;
@@ -2132,9 +2265,9 @@ internal static class ExtendedTools
             ? new Label
             {
                 Text = L.T(
-                    "Ограничение заряда (70% / 90%) само по себе не портит расчёт износа, но без заряда до 100% контроллер батареи со временем может слегка занижать доступную ёмкость. Для точной калибровки раз в 2–3 месяца разрядите ноутбук до ~15%, включите «Зарядить до 100% один раз» и подержите от сети ещё 20–30 мин.",
-                    "Battery charge limits (70% / 90%) don't directly inflate wear, though staying below 100% for months can make the gauge underestimate capacity. Once every 2–3 months, discharge to ~15%, run \"Charge to 100% once\", and leave plugged in 20–30 min to recalibrate.",
-                    "长期使用 70% / 90% 充电限制本身不会直接算错损耗，但长时间未充满 100% 可能导致电池计量芯片偏保守。建议每 2–3 个月放电至约 15%，使用“单次充至 100%”并在充满后保持插电 20–30 分钟完成校准。"),
+                    "Калибровка батареи: раз в 2–3 месяца разрядите до ~15%, включите «Зарядить до 100% один раз» и подержите от сети ещё 20–30 мин.",
+                    "Battery calibration: every 2–3 months, discharge to ~15%, run \"Charge to 100% once\", and leave plugged in 20–30 min.",
+                    "电池校准：每 2–3 个月放电至约 15%，运行“单次充至 100%”，充满后再插电 20–30 分钟。"),
                 Font = ThemePalette.SmallFont,
                 Tag = "muted",
                 MaximumSize = new Size(ThemePalette.Scale(form, 520), 0),
@@ -2252,6 +2385,50 @@ internal static class ExtendedTools
         };
         themeRow.Controls.AddRange(new Control[] { lblTheme, cmbTheme });
 
+        var cbElevatedStartup = new CheckBox
+        {
+            Text = L.T(
+                "Запускать MagicTray с правами администратора без UAC (через Планировщик)",
+                "Start MagicTray as Administrator without UAC (via Task Scheduler)",
+                "通过计划任务以管理员身份开机自启（免 UAC 弹窗）"),
+            Checked = HardwareSettings.ElevatedStartupTaskEnabled && StartupManager.IsElevatedStartupTaskInstalled(),
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 520), 0),
+            Font = ThemePalette.SmallFont,
+            Margin = ThemePalette.ScalePadding(form, 0, 4, 0, 2)
+        };
+        cbElevatedStartup.Click += async (_, _) =>
+        {
+            bool target = cbElevatedStartup.Checked;
+            cbElevatedStartup.Enabled = false;
+            try
+            {
+                bool ok = false;
+                await HardwareCommand.ApplyAsync(
+                    () => PrivilegedHardware.TryRunElevatedStartupTaskAsync(target, Elevation.Interactive),
+                    "--set-elevated-startup",
+                    target.ToString(),
+                    L.T("Не удалось настроить повышенный автозапуск.", "Could not configure elevated startup task.", "无法配置管理员开机自启任务。"),
+                    () => ok = true);
+                if (ok)
+                {
+                    HardwareSettings.ElevatedStartupTaskEnabled = target;
+                    Notify(target
+                        ? L.T("Автозапуск без UAC через Планировщик включён.", "Elevated startup without UAC enabled.", "已开启管理员免 UAC 开机自启。")
+                        : L.T("Повышенный автозапуск через Планировщик отключён.", "Elevated startup task disabled.", "已关闭管理员开机自启任务。"));
+                }
+                else
+                {
+                    cbElevatedStartup.Checked = !target;
+                }
+            }
+            finally
+            {
+                if (!cbElevatedStartup.IsDisposed)
+                    cbElevatedStartup.Enabled = true;
+            }
+        };
+
         var batControlList = new List<Control>();
         if (lblBatHealth is not null)
             batControlList.Add(lblBatHealth);
@@ -2261,10 +2438,15 @@ internal static class ExtendedTools
         batControlList.Add(batButtons);
         batControlList.Add(cbDiagAdmin);
         batControlList.Add(themeRow);
+        batControlList.Add(cbElevatedStartup);
         var grpBat = MakeGroup(L.T("Состояние аккумулятора, тема и настройки", "Battery, Theme & Settings", "电池、主题与设置"), [.. batControlList]);
 
         var linkTip = new ToolTip();
         disposables.Add(linkTip);
+        linkTip.SetToolTip(cbElevatedStartup, L.T(
+            "Включает старт MagicTray с правами администратора через Планировщик заданий (0 окон UAC).\nМинус Windows: нельзя перетаскивать файлы мышкой (Drag-and-Drop) из обычного Проводника в окна программы; сторонние ссылки и приложения из хоткеев запускаются с обычными правами.",
+            "Starts MagicTray elevated via Task Scheduler (0 UAC prompts).\nWindows limitation: drag-and-drop from standard Explorer into elevated windows is blocked; external URLs and hotkey apps still launch non-elevated.",
+            "通过计划任务在开机时以管理员权限启动（零 UAC 弹窗）。\nWindows 限制：无法从普通资源管理器向提权窗口拖拽文件；快捷键启动的外部链接与程序仍以普通权限运行。"));
         linkTip.SetToolTip(cbDiagAdmin, L.T(
             "Если отмечено: дополнительно опросит живые датчики HONOR BIOS/WMI, статус фоновой задачи планировщика и службы NVIDIA (потребуется UAC, если программа запущена без прав администратора). Без галочки собирает только безопасные данные, доступные обычному пользователю.",
             "Checked: also queries live HONOR BIOS/WMI sensors, scheduled task health, and NVIDIA service status (prompts UAC if running non-elevated). Unchecked: reads standard non-admin diagnostics only.",
@@ -2328,7 +2510,19 @@ internal static class ExtendedTools
         };
         linkTip.SetToolTip(lblBrand, EasterEggForm.GetScatteredClue(1));
 
-        var lnkGitHub = MakeLink("GitHub: github.com/Beskrov/MagicTray", "https://github.com/Beskrov/MagicTray", new Padding(0, 0, 0, 4));
+        var lnkGitHub = MakeLink("GitHub: github.com/Beskrov/MagicTray", "https://github.com/Beskrov/MagicTray", new Padding(0, 0, 0, 2));
+        var lblGitHubStars = new Label
+        {
+            Text = L.T(
+                "★ По желанию: поставьте проекту звезду на GitHub — это бесплатно и помогает получить цифровую подпись, чтобы убрать окно предупреждения SmartScreen.",
+                "★ Optional: star the project on GitHub — it's free and helps us obtain a code-signing certificate to remove the SmartScreen warning.",
+                "★ 可选：请在 GitHub 上为项目点 Star——免费，并有助于申请代码签名证书、消除 SmartScreen 警告窗口。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 340), 0),
+            Margin = new Padding(0, 0, 0, 6)
+        };
         var lnkTg = MakeLink("Telegram: @beskrov", "https://t.me/beskrov", new Padding(0, 0, 0, 4));
         var lnkMail = MakeLink(
             L.T("Почта: frozencorehc24@gmail.com", "Email: frozencorehc24@gmail.com", "邮箱：frozencorehc24@gmail.com"),
@@ -2356,7 +2550,7 @@ internal static class ExtendedTools
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = new Padding(0, 0, 14, 0)
         };
-        leftLinks.Controls.AddRange(new Control[] { lblBrand, lnkGitHub, lnkTg, lnkMail, lnkCloudTips, lnkTribute, lnkOffice, lnk4pda });
+        leftLinks.Controls.AddRange(new Control[] { lblBrand, lnkGitHub, lblGitHubStars, lnkTg, lnkMail, lnkCloudTips, lnkTribute, lnkOffice, lnk4pda });
 
         var linksRow = new FlowLayoutPanel
         {
@@ -2609,10 +2803,7 @@ internal static class ExtendedTools
         ThemePalette.Apply(form);
         form.ResumeLayout(false);
         ThemePalette.ClampFormToWorkingArea(form);
-        _infoAndHelpForm = form;
-        form.Show();
-        form.Activate();
-        form.BringToFront();
+        return form;
         }
         catch
         {
@@ -2627,7 +2818,7 @@ internal static class ExtendedTools
 
     private static void OpenUrl(string url)
     {
-        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+        StartupManager.LaunchNonElevated(url);
     }
 
     private static void OpenWindowsBatteryReport()

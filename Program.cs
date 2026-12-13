@@ -49,12 +49,17 @@ internal static class Program
             "--set-keyboard-backlight-state" => Interactive(AlsoRegister(SetKeyboardBacklightState), value),
             "--set-camera-off" => Interactive(AlsoRegister(SetCameraOff), value),
             "--set-camera-pnp" => Interactive(AlsoRegister(SetCameraPnp), value),
+            "--set-camera-bios-restore" => Interactive(AlsoRegister(SetCameraBiosRestore), value),
+            "--set-camera-bios-sync" => Interactive(AlsoRegister(SetCameraBiosSync), value),
+            "--set-camera-bios-test" => Interactive(AlsoRegister(SetCameraBiosTest), value),
             "--set-touchpad-enabled" => Interactive(AlsoRegister(SetTouchpadEnabled), value),
             "--set-touchscreen-disabled" => Interactive(AlsoRegister(SetTouchscreenDisabled), value),
             "--set-vbs-hvci" => Interactive(AlsoRegister(SetVbsHvci), value),
             "--set-kvm-hibernate" => Interactive(AlsoRegister(SetKvmHibernate), value),
             "--set-fan-full-speed" => Interactive(AlsoRegister(SetFanFullSpeed), value),
+            "--set-elevated-startup" => Interactive(AlsoRegister(SetElevatedStartup), value),
             "--read-sensors" => Interactive(AlsoRegister(ReadSensors), value),
+            "--startup-batch" => Logged(AlsoRegister(RunStartupBatch), value, "Could not run startup batch initialization"),
 
             "--apply-battery-mode" => Silent(SetBatteryMode, value),
             "--apply-power-unlock" => Silent(SetPowerUnlock, value),
@@ -73,11 +78,15 @@ internal static class Program
             "--apply-keyboard-backlight-state" => Silent(SetKeyboardBacklightState, value),
             "--apply-camera-off" => Silent(SetCameraOff, value),
             "--apply-camera-pnp" => Silent(SetCameraPnp, value),
+            "--apply-camera-bios-restore" => Silent(SetCameraBiosRestore, value),
+            "--apply-camera-bios-sync" => Silent(SetCameraBiosSync, value),
+            "--apply-camera-bios-test" => Silent(SetCameraBiosTest, value),
             "--apply-touchpad-enabled" => Silent(SetTouchpadEnabled, value),
             "--apply-touchscreen-disabled" => Silent(SetTouchscreenDisabled, value),
             "--apply-vbs-hvci" => Silent(SetVbsHvci, value),
             "--apply-kvm-hibernate" => Silent(SetKvmHibernate, value),
             "--apply-fan-full-speed" => Silent(SetFanFullSpeed, value),
+            "--apply-elevated-startup" => Silent(SetElevatedStartup, value),
 
             // Приходит и со значением (через фоновую задачу), и без него,
             // когда задача ещё не установлена и приложение поднимается через UAC.
@@ -459,6 +468,21 @@ internal static class Program
 
         return CameraMuteController.SetCameraPnpOnly(off);
     }
+
+    private static bool SetCameraBiosRestore(string? _)
+        => CameraMuteController.TryRestoreSavedCameraBiosModel();
+
+    private static bool SetCameraBiosSync(string? value)
+        => bool.TryParse(value, out var wantOff) && CameraMuteController.TrySyncBiosSpoofForOsdState(wantOff);
+
+    private static bool SetCameraBiosTest(string? value)
+        => CameraMuteController.TryApplyCameraBiosTestModel(value);
+
+    private static bool SetElevatedStartup(string? value)
+        => bool.TryParse(value, out var enabled) && StartupManager.SetElevatedStartupTask(enabled);
+
+    private static bool RunStartupBatch(string? requestId)
+        => PrivilegedHardware.ExecuteStartupBatch(requestId);
 
     private static bool SetTouchpadEnabled(string? value)
         => bool.TryParse(value, out var enabled) && ExperimentalController.SetTouchpadEnabledDirect(enabled);
