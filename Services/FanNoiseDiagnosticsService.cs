@@ -1085,14 +1085,13 @@ internal static class FanNoiseDiagnosticsService
     {
         using var form = new Form
         {
-            Text = L.T("MagicTray — Анализатор шума вентиляторов (тестер)",
-                "MagicTray — Fan Noise Trigger Tester",
-                "MagicTray — 风扇噪音与触发源分析器"),
+            Text = L.T("MagicTray — Контроль потребления и шума",
+                "MagicTray — Power & Noise Control",
+                "MagicTray — 功耗与噪音控制"),
             FormBorderStyle = FormBorderStyle.Sizable,
             StartPosition = FormStartPosition.CenterScreen,
             MaximizeBox = true,
-            MinimizeBox = false,
-            TopMost = true
+            MinimizeBox = false
         };
         form.ClientSize = ThemePalette.ScaleSize(form, 840, 620);
         form.MinimumSize = ThemePalette.ScaleSize(form, 680, 480);
@@ -1140,6 +1139,24 @@ internal static class FanNoiseDiagnosticsService
             Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4)
         };
+        var btnHygiene = new Button
+        {
+            Text = L.T("🧹 Чистка и телеметрия...", "🧹 Hygiene & Telemetry...", "🧹 遥测清理..."),
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4)
+        };
+        btnHygiene.Click += (_, _) => SystemHygieneService.ShowDialog(form, notify);
+
+        var btnHealthCheck = new Button
+        {
+            Text = L.T("🩺 Диагностика узлов...", "🩺 Hardware check...", "🩺 硬件体检..."),
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4)
+        };
+        btnHealthCheck.Click += (_, _) => HardwareHealthCheckService.ShowDialog(form, notify);
+
         var btnReadSensorsAdmin = new Button
         {
             Text = L.T("Датчики темп./RPM (Админ)", "Read temp/RPM sensors (Admin)", "读取温度/转速传感器 (管理员)"),
@@ -1148,7 +1165,7 @@ internal static class FanNoiseDiagnosticsService
             Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
         };
-        toolbar.Controls.AddRange([btnScanNow, btnWatch30, btnCopyReport, btnReadSensorsAdmin]);
+        toolbar.Controls.AddRange([btnScanNow, btnWatch30, btnHygiene, btnHealthCheck, btnCopyReport, btnReadSensorsAdmin]);
         topPanel.Controls.AddRange([lblIntro, toolbar]);
         outer.Controls.Add(topPanel, 0, 0);
 
@@ -1301,7 +1318,10 @@ internal static class FanNoiseDiagnosticsService
                 };
                 fixBox.Controls.Add(new Label
                 {
-                    Text = L.T("Что можно исправить прямо сейчас:", "Quick fixes for detected triggers:", "可立即修复的发热/噪音源："),
+                    Text = L.T(
+                        "Что можно исправить сейчас (остановка служб действует до перезагрузки; постоянное отключение — в «Чистка и телеметрия…»):",
+                        "Quick fixes (stopping services applies to current session; permanent disable with rollback is in Telemetry & Hygiene…):",
+                        "可立即修复（停止服务仅本次会话生效；永久禁用与还原请使用上方的“遥测清理...”）："),
                     Font = ThemePalette.BoldFont,
                     Tag = "accent",
                     AutoSize = true,
@@ -1728,6 +1748,7 @@ internal static class FanNoiseDiagnosticsService
 
         form.Shown += async (_, _) =>
         {
+            form.Activate();
             SyncWrapWidths();
             await RunSingleScanAsync(allowElevationForSensors: true);
         };

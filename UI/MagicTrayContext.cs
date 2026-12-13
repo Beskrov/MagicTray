@@ -5,12 +5,15 @@ namespace MagicTray;
 internal sealed class MagicTrayContext : ApplicationContext
 {
     private const int SensorRefreshIntervalMilliseconds = 5_000;
+    internal const int HoverCardDwellDelayMilliseconds = 380;
     // Мышь над иконкой трея генерирует поток событий, а сборка подсказки читает
     // реестр и WMI - поэтому обновление ограничено по частоте.
     private const int TooltipMinIntervalMilliseconds = 750;
     // Оболочка сама решает, сколько держать уведомление; значение лишь
     // подсказывает, что сообщение короткое и задерживать его незачем.
     private const int NotificationTimeoutMilliseconds = 3_000;
+    private const int MiniMonitorHotkeyId = 0x509B;
+    private const uint MiniMonitorHotkeyNoRepeat = 0x4000;
 
     private readonly MessageWindow _window;
     private readonly Control _uiDispatcher;
@@ -48,6 +51,8 @@ internal sealed class MagicTrayContext : ApplicationContext
     private volatile bool _isLidClosed;
     private readonly System.Windows.Forms.Timer _deviceChangeTimer;
     private Point _lastTrayMousePosition;
+    private long _trayHoverStartTick;
+    private bool _trayHoverPending;
     private string _tooltipCache = string.Empty;
     private long _lastTooltipUpdate;
     private bool _autoDisabledDgpuOnBattery;
@@ -56,6 +61,8 @@ internal sealed class MagicTrayContext : ApplicationContext
     private bool _autoEnabledDrrOnBattery;
     private bool? _autoPreviousAdaptiveBrightness;
     private int _autoPreviousBrightness = -1;
+    private int? _autoAppliedBatteryProfileSlot;
+    private int? _autoPreviousProfileSlot;
     private bool? _lastAutoDisabledTouchpadState;
     private const int ResumeSettleMilliseconds = 8000;
 
@@ -149,7 +156,7 @@ internal sealed class MagicTrayContext : ApplicationContext
     // чтобы не создавать фоновой нагрузки и не дёргать PnP/dGPU в простое.
     private readonly Lazy<Task<IReadOnlyList<DriverComponent>>> _driverComponents = new(StartDriverInventory);
 
-    internal MagicTrayContext(bool launchCircleSearchOnStart = false)
+    internal MagicTrayContext(bool launchCircleSearchOnStart = false, bool openMiniMonitorOnStart = false)
     {
         _window = new MessageWindow(
             OnMenuTooltip,
@@ -164,9 +171,12 @@ internal sealed class MagicTrayContext : ApplicationContext
             () => TriggerCircleSearchDelayed(80),
             id => (_clipboardHistory?.HandleHotkeyMessage(id) ?? false)
                || (_circleSearch?.HandleHotkeyMessage(id) ?? false)
-               || (_textLayout?.HandleHotkeyMessage(id) ?? false));
+               || (_textLayout?.HandleHotkeyMessage(id) ?? false)
+               || HandleMiniMonitorHotkeyMessage(id));
         ThemePalette.ApplyProcessMenuTheme(_window.Handle);
         CustomHotkeyManager.Initialize(_window.Handle, ExecuteCustomHotkeyAction);
+        RegisterMiniMonitorHotkey();
+        LiveTelemetryMiniMonitorForm.HotkeyChanged += RegisterMiniMonitorHotkey;
         _clipboardHistory = new ClipboardHistoryService(_window.Handle);
         _clipboardHistory.SetNotifier(ShowGpuBalloon);
         _circleSearch = new CircleToSearchService(_window.Handle);
@@ -254,6 +264,24 @@ internal sealed class MagicTrayContext : ApplicationContext
         }
         if (launchCircleSearchOnStart)
             TriggerCircleSearchDelayed(180);
+        if (openMiniMonitorOnStart)
+            TriggerMiniMonitorDelayed(180);
+    }
+
+    private void TriggerMiniMonitorDelayed(int delayMs)
+    {
+        if (_disposed)
+            return;
+
+        var timer = new System.Windows.Forms.Timer { Interval = Math.Max(20, delayMs) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            timer.Dispose();
+            if (!_disposed)
+                LiveTelemetryMiniMonitorForm.ShowOrActivate();
+        };
+        timer.Start();
     }
 
     private void TriggerCircleSearchDelayed(int delayMs)
@@ -374,7 +402,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                 _ = PrivilegedHardware.TryRunKvmHibernateTaskAsync(true, Elevation.Never);
             if (HardwareSettings.AutoDisableTouchpadOnMouse)
                 _ = SyncExperimentalTouchpadOnMouseAsync();
-            if (HardwareSettings.ManualDgpuDisabled)
+            if (HardwareSettings.ManualDgpuDisabled && HardwareSettings.ReapplyDgpuDisableOnReboot)
                 _ = ReapplyManualDgpuDisableAfterBootAsync();
         }
 
@@ -466,6 +494,9 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (disposing && !_disposed)
         {
             _disposed = true;
+            LiveTelemetryMiniMonitorForm.HotkeyChanged -= RegisterMiniMonitorHotkey;
+            if (_window.Handle != IntPtr.Zero)
+                _ = UnregisterHotKey(_window.Handle, MiniMonitorHotkeyId);
             ExperimentalFnTriggers.Shutdown();
             _touchpadService.Dispose();
             _powerModeEvents?.Dispose();
@@ -546,6 +577,19 @@ internal sealed class MagicTrayContext : ApplicationContext
                 "Быстрый доступ ко всем настройкам ноутбука на 6 вкладках (также открывается левым кликом по иконке).",
                 "Quick 6-tab control deck for all laptop settings (also opens on Left-click).",
                 "6 个分页快速设置面板（左键点击托盘图标亦可打开）。"));
+        if (LiveTelemetryMiniMonitorForm.IsOverlayModeActive)
+        {
+            menu.AddItem(
+                L.T("🎮 Выйти из игрового режима мини-монитора", "🎮 Exit mini-monitor game overlay", "🎮 退出迷你监控游戏叠加层"),
+                LiveTelemetryMiniMonitorForm.ExitOverlayMode,
+                tooltip: L.T(
+                    "Возвращает обычное окно мини-монитора с рамкой и кнопкой настроек ⚙ (отменяет сквозные клики).",
+                    "Restores the normal bordered mini-monitor window with the ⚙ Settings button.",
+                    "恢复带有边框和 ⚙ 设置按钮的普通迷你监控窗口。"));
+            menu.AddItem(
+                L.T("✕ Закрыть мини-монитор", "✕ Close mini-monitor", "✕ 关闭迷你监控"),
+                LiveTelemetryMiniMonitorForm.CloseIfOpen);
+        }
         if (ApplicationUpdateWatcher.Available is { } availableUpdate)
         {
             IntPtr updateBadge = TrayIconFactory.CreateUpdateMenuBadgeBitmap();
@@ -2506,9 +2550,26 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (_disposed)
             return;
 
+        if (AmbientLightSensor.IsSensorAvailable() && !PcManagerCompatService.IsBackgroundOsdRunning())
+        {
+            try
+            {
+                _uiDispatcher.BeginInvoke(() =>
+                {
+                    if (_disposed) return;
+                    HardwareSettings.SmartBacklightAlsEnabled = true;
+                    _smartBacklight.NotifyAlsSettingsChanged(clearManualPause: true);
+                    KeyboardBacklightMenu.NotifyBacklightStateChanged();
+                });
+            }
+            catch (InvalidOperationException) { }
+        }
+
         ShowNotification(
             L.T("Подсветка клавиатуры", "Keyboard backlight", "键盘背光"),
-            L.T("Авторежим BIOS", "BIOS Auto", "BIOS 自动"),
+            AmbientLightSensor.IsSensorAvailable()
+                ? L.T("Авторежим (датчик света ALS)", "Auto mode (ALS light sensor)", "自动模式（环境光 ALS）")
+                : L.T("Авторежим BIOS", "BIOS Auto", "BIOS 自动"),
             ToastIconKind.BacklightAuto);
     }
 
@@ -2630,25 +2691,30 @@ internal sealed class MagicTrayContext : ApplicationContext
         catch { }
     }
 
+    internal static bool ShouldShowHoverCardAfterDwell(long firstEnterTick, long nowTick, bool alreadyVisible)
+        => alreadyVisible || (firstEnterTick > 0 && nowTick - firstEnterTick >= HoverCardDwellDelayMilliseconds);
+
     private void HideTrayHoverCard()
     {
+        _trayHoverPending = false;
+        _trayHoverStartTick = 0;
         if (_trayHoverCard is { IsDisposed: false } card && card.Visible)
             card.Hide();
     }
 
     private void OnTrayIconMouseMove(object? sender, MouseEventArgs eventArgs)
     {
-        if (_disposed)
+        if (_disposed || _menuOpen || TrayCommandPopup.IsCurrentlyOpen || Control.MouseButtons != MouseButtons.None)
+        {
+            HideTrayHoverCard();
             return;
+        }
 
         try
         {
             var curPos = Control.MousePosition;
             _lastTrayMousePosition = curPos;
-            bool useCustom = HardwareSettings.ExperimentalCustomTrayTooltip;
-            _trayHoverTimer.Interval = useCustom ? 450 : SensorRefreshIntervalMilliseconds;
-            if (!_trayHoverTimer.Enabled)
-                _trayHoverTimer.Start();
+            bool useCustom = !HardwareSettings.ExperimentalUseClassicTrayTooltip;
 
             if (useCustom)
             {
@@ -2657,11 +2723,31 @@ internal sealed class MagicTrayContext : ApplicationContext
                     _tooltipCache = "";
                     _notifyIcon.Text = "";
                 }
-                _trayHoverCard ??= new TrayHoverCardPopup();
-                _trayHoverCard.UpdateAndShow(DiagnosticsService.CaptureHoverTelemetrySnapshot(), curPos);
+
+                bool cardVisible = _trayHoverCard is { IsDisposed: false, Visible: true };
+                if (!cardVisible)
+                {
+                    if (!_trayHoverPending)
+                    {
+                        _trayHoverPending = true;
+                        _trayHoverStartTick = Environment.TickCount64;
+                    }
+                    _trayHoverTimer.Interval = 120;
+                    if (!_trayHoverTimer.Enabled)
+                        _trayHoverTimer.Start();
+                    return;
+                }
+
+                _trayHoverTimer.Interval = 700;
+                if (!_trayHoverTimer.Enabled)
+                    _trayHoverTimer.Start();
+                return;
             }
             else
             {
+                _trayHoverTimer.Interval = SensorRefreshIntervalMilliseconds;
+                if (!_trayHoverTimer.Enabled)
+                    _trayHoverTimer.Start();
                 HideTrayHoverCard();
                 UpdateTrayTooltip();
             }
@@ -2676,7 +2762,7 @@ internal sealed class MagicTrayContext : ApplicationContext
 
     private void OnTrayHoverTimerTick(object? sender, EventArgs eventArgs)
     {
-        if (_disposed)
+        if (_disposed || _menuOpen || TrayCommandPopup.IsCurrentlyOpen || Control.MouseButtons != MouseButtons.None)
         {
             _trayHoverTimer.Stop();
             HideTrayHoverCard();
@@ -2684,9 +2770,9 @@ internal sealed class MagicTrayContext : ApplicationContext
         }
 
         var curPos = Control.MousePosition;
-        bool useCustom = HardwareSettings.ExperimentalCustomTrayTooltip;
+        bool useCustom = !HardwareSettings.ExperimentalUseClassicTrayTooltip;
         bool movedAway = useCustom
-            ? (Math.Abs(curPos.X - _lastTrayMousePosition.X) > 24 || Math.Abs(curPos.Y - _lastTrayMousePosition.Y) > 24)
+            ? (Math.Abs(curPos.X - _lastTrayMousePosition.X) > 20 || Math.Abs(curPos.Y - _lastTrayMousePosition.Y) > 20)
             : curPos != _lastTrayMousePosition;
 
         if (movedAway)
@@ -2698,6 +2784,18 @@ internal sealed class MagicTrayContext : ApplicationContext
 
         if (useCustom)
         {
+            long now = Environment.TickCount64;
+            bool cardVisible = _trayHoverCard is { IsDisposed: false, Visible: true };
+            if (!ShouldShowHoverCardAfterDwell(_trayHoverStartTick, now, cardVisible))
+            {
+                if (_trayHoverStartTick > 0 && now - _trayHoverStartTick >= 140)
+                    _ = RefreshSensorsAsync();
+                _trayHoverTimer.Interval = 120;
+                return;
+            }
+
+            _trayHoverPending = false;
+            _trayHoverTimer.Interval = 700;
             _trayHoverCard ??= new TrayHoverCardPopup();
             _trayHoverCard.UpdateAndShow(DiagnosticsService.CaptureHoverTelemetrySnapshot(), curPos);
         }
@@ -2718,7 +2816,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (_disposed)
             return;
 
-        if (HardwareSettings.ExperimentalCustomTrayTooltip)
+        if (!HardwareSettings.ExperimentalUseClassicTrayTooltip)
         {
             if (_tooltipCache.Length > 0)
             {
@@ -2764,6 +2862,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                     return;
                 UpdateTrayTooltip(force: true);
                 UpdateTrayIcon();
+                HwinfoSensorExportService.ExportIfEnabled();
             });
         }
         catch (Exception exception)
@@ -2795,6 +2894,8 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (_disposed || _menuOpen)
             return;
 
+        HideTrayHoverCard();
+        _trayHoverTimer.Stop();
         _menuOpen = true;
         try
         {
@@ -3223,6 +3324,7 @@ private void HideNativeTooltip()
             AppLog.Info($"AutoPower: battery saver applied (prevHz={_autoPreviousRefreshHz}, drr={_autoEnabledDrrOnBattery}, igpu={_autoPreviousIgpuMode}, bright={_autoPreviousBrightness})");
             if (batterySummary.Count > 0)
                 ShowGpuBalloon(L.T("Питание от батареи • ", "On battery • ", "电池供电 • ") + string.Join(" • ", batterySummary));
+            TryApplyLinkedBatteryProfile();
             return;
         }
 
@@ -3254,6 +3356,7 @@ private void HideNativeTooltip()
                 $"已保持独显开启（3D 应用运行中：{appList}）"));
             AppLog.Info($"AutoPower: dGPU disable skipped due to 3D apps ({appList}); prevHz={_autoPreviousRefreshHz}, drr={_autoEnabledDrrOnBattery}");
             ShowGpuBalloon(L.T("Питание от батареи • ", "On battery • ", "电池供电 • ") + string.Join(" • ", batterySummary));
+            TryApplyLinkedBatteryProfile();
             return;
         }
 
@@ -3261,6 +3364,7 @@ private void HideNativeTooltip()
         await ToggleDgpuAsync(false, changeRefreshRate: shouldDropHz, interactive: false);
         if (!_disposed && SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online)
             PersistAutoBatteryRestoreState();
+        TryApplyLinkedBatteryProfile();
         AppLog.Info($"AutoPower: battery saver applied with dGPU toggle (dgpuOff={_autoDisabledDgpuOnBattery}, prevHz={_autoPreviousRefreshHz}, drr={_autoEnabledDrrOnBattery})");
     }
 
@@ -3389,6 +3493,20 @@ private void HideNativeTooltip()
         }
     }
 
+    private void TryApplyLinkedBatteryProfile()
+    {
+        if (HardwareSettings.AutoBatteryProfileSlot is not >= 0 and < 5)
+            return;
+
+        int slot = HardwareSettings.AutoBatteryProfileSlot!.Value;
+        if (SystemProfileService.ScenariosEnabled && _systemProfiles.HasActiveTrigger(ProfileTrigger.OnBattery))
+            return;
+
+        _autoPreviousProfileSlot = _systemProfiles.ActiveSlot;
+        _autoAppliedBatteryProfileSlot = slot;
+        _systemProfiles.ApplyProfileSlot(slot, L.T("Автоэкономия", "Battery Saver", "自动省电"));
+    }
+
     private void EvaluatePowerLineOnUi(CancellationToken debounceToken)
     {
         if (_disposed || debounceToken.IsCancellationRequested)
@@ -3415,6 +3533,18 @@ private void HideNativeTooltip()
 
         if (onAc)
         {
+            ClamshellService.Sync();
+            if (_autoAppliedBatteryProfileSlot.HasValue)
+            {
+                _autoAppliedBatteryProfileSlot = null;
+                int prevSlot = _autoPreviousProfileSlot ?? -1;
+                _autoPreviousProfileSlot = null;
+                if (prevSlot >= 0 && prevSlot < 5)
+                    _systemProfiles.ApplyProfileSlot(prevSlot, L.T("Автовозврат (сеть)", "AC Restore", "插电恢复"));
+                else
+                    _systemProfiles.ResetActiveProfile();
+            }
+
             int curBrightness = _autoPreviousBrightness >= 0 ? BrightnessController.GetCurrentBrightness() : -1;
             var plan = BuildAutoAcRestorePlan(
                 _autoDisabledDgpuOnBattery,
@@ -3499,6 +3629,7 @@ private void HideNativeTooltip()
         }
         else
         {
+            ClamshellService.Sync();
             var cts = new CancellationTokenSource();
             _batteryDelayCts = cts;
             _ = HandleBatteryDisconnectAsync(cts.Token);
@@ -4035,6 +4166,9 @@ private void HideNativeTooltip()
                 TrayCommandPopup.CloseIfUnpinned();
                 FanNoiseDiagnosticsService.ShowDialog(ShowGpuBalloon, () => _systemProfiles.ApplyProfileSlot(1));
                 break;
+            case "live_mini_monitor":
+                LiveTelemetryMiniMonitorForm.ToggleVisible();
+                break;
             case "open_dashboard":
                 ShowCommandPopup(0);
                 break;
@@ -4302,8 +4436,10 @@ private void HideNativeTooltip()
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        if (!_disposed)
-            ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
+        if (_disposed)
+            return;
+        ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
+        ClamshellService.Sync();
     }
 
     private async Task ReapplyManualDgpuDisableAfterBootAsync()
@@ -4346,6 +4482,31 @@ private void HideNativeTooltip()
         {
             AppLog.Error("Startup manual dGPU disable reapply failed", ex);
         }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    private void RegisterMiniMonitorHotkey()
+    {
+        if (_disposed || _window.Handle == IntPtr.Zero)
+            return;
+        _ = UnregisterHotKey(_window.Handle, MiniMonitorHotkeyId);
+        uint mods = HardwareSettings.MiniMonitorHotkeyModifiers;
+        uint key = HardwareSettings.MiniMonitorHotkeyKey;
+        if (mods != 0 && key != 0)
+            _ = RegisterHotKey(_window.Handle, MiniMonitorHotkeyId, mods | MiniMonitorHotkeyNoRepeat, key);
+    }
+
+    private bool HandleMiniMonitorHotkeyMessage(int id)
+    {
+        if (_disposed || id != MiniMonitorHotkeyId)
+            return false;
+        LiveTelemetryMiniMonitorForm.ToggleVisible();
+        return true;
     }
 
     private void OnClipboardUpdated()

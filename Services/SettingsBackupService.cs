@@ -251,9 +251,7 @@ internal static partial class SettingsBackupService
         return found;
     }
 
-    private static string AppDataDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MagicTray");
+    private static string AppDataDir => AppPaths.DataDir;
 
     internal sealed class RegistryEntryDto
     {

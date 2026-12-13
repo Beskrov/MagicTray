@@ -116,6 +116,7 @@ internal static class CustomHotkeyManager
         new("text_layout_convert", L.T("Текст: Перевести раскладку (RU ↔ EN)", "Text: Convert keyboard layout (RU ↔ EN)", "文本：转换键盘布局 (RU ↔ EN)")),
         new("text_case_cycle", L.T("Текст: Сменить регистр (CapsLock)", "Text: Toggle letter case (CapsLock fix)", "文本：切换字母大小写 (修复 CapsLock)")),
         new("fan_noise_tester", L.T("Открыть: Анализатор шума вентиляторов", "Open: Fan Noise Analyzer", "打开：风扇噪音分析器")),
+        new("live_mini_monitor", L.T("Показать/скрыть: Живой мини-монитор (FPS / CPU / GPU)", "Toggle: Live Mini-Monitor (FPS / CPU / GPU)", "显示/隐藏：实时迷你监控 (FPS / CPU / GPU)")),
         new("auto_battery_saver_dialog", L.T("Открыть: Настройка автоэкономии от батареи", "Open: Auto Battery Saver Settings", "打开：电池自动省电设置")),
         new("profiles_dialog", L.T("Открыть: Редактор 5 профилей и сценариев", "Open: 5 Profiles & Scenarios Manager", "打开：5 组配置与场景编辑器")),
         new("app_profiles_dialog", L.T("Открыть: Автопрофили игр и программ", "Open: Game & App Auto-Profiles", "打开：游戏与应用自动配置")),
@@ -169,9 +170,7 @@ internal static class CustomHotkeyManager
     private static List<HotkeyEntry> _entries = [];
     private static readonly Dictionary<int, HotkeyEntry> _registered = [];
 
-    private static string ConfigPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MagicTray", "custom_hotkeys.json");
+    private static string ConfigPath => AppPaths.GetDataFile("custom_hotkeys.json");
 
     internal static void Initialize(IntPtr hwnd, Action<string, string?> dispatcher)
     {

@@ -155,9 +155,7 @@ internal static class ExperimentalFnTriggers
     private static Action<uint>? _hidCaptureCallback;
     private static bool _rulesLoaded;
 
-    private static string ConfigPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MagicTray", "exp_fn_triggers.json");
+    private static string ConfigPath => AppPaths.GetDataFile("exp_fn_triggers.json");
 
     internal static void Initialize(Control uiDispatcher, Action<string> notify)
     {

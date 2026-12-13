@@ -21,4 +21,4 @@ Please include:
   ```powershell
   Get-FileHash .\MagicTray.exe -Algorithm SHA256
   ```
-- See [`CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md) for details on binary provenance, Windows Defender SmartScreen, and our application to the **SignPath Foundation** open-source code signing program.
+- See [`docs/CODE_SIGNING_POLICY.md`](docs/CODE_SIGNING_POLICY.md) for details on binary provenance, Windows Defender SmartScreen, and our application to the **SignPath Foundation** open-source code signing program.

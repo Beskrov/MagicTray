@@ -26,16 +26,24 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length == 0 || args.All(a => string.Equals(a, SafeModeService.SafeModeArg, StringComparison.OrdinalIgnoreCase)))
+        AppPaths.Initialize(args);
+        if (args.Length == 0 || args.All(a =>
+            string.Equals(a, SafeModeService.SafeModeArg, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(a, AppPaths.PortableArg, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(a, "--open-mini-monitor", StringComparison.OrdinalIgnoreCase)))
             return RunTray(args);
 
-        var value = args.Length > 1 ? args[1] : null;
-        return args[0] switch
+        var filteredArgs = args
+            .Where(a => !string.Equals(a, AppPaths.PortableArg, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var value = filteredArgs.Length > 1 ? filteredArgs[1] : null;
+        return filteredArgs[0] switch
         {
             "--set-battery-mode" => Interactive(AlsoRegister(SetBatteryMode), value),
             "--set-power-unlock" => Interactive(AlsoRegister(SetPowerUnlock), value),
             "--set-gpu-oc" => SetGpuOcAndRegister(value ?? string.Empty),
             "--set-idle-services" => IdleTriggerService.RunCli(value ?? string.Empty),
+            "--set-hygiene" => SystemHygieneService.RunCli(value ?? string.Empty),
             "--set-dgpu" => Interactive(AlsoRegister(SetDgpu), value),
             "--set-fn-lock" => Interactive(AlsoRegister(SetFnLock), value),
             "--set-spatial-audio" => Interactive(AlsoRegister(SetSpatialAudio), value),
@@ -65,6 +73,7 @@ internal static class Program
             "--apply-power-unlock" => Silent(SetPowerUnlock, value),
             "--apply-gpu-oc" => GpuOverclockController.RunCli(value ?? string.Empty),
             "--apply-idle-services" => IdleTriggerService.RunCli(value ?? string.Empty),
+            "--apply-hygiene" => SystemHygieneService.RunCli(value ?? string.Empty),
             "--apply-dgpu" => Silent(SetDgpu, value),
             "--apply-fn-lock" => Silent(SetFnLock, value),
             "--apply-spatial-audio" => Silent(SetSpatialAudio, value),
@@ -232,7 +241,8 @@ internal static class Program
             // Auto-update disabled
             ApplicationConfiguration.Initialize();
             SafeModeService.InitializeForTrayStartup(args ?? []);
-            Application.Run(new MagicTrayContext());
+            bool openMiniMonitor = args?.Any(a => string.Equals(a, "--open-mini-monitor", StringComparison.OrdinalIgnoreCase)) == true;
+            Application.Run(new MagicTrayContext(openMiniMonitorOnStart: openMiniMonitor));
             SafeModeService.MarkCleanShutdown();
             return 0;
         }

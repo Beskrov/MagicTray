@@ -227,12 +227,12 @@ internal sealed class ToastPopup : Form
         Padding = _isProgressMode
             ? ThemePalette.ScalePadding(this, 14, 8, 12, 12)
             : hasIcon
-                ? ThemePalette.ScalePadding(this, 48, 7, 12, 7)
-                : ThemePalette.ScalePadding(this, 11, 6, 10, 6);
-        MinimumSize = hasIcon ? new Size(0, ThemePalette.Scale(this, 42)) : Size.Empty;
+                ? ThemePalette.ScalePadding(this, 56, 8, 12, 8)
+                : ThemePalette.ScalePadding(this, 12, 7, 12, 7);
+        MinimumSize = hasIcon ? new Size(0, ThemePalette.Scale(this, 50)) : Size.Empty;
 
-        int maxPanelWidth = ThemePalette.Scale(this, _isProgressMode ? 330 : (hasIcon ? 260 : 270));
-        int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : (hasIcon ? 248 : 252));
+        int maxPanelWidth = ThemePalette.Scale(this, _isProgressMode ? 330 : (hasIcon ? 256 : 270));
+        int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : (hasIcon ? 244 : 252));
         bool showTitle = ShouldShowTitle(title, _isProgressMode);
 
         _panel = new FlowLayoutPanel
@@ -241,7 +241,7 @@ internal sealed class ToastPopup : Form
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = colors.Back,
+            BackColor = Color.Transparent,
             Cursor = _isProgressMode ? Cursors.Hand : Cursors.Default,
             MaximumSize = new Size(maxPanelWidth, 0),
             Margin = new Padding(0)
@@ -275,6 +275,8 @@ internal sealed class ToastPopup : Form
         _panel.Controls.Add(_lblTitle);
         _panel.Controls.Add(_lblText);
         Controls.Add(_panel);
+        PerformLayout();
+        LayoutTextPanel();
 
         if (_isProgressMode)
         {
@@ -311,20 +313,42 @@ internal sealed class ToastPopup : Form
         _ = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
     }
 
+    private Rectangle GetIconBounds()
+    {
+        int iconBox = ThemePalette.Scale(this, 34);
+        int iconX = ThemePalette.Scale(this, 12);
+        int iconY = Math.Max(ThemePalette.Scale(this, 6), (ClientSize.Height - iconBox) / 2);
+        return new Rectangle(iconX, iconY, iconBox, iconBox);
+    }
+
+    private void LayoutTextPanel()
+    {
+        if (_panel is null || _panel.IsDisposed)
+            return;
+        int x = Padding.Left;
+        int y = Math.Max(Padding.Top, (ClientSize.Height - _panel.Height) / 2);
+        if (_panel.Left != x || _panel.Top != y)
+            _panel.Location = new Point(x, y);
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent)
+    {
+        base.OnLayout(levent);
+        LayoutTextPanel();
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         Color accent = _accentOverride ?? ResolveDefaultAccent(_icon, _palette);
+        using (var softTopGlow = new SolidBrush(Color.FromArgb(_palette.IsDark ? 16 : 10, accent)))
+            e.Graphics.FillRectangle(softTopGlow, 0, 0, ClientSize.Width, ClientSize.Height);
+
         using var accentBrush = new SolidBrush(accent);
-        e.Graphics.FillRectangle(accentBrush, 0, 0, Math.Max(3, ThemePalette.Scale(this, 3)), ClientSize.Height);
+        e.Graphics.FillRectangle(accentBrush, 0, 0, Math.Max(3, ThemePalette.Scale(this, 4)), ClientSize.Height);
 
         if (!_isProgressMode && _icon != ToastIconKind.None)
-        {
-            int iconBox = ThemePalette.Scale(this, 28);
-            int iconX = ThemePalette.Scale(this, 11);
-            int iconY = Math.Max(ThemePalette.Scale(this, 6), (ClientSize.Height - iconBox) / 2);
-            PaintToastIcon(e.Graphics, new Rectangle(iconX, iconY, iconBox, iconBox), _icon, accent, _palette.IsDark);
-        }
+            PaintToastIcon(e.Graphics, GetIconBounds(), _icon, accent, _palette.IsDark);
 
         if (_isProgressMode && ClientSize.Width > 4 && ClientSize.Height > 6)
         {
@@ -370,14 +394,17 @@ internal sealed class ToastPopup : Form
             float h = bounds.Height;
             float cx = x + w * 0.5f;
             float cy = y + h * 0.5f;
-            float sw = Math.Max(1.5f, w / 16f);
+            float sw = Math.Max(1.6f, w / 15f);
 
-            using var badgeBrush = new SolidBrush(Color.FromArgb(isDark ? 42 : 28, accent));
-            using var badgePath = CreateRoundedRectPath(x, y, w, h, w * 0.24f);
+            using var badgeBrush = new SolidBrush(Color.FromArgb(isDark ? 48 : 26, accent));
+            using var badgeBorder = new Pen(Color.FromArgb(isDark ? 95 : 70, accent), Math.Max(1f, w / 28f));
+            using var softFillBrush = new SolidBrush(Color.FromArgb(isDark ? 58 : 34, accent));
+            using var badgePath = CreateRoundedRectPath(x + 0.5f, y + 0.5f, w - 1f, h - 1f, w * 0.25f);
             g.FillPath(badgeBrush, badgePath);
+            g.DrawPath(badgeBorder, badgePath);
 
             using var pen = new Pen(accent, sw) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-            using var thinPen = new Pen(accent, Math.Max(1.2f, sw * 0.8f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            using var thinPen = new Pen(accent, Math.Max(1.25f, sw * 0.78f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
             using var fillBrush = new SolidBrush(accent);
             using var slashBackPen = new Pen(isDark ? Color.FromArgb(30, 32, 38) : Color.FromArgb(245, 247, 250), sw * 2.1f)
             {
@@ -399,14 +426,15 @@ internal sealed class ToastPopup : Form
                 case ToastIconKind.TouchpadOff:
                 {
                     float px = x + w * 0.18f, py = y + h * 0.24f, pw = w * 0.64f, ph = h * 0.52f;
-                    using var tp = CreateRoundedRectPath(px, py, pw, ph, w * 0.08f);
+                    using var tp = CreateRoundedRectPath(px, py, pw, ph, w * 0.09f);
+                    g.FillPath(softFillBrush, tp);
                     g.DrawPath(pen, tp);
                     float splitY = py + ph * 0.68f;
                     g.DrawLine(thinPen, px + sw * 0.4f, splitY, px + pw - sw * 0.4f, splitY);
                     g.DrawLine(thinPen, cx, splitY, cx, py + ph - sw * 0.3f);
                     if (icon == ToastIconKind.TouchpadOn)
                     {
-                        float dot = Math.Max(2.2f, w * 0.09f);
+                        float dot = Math.Max(2.5f, w * 0.10f);
                         g.FillEllipse(fillBrush, cx - dot * 0.5f, py + ph * 0.34f - dot * 0.5f, dot, dot);
                     }
                     else
@@ -420,6 +448,7 @@ internal sealed class ToastPopup : Form
                 {
                     float mw = w * 0.22f, mh = h * 0.34f;
                     using var cap = CreateRoundedRectPath(cx - mw * 0.5f, y + h * 0.17f, mw, mh, mw * 0.5f);
+                    g.FillPath(softFillBrush, cap);
                     g.DrawPath(pen, cap);
                     float arcW = w * 0.42f, arcH = h * 0.34f;
                     g.DrawArc(pen, cx - arcW * 0.5f, y + h * 0.26f, arcW, arcH, 0f, 180f);
@@ -435,9 +464,9 @@ internal sealed class ToastPopup : Form
                 {
                     float bw = w * 0.62f, bh = h * 0.42f;
                     float bx = cx - bw * 0.5f, by = y + h * 0.34f;
-                    using var body = CreateRoundedRectPath(bx, by, bw, bh, w * 0.08f);
+                    using var body = CreateRoundedRectPath(bx, by, bw, bh, w * 0.09f);
+                    g.FillPath(softFillBrush, body);
                     g.DrawPath(pen, body);
-                    // Верхний выступ камеры
                     g.DrawLine(pen, cx - w * 0.14f, by, cx - w * 0.08f, y + h * 0.25f);
                     g.DrawLine(pen, cx - w * 0.08f, y + h * 0.25f, cx + w * 0.08f, y + h * 0.25f);
                     g.DrawLine(pen, cx + w * 0.08f, y + h * 0.25f, cx + w * 0.14f, by);
@@ -466,21 +495,24 @@ internal sealed class ToastPopup : Form
                 case ToastIconKind.BacklightHigh:
                 case ToastIconKind.BacklightAuto:
                 {
-                    float barY = y + h * 0.69f;
-                    g.DrawLine(pen, x + w * 0.20f, barY, x + w * 0.80f, barY);
-                    g.DrawLine(thinPen, x + w * 0.30f, barY + h * 0.09f, x + w * 0.70f, barY + h * 0.09f);
+                    float barY = y + h * 0.67f;
+                    float barW = w * 0.60f;
+                    using var barRect = CreateRoundedRectPath(cx - barW * 0.5f, barY, barW, h * 0.13f, w * 0.04f);
+                    g.FillPath(softFillBrush, barRect);
+                    g.DrawPath(thinPen, barRect);
+
                     if (icon == ToastIconKind.BacklightAuto)
                     {
-                        using var f = new Font("Segoe UI", Math.Max(7f, w * 0.36f), FontStyle.Bold, GraphicsUnit.Pixel);
+                        using var f = new Font("Segoe UI", Math.Max(8f, w * 0.36f), FontStyle.Bold, GraphicsUnit.Pixel);
                         using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                        g.DrawString("A", f, fillBrush, new RectangleF(x, y + h * 0.16f, w, h * 0.46f), sf);
+                        g.DrawString("A", f, fillBrush, new RectangleF(x, y + h * 0.15f, w, h * 0.45f), sf);
                     }
                     else
                     {
-                        float rInner = w * 0.17f;
-                        float rOuter = icon == ToastIconKind.BacklightHigh ? w * 0.36f : w * 0.26f;
-                        float baseRayY = barY - h * 0.06f;
-                        foreach (double deg in new[] { -140.0, -110.0, -90.0, -70.0, -40.0 })
+                        float rInner = w * 0.15f;
+                        float rOuter = icon == ToastIconKind.BacklightHigh ? w * 0.37f : w * 0.27f;
+                        float baseRayY = barY - h * 0.05f;
+                        foreach (double deg in new[] { -145.0, -112.5, -90.0, -67.5, -35.0 })
                         {
                             double rad = deg * Math.PI / 180.0;
                             float cos = (float)Math.Cos(rad);
@@ -490,6 +522,17 @@ internal sealed class ToastPopup : Form
                                 cx + cos * rInner, baseRayY + sin * rInner,
                                 cx + cos * rOuter, baseRayY + sin * rOuter);
                         }
+                        if (icon == ToastIconKind.BacklightLow)
+                        {
+                            float d = Math.Max(2.2f, w * 0.08f);
+                            g.FillEllipse(fillBrush, cx - d * 0.5f, baseRayY - d * 0.6f, d, d);
+                        }
+                        else if (icon == ToastIconKind.BacklightHigh)
+                        {
+                            float d = Math.Max(2.2f, w * 0.08f);
+                            g.FillEllipse(fillBrush, cx - w * 0.09f - d * 0.5f, baseRayY - d * 0.6f, d, d);
+                            g.FillEllipse(fillBrush, cx + w * 0.09f - d * 0.5f, baseRayY - d * 0.6f, d, d);
+                        }
                         if (icon == ToastIconKind.BacklightOff)
                             DrawSlash();
                     }
@@ -497,11 +540,11 @@ internal sealed class ToastPopup : Form
                 }
                 case ToastIconKind.PowerSmart:
                 {
-                    float r = w * 0.32f;
+                    float r = w * 0.33f;
                     float gy = y + h * 0.66f;
                     g.DrawArc(pen, cx - r, gy - r, r * 2f, r * 2f, -170f, 160f);
-                    g.DrawLine(pen, cx, gy, cx + w * 0.13f, gy - h * 0.22f);
-                    float dot = Math.Max(2.6f, w * 0.11f);
+                    g.DrawLine(pen, cx, gy, cx + w * 0.14f, gy - h * 0.23f);
+                    float dot = Math.Max(2.8f, w * 0.12f);
                     g.FillEllipse(fillBrush, cx - dot * 0.5f, gy - dot * 0.5f, dot, dot);
                     break;
                 }
@@ -509,11 +552,11 @@ internal sealed class ToastPopup : Form
                 {
                     PointF[] bolt =
                     [
-                        new(cx + w * 0.06f, y + h * 0.17f),
-                        new(cx - w * 0.17f, y + h * 0.53f),
-                        new(cx + w * 0.01f, y + h * 0.53f),
-                        new(cx - w * 0.07f, y + h * 0.83f),
-                        new(cx + w * 0.19f, y + h * 0.45f),
+                        new(cx + w * 0.07f, y + h * 0.16f),
+                        new(cx - w * 0.18f, y + h * 0.52f),
+                        new(cx + w * 0.01f, y + h * 0.52f),
+                        new(cx - w * 0.08f, y + h * 0.84f),
+                        new(cx + w * 0.20f, y + h * 0.45f),
                         new(cx + w * 0.01f, y + h * 0.45f)
                     ];
                     g.FillPolygon(fillBrush, bolt);
@@ -523,15 +566,15 @@ internal sealed class ToastPopup : Form
                 {
                     PointF[] topChevron =
                     [
-                        new(cx - w * 0.24f, y + h * 0.50f),
-                        new(cx, y + h * 0.23f),
-                        new(cx + w * 0.24f, y + h * 0.50f)
+                        new(cx - w * 0.25f, y + h * 0.48f),
+                        new(cx, y + h * 0.20f),
+                        new(cx + w * 0.25f, y + h * 0.48f)
                     ];
                     PointF[] botChevron =
                     [
-                        new(cx - w * 0.24f, y + h * 0.74f),
-                        new(cx, y + h * 0.47f),
-                        new(cx + w * 0.24f, y + h * 0.74f)
+                        new(cx - w * 0.25f, y + h * 0.74f),
+                        new(cx, y + h * 0.46f),
+                        new(cx + w * 0.25f, y + h * 0.74f)
                     ];
                     g.DrawLines(pen, topChevron);
                     g.DrawLines(pen, botChevron);
@@ -572,17 +615,20 @@ internal sealed class ToastPopup : Form
                 case ToastIconKind.FnLockOn:
                 case ToastIconKind.FnLockOff:
                 {
-                    float kw = w * 0.66f, kh = h * 0.52f;
+                    float kw = w * 0.68f, kh = h * 0.52f;
                     using var keycap = CreateRoundedRectPath(cx - kw * 0.5f, cy - kh * 0.5f, kw, kh, w * 0.10f);
                     if (icon == ToastIconKind.FnLockOn)
                     {
-                        using var fillCap = new SolidBrush(Color.FromArgb(40, accent));
-                        g.FillPath(fillCap, keycap);
+                        g.FillPath(softFillBrush, keycap);
+                        float ledD = Math.Max(2.4f, w * 0.09f);
+                        g.FillEllipse(fillBrush, cx + kw * 0.30f - ledD * 0.5f, cy - kh * 0.28f - ledD * 0.5f, ledD, ledD);
                     }
                     g.DrawPath(pen, keycap);
-                    using var f = new Font("Segoe UI", Math.Max(7f, w * 0.33f), FontStyle.Bold, GraphicsUnit.Pixel);
+                    using var f = new Font("Segoe UI", Math.Max(7.5f, w * 0.33f), FontStyle.Bold, GraphicsUnit.Pixel);
                     using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
                     g.DrawString("Fn", f, fillBrush, new RectangleF(x, y, w, h), sf);
+                    if (icon == ToastIconKind.FnLockOff)
+                        DrawSlash();
                     break;
                 }
                 case ToastIconKind.Screenshot:
@@ -648,15 +694,16 @@ internal sealed class ToastPopup : Form
         Padding = _isProgressMode
             ? ThemePalette.ScalePadding(this, 14, 8, 12, 12)
             : hasIcon
-                ? ThemePalette.ScalePadding(this, 48, 7, 12, 7)
-                : ThemePalette.ScalePadding(this, 11, 6, 10, 6);
-        MinimumSize = hasIcon ? new Size(0, ThemePalette.Scale(this, 42)) : Size.Empty;
-        int maxPanelWidth = ThemePalette.Scale(this, _isProgressMode ? 330 : (hasIcon ? 260 : 270));
-        int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : (hasIcon ? 248 : 252));
+                ? ThemePalette.ScalePadding(this, 56, 8, 12, 8)
+                : ThemePalette.ScalePadding(this, 12, 7, 12, 7);
+        MinimumSize = hasIcon ? new Size(0, ThemePalette.Scale(this, 50)) : Size.Empty;
+        int maxPanelWidth = ThemePalette.Scale(this, _isProgressMode ? 330 : (hasIcon ? 256 : 270));
+        int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : (hasIcon ? 244 : 252));
         _panel.MaximumSize = new Size(maxPanelWidth, 0);
         _lblTitle.MaximumSize = new Size(maxTextWidth, 0);
         _lblText.MaximumSize = new Size(maxTextWidth, 0);
         _lblTitle.Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 1);
+        LayoutTextPanel();
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -666,6 +713,7 @@ internal sealed class ToastPopup : Form
             return;
         ApplyDpiMetrics();
         PerformLayout();
+        LayoutTextPanel();
         RepositionBottomRight();
         Invalidate();
     }
@@ -709,6 +757,7 @@ internal sealed class ToastPopup : Form
         _closeTimer.Start();
 
         PerformLayout();
+        LayoutTextPanel();
         RepositionBottomRight();
         if (IsHandleCreated)
         {
@@ -729,6 +778,7 @@ internal sealed class ToastPopup : Form
         if (!IsHandleCreated)
             CreateHandle();
         PerformLayout();
+        LayoutTextPanel();
         RepositionBottomRight();
         ShowWindow(Handle, SW_SHOWNOACTIVATE);
         SetWindowPos(
@@ -775,6 +825,7 @@ internal sealed class ToastPopup : Form
         }
 
         PerformLayout();
+        LayoutTextPanel();
         RepositionBottomRight();
         if (IsHandleCreated)
         {
@@ -903,6 +954,9 @@ internal sealed class ToastPopup : Form
         else
             completeAction();
     }
+
+    internal (Rectangle IconBounds, Rectangle TextPanelBounds) GetLayoutBoundsForTest()
+        => (!_isProgressMode && _icon != ToastIconKind.None ? GetIconBounds() : Rectangle.Empty, _panel.Bounds);
 
     internal static ToastPopup CreateForLayoutTest(
         string title,

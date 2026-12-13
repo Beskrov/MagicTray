@@ -25,9 +25,7 @@ internal sealed class AppProfileService : IDisposable
         public int? GpuMemMhz { get; set; }
     }
 
-    private static string ConfigPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MagicTray", "app_profiles.json");
+    private static string ConfigPath => AppPaths.GetDataFile("app_profiles.json");
 
     private readonly Action<string> _notify;
     private readonly Action _updateTrayIcon;
@@ -42,6 +40,8 @@ internal sealed class AppProfileService : IDisposable
     private int? _savedGpuCoreMhz;
     private int? _savedGpuMemMhz;
     private bool _savedGpuOcApplied;
+    private DateTime? _profileLostSinceUtc;
+    private int _consecutiveHotOcTicks;
     private bool _disposed;
 
     internal AppProfileService(Action<string> notify, Action updateTrayIcon)
@@ -63,22 +63,79 @@ internal sealed class AppProfileService : IDisposable
             : file;
     }
 
+    internal static readonly HashSet<string> IgnoredLauncherProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "steam",
+        "steamwebhelper",
+        "epicgameslauncher",
+        "battlenet",
+        "eadesktop",
+        "gogalaxy",
+        "ubisoftconnect",
+        "riotclientservices"
+    };
+
+    internal static bool IsIgnoredLauncherProcess(string? exeOrProcessName)
+    {
+        string normalized = NormalizeProcessName(exeOrProcessName ?? string.Empty);
+        return normalized.Length > 0 && IgnoredLauncherProcesses.Contains(normalized);
+    }
+
     internal static AppProfile? FindMatchingProfile(
         IReadOnlyList<AppProfile> profiles,
         IEnumerable<string> runningProcessNames)
     {
         var active = new HashSet<string>(
-            runningProcessNames.Select(NormalizeProcessName).Where(s => s.Length > 0),
+            runningProcessNames.Select(NormalizeProcessName).Where(s => s.Length > 0 && !IgnoredLauncherProcesses.Contains(s)),
             StringComparer.OrdinalIgnoreCase);
 
         foreach (var p in profiles)
         {
             if (!p.Enabled) continue;
             string key = NormalizeProcessName(p.ExeName);
-            if (key.Length > 0 && active.Contains(key))
+            if (key.Length > 0 && !IgnoredLauncherProcesses.Contains(key) && active.Contains(key))
                 return p;
         }
         return null;
+    }
+
+    internal static bool ShouldReleaseHeldProfile(DateTime utcNow, ref DateTime? lostSinceUtc, int holdSeconds)
+    {
+        int clampedHold = Math.Clamp(holdSeconds, 30, 120);
+        lostSinceUtc ??= utcNow;
+        if ((utcNow - lostSinceUtc.Value).TotalSeconds < clampedHold)
+            return false;
+
+        lostSinceUtc = null;
+        return true;
+    }
+
+    internal static bool EvaluateThermalOcReset(
+        int? activeDgpuTempC,
+        int thresholdC,
+        int activeCoreMhz,
+        int activeMemMhz,
+        ref int consecutiveHotTicks)
+    {
+        if (activeCoreMhz == 0 && activeMemMhz == 0)
+        {
+            consecutiveHotTicks = 0;
+            return false;
+        }
+
+        if (!activeDgpuTempC.HasValue || activeDgpuTempC.Value < Math.Clamp(thresholdC, 85, 92))
+        {
+            consecutiveHotTicks = 0;
+            return false;
+        }
+
+        consecutiveHotTicks++;
+        if (consecutiveHotTicks >= 2)
+        {
+            consecutiveHotTicks = 0;
+            return true;
+        }
+        return false;
     }
 
     internal void ReloadFromDisk()
@@ -204,13 +261,43 @@ internal sealed class AppProfileService : IDisposable
         var matched = FindMatchingProfile(snapshot, running);
         if (matched is not null)
         {
+            _profileLostSinceUtc = null;
             string key = NormalizeProcessName(matched.ExeName);
             if (!string.Equals(_activeProfileExe, key, StringComparison.OrdinalIgnoreCase))
                 ActivateProfile(matched, key);
         }
         else if (_activeProfileExe is not null)
         {
-            RestoreSavedBaseline();
+            if (ShouldReleaseHeldProfile(DateTime.UtcNow, ref _profileLostSinceUtc, HardwareSettings.AppProfileHoldSeconds))
+            {
+                _consecutiveHotOcTicks = 0;
+                RestoreSavedBaseline();
+            }
+        }
+        else
+        {
+            _profileLostSinceUtc = null;
+        }
+
+        if (HardwareSettings.GpuOcThermalResetEnabled
+            && (GpuOverclockController.LastKnownCoreMhz != 0 || GpuOverclockController.LastKnownMemMhz != 0)
+            && GpuController.HasDiscreteGpu()
+            && GpuController.GetDgpuPowerState() == GpuController.DgpuPowerState.Active)
+        {
+            int? gpuTemp = DiagnosticsService.CaptureHoverTelemetrySnapshot().DgpuTempC;
+            if (EvaluateThermalOcReset(
+                gpuTemp,
+                HardwareSettings.GpuOcThermalResetTempC,
+                GpuOverclockController.LastKnownCoreMhz,
+                GpuOverclockController.LastKnownMemMhz,
+                ref _consecutiveHotOcTicks))
+            {
+                ApplyGpuOcInBackground(0, 0);
+                _notify(L.T(
+                    $"⚠ Перегрев dGPU ({gpuTemp}°C): разгон автоматически сброшен в 0 / 0 МГц.",
+                    $"⚠ dGPU overheat ({gpuTemp}°C): clock offsets reset to 0 / 0 MHz.",
+                    $"⚠ 独立显卡过热 ({gpuTemp}°C)：已自动将超频重置为 0 / 0 MHz。"));
+            }
         }
     }
 
@@ -417,16 +504,17 @@ internal sealed class AppProfileService : IDisposable
             FormBorderStyle = FormBorderStyle.Sizable,
             StartPosition = FormStartPosition.CenterScreen,
             MaximizeBox = true,
-            MinimizeBox = false,
-            TopMost = true
+            MinimizeBox = false
         };
+        form.Shown += (_, _) => form.Activate();
         form.ClientSize = ThemePalette.ScaleSize(form, 640, 430);
         form.MinimumSize = ThemePalette.ScaleSize(form, 500, 340);
         form.Padding = ThemePalette.ScalePadding(form, 12);
 
-        var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 3, Dock = DockStyle.Fill };
+        var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 4, Dock = DockStyle.Fill };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var lblHint = new Label
@@ -547,10 +635,61 @@ internal sealed class AppProfileService : IDisposable
             RefreshList();
         };
 
+        var guardPanel = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            Margin = ThemePalette.ScalePadding(form, 0, 6, 0, 2)
+        };
+        guardPanel.Controls.Add(new Label
+        {
+            Text = L.T("Удержание (сек):", "Alt+Tab hold (s):", "切出保持 (秒)："),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 5, 4, 0)
+        });
+        var numHold = new NumericUpDown
+        {
+            Minimum = 30,
+            Maximum = 120,
+            Increment = 15,
+            Value = HardwareSettings.AppProfileHoldSeconds,
+            Width = ThemePalette.Scale(form, 58),
+            Margin = ThemePalette.ScalePadding(form, 0, 1, 10, 0)
+        };
+        numHold.ValueChanged += (_, _) => HardwareSettings.AppProfileHoldSeconds = (int)numHold.Value;
+
+        var cbThermalReset = new CheckBox
+        {
+            Text = L.T("Авар. сброс OC dGPU при °C:", "Thermal OC reset at °C:", "过热重置超频 (°C)："),
+            Checked = HardwareSettings.GpuOcThermalResetEnabled,
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 3, 4, 0)
+        };
+        var numThermalC = new NumericUpDown
+        {
+            Minimum = 85,
+            Maximum = 92,
+            Value = HardwareSettings.GpuOcThermalResetTempC,
+            Enabled = cbThermalReset.Checked,
+            Width = ThemePalette.Scale(form, 52)
+        };
+        cbThermalReset.CheckedChanged += (_, _) =>
+        {
+            HardwareSettings.GpuOcThermalResetEnabled = cbThermalReset.Checked;
+            numThermalC.Enabled = cbThermalReset.Checked;
+        };
+        numThermalC.ValueChanged += (_, _) => HardwareSettings.GpuOcThermalResetTempC = (int)numThermalC.Value;
+        guardPanel.Controls.AddRange([numHold, cbThermalReset, numThermalC]);
+
         btnPanel.Controls.AddRange([btnAdd, btnEdit, btnToggle, btnDelete, btnClose]);
         root.Controls.Add(lblHint, 0, 0);
         root.Controls.Add(list, 0, 1);
-        root.Controls.Add(btnPanel, 0, 2);
+        root.Controls.Add(guardPanel, 0, 2);
+        root.Controls.Add(btnPanel, 0, 3);
         form.Controls.Add(root);
         form.AcceptButton = btnClose;
         form.CancelButton = btnClose;
@@ -579,6 +718,16 @@ internal sealed class AppProfileService : IDisposable
     private static AppProfile? ShowProfileEditorDialog(IWin32Window? owner, string exeName, AppProfile? existing)
     {
         using var dlg = CreateProfileEditorDialogForm(exeName, existing, forceShowGpuControls: false, out var buildResult);
+        if (owner is Form ownerForm && !ownerForm.IsDisposed)
+        {
+            dlg.TopMost = ownerForm.TopMost;
+            dlg.StartPosition = FormStartPosition.CenterParent;
+        }
+        dlg.Shown += (_, _) =>
+        {
+            dlg.Activate();
+            dlg.BringToFront();
+        };
         var dialogRes = owner is not null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
         return dialogRes == DialogResult.OK ? buildResult() : null;
     }

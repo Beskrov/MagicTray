@@ -49,4 +49,4 @@ jobs:
             dist/MagicTray.exe
             dist/MagicTray-lite-net10.exe
             dist/SHA256SUMS.txt
-          body_path: RELEASE_NOTES.md
+          body_path: docs/RELEASE_NOTES.md

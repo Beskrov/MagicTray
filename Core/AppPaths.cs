@@ -1,0 +1,66 @@
+using System.Diagnostics;
+
+namespace MagicTray;
+
+/// <summary>
+/// Единый резолвер каталога данных текущего пользователя (%LOCALAPPDATA%\MagicTray)
+/// либо локальной portable-папки рядом с exe (--portable или файл MagicTray.portable).
+/// </summary>
+internal static class AppPaths
+{
+    internal const string PortableArg = "--portable";
+    internal const string PortableMarkerFileName = "MagicTray.portable";
+
+    private static string? _resolvedDataDir;
+    private static bool _isPortable;
+
+    internal static bool IsPortable
+    {
+        get
+        {
+            EnsureInitialized();
+            return _isPortable;
+        }
+    }
+
+    internal static string DataDir
+    {
+        get
+        {
+            EnsureInitialized();
+            return _resolvedDataDir!;
+        }
+    }
+
+    internal static void Initialize(string[]? args)
+    {
+        string exePath = Environment.ProcessPath ?? AppContext.BaseDirectory;
+        string exeDir = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory;
+        bool hasArg = args is not null && args.Any(a => string.Equals(a, PortableArg, StringComparison.OrdinalIgnoreCase));
+        bool hasMarker = !string.IsNullOrWhiteSpace(exeDir) && File.Exists(Path.Combine(exeDir, PortableMarkerFileName));
+        _isPortable = hasArg || hasMarker;
+        _resolvedDataDir = ResolveDataDir(
+            _isPortable,
+            exeDir,
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    }
+
+    internal static string ResolveDataDir(bool portable, string exeDir, string localAppData)
+    {
+        if (portable && !string.IsNullOrWhiteSpace(exeDir))
+            return Path.Combine(exeDir, "Data");
+
+        string baseLocal = string.IsNullOrWhiteSpace(localAppData)
+            ? AppContext.BaseDirectory
+            : localAppData;
+        return Path.Combine(baseLocal, "MagicTray");
+    }
+
+    internal static string GetDataFile(string fileName) => Path.Combine(DataDir, fileName);
+
+    private static void EnsureInitialized()
+    {
+        if (_resolvedDataDir is null)
+            Initialize(null);
+    }
+}

@@ -58,6 +58,8 @@ internal static class DeckLayoutSettings
         HardwareSettings.DeckHiddenSectionsRaw = SerializeHiddenSet(hidden);
     }
 
+    internal const int MaxPinnedActions = 8;
+
     internal static IReadOnlyList<string> ParseActionList(string? raw)
     {
         var list = new List<string>();
@@ -68,9 +70,30 @@ internal static class DeckLayoutSettings
         foreach (string part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             if (seen.Add(part))
+            {
                 list.Add(part);
+                if (list.Count >= MaxPinnedActions)
+                    break;
+            }
         }
         return list;
+    }
+
+    internal static string GetActionGroupLabel(string? actionId)
+    {
+        if (string.IsNullOrWhiteSpace(actionId))
+            return L.T("Прочее", "Other", "其他");
+
+        string id = actionId.Trim().ToLowerInvariant();
+        if (id.StartsWith("exp_", StringComparison.Ordinal))
+            return L.T("⚠ Экспериментальное", "⚠ Experimental", "⚠ 实验性");
+        if (id.StartsWith("profile_", StringComparison.Ordinal) || id.Contains("turbo", StringComparison.Ordinal) || id.Contains("hunter", StringComparison.Ordinal) || id.Contains("power", StringComparison.Ordinal) || id.Contains("battery", StringComparison.Ordinal) || id.Contains("bios_mode", StringComparison.Ordinal) || id.Contains("charge", StringComparison.Ordinal))
+            return L.T("Питание и профили", "Power & Profiles", "电源与方案");
+        if (id.Contains("gpu", StringComparison.Ordinal) || id.Contains("refresh", StringComparison.Ordinal) || id.Contains("display", StringComparison.Ordinal) || id.Contains("blackout", StringComparison.Ordinal) || id.Contains("shadow", StringComparison.Ordinal) || id.Contains("brightness", StringComparison.Ordinal))
+            return L.T("Графика и экран", "GPU & Display", "显卡与屏幕");
+        if (id.Contains("kb_", StringComparison.Ordinal) || id.Contains("touchpad", StringComparison.Ordinal) || id.Contains("mic", StringComparison.Ordinal) || id.Contains("camera", StringComparison.Ordinal) || id.Contains("fn_lock", StringComparison.Ordinal) || id.Contains("wifi", StringComparison.Ordinal))
+            return L.T("Ввод и устройства", "Input & Devices", "输入与外设");
+        return L.T("Система и окна", "System & Windows", "系统与窗口");
     }
 
     internal static string? SerializeActionList(IEnumerable<string> actionIds)
@@ -83,7 +106,11 @@ internal static class DeckLayoutSettings
                 continue;
             string trimmed = id.Trim();
             if (seen.Add(trimmed))
+            {
                 list.Add(trimmed);
+                if (list.Count >= MaxPinnedActions)
+                    break;
+            }
         }
         return list.Count == 0 ? null : string.Join(';', list);
     }
@@ -475,9 +502,9 @@ internal static class DeckLayoutSettings
         {
             int count = pinnedOrder.Count(id => availableActions.Any(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase)));
             lblSelectedCount.Text = L.T(
-                $"Добавлено на пульт: {count} из {availableActions.Count}",
-                $"Pinned to Deck: {count} of {availableActions.Count}",
-                $"已添加到控制台：{count}/{availableActions.Count}");
+                $"Добавлено на пульт: {count} / {MaxPinnedActions} (доступно {availableActions.Count})",
+                $"Pinned to Deck: {count} / {MaxPinnedActions} ({availableActions.Count} available)",
+                $"已添加到控制台：{count} / {MaxPinnedActions}（可选 {availableActions.Count}）");
         }
 
         void PopulateChecklist(string filterText)
@@ -544,6 +571,18 @@ internal static class DeckLayoutSettings
                 return;
 
             bool willBeChecked = e.NewValue == CheckState.Checked;
+            if (willBeChecked
+                && !pinnedOrder.Any(id => string.Equals(id, item.Id, StringComparison.OrdinalIgnoreCase))
+                && pinnedOrder.Count >= MaxPinnedActions)
+            {
+                e.NewValue = CheckState.Unchecked;
+                lblSelectedCount.Text = L.T(
+                    $"Достигнут лимит пульта: максимум {MaxPinnedActions} быстрых кнопок!",
+                    $"Deck limit reached: maximum {MaxPinnedActions} pinned actions!",
+                    $"已达上限：最多只能固定 {MaxPinnedActions} 个快捷按钮！");
+                return;
+            }
+
             pinnedOrder.RemoveAll(id => string.Equals(id, item.Id, StringComparison.OrdinalIgnoreCase));
             if (willBeChecked)
                 pinnedOrder.Add(item.Id);

@@ -133,44 +133,32 @@ internal sealed class AnalogToggleButton : Control
         if (outer.Width <= 10f || outer.Height <= 8f)
             return;
 
-        Color glowColor;
         Color fillTop;
         Color fillBottom;
         Color borderColor;
 
         if (!Enabled)
         {
-            glowColor = Color.FromArgb(24, 128, 128, 128);
-            fillTop = Color.FromArgb(95, 95, 102);
-            fillBottom = Color.FromArgb(74, 74, 80);
-            borderColor = Color.FromArgb(120, 120, 128);
+            fillTop = Color.FromArgb(90, 92, 98);
+            fillBottom = Color.FromArgb(72, 74, 80);
+            borderColor = Color.FromArgb(115, 118, 124);
         }
         else if (_checked)
         {
-            glowColor = Color.FromArgb(_hovered ? 96 : 62, 34, 197, 94);
-            fillTop = _pressed ? Color.FromArgb(22, 163, 74) : Color.FromArgb(34, 197, 94);
-            fillBottom = _pressed ? Color.FromArgb(21, 128, 61) : Color.FromArgb(22, 163, 74);
-            borderColor = _hovered ? Color.FromArgb(134, 239, 172) : Color.FromArgb(74, 222, 128);
+            fillTop = _pressed ? Color.FromArgb(42, 94, 71) : Color.FromArgb(53, 114, 86);
+            fillBottom = _pressed ? Color.FromArgb(34, 78, 59) : Color.FromArgb(43, 95, 72);
+            borderColor = _hovered ? Color.FromArgb(95, 160, 130) : Color.FromArgb(74, 135, 107);
         }
         else
         {
-            glowColor = Color.FromArgb(_hovered ? 96 : 62, 239, 68, 68);
-            fillTop = _pressed ? Color.FromArgb(185, 28, 28) : Color.FromArgb(220, 38, 38);
-            fillBottom = _pressed ? Color.FromArgb(153, 27, 27) : Color.FromArgb(185, 28, 28);
-            borderColor = _hovered ? Color.FromArgb(252, 165, 165) : Color.FromArgb(248, 113, 113);
-        }
-
-        // Мягкое аналоговое свечение (подсветка) вокруг капсулы тумблера
-        var glowRect = RectangleF.Inflate(outer, 2f * scale, 2f * scale);
-        using (var glowPath = CreateCapsulePath(glowRect))
-        using (var glowBrush = new SolidBrush(glowColor))
-        {
-            g.FillPath(glowBrush, glowPath);
+            fillTop = _pressed ? Color.FromArgb(114, 56, 59) : Color.FromArgb(138, 69, 73);
+            fillBottom = _pressed ? Color.FromArgb(95, 45, 48) : Color.FromArgb(115, 55, 59);
+            borderColor = _hovered ? Color.FromArgb(178, 102, 106) : Color.FromArgb(152, 82, 86);
         }
 
         using (var trackPath = CreateCapsulePath(outer))
         using (var trackBrush = new LinearGradientBrush(outer, fillTop, fillBottom, LinearGradientMode.Vertical))
-        using (var borderPen = new Pen(borderColor, Math.Max(1f, 1.3f * scale)))
+        using (var borderPen = new Pen(borderColor, Math.Max(1f, 1.2f * scale)))
         {
             g.FillPath(trackBrush, trackPath);
             g.DrawPath(borderPen, trackPath);

@@ -121,19 +121,20 @@ public sealed class Release153Tests
                 BiosModeShort: "Умный",
                 BiosModeFull: "Умный",
                 ActiveProfileShort: "Станд.",
+                ActiveProfileFull: "Стандартный",
                 CpuTempC: 54,
-                CpuFreqGhz: 2.8,
-                CpuLoadPercent: 18,
+                CpuWatts: 18.2,
                 HasDiscreteGpu: true,
                 DgpuState: GpuController.DgpuPowerState.Active,
                 DgpuTempC: 61,
                 DgpuWatts: 22.0,
-                DgpuClockMhz: 1860,
-                DgpuLoadPercent: 41,
                 IgpuLabel: "Intel Arc/UHD",
+                IgpuWatts: 0.4,
                 BatteryProtectionText: "70–90%",
                 BatteryWatts: -12.4,
                 BatteryTempC: 30,
+                SystemWatts: 12.4,
+                SystemPowerKind: SystemPowerKind.BatteryTotal,
                 Fan1Rpm: 1620,
                 Fan2Rpm: 1380,
                 Fan1TargetRpm: 1600,
@@ -141,9 +142,11 @@ public sealed class Release153Tests
 
             string dgpuTip = DiagnosticsService.BuildCompactToolTipFromSnapshot(dgpuSnap);
             Assert.True(dgpuTip.Length <= DiagnosticsService.MaxTooltipLength);
-            Assert.StartsWith("Умный Станд.", dgpuTip, StringComparison.Ordinal);
+            Assert.StartsWith("⚡ Умный · Станд.", dgpuTip, StringComparison.Ordinal);
             Assert.Contains("\nCPU:", dgpuTip, StringComparison.Ordinal);
             Assert.Contains("\ndGPU:", dgpuTip, StringComparison.Ordinal);
+            Assert.DoesNotContain("MHz", dgpuTip, StringComparison.Ordinal);
+            Assert.DoesNotContain("GHz", dgpuTip, StringComparison.Ordinal);
             Assert.DoesNotContain("Подсветка:", dgpuTip, StringComparison.Ordinal);
 
             var igpuSnap = dgpuSnap with { HasDiscreteGpu = false };
@@ -200,8 +203,8 @@ public sealed class Release153Tests
     }
 
     [Fact]
-    public void ExperimentalFeaturesForm_HasSixThematicGroups()
+    public void ExperimentalFeaturesForm_HasEightThematicGroups()
     {
-        Assert.Equal(6, ExperimentalFeaturesForm.FeatureTabs.Length);
+        Assert.Equal(8, ExperimentalFeaturesForm.FeatureTabs.Length);
     }
 }

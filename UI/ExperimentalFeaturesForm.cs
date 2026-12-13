@@ -20,12 +20,14 @@ internal sealed class ExperimentalFeaturesForm : Form
 
     internal static readonly FeatureGroupDef[] GroupTabs =
     [
-        new("desktop_kvm", "🖥 Док и режим ПК", "🖥 Dock & KVM", "🖥 扩展坞与桌面"),
-        new("input_fn", "⌨ Ввод и жесты", "⌨ Input & Gestures", "⌨ 输入与手势"),
-        new("camera_display", "📷 Камера и экран", "📷 Camera & Display", "📷 相机与屏幕"),
-        new("gpu_cooling", "🎮 GPU и кулеры", "🎮 GPU & Cooling", "🎮 显卡与散热"),
-        new("ui_deck", "🎨 Трей и Пульт", "🎨 Tray & Deck UI", "🎨 托盘与控制台"),
-        new("system_office", "🛡 Система и Office", "🛡 System & Office", "🛡 系统与 Office")
+        new("power_battery", "🔋 Питание и батарея", "🔋 Power & Battery", "🔋 电源与电池"),
+        new("dock_clamshell", "🖥 Док и закрытая крышка", "🖥 Dock & Clamshell", "🖥 扩展坞与合盖"),
+        new("gpu_performance", "🎮 Графика (GPU)", "🎮 Graphics (GPU)", "🎮 显卡性能"),
+        new("cooling_sensors", "❄ Охлаждение и датчики", "❄ Cooling & Sensors", "❄ 散热与传感器"),
+        new("display_backlight", "☀ Экран и подсветка", "☀ Display & Backlight", "☀ 屏幕与背光"),
+        new("input_gestures", "⌨ Ввод и жесты", "⌨ Input & Gestures", "⌨ 输入与手势"),
+        new("camera_audio", "🎙 Камера и звук", "🎙 Camera & Audio", "🎙 相机与音频"),
+        new("interface_system", "⚙ Интерфейс и система", "⚙ Interface & System", "⚙ 界面与系统")
     ];
 
     internal static FeatureGroupDef[] FeatureTabs => GroupTabs;
@@ -55,6 +57,8 @@ internal sealed class ExperimentalFeaturesForm : Form
         Action? onChanged = null,
         Action? restartNormalAction = null)
     {
+        if (owner is Control ownerCtrl && ownerCtrl.IsDisposed)
+            owner = null;
         using var form = new ExperimentalFeaturesForm(notify, onChanged, restartNormalAction, initialIndex: 0);
         if (owner is not null)
             form.ShowDialog(owner);
@@ -368,7 +372,15 @@ internal sealed class ExperimentalFeaturesForm : Form
         HardwareSettings.ExperimentalCameraBiosTargetModel = null;
         HardwareSettings.ExperimentalExtendedGpuOc = false;
         HardwareSettings.ExperimentalGpuUnderclockEnabled = false;
-        HardwareSettings.ExperimentalCustomTrayTooltip = false;
+        HardwareSettings.ExperimentalUseClassicTrayTooltip = false;
+        HardwareSettings.ExperimentalClamshellAcEnabled = false;
+        HardwareSettings.ExperimentalClamshellDisableFingerprint = false;
+        ClamshellService.Sync();
+        HardwareSettings.ExperimentalMicApoScene = 0;
+        HardwareSettings.ExperimentalBatteryOverheatGuardEnabled = false;
+        HardwareSettings.ExperimentalBatteryCalibrationReminderDays = 0;
+        HardwareSettings.ExperimentalHwinfoExportEnabled = false;
+        HwinfoSensorExportService.Cleanup();
         GpuOverclockController.ClampBackToSafeIfActive();
         HardwareSettings.ExperimentalFnTriggersEnabled = false;
         HardwareSettings.ExperimentalFnMultimediaHookEnabled = false;
@@ -413,41 +425,50 @@ internal sealed class ExperimentalFeaturesForm : Form
             string groupId = GroupTabs[_selectedIndex].Id;
             switch (groupId)
             {
-                case "desktop_kvm":
+                case "power_battery":
+                    BuildBatteryOverheatCalibrationCard();
+                    BuildEcoQoSCard();
+                    break;
+                case "dock_clamshell":
                     BuildKvmCard();
+                    BuildClamshellCard();
                     break;
-                case "input_fn":
-                    BuildExperimentalFnTriggersCard();
-                    BuildTouchpadAutoCard();
-                    if (!hideUnsupported || ExperimentalController.IsTouchscreenSupported())
-                        BuildTouchscreenCard();
+                case "gpu_performance":
+                    if (!hideUnsupported || HardwareCapabilities.Current.HasDiscreteNvidiaGpu)
+                    {
+                        BuildExtendedGpuOcCard();
+                        BuildGpuUnderclockCard();
+                    }
                     break;
-                case "camera_display":
-                    if (!hideUnsupported || CameraMuteController.ProbeCameraBiosSpoofDiagnostics().HasMultipinMft)
-                        BuildCameraBiosSpoofCard();
+                case "cooling_sensors":
+                    if (!hideUnsupported || (hasWmi && HardwareSettings.DustCleanSupported == true))
+                        BuildDustCleanCard();
+                    if (!hideUnsupported || (hasWmi && FanCoolingController.IsCustomCurveFeatureAvailable()))
+                        BuildFanCurveCard();
+                    BuildHwinfoExportCard();
+                    break;
+                case "display_backlight":
+                    BuildDdcBrightnessCard();
                     if (!hideUnsupported || hasWmi)
                     {
                         BuildBiosBrightnessCard();
                         BuildLegacyBacklightCard();
                     }
                     break;
-                case "gpu_cooling":
-                    if (!hideUnsupported || (hasWmi && HardwareSettings.DustCleanSupported == true))
-                        BuildDustCleanCard();
-                    if (!hideUnsupported || (hasWmi && FanCoolingController.IsCustomCurveFeatureAvailable()))
-                        BuildFanCurveCard();
-                    if (!hideUnsupported || HardwareCapabilities.Current.HasDiscreteNvidiaGpu)
-                    {
-                        BuildExtendedGpuOcCard();
-                        BuildGpuUnderclockCard();
-                    }
-                    BuildEcoQoSCard();
+                case "input_gestures":
+                    BuildExperimentalFnTriggersCard();
+                    BuildTouchpadAutoCard();
+                    if (!hideUnsupported || ExperimentalController.IsTouchscreenSupported())
+                        BuildTouchscreenCard();
                     break;
-                case "ui_deck":
-                    BuildCustomTrayTooltipCard();
+                case "camera_audio":
+                    if (!hideUnsupported || CameraMuteController.ProbeCameraBiosSpoofDiagnostics().HasMultipinMft)
+                        BuildCameraBiosSpoofCard();
+                    BuildMicApoCard();
+                    break;
+                case "interface_system":
+                    BuildClassicTrayTooltipCard();
                     BuildDeckConstructorCard();
-                    break;
-                case "system_office":
                     BuildVbsHvciCard();
                     BuildOfficeCard();
                     break;
@@ -1692,42 +1713,237 @@ internal sealed class ExperimentalFeaturesForm : Form
         flow.Controls.Add(cbUnderclock);
     }
 
-    private void BuildCustomTrayTooltipCard()
+    private void BuildClassicTrayTooltipCard()
     {
-        bool enabled = HardwareSettings.ExperimentalCustomTrayTooltip;
+        bool enabled = HardwareSettings.ExperimentalUseClassicTrayTooltip;
         string status = enabled
-            ? L.T("ВКЛЮЧЕНО: при наведении на значок в трее открывается расширенная карточка телеметрии.",
-                "ENABLED: hovering the tray icon opens the expanded custom telemetry popup card.",
-                "已启用：悬停托盘图标时显示扩展遥测悬浮卡片。")
-            : L.T("Выключено: используется обновлённая системная подсказка Windows (до 127 символов).",
-                "Disabled: uses the redesigned compact Windows tooltip (up to 127 characters).",
-                "已关闭：使用新版紧凑型系统托盘提示（最多 127 字符）。");
+            ? L.T("ВКЛЮЧЕНО: используется классическая системная подсказка Windows (до 127 символов).",
+                "ENABLED: using the classic Windows tray tooltip (up to 127 characters).",
+                "已启用：使用传统 Windows 托盘文本提示（最多 127 字符）。")
+            : L.T("Выключено (по умолчанию): при наведении на значок в трее открывается обновлённая карточка телеметрии.",
+                "Disabled (default): hovering the tray icon shows the modern telemetry card.",
+                "已关闭（默认）：悬停托盘图标时显示新版遥测悬浮卡片。");
 
         var flow = CreateFeatureCard(
-            L.T("Кастомная карточка телеметрии при наведении на трей", "Custom Tray Hover Telemetry Card", "自定义托盘悬停遥测卡片"),
+            L.T("Классическая подсказка трея (Windows 127 символов)", "Classic Windows Tray Tooltip (127 chars)", "经典系统托盘文本提示（127 字符）"),
             status,
             enabled ? "accent" : "muted",
-            L.T("показывает собственное окно MagicTray с темой, полными строками CPU (°C, ГГц, %), dGPU/iGPU, питания и оборотов вентиляторов без ограничения Windows в 127 символов и без пробуждения dGPU из D3cold.",
-                "renders a themed MagicTray popup card with full CPU (°C, GHz, %), dGPU/iGPU, battery and fan lines without Windows' 127-character limit and without waking D3cold dGPU.",
-                "绕过 Windows 127 字符限制，以主题化悬浮卡片完整展示 CPU、dGPU/iGPU、电源与风扇信息，同时保持独显 D3cold 休眠不唤醒。"),
-            L.T("на некоторых конфигурациях панели задач Windows 11/Side-monitors положение или автоскрытие карточки может зависеть от масштабирования.",
-                "positioning or auto-hide behavior may vary slightly across Windows 11 taskbar configurations.",
-                "在部分 Windows 11 任务栏或多屏缩放组合下，卡片位置与自动隐藏可能存在轻微差异。"));
+            L.T("возвращает стандартный системный тултип Windows (до 127 символов) вместо новой карточки телеметрии с иконками.",
+                "switches back to the standard OS text tooltip (127-char limit) instead of the new icon telemetry card.",
+                "切换回操作系统原生纯文本气泡提示（限 127 字符），替代带图标的遥测悬浮卡片。"),
+            L.T("длинные названия режимов и профилей в классическом тултипе автоматически сокращаются из-за лимита Windows.",
+                "longer mode/profile names are abbreviated in the classic tooltip due to Windows' 127-char limit.",
+                "由于 Windows 127 字符长度限制，经典提示中的名称会被自动精简。"));
 
         var cbHover = new CheckBox
         {
-            Text = L.T("Показывать кастомную карточку вместо системной подсказки трея", "Show custom hover card instead of standard tray tooltip", "使用自定义悬浮卡片替代系统托盘提示"),
+            Text = L.T("Использовать классическую текстовую подсказку Windows вместо карточки", "Use classic Windows text tooltip instead of the hover card", "使用经典 Windows 文本提示替代悬浮卡片"),
             Checked = enabled,
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
         };
         cbHover.Click += (_, _) =>
         {
-            HardwareSettings.ExperimentalCustomTrayTooltip = cbHover.Checked;
+            HardwareSettings.ExperimentalUseClassicTrayTooltip = cbHover.Checked;
             _onChanged?.Invoke();
             RenderCurrentGroup();
             ThemePalette.Apply(_rightHost);
         };
         flow.Controls.Add(cbHover);
+    }
+
+    private void BuildClamshellCard()
+    {
+        bool enabled = HardwareSettings.ExperimentalClamshellAcEnabled;
+        bool activeNow = ClamshellService.ShouldActivateClamshell(
+            enabled,
+            SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online,
+            Screen.AllScreens.Length);
+        string status = activeNow
+            ? L.T("АКТИВЕН СЕЙЧАС: питание от сети + внешний монитор, закрытие крышки не отправляет ПК в сон.", "ACTIVE NOW: AC power + external display detected, lid close keeps laptop awake.", "当前生效中：插电且连接外接屏，合盖保持工作。")
+            : enabled
+                ? L.T("Включено в режиме ожидания (сработает от сети AC при подключении >= 2 экранов).", "Armed (activates on AC power when >= 2 screens are connected).", "已就绪（接入电源且连接外接显示器时自动生效）。")
+                : L.T("Выключено: Windows использует обычное действие при закрытии крышки.", "Disabled: Windows uses its normal lid close behavior.", "已关闭：遵循 Windows 默认合盖动作。");
+
+        var flow = CreateFeatureCard(
+            L.T("Режим закрытой крышки Clamshell (AC + внешний монитор)", "AC Clamshell Mode (External Display)", "外接屏合盖不休眠模式 (Clamshell)"),
+            status,
+            enabled ? "accent" : "muted",
+            L.T("через powrprof.dll временно ставит LIDACTION=0 (Действие не требуется) от сети только при наличии второго экрана и возвращает исходную настройку при отключении.",
+                "uses powrprof.dll to set AC LIDACTION=0 while external monitors are attached and restores your previous setting when unplugged.",
+                "通过 powrprof.dll 在外接显示器并插电时临时将合盖动作设为“不采取任何操作”，断开后自动还原。"),
+            L.T("следите за температурой и вентиляцией клавиатуры при длительной высокой нагрузке с закрытой крышкой.",
+                "ensure adequate airflow around the keyboard area during sustained heavy loads with lid closed.",
+                "合盖高负载运行时请注意机身散热与通风。"));
+
+        var cbClamshell = new CheckBox
+        {
+            Text = L.T("Включить режим Clamshell от сети с внешним монитором", "Enable AC Clamshell mode with external monitor", "启用插电外接屏合盖不休眠"),
+            Checked = enabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
+        };
+        var cbDisableFp = new CheckBox
+        {
+            Text = L.T("Подавлять пробуждение от сканера отпечатка при закрытой крышке", "Suppress fingerprint wake flag when lid is closed", "合盖时抑制指纹传感器误唤醒"),
+            Checked = HardwareSettings.ExperimentalClamshellDisableFingerprint,
+            Enabled = enabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 16, 0, 0, 2)
+        };
+        cbClamshell.Click += (_, _) =>
+        {
+            HardwareSettings.ExperimentalClamshellAcEnabled = cbClamshell.Checked;
+            ClamshellService.Sync();
+            _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+        cbDisableFp.Click += (_, _) => HardwareSettings.ExperimentalClamshellDisableFingerprint = cbDisableFp.Checked;
+        flow.Controls.AddRange([cbClamshell, cbDisableFp]);
+    }
+
+    private void BuildMicApoCard()
+    {
+        bool supported = MicApoController.IsSupported();
+        int cur = MicApoController.GetCurrentScene();
+        string status = supported
+            ? L.T($"Ключи APO найдены (текущая сцена #{cur}).", $"APO keys detected (scene #{cur}).", $"已检测到 APO 注册表项（场景 #{cur}）。")
+            : L.T("Ключи сцен микрофона HonorAPO / AwinicAPO на этой системе не обнаружены (задаётся предпочтение в реестре).", "HonorAPO / AwinicAPO mic scene registry keys not detected on this system.", "当前系统未检测到 HonorAPO / AwinicAPO 麦克风场景键。");
+
+        var flow = CreateFeatureCard(
+            L.T("Микрофонные сцены APO (Шумоподавление / Голос / Студия)", "APO Microphone Scenes (ENC / Conference / Studio)", "麦克风 APO 场景切换"),
+            status,
+            supported ? "accent" : "muted",
+            L.T("переключает предустановку алгоритмов обработки микрофона в драйвере Honor/Awinic APO без запуска сторонней панели.",
+                "switches Honor/Awinic APO microphone processing presets directly via registry.",
+                "直接切换 Honor/Awinic APO 驱动的麦克风拾音与降噪场景。"),
+            L.T("на моделях без драйвера HONOR/Awinic APO эффект не применяется.",
+                "no effect on models without HONOR/Awinic APO drivers.",
+                "在未安装对应 APO 驱动的机型上不产生效果。"));
+
+        var cmb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2) };
+        foreach (var sc in MicApoController.Scenes)
+            cmb.Items.Add(L.T(sc.Ru, sc.En, sc.Zh));
+        cmb.Width = ThemePalette.MeasureComboWidth(cmb, this, 240);
+        cmb.SelectedIndex = Math.Clamp(cur, 0, MicApoController.Scenes.Length - 1);
+        cmb.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmb.SelectedIndex >= 0)
+                MicApoController.SetScene(cmb.SelectedIndex);
+        };
+        flow.Controls.Add(cmb);
+    }
+
+    private void BuildDdcBrightnessCard()
+    {
+        var flow = CreateFeatureCard(
+            L.T("Яркость внешних мониторов (DDC/CI)", "External Monitor Brightness (DDC/CI)", "外接显示器亮度调节 (DDC/CI)"),
+            L.T("Нативный интерфейс dxva2.dll для регулировки яркости настольных мониторов.", "Native dxva2.dll bridge to adjust desktop monitor OSD brightness.", "通过系统原生 dxva2.dll 控制外接台式显示器亮度。"),
+            "accent",
+            L.T("считывает и меняет аппаратную яркость подключённых по HDMI/DisplayPort/USB-C мониторов с поддержкой DDC/CI.",
+                "reads and updates hardware backlight brightness on external HDMI/DP/USB-C monitors supporting DDC/CI.",
+                "读取并调节支持 DDC/CI 的 HDMI/DP/USB-C 外接显示器背光亮度。"),
+            L.T("некоторые старые мониторы или адаптеры не передают команды DDC/CI; проверьте настройку DDC/CI в меню самого монитора.",
+                "some displays or USB-C hubs block DDC/CI unless enabled in monitor OSD settings.",
+                "部分显示器或扩展坞需要在显示器菜单中开启 DDC/CI 方可使用。"));
+
+        flow.Controls.Add(MakeButton(
+            L.T("🖥 Открыть регулятор DDC/CI...", "🖥 Open DDC/CI brightness...", "🖥 打开外接屏亮度控制..."),
+            () => DdcBrightnessController.ShowDialog(this, _notify)));
+    }
+
+    private void BuildBatteryOverheatCalibrationCard()
+    {
+        bool guardOn = HardwareSettings.ExperimentalBatteryOverheatGuardEnabled;
+        int days = HardwareSettings.ExperimentalBatteryCalibrationReminderDays;
+        string calText = HardwareSettings.LastBatteryFullCalibrationUtc is { } lastCal
+            ? lastCal.ToLocalTime().ToString("yyyy-MM-dd")
+            : L.T("ещё не выполнялась", "never recorded", "尚未记录");
+
+        var flow = CreateFeatureCard(
+            L.T("Термозащита батареи при зарядке и напоминание калибровки", "Battery Overheat Guard & Calibration Reminder", "电池充电过热保护与校准提醒"),
+            L.T($"Последняя калибровка до 100%: {calText}.", $"Last 100% calibration: {calText}.", $"上次 100% 校准时间：{calText}。"),
+            guardOn || days > 0 ? "accent" : "muted",
+            L.T("защита от перегрева приостанавливает быстрый заряд или рекомендует режим Дом при температуре АКБ >= 42°C (сброс при <= 38°C), а напоминание отслеживает срок с прошлой калибровки «до 100% 1 раз».",
+                "overheat guard triggers thermal protection when battery reaches >= 42°C on AC (releasing <= 38°C); reminder tracks days since last Charge-100%-Once.",
+                "高温保护在电池充至 ≥42°C 时触发降温策略（≤38°C 自动解除）；校准提醒可周期提示执行“单次充至 100%”。"),
+            L.T("на моделях без датчика температуры АКБ (зона 0x0E) работает только счётчик дней калибровки.",
+                "on laptops without EC battery thermistors (zone 0x0E), only the calendar reminder applies.",
+                "若机型缺乏电池温度传感器 (0x0E)，则仅日历校准提醒生效。"));
+
+        var cbOverheat = new CheckBox
+        {
+            Text = L.T("Термозащита батареи (порог ≥ 42 °C при зарядке)", "Battery overheat guard (≥ 42 °C on AC)", "启用电池高温保护 (≥ 42 °C)"),
+            Checked = guardOn,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 4)
+        };
+        cbOverheat.Click += (_, _) =>
+        {
+            HardwareSettings.ExperimentalBatteryOverheatGuardEnabled = cbOverheat.Checked;
+            _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+
+        var calRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = new Padding(0) };
+        calRow.Controls.Add(new Label { Text = L.T("Напоминать о калибровке раз в:", "Calibration reminder:", "校准提醒周期："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0) });
+        var cmbDays = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        int[] dayVals = [0, 30, 60, 90];
+        cmbDays.Items.AddRange([
+            L.T("Выключено", "Disabled", "关闭"),
+            L.T("30 дней", "30 days", "30 天"),
+            L.T("60 дней", "60 days", "60 天"),
+            L.T("90 дней", "90 days", "90 天")
+        ]);
+        cmbDays.Width = ThemePalette.MeasureComboWidth(cmbDays, this, 120);
+        int idx = Array.IndexOf(dayVals, days);
+        cmbDays.SelectedIndex = idx >= 0 ? idx : 0;
+        cmbDays.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmbDays.SelectedIndex >= 0 && cmbDays.SelectedIndex < dayVals.Length)
+                HardwareSettings.ExperimentalBatteryCalibrationReminderDays = dayVals[cmbDays.SelectedIndex];
+        };
+        calRow.Controls.Add(cmbDays);
+        flow.Controls.AddRange([cbOverheat, calRow]);
+    }
+
+    private void BuildHwinfoExportCard()
+    {
+        bool enabled = HardwareSettings.ExperimentalHwinfoExportEnabled;
+        var flow = CreateFeatureCard(
+            L.T("Экспорт датчиков в HWiNFO64 (Custom Sensors)", "Export EC Sensors to HWiNFO64", "导出 EC 传感器至 HWiNFO64"),
+            enabled
+                ? L.T("ВКЛЮЧЕНО: запись CPU, АКБ, RAM и RPM вентиляторов в HKCU\\Software\\HWiNFO64\\Sensors\\Custom\\MagicTray.",
+                    "ENABLED: publishing CPU, Battery, RAM, and Fan RPM to HKCU\\Software\\HWiNFO64\\Sensors\\Custom\\MagicTray.",
+                    "已启用：向 HKCU\\Software\\HWiNFO64\\Sensors\\Custom\\MagicTray 写入传感器数据。")
+                : L.T("Выключено: ветка HWiNFO64 не создаётся.", "Disabled: HWiNFO64 custom keys are cleared.", "已关闭：不会创建或保留自定义传感器键值。"),
+            enabled ? "accent" : "muted",
+            L.T("позволяет HWiNFO64 / RivaTuner отображать фирменные датчики HONOR EC (температура, кулеры, мощность батареи) без конфликта WMI и без пробуждения dGPU.",
+                "lets HWiNFO64 / RTSS show HONOR EC thermals, fans, and battery watts passively without WMI collisions or dGPU wakes.",
+                "使 HWiNFO64 / RTSS 可直接读取荣耀 EC 温度、风扇转速与电池功耗，避免冲突且不唤醒独显。"),
+            L.T("использует существующие обновления датчиков — при выключенном HWiNFO64 нагрузка близка к нулю.",
+                "reuses existing sensor refreshes; disabling removes all keys immediately.",
+                "复用现有传感器采样，禁用后立即清理注册表项。"));
+
+        var cb = new CheckBox
+        {
+            Text = L.T("Публиковать датчики в реестр для HWiNFO64", "Publish sensors to registry for HWiNFO64", "开启 HWiNFO64 传感器注册表导出"),
+            Checked = enabled,
+            AutoSize = true
+        };
+        cb.Click += (_, _) =>
+        {
+            HardwareSettings.ExperimentalHwinfoExportEnabled = cb.Checked;
+            if (cb.Checked)
+                HwinfoSensorExportService.ExportIfEnabled();
+            else
+                HwinfoSensorExportService.Cleanup();
+            _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+        flow.Controls.Add(cb);
     }
 }

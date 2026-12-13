@@ -567,6 +567,14 @@ internal static class GpuController
         Volatile.Write(ref _cachedDgpuStateTick, -10_000);
     }
 
+    internal static void PrimeDgpuStateCache(bool enabled)
+    {
+        _cachedDgpuState = enabled ? DgpuPowerState.Active : DgpuPowerState.Disabled;
+        Volatile.Write(ref _cachedDgpuStateTick, Environment.TickCount64);
+        if (!enabled)
+            GpuOverclockController.ClearCachedOffsets();
+    }
+
     public static bool IsDgpuEnabled(bool bypassCache = false)
     {
         var state = GetDgpuPowerState(bypassCache);
@@ -1140,14 +1148,21 @@ internal static class GpuController
         if (enable && IsDgpuEnabled(bypassCache: true)) return true;
         if (!enable && HardwareSettings.HunterModeActive)
         {
-            AppLog.Info("SetDgpuStateDirect(false): skipped (HUNTER mode is active)");
-            string hunterMsg = L.T(
-                "Нельзя отключить dGPU: активен режим HUNTER.",
-                "Cannot disable dGPU while HUNTER mode is active.",
-                "无法关闭独显：当前处于 HUNTER 模式。");
-            if (UiInvoke != null) UiInvoke(() => NotifyCallback?.Invoke(hunterMsg));
-            else NotifyCallback?.Invoke(hunterMsg);
-            return false;
+            AppLog.Info("SetDgpuStateDirect(false): switching HUNTER -> Performance before disabling dGPU.");
+            bool isFiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
+            if (isFiveMode)
+            {
+                byte perfCode = BiosPowerModeController.ToRawCode(HonorBiosPowerMode.Performance, true);
+                BiosPowerModeController.TrySetRawMode(perfCode);
+            }
+            else
+            {
+                try { new PowerUnlockController().SetEnabled(true); }
+                catch (Exception ex) { AppLog.Error("SetDgpuStateDirect HUNTER->Performance failed", ex); }
+                HardwareSettings.HunterModeActive = false;
+                HardwareSettings.PowerUnlock = true;
+                HardwareSettings.PerformanceModeActive = true;
+            }
         }
         if (!enable && HasMonitorOnNvidia())
         {
@@ -1190,6 +1205,8 @@ internal static class GpuController
                 }
             }
 
+            if (!enable)
+                GpuOverclockController.ClearCachedOffsets();
             return true;
         }
         catch (Exception ex)
@@ -2494,11 +2511,25 @@ internal static class GpuController
         return null;
     }
 
+    private static IgpuMemoryInfo? _cachedIgpuMemInfo;
+    private static readonly Dictionary<IntegratedGpuVendor, (IgpuControlAppInfo? App, long Tick)> _cachedIgpuControlApp = [];
+    private static readonly Lock _igpuProbeLock = new();
+
     /// <summary>
     /// Пассивно получает реальный пул памяти встроенной графики (фиксированный резерв + динамическая WDDM-память из ОЗУ).
     /// Обращается ТОЛЬКО к активному Intel/AMD дисплею через D3DKMT и НИКОГДА не открывает и не будит дискретную NVIDIA (D3cold).
     /// </summary>
     internal static IgpuMemoryInfo GetIntegratedGpuMemoryInfo()
+    {
+        if (_cachedIgpuMemInfo is { } cached)
+            return cached;
+
+        var measured = ProbeIntegratedGpuMemoryInfo();
+        _cachedIgpuMemInfo = measured;
+        return measured;
+    }
+
+    private static IgpuMemoryInfo ProbeIntegratedGpuMemoryInfo()
     {
         try
         {
@@ -2640,7 +2671,21 @@ internal static class GpuController
     }
 
     internal static IgpuControlAppInfo? DetectIntegratedGpuControlApp(IntegratedGpuVendor vendor)
-        => DetectIntegratedGpuControlApp(vendor, File.Exists, FindInstalledStorePackageFamily);
+    {
+        long now = Environment.TickCount64;
+        lock (_igpuProbeLock)
+        {
+            if (_cachedIgpuControlApp.TryGetValue(vendor, out var entry) && now - entry.Tick < 60_000)
+                return entry.App;
+        }
+
+        var detected = DetectIntegratedGpuControlApp(vendor, File.Exists, FindInstalledStorePackageFamily);
+        lock (_igpuProbeLock)
+        {
+            _cachedIgpuControlApp[vendor] = (detected, Environment.TickCount64);
+        }
+        return detected;
+    }
 
     internal static IgpuControlAppInfo? DetectIntegratedGpuControlApp(
         IntegratedGpuVendor vendor,

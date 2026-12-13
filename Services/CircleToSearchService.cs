@@ -43,6 +43,9 @@ internal sealed class CircleToSearchService : IDisposable
 
     internal static string GetDefaultScreenshotsDirectory()
     {
+        if (!string.IsNullOrWhiteSpace(HardwareSettings.CircleSearchScreenshotsDirectory))
+            return HardwareSettings.CircleSearchScreenshotsDirectory;
+
         IntPtr pPath = IntPtr.Zero;
         try
         {
@@ -87,6 +90,48 @@ internal sealed class CircleToSearchService : IDisposable
         {
             AppLog.Error("CircleToSearchService.TrySaveBitmapToScreenshots failed", ex);
             return null;
+        }
+    }
+
+    internal static string? ShowScreenshotsFolderPicker(IWin32Window? owner)
+    {
+        using var fbd = new FolderBrowserDialog
+        {
+            Description = L.T(
+                "Выберите папку для сохранения скриншотов «Обведи и найди» (по умолчанию — «Изображения\\Снимки экрана»):",
+                "Choose default folder to save Circle to Search screenshots (default: Pictures\\Screenshots):",
+                "选择“画圈搜索”截图的默认保存文件夹（默认为“图片\\屏幕截图”）："),
+            UseDescriptionForTitle = true,
+            InitialDirectory = GetDefaultScreenshotsDirectory(),
+            ShowNewFolderButton = true
+        };
+        IWin32Window? safeOwner = owner is Control ownerCtrl && (ownerCtrl.IsDisposed || ownerCtrl.Disposing || !ownerCtrl.IsHandleCreated)
+            ? null
+            : owner;
+        DialogResult res = safeOwner is not null ? fbd.ShowDialog(safeOwner) : fbd.ShowDialog();
+        if (res == DialogResult.OK && !string.IsNullOrWhiteSpace(fbd.SelectedPath))
+        {
+            HardwareSettings.CircleSearchScreenshotsDirectory = fbd.SelectedPath;
+            return fbd.SelectedPath;
+        }
+        return null;
+    }
+
+    internal static void OpenScreenshotsFolderInExplorer(Action<string>? notify = null)
+    {
+        try
+        {
+            string dir = GetDefaultScreenshotsDirectory();
+            Directory.CreateDirectory(dir);
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{dir}\"")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("CircleToSearchService.OpenScreenshotsFolderInExplorer failed", ex);
+            notify?.Invoke(ex.Message);
         }
     }
 
@@ -311,6 +356,7 @@ internal sealed class CircleToSearchService : IDisposable
 
         var overlay = new CircleOverlayForm
         {
+            AutoScaleMode = AutoScaleMode.None,
             FormBorderStyle = FormBorderStyle.None,
             StartPosition = FormStartPosition.Manual,
             Bounds = screenBounds,
@@ -361,7 +407,32 @@ internal sealed class CircleToSearchService : IDisposable
             Text = L.T("💾 Сохранять в Снимки", "💾 Save to Screenshots", "💾 保存到截图"),
             Checked = HardwareSettings.CircleSearchSaveImageToScreenshots,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(overlay, 0, 3, 8, 0)
+            Margin = ThemePalette.ScalePadding(overlay, 0, 3, 4, 0)
+        };
+        var btnFolderTop = MakeTopBtn("📁");
+        btnFolderTop.Margin = ThemePalette.ScalePadding(overlay, 0, 0, 8, 0);
+        btnFolderTop.Click += (_, _) =>
+        {
+            overlay.TopMost = false;
+            try
+            {
+                if (ShowScreenshotsFolderPicker(overlay) is { } picked)
+                {
+                    ToastPopup.Show(
+                        L.T("Папка скриншотов", "Screenshots folder", "截图保存路径"),
+                        picked,
+                        ToastIconKind.Screenshot,
+                        durationMs: 3600);
+                }
+            }
+            finally
+            {
+                if (!overlay.IsDisposed)
+                {
+                    overlay.TopMost = true;
+                    overlay.Activate();
+                }
+            }
         };
 
         string defaultHintText = L.T(
@@ -377,7 +448,7 @@ internal sealed class CircleToSearchService : IDisposable
         var btnCloseTop = MakeTopBtn("✕");
         btnCloseTop.Margin = new Padding(0);
 
-        hintRow.Controls.AddRange([btnTranslateScreen, btnLiveZone, btnOcrLangTop, btnTargetLang, btnToggleOriginal, btnCopyTranslated, cbSaveShot, lblHint, btnCloseTop]);
+        hintRow.Controls.AddRange([btnTranslateScreen, btnLiveZone, btnOcrLangTop, btnTargetLang, btnToggleOriginal, btnCopyTranslated, cbSaveShot, btnFolderTop, lblHint, btnCloseTop]);
         hintPanel.Controls.Add(hintRow);
         overlay.Controls.Add(hintPanel);
 
@@ -1192,24 +1263,38 @@ internal sealed class CircleToSearchService : IDisposable
                 actionBar.Visible = false;
                 lblHint.Text = savedPath is not null
                     ? L.T(
-                        $"✓ Скопировано и сохранено: {Path.GetFileName(savedPath)}",
-                        $"✓ Copied & saved: {Path.GetFileName(savedPath)}",
-                        $"✓ 已复制并保存：{Path.GetFileName(savedPath)}")
+                        $"✓ Скопировано и сохранено: {savedPath}",
+                        $"✓ Copied & saved: {savedPath}",
+                        $"✓ 已复制并保存：{savedPath}")
                     : L.T(
                         "✓ Картинка скопирована — можно выделить ещё фрагмент",
                         "✓ Image copied — select another region or Esc",
                         "✓ 已复制图片 — 可继续框选");
                 RepositionHintPanel();
+                if (savedPath is not null)
+                {
+                    ToastPopup.Show(
+                        L.T("Снимок сохранён", "Screenshot saved", "截图已保存"),
+                        savedPath,
+                        ToastIconKind.Screenshot,
+                        durationMs: 5500);
+                }
             }
             else
             {
                 overlay.Close();
-                notifier?.Invoke(savedPath is not null
-                    ? L.T(
-                        $"Фрагмент скопирован и сохранён в Снимки: {Path.GetFileName(savedPath)}.",
-                        $"Region copied & saved to Screenshots: {Path.GetFileName(savedPath)}.",
-                        $"选区已复制并保存到截图：{Path.GetFileName(savedPath)}。")
-                    : L.T("Выделенный фрагмент скопирован в буфер обмена.", "Selected region copied to clipboard.", "选区截图已复制到剪贴板。"));
+                if (savedPath is not null)
+                {
+                    ToastPopup.Show(
+                        L.T("Снимок сохранён и скопирован", "Screenshot copied & saved", "截图已复制并保存"),
+                        savedPath,
+                        ToastIconKind.Screenshot,
+                        durationMs: 5500);
+                }
+                else
+                {
+                    notifier?.Invoke(L.T("Выделенный фрагмент скопирован в буфер обмена.", "Selected region copied to clipboard.", "选区截图已复制到剪贴板。"));
+                }
             }
         };
 
@@ -1286,16 +1371,18 @@ internal sealed class CircleToSearchService : IDisposable
 
         overlay.Paint += (_, e) =>
         {
+            var dstRect = new Rectangle(0, 0, overlay.ClientSize.Width, overlay.ClientSize.Height);
+            var srcRect = new Rectangle(0, 0, screenshot.Width, screenshot.Height);
             if (translatedBoxes.Count > 0)
             {
                 if (showTranslatedOverlay)
                     ScreenTranslateService.DrawTranslatedOverlay(e.Graphics, screenshot, translatedBoxes, overlay.ClientSize);
                 else
-                    e.Graphics.DrawImageUnscaled(screenshot, 0, 0);
+                    e.Graphics.DrawImage(screenshot, dstRect, srcRect, GraphicsUnit.Pixel);
             }
             else
             {
-                e.Graphics.DrawImageUnscaled(screenshot, 0, 0);
+                e.Graphics.DrawImage(screenshot, dstRect, srcRect, GraphicsUnit.Pixel);
                 using (var dim = new SolidBrush(Color.FromArgb(118, 8, 12, 20)))
                     e.Graphics.FillRectangle(dim, overlay.ClientRectangle);
             }

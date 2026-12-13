@@ -1942,6 +1942,37 @@ internal static class HubDialogs
             actFlow.Controls.Add(brightRow);
         }
 
+        var profRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = new Padding(0, 4, 0, 2)
+        };
+        profRow.Controls.Add(new Label
+        {
+            Text = L.T("Профиль сессии при переходе на батарею:", "Also apply session profile on battery:", "使用电池时联动会话方案："),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 6, 0)
+        });
+        var cmbBatteryProfile = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 2)
+        };
+        cmbBatteryProfile.Items.Add(L.T("Не менять профиль", "Do not switch profile", "不切换方案"));
+        foreach (var (slotIdx, slotName) in SystemProfileService.GetProfileSlotNamesForUi())
+            cmbBatteryProfile.Items.Add($"{slotIdx + 1}. {slotName}");
+        cmbBatteryProfile.Width = ThemePalette.MeasureComboWidth(cmbBatteryProfile, hub.Form, 190);
+        int curProfSlot = HardwareSettings.AutoBatteryProfileSlot is >= 0 and < 5 ? HardwareSettings.AutoBatteryProfileSlot.Value + 1 : 0;
+        cmbBatteryProfile.SelectedIndex = curProfSlot;
+        cmbBatteryProfile.SelectedIndexChanged += (_, _) =>
+        {
+            HardwareSettings.AutoBatteryProfileSlot = cmbBatteryProfile.SelectedIndex > 0 ? cmbBatteryProfile.SelectedIndex - 1 : null;
+        };
+        profRow.Controls.Add(cmbBatteryProfile);
+        actFlow.Controls.Add(profRow);
+
         hub.AddSection(
             L.T("Что делать через 10 сек после отключения зарядки", "Actions 10s after unplugging charger", "拔掉电源 10 秒后执行"),
             actFlow,

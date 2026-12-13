@@ -111,6 +111,18 @@ internal static class GpuOverclockController
     internal static int LastKnownMemMhz { get; private set; }
     internal static uint LastKnownFpsCap { get; private set; }
 
+    internal static void ClearCachedOffsets()
+    {
+        LastKnownCoreMhz = 0;
+        LastKnownMemMhz = 0;
+    }
+
+    internal static void PrimeOffsetsForTest(int coreMhz, int memMhz)
+    {
+        LastKnownCoreMhz = coreMhz;
+        LastKnownMemMhz = memMhz;
+    }
+
     internal sealed class GpuOcCapabilities
     {
         public string GpuName { get; set; } = "NVIDIA GPU";

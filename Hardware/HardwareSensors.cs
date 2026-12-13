@@ -11,32 +11,37 @@ internal readonly record struct HardwareSensorSnapshot(
     int? ChargeEnd,
     int? Fan1TargetRpm,
     int? Fan2TargetRpm,
-    int? PerformanceMode)
+    int? PerformanceMode,
+    int? RamTemperature = null,
+    int? FanPwmDutyPercent = null)
 {
     internal bool IsFresh => DateTime.UtcNow - SampledAt < TimeSpan.FromSeconds(30);
 
     internal string Serialize(string requestId)
         => string.Join('|', requestId, SampledAt.Ticks, Fan1Rpm, Fan2Rpm, CpuTemperature,
             BatteryTemperature, KeyboardBacklightMode, ChargeStart, ChargeEnd,
-            Fan1TargetRpm, Fan2TargetRpm, PerformanceMode);
+            Fan1TargetRpm, Fan2TargetRpm, PerformanceMode, RamTemperature, FanPwmDutyPercent);
 
     internal static bool TryParse(string? value, out HardwareSensorSnapshot snapshot)
     {
         snapshot = default;
         var parts = value?.Split('|');
-        // Девять полей пишут прежние версии: фоновая задача может ещё указывать на старый файл.
-        if (parts is not { Length: 9 or 12 } || !long.TryParse(parts[1], out var ticks))
+        // Девять или двенадцать полей пишут прежние версии: фоновая задача может ещё указывать на старый файл.
+        if (parts is not { Length: 9 or 12 or 14 } || !long.TryParse(parts[1], out var ticks))
             return false;
 
-        var extended = parts.Length == 12;
+        var has12 = parts.Length >= 12;
+        var has14 = parts.Length >= 14;
         snapshot = new HardwareSensorSnapshot(
             new DateTime(ticks, DateTimeKind.Utc),
             ParseNullable(parts[2]), ParseNullable(parts[3]), ParseNullable(parts[4]),
             ParseNullable(parts[5]), ParseNullable(parts[6]), ParseNullable(parts[7]),
             ParseNullable(parts[8]),
-            extended ? ParseNullable(parts[9]) : null,
-            extended ? ParseNullable(parts[10]) : null,
-            extended ? ParseNullable(parts[11]) : null);
+            has12 ? ParseNullable(parts[9]) : null,
+            has12 ? ParseNullable(parts[10]) : null,
+            has12 ? ParseNullable(parts[11]) : null,
+            has14 ? ParseNullable(parts[12]) : null,
+            has14 ? ParseNullable(parts[13]) : null);
         return true;
     }
 
@@ -47,6 +52,7 @@ internal readonly record struct HardwareSensorSnapshot(
 internal static class HardwareSensorController
 {
     private const ulong FanSpeedGetCommand = 0x00000802;
+    private const ulong FanPwmDutyGetCommand = 0x00001704;
     private const ulong TemperatureGetCommand = 0x00000202;
     private const ulong KeyboardBacklightModeGetCommand = 0x00001306;
     private const ulong BatteryThresholdsGetCommand = 0x00001103;
@@ -89,7 +95,9 @@ internal static class HardwareSensorController
             DateTime.UtcNow, fan1, fan2,
             ReadTemperature(session, 0x00), ReadTemperature(session, 0x0E),
             backlightMode, chargeStart, chargeEnd,
-            fan1Target, fan2Target, performanceMode);
+            fan1Target, fan2Target, performanceMode,
+            ReadOptionalRamTemperature(session),
+            ReadFanPwmDuty(session));
         HardwareSettings.SensorSnapshot = snapshot.Serialize(requestId);
 
         if (performanceMode is SmartMode or PerformanceMode or HunterMode or SilentPerformanceMode or CustomBiosMode)
@@ -191,11 +199,67 @@ internal static class HardwareSensorController
         try
         {
             var output = session.Call(TemperatureGetCommand | ((ulong)zone << 16));
-            return output.Length >= 3 ? output[2] : null;
+            int? temp = output.Length >= 3 ? output[2] : null;
+            return temp is >= 5 and <= 125 ? temp : null;
         }
         catch (Exception exception)
         {
             AppLog.Error($"Could not read temperature zone 0x{zone:X2}", exception);
+            return null;
+        }
+    }
+
+    private static int? ReadOptionalRamTemperature(HonorWmiSession session)
+    {
+        if (HardwareSettings.RamTempSupported == false)
+            return null;
+        try
+        {
+            var output = session.Call(TemperatureGetCommand | (0x0BUL << 16), silentOnRejected: true);
+            int? temp = output.Length >= 3 ? output[2] : null;
+            if (temp is >= 5 and <= 125)
+            {
+                HardwareSettings.RamTempSupported = true;
+                return temp;
+            }
+            return null;
+        }
+        catch (HonorWmiCommandException)
+        {
+            HardwareSettings.RamTempSupported = false;
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static int? ReadFanPwmDuty(HonorWmiSession session)
+    {
+        if (HardwareSettings.FanPwmSupported == false)
+            return null;
+        try
+        {
+            var output = session.Call(FanPwmDutyGetCommand, silentOnRejected: true);
+            if (output.Length >= 2)
+            {
+                int duty = output[1];
+                if (duty is >= 0 and <= 100)
+                {
+                    HardwareSettings.FanPwmSupported = true;
+                    return duty;
+                }
+            }
+            return null;
+        }
+        catch (HonorWmiCommandException)
+        {
+            HardwareSettings.FanPwmSupported = false;
+            return null;
+        }
+        catch
+        {
             return null;
         }
     }

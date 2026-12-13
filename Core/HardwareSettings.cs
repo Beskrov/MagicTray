@@ -128,8 +128,32 @@ internal static class HardwareSettings
     private const string ManualDgpuDisabledValue = "ManualDgpuDisabled";
     private const string ElevatedStartupTaskEnabledValue = "ElevatedStartupTaskEnabled";
     private const string CircleSearchSaveImageToScreenshotsValue = "CircleSearchSaveImageToScreenshots";
-    private const string ExperimentalCustomTrayTooltipValue = "ExperimentalCustomTrayTooltip";
+    private const string ExperimentalUseClassicTrayTooltipValue = "ExperimentalUseClassicTrayTooltip";
     private const string ExperimentalGpuUnderclockEnabledValue = "ExperimentalGpuUnderclockEnabled";
+    private const string RamTempSupportedValue = "RamTempSupported";
+    private const string FanPwmSupportedValue = "FanPwmSupported";
+    private const string AppProfileHoldSecondsValue = "AppProfileHoldSeconds";
+    private const string GpuOcThermalResetEnabledValue = "GpuOcThermalResetEnabled";
+    private const string GpuOcThermalResetTempCValue = "GpuOcThermalResetTempC";
+    private const string AutoBatteryProfileSlotValue = "AutoBatteryProfileSlot";
+    private const string ExperimentalClamshellAcEnabledValue = "ExperimentalClamshellAcEnabled";
+    private const string ExperimentalClamshellDisableFingerprintValue = "ExperimentalClamshellDisableFingerprint";
+    private const string ExperimentalMicApoSceneValue = "ExperimentalMicApoScene";
+    private const string ExperimentalBatteryOverheatGuardEnabledValue = "ExperimentalBatteryOverheatGuardEnabled";
+    private const string ExperimentalBatteryCalibrationReminderDaysValue = "ExperimentalBatteryCalibrationReminderDays";
+    private const string LastBatteryFullCalibrationUtcValue = "LastBatteryFullCalibrationUtc";
+    private const string ExperimentalHwinfoExportEnabledValue = "ExperimentalHwinfoExportEnabled";
+    private const string MiniMonitorMetricsMaskValue = "MiniMonitorMetricsMask";
+    private const string MiniMonitorTopMostValue = "MiniMonitorTopMost";
+    private const string ReapplyDgpuDisableOnRebootValue = "ReapplyDgpuDisableOnReboot";
+    private const string CircleSearchScreenshotsDirectoryValue = "CircleSearchScreenshotsDirectory";
+    private const string MiniMonitorOverlayModeValue = "MiniMonitorOverlayMode";
+    private const string MiniMonitorBgOpacityPercentValue = "MiniMonitorBgOpacityPercent";
+    private const string MiniMonitorTextBackdropValue = "MiniMonitorTextBackdrop";
+    private const string MiniMonitorFontColorPresetValue = "MiniMonitorFontColorPreset";
+    private const string MiniMonitorShowFrameGraphValue = "MiniMonitorShowFrameGraph";
+    private const string MiniMonitorHotkeyModifiersValue = "MiniMonitorHotkeyModifiers";
+    private const string MiniMonitorHotkeyKeyValue = "MiniMonitorHotkeyKey";
 
     internal readonly record struct AutoBatteryRestoreSnapshot(
         bool DisabledDgpu,
@@ -667,6 +691,8 @@ internal static class HardwareSettings
         ChargeTurboProtocol = null;
         DustCleanSupported = null;
         CustomFanCurveSupported = null;
+        RamTempSupported = null;
+        FanPwmSupported = null;
         LidPowerOnSupported = null;
         FnLockSupported = null;
         PowerModeMask = null;
@@ -1084,16 +1110,172 @@ internal static class HardwareSettings
         set => WriteInt(CircleSearchSaveImageToScreenshotsValue, value ? 1 : 0);
     }
 
-    internal static bool ExperimentalCustomTrayTooltip
+    internal static bool ExperimentalUseClassicTrayTooltip
     {
-        get => ReadInt(ExperimentalCustomTrayTooltipValue) is { } v && v != 0;
-        set => WriteInt(ExperimentalCustomTrayTooltipValue, value ? 1 : 0);
+        get => ReadInt(ExperimentalUseClassicTrayTooltipValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalUseClassicTrayTooltipValue, value ? 1 : 0);
+    }
+
+    internal static MiniMonitorMetrics MiniMonitorMetrics
+    {
+        get => LiveTelemetryMiniMonitorForm.SanitizeMetricsMask(ReadInt(MiniMonitorMetricsMaskValue));
+        set => WriteInt(MiniMonitorMetricsMaskValue, (int)LiveTelemetryMiniMonitorForm.SanitizeMetricsMask((int)value));
+    }
+
+    internal static bool MiniMonitorTopMost
+    {
+        get => ResolveDefaultTrueFlag(ReadInt(MiniMonitorTopMostValue));
+        set => WriteInt(MiniMonitorTopMostValue, value ? 1 : 0);
+    }
+
+    internal static bool? RamTempSupported
+    {
+        get => ReadInt(RamTempSupportedValue) is { } v ? v != 0 : null;
+        set => WriteInt(RamTempSupportedValue, value.HasValue ? value.Value ? 1 : 0 : null);
+    }
+
+    internal static bool? FanPwmSupported
+    {
+        get => ReadInt(FanPwmSupportedValue) is { } v ? v != 0 : null;
+        set => WriteInt(FanPwmSupportedValue, value.HasValue ? value.Value ? 1 : 0 : null);
     }
 
     internal static bool ExperimentalGpuUnderclockEnabled
     {
         get => ReadInt(ExperimentalGpuUnderclockEnabledValue) is { } v && v != 0;
         set => WriteInt(ExperimentalGpuUnderclockEnabledValue, value ? 1 : 0);
+    }
+
+    internal static int AppProfileHoldSeconds
+    {
+        get => Math.Clamp(ReadInt(AppProfileHoldSecondsValue) ?? 60, 30, 120);
+        set => WriteInt(AppProfileHoldSecondsValue, Math.Clamp(value, 30, 120));
+    }
+
+    internal static bool GpuOcThermalResetEnabled
+    {
+        get => ReadInt(GpuOcThermalResetEnabledValue) is { } v && v != 0;
+        set => WriteInt(GpuOcThermalResetEnabledValue, value ? 1 : 0);
+    }
+
+    internal static int GpuOcThermalResetTempC
+    {
+        get => Math.Clamp(ReadInt(GpuOcThermalResetTempCValue) ?? 88, 85, 92);
+        set => WriteInt(GpuOcThermalResetTempCValue, Math.Clamp(value, 85, 92));
+    }
+
+    internal static int? AutoBatteryProfileSlot
+    {
+        get => ReadInt(AutoBatteryProfileSlotValue);
+        set => WriteInt(AutoBatteryProfileSlotValue, value);
+    }
+
+    internal static bool ExperimentalClamshellAcEnabled
+    {
+        get => ReadInt(ExperimentalClamshellAcEnabledValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalClamshellAcEnabledValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalClamshellDisableFingerprint
+    {
+        get => ReadInt(ExperimentalClamshellDisableFingerprintValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalClamshellDisableFingerprintValue, value ? 1 : 0);
+    }
+
+    internal static int ExperimentalMicApoScene
+    {
+        get => Math.Clamp(ReadInt(ExperimentalMicApoSceneValue) ?? 0, 0, 3);
+        set => WriteInt(ExperimentalMicApoSceneValue, Math.Clamp(value, 0, 3));
+    }
+
+    internal static bool ExperimentalBatteryOverheatGuardEnabled
+    {
+        get => ReadInt(ExperimentalBatteryOverheatGuardEnabledValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalBatteryOverheatGuardEnabledValue, value ? 1 : 0);
+    }
+
+    internal static int ExperimentalBatteryCalibrationReminderDays
+    {
+        get => ReadInt(ExperimentalBatteryCalibrationReminderDaysValue) ?? 0;
+        set => WriteInt(ExperimentalBatteryCalibrationReminderDaysValue, value is 30 or 60 or 90 ? value : 0);
+    }
+
+    internal static DateTime? LastBatteryFullCalibrationUtc
+    {
+        get
+        {
+            var raw = ReadString(LastBatteryFullCalibrationUtcValue);
+            return !string.IsNullOrWhiteSpace(raw) && DateTime.TryParse(
+                raw,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind,
+                out var dt)
+                ? dt.ToUniversalTime()
+                : null;
+        }
+        set => WriteString(
+            LastBatteryFullCalibrationUtcValue,
+            value?.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    internal static bool ExperimentalHwinfoExportEnabled
+    {
+        get => ReadInt(ExperimentalHwinfoExportEnabledValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalHwinfoExportEnabledValue, value ? 1 : 0);
+    }
+
+    internal static bool ReapplyDgpuDisableOnReboot
+    {
+        get => ResolveDefaultTrueFlag(ReadInt(ReapplyDgpuDisableOnRebootValue));
+        set => WriteInt(ReapplyDgpuDisableOnRebootValue, value ? 1 : 0);
+    }
+
+    internal static string CircleSearchScreenshotsDirectory
+    {
+        get => ReadString(CircleSearchScreenshotsDirectoryValue)?.Trim() ?? "";
+        set => WriteString(CircleSearchScreenshotsDirectoryValue, string.IsNullOrWhiteSpace(value) ? null : value.Trim());
+    }
+
+    internal static bool MiniMonitorOverlayMode
+    {
+        get => ReadInt(MiniMonitorOverlayModeValue) is { } v && v != 0;
+        set => WriteInt(MiniMonitorOverlayModeValue, value ? 1 : 0);
+    }
+
+    internal static int MiniMonitorBgOpacityPercent
+    {
+        get => Math.Clamp(ReadInt(MiniMonitorBgOpacityPercentValue) ?? 92, 0, 100);
+        set => WriteInt(MiniMonitorBgOpacityPercentValue, Math.Clamp(value, 0, 100));
+    }
+
+    internal static bool MiniMonitorTextBackdrop
+    {
+        get => ResolveDefaultTrueFlag(ReadInt(MiniMonitorTextBackdropValue));
+        set => WriteInt(MiniMonitorTextBackdropValue, value ? 1 : 0);
+    }
+
+    internal static int MiniMonitorFontColorPreset
+    {
+        get => Math.Clamp(ReadInt(MiniMonitorFontColorPresetValue) ?? 0, 0, 5);
+        set => WriteInt(MiniMonitorFontColorPresetValue, Math.Clamp(value, 0, 5));
+    }
+
+    internal static bool MiniMonitorShowFrameGraph
+    {
+        get => ResolveDefaultTrueFlag(ReadInt(MiniMonitorShowFrameGraphValue));
+        set => WriteInt(MiniMonitorShowFrameGraphValue, value ? 1 : 0);
+    }
+
+    internal static uint MiniMonitorHotkeyModifiers
+    {
+        get => ReadInt(MiniMonitorHotkeyModifiersValue) is { } v && v >= 0 ? (uint)v : 0u;
+        set => WriteInt(MiniMonitorHotkeyModifiersValue, checked((int)value));
+    }
+
+    internal static uint MiniMonitorHotkeyKey
+    {
+        get => ReadInt(MiniMonitorHotkeyKeyValue) is { } v && v >= 0 ? (uint)v : 0u;
+        set => WriteInt(MiniMonitorHotkeyKeyValue, checked((int)value));
     }
 
     internal static bool HasAnyExperimentalFeatureEnabled()
@@ -1112,7 +1294,11 @@ internal static class HardwareSettings
            || ExperimentalGpuUnderclockEnabled
            || ExperimentalFnTriggersEnabled
            || ExperimentalFnMultimediaHookEnabled
-           || ExperimentalCustomTrayTooltip;
+           || ExperimentalUseClassicTrayTooltip
+           || ExperimentalClamshellAcEnabled
+           || ExperimentalBatteryOverheatGuardEnabled
+           || ExperimentalBatteryCalibrationReminderDays > 0
+           || ExperimentalHwinfoExportEnabled;
 
     private static string? ReadString(string name)
     {

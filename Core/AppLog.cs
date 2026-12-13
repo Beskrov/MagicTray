@@ -6,10 +6,7 @@ internal static class AppLog
     private static readonly object SyncRoot = new();
     private static bool _directoryCreated;
 
-    internal static string FilePath { get; private set; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MagicTray",
-        "MagicTray.log");
+    internal static string FilePath { get; private set; } = AppPaths.GetDataFile("MagicTray.log");
 
     internal static void SetLogFilePathForTests(string path)
     {

@@ -441,10 +441,26 @@ internal static class PcManagerCompatService
         return hasHonorOsd || hasHuaweiOsd;
     }
 
+    private static bool? _cachedOsdInstalledOrRunning;
+    private static long _cachedOsdInstalledOrRunningTick;
+
     internal static bool IsConflictingOsdInstalledOrRunning(bool bypassCache = false)
     {
         if (IsBackgroundOsdRunning(bypassCache))
             return true;
+
+        long now = Environment.TickCount64;
+        if (!bypassCache && _cachedOsdInstalledOrRunning is { } cached && now - _cachedOsdInstalledOrRunningTick < 30_000)
+            return cached;
+
+        bool result = ProbeConflictingOsdInstalled();
+        _cachedOsdInstalledOrRunning = result;
+        _cachedOsdInstalledOrRunningTick = Environment.TickCount64;
+        return result;
+    }
+
+    private static bool ProbeConflictingOsdInstalled()
+    {
 
         if (TryIsServiceRunning("OSDServer").HasValue
             || TryIsServiceRunning("HuaweiOSDService").HasValue
@@ -492,7 +508,7 @@ internal static class PcManagerCompatService
 
     internal static bool IsOfficialManagerInstalled(bool bypassCache = false)
     {
-        if (!bypassCache && _cachedOfficialManagerInstalled is { } cached && Environment.TickCount64 - _cachedOfficialManagerInstalledTick < 15_000)
+        if (!bypassCache && _cachedOfficialManagerInstalled is { } cached && Environment.TickCount64 - _cachedOfficialManagerInstalledTick < 30_000)
             return cached;
 
         bool result = ProbeOfficialManagerInstalled();
@@ -688,6 +704,10 @@ internal static class PcManagerCompatService
         {
             _cachedTick = -CacheTtlMilliseconds;
         }
+        _cachedOfficialManagerInstalled = null;
+        _cachedOfficialManagerInstalledTick = 0;
+        _cachedOsdInstalledOrRunning = null;
+        _cachedOsdInstalledOrRunningTick = 0;
     }
 
     internal static bool ShouldYieldFirmwareHotkeys()

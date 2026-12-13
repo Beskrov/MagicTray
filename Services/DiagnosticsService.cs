@@ -4,27 +4,37 @@ using System.Text;
 
 namespace MagicTray;
 
+internal enum SystemPowerKind
+{
+    None = 0,
+    BatteryTotal = 1,
+    ChipsEstimate = 2
+}
+
 internal sealed record TrayTelemetrySnapshot(
     string BiosModeShort,
     string BiosModeFull,
     string? ActiveProfileShort,
+    string? ActiveProfileFull,
     int? CpuTempC,
-    double? CpuFreqGhz,
-    int? CpuLoadPercent,
+    double? CpuWatts,
     bool HasDiscreteGpu,
     GpuController.DgpuPowerState DgpuState,
     int? DgpuTempC,
     double? DgpuWatts,
-    int? DgpuClockMhz,
-    int? DgpuLoadPercent,
     string IgpuLabel,
+    double? IgpuWatts,
     string BatteryProtectionText,
     double? BatteryWatts,
     int? BatteryTempC,
+    double? SystemWatts,
+    SystemPowerKind SystemPowerKind,
     int? Fan1Rpm,
     int? Fan2Rpm,
     int? Fan1TargetRpm,
-    int? Fan2TargetRpm);
+    int? Fan2TargetRpm,
+    int? DgpuClockMhz = null,
+    int? DgpuLoadPercent = null);
 
 internal static class DiagnosticsService
 {
@@ -32,46 +42,51 @@ internal static class DiagnosticsService
     internal const int MaxTooltipLength = 127;
 
     private const int PowerCacheMilliseconds = 2000;
-    private const int TelemetryCacheMilliseconds = 1500;
-    private const int NvmlCacheMilliseconds = 2500;
+    private const int CpuWattsCacheMilliseconds = 1500;
+    private const int DgpuSustainedActiveMs = 3000;
+    private const int NvmlCacheMilliseconds = 4000;
+    private const uint PdhFmtDouble = 0x00000200;
 
     /// <summary>Снимок мощности вместе со временем измерения: читается и пишется целиком.</summary>
     private sealed record PowerSample(double? Watts, long Ticks);
-    private sealed record CpuSample(double? FreqGhz, int? LoadPercent, long Ticks);
+    private sealed record PackagePowerSample(double? CpuWatts, double? IgpuWatts, long Ticks);
     private sealed record DgpuLiveSample(int? TempC, double? Watts, int? ClockMhz, int? LoadPercent, long Ticks);
 
     private static PowerSample? _power;
-    private static CpuSample? _cpuSample;
+    private static PackagePowerSample? _packagePower;
     private static DgpuLiveSample? _dgpuLive;
+    private static long _dgpuActiveSinceTick;
     private static int _nvmlRefreshInFlight;
-    private static ulong _prevIdle;
-    private static ulong _prevKernel;
-    private static ulong _prevUser;
-    private static readonly Lock CpuGate = new();
+
+    private static readonly Lock PdhGate = new();
+    private static bool _pdhInitAttempted;
+    private static IntPtr _pdhQuery;
+    private static IntPtr _pdhPkgCounter;
+    private static IntPtr _pdhPp1Counter;
 
     [ThreadStatic] private static StringBuilder? _buffer;
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct ProcessorPowerInformation
+    private struct PDH_FMT_COUNTERVALUE_DOUBLE
     {
-        public uint Number;
-        public uint MaxMhz;
-        public uint CurrentMhz;
-        public uint MhzLimit;
-        public uint MaxIdleState;
-        public uint CurrentIdleState;
+        public uint CStatus;
+        public double DoubleValue;
     }
 
-    [DllImport("powrprof.dll")]
-    private static extern uint CallNtPowerInformation(
-        int informationLevel,
-        IntPtr inputBuffer,
-        uint inputBufferLength,
-        [Out] ProcessorPowerInformation[] outputBuffer,
-        uint outputBufferLength);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhOpenQueryW(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);
 
-    [DllImport("kernel32.dll")]
-    private static extern bool GetSystemTimes(out ulong lpIdleTime, out ulong lpKernelTime, out ulong lpUserTime);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCollectQueryData(IntPtr hQuery);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhGetFormattedCounterValue(IntPtr hCounter, uint dwFormat, IntPtr lpdwType, out PDH_FMT_COUNTERVALUE_DOUBLE pValue);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCloseQuery(IntPtr hQuery);
 
     [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlInit_v2")]
     private static extern int NvmlInit();
@@ -85,12 +100,6 @@ internal static class DiagnosticsService
     [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetTemperature")]
     private static extern int NvmlDeviceGetTemperature(IntPtr device, uint sensorType, out uint temp);
 
-    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetPowerUsage")]
-    private static extern int NvmlDeviceGetPowerUsage(IntPtr device, out uint milliWatts);
-
-    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetClockInfo")]
-    private static extern int NvmlDeviceGetClockInfo(IntPtr device, uint clockType, out uint mhz);
-
     [StructLayout(LayoutKind.Sequential)]
     private struct NvmlUtilization
     {
@@ -98,14 +107,24 @@ internal static class DiagnosticsService
         public uint Memory;
     }
 
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetPowerUsage")]
+    private static extern int NvmlDeviceGetPowerUsage(IntPtr device, out uint milliWatts);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetClockInfo")]
+    private static extern int NvmlDeviceGetClockInfo(IntPtr device, uint clockType, out uint clockMhz);
+
     [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetUtilizationRates")]
     private static extern int NvmlDeviceGetUtilizationRates(IntPtr device, out NvmlUtilization utilization);
 
     internal static TrayTelemetrySnapshot CaptureHoverTelemetrySnapshot()
     {
         var state = HardwareSettings.ReadTooltipState();
-        var hasHardwareState = HardwareSensorSnapshot.TryParse(
-            state.SensorSnapshot, out var hardwareState) && hardwareState.IsFresh;
+        bool parsedHardwareState = HardwareSensorSnapshot.TryParse(state.SensorSnapshot, out var hardwareState);
+        var hasHardwareState = parsedHardwareState && hardwareState.IsFresh;
+        // Для карточки при наведении принимаем кэш до 120 сек, чтобы строки CPU/батареи/кулеров
+        // отображались сразу при открытии, пока фоновый опрос обновляет датчики.
+        bool hasHoverHardwareState = parsedHardwareState
+            && (DateTime.UtcNow - hardwareState.SampledAt) < TimeSpan.FromSeconds(120);
 
         bool isFiveMode = HardwareCapabilities.Current.SupportsHonorWinModes;
         string biosModeFull = isFiveMode
@@ -113,18 +132,19 @@ internal static class DiagnosticsService
             : state.HunterModeActive
                 ? "HUNTER"
                 : state.PerformanceModeActive
-                    ? L.T("Произв.", "Performance", "性能")
+                    ? L.T("Производ.", "Performance", "性能")
                     : L.T("Умный", "Smart", "智能");
         string biosModeShort = isFiveMode
             ? BiosPowerModeController.GetShortLabel(BiosPowerModeController.GetCurrentMode(true))
             : state.HunterModeActive
                 ? "HUNTER"
                 : state.PerformanceModeActive
-                    ? L.T("Турбо", "Perf", "性能")
+                    ? L.T("Произв.", "Perf", "性能")
                     : L.T("Умный", "Smart", "智能");
 
         string? activeProfileShort = SystemProfileService.ActiveProfileShortName;
-        var protection = hasHardwareState && hardwareState.ChargeStart.HasValue && hardwareState.ChargeEnd.HasValue
+        string? activeProfileFull = SystemProfileService.ActiveProfileFullName;
+        var protection = hasHoverHardwareState && hardwareState.ChargeStart.HasValue && hardwareState.ChargeEnd.HasValue
             ? $"{hardwareState.ChargeStart}–{hardwareState.ChargeEnd}%"
             : state.BatteryProtection switch
             {
@@ -135,20 +155,45 @@ internal static class DiagnosticsService
                 _ => "?"
             };
 
-        var (cpuFreqGhz, cpuLoadPct) = ReadPassiveCpuMetrics();
+        var (cpuWatts, igpuWatts) = ReadPassiveCpuAndIgpuWatts();
+        double? batWatts = ReadBatteryPowerWatts();
         bool hasDgpu = HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
         var dgpuState = hasDgpu ? GpuController.GetDgpuPowerState() : GpuController.DgpuPowerState.NotPresent;
 
         DgpuLiveSample? dgpuLive = null;
         if (hasDgpu && dgpuState == GpuController.DgpuPowerState.Active)
         {
-            dgpuLive = Volatile.Read(ref _dgpuLive);
-            if (dgpuLive is null || Environment.TickCount64 - dgpuLive.Ticks >= NvmlCacheMilliseconds)
-                TriggerAsyncActiveDgpuSample();
+            long now = Environment.TickCount64;
+            long firstSeen = Interlocked.CompareExchange(ref _dgpuActiveSinceTick, now, 0);
+            if (firstSeen == 0)
+                firstSeen = now;
+
+            // Запрашиваем NVML только если dGPU держится активной >= 3 секунд подряд (реальная 3D-нагрузка),
+            // чтобы не удерживать в D0 краткие 100мс пробуждения от системных процессов.
+            if (now - firstSeen >= DgpuSustainedActiveMs)
+            {
+                dgpuLive = Volatile.Read(ref _dgpuLive);
+                if (dgpuLive is null || now - dgpuLive.Ticks >= NvmlCacheMilliseconds)
+                    TriggerAsyncActiveDgpuSample();
+            }
         }
         else
         {
+            Interlocked.Exchange(ref _dgpuActiveSinceTick, 0);
             Volatile.Write(ref _dgpuLive, null);
+        }
+
+        double? systemWatts = null;
+        var systemPowerKind = SystemPowerKind.None;
+        if (batWatts is < -0.1)
+        {
+            systemWatts = Math.Abs(batWatts.Value);
+            systemPowerKind = SystemPowerKind.BatteryTotal;
+        }
+        else if (cpuWatts.HasValue)
+        {
+            systemWatts = cpuWatts.Value + (dgpuLive?.Watts is > 0.1 ? dgpuLive.Watts.Value : 0.0);
+            systemPowerKind = SystemPowerKind.ChipsEstimate;
         }
 
         string igpuLabel = HardwareCapabilities.Current.IgpuVendor switch
@@ -162,23 +207,26 @@ internal static class DiagnosticsService
             BiosModeShort: biosModeShort,
             BiosModeFull: biosModeFull,
             ActiveProfileShort: activeProfileShort,
-            CpuTempC: hasHardwareState ? hardwareState.CpuTemperature : null,
-            CpuFreqGhz: cpuFreqGhz,
-            CpuLoadPercent: cpuLoadPct,
+            ActiveProfileFull: activeProfileFull,
+            CpuTempC: hasHoverHardwareState ? hardwareState.CpuTemperature : null,
+            CpuWatts: cpuWatts,
             HasDiscreteGpu: hasDgpu,
             DgpuState: dgpuState,
             DgpuTempC: dgpuLive?.TempC,
             DgpuWatts: dgpuLive?.Watts,
-            DgpuClockMhz: dgpuLive?.ClockMhz,
-            DgpuLoadPercent: dgpuLive?.LoadPercent,
             IgpuLabel: igpuLabel,
+            IgpuWatts: igpuWatts,
             BatteryProtectionText: protection,
-            BatteryWatts: ReadBatteryPowerWatts(),
-            BatteryTempC: hasHardwareState ? hardwareState.BatteryTemperature : null,
-            Fan1Rpm: hasHardwareState ? hardwareState.Fan1Rpm : null,
-            Fan2Rpm: hasHardwareState ? hardwareState.Fan2Rpm : null,
-            Fan1TargetRpm: hasHardwareState ? hardwareState.Fan1TargetRpm : null,
-            Fan2TargetRpm: hasHardwareState ? hardwareState.Fan2TargetRpm : null);
+            BatteryWatts: batWatts,
+            BatteryTempC: hasHoverHardwareState ? hardwareState.BatteryTemperature : null,
+            SystemWatts: systemWatts,
+            SystemPowerKind: systemPowerKind,
+            Fan1Rpm: hasHoverHardwareState ? hardwareState.Fan1Rpm : null,
+            Fan2Rpm: hasHoverHardwareState ? hardwareState.Fan2Rpm : null,
+            Fan1TargetRpm: hasHoverHardwareState ? hardwareState.Fan1TargetRpm : null,
+            Fan2TargetRpm: hasHoverHardwareState ? hardwareState.Fan2TargetRpm : null,
+            DgpuClockMhz: dgpuLive?.ClockMhz,
+            DgpuLoadPercent: dgpuLive?.LoadPercent);
     }
 
     internal static string BuildCompactToolTip()
@@ -189,23 +237,25 @@ internal static class DiagnosticsService
         var text = _buffer ??= new StringBuilder(MaxTooltipLength + 32);
         text.Clear();
 
-        // 1. Первая строка: режим ноутбука и сокращённый системный профиль (без слова "Режим:")
-        text.Append(snap.BiosModeFull);
-        if (!string.IsNullOrWhiteSpace(snap.ActiveProfileShort))
-            text.Append(' ').Append(snap.ActiveProfileShort);
+        // 1. Первая строка: режим и активный профиль
+        text.Append("⚡ ").Append(snap.BiosModeFull);
+        string prof = string.IsNullOrWhiteSpace(snap.ActiveProfileShort)
+            ? L.T("Штат.", "Def.", "默认")
+            : snap.ActiveProfileShort;
+        text.Append(" · ").Append(prof);
 
-        // 2. Вторая строка: CPU (отдельная строка — °C, частота ГГц, загрузка %)
-        AppendCpuLine(text, snap, includeLoad: true);
+        // 2. Вторая строка: CPU (только температура и мощность)
+        AppendCpuLine(text, snap);
 
-        // 3. Третья строка: dGPU (отдельная строка) или iGPU при отсутствии дискретной графики
-        AppendGpuLine(text, snap, verbose: true);
+        // 3. Третья строка: dGPU или iGPU (без частот и %)
+        AppendGpuLine(text, snap);
 
-        // 4. Четвёртая строка: лимит заряда и батарея (мощность + температура при наличии)
+        // 4. Четвёртая строка: явно Батарея (лимит, мощность, температура)
         int batStart = text.Length;
-        text.Append('\n').Append(snap.BatteryProtectionText);
+        text.Append('\n').Append(L.T("Бат: ", "Bat: ", "电池：")).Append(snap.BatteryProtectionText);
         if (snap.BatteryWatts.HasValue)
         {
-            text.Append(" • ");
+            text.Append(' ');
             AppendPower(text, snap.BatteryWatts.Value);
         }
         if (snap.BatteryTempC.HasValue)
@@ -217,37 +267,18 @@ internal static class DiagnosticsService
                 text.Length = beforeBatTemp;
         }
 
-        // 5. Пятая строка: вентиляторы (если помещаются без обрезки чисел)
+        // 5. Пятая строка: вентиляторы
         if (snap.Fan1Rpm.HasValue || snap.Fan2Rpm.HasValue)
             AppendFans(text, snap);
 
-        // Если подсказка переполнена, сначала аккуратно сокращаем второстепенные хвосты
         if (text.Length > MaxTooltipLength)
         {
-            text.Clear();
-            text.Append(snap.BiosModeShort);
-            if (!string.IsNullOrWhiteSpace(snap.ActiveProfileShort))
-                text.Append(' ').Append(snap.ActiveProfileShort);
-            AppendCpuLine(text, snap, includeLoad: true);
-            AppendGpuLine(text, snap, verbose: false);
-            text.Append('\n').Append(snap.BatteryProtectionText);
-            if (snap.BatteryWatts.HasValue)
-            {
-                text.Append(' ');
-                AppendPower(text, snap.BatteryWatts.Value);
-            }
-            if (text.Length > MaxTooltipLength)
-            {
-                text.Length = batStart > MaxTooltipLength ? MaxTooltipLength : batStart;
-            }
+            text.Length = batStart > MaxTooltipLength ? MaxTooltipLength : batStart;
         }
-
-        if (text.Length > MaxTooltipLength)
-            text.Length = MaxTooltipLength;
         return text.ToString();
     }
 
-    private static void AppendCpuLine(StringBuilder text, TrayTelemetrySnapshot snap, bool includeLoad)
+    private static void AppendCpuLine(StringBuilder text, TrayTelemetrySnapshot snap)
     {
         text.Append('\n').Append("CPU:");
         bool hasAny = false;
@@ -256,26 +287,23 @@ internal static class DiagnosticsService
             text.Append(' ').Append(snap.CpuTempC.Value).Append("°C");
             hasAny = true;
         }
-        if (snap.CpuFreqGhz.HasValue)
+        if (snap.CpuWatts.HasValue)
         {
-            text.Append(' ').Append(snap.CpuFreqGhz.Value.ToString("0.0")).Append("GHz");
-            hasAny = true;
-        }
-        if (includeLoad && snap.CpuLoadPercent.HasValue)
-        {
-            text.Append(' ').Append(snap.CpuLoadPercent.Value).Append('%');
+            text.Append(' ').Append(snap.CpuWatts.Value.ToString("0.0")).Append(L.T("Вт", "W", "W"));
             hasAny = true;
         }
         if (!hasAny)
             text.Append(" —");
     }
 
-    private static void AppendGpuLine(StringBuilder text, TrayTelemetrySnapshot snap, bool verbose)
+    private static void AppendGpuLine(StringBuilder text, TrayTelemetrySnapshot snap)
     {
         text.Append('\n');
         if (!snap.HasDiscreteGpu)
         {
             text.Append("iGPU: ").Append(snap.IgpuLabel);
+            if (snap.IgpuWatts is >= 0.2)
+                text.Append(' ').Append(snap.IgpuWatts.Value.ToString("0.0")).Append(L.T("Вт", "W", "W"));
             return;
         }
 
@@ -293,84 +321,71 @@ internal static class DiagnosticsService
         }
 
         text.Append("dGPU:");
-        bool hasMetrics = snap.DgpuTempC.HasValue || snap.DgpuWatts.HasValue || snap.DgpuClockMhz.HasValue;
-        if (!hasMetrics)
+        if (!snap.DgpuTempC.HasValue && !snap.DgpuWatts.HasValue)
         {
             text.Append(' ').Append(L.T("вкл", "on", "开"));
             return;
         }
-
         if (snap.DgpuTempC.HasValue)
             text.Append(' ').Append(snap.DgpuTempC.Value).Append("°C");
         if (snap.DgpuWatts.HasValue)
-            text.Append(' ').Append(snap.DgpuWatts.Value.ToString("0")).Append(L.T("Вт", "W", "W"));
-        if (verbose && snap.DgpuClockMhz.HasValue)
-            text.Append(' ').Append(snap.DgpuClockMhz.Value).Append("MHz");
-        if (snap.DgpuLoadPercent.HasValue)
-            text.Append(' ').Append(snap.DgpuLoadPercent.Value).Append('%');
+            text.Append(' ').Append(snap.DgpuWatts.Value.ToString("0.0")).Append(L.T("Вт", "W", "W"));
     }
 
-    private static (double? FreqGhz, int? LoadPercent) ReadPassiveCpuMetrics()
+    private static (double? CpuWatts, double? IgpuWatts) ReadPassiveCpuAndIgpuWatts()
     {
-        var cached = Volatile.Read(ref _cpuSample);
+        var cached = Volatile.Read(ref _packagePower);
         long now = Environment.TickCount64;
-        if (cached is not null && now - cached.Ticks < TelemetryCacheMilliseconds)
-            return (cached.FreqGhz, cached.LoadPercent);
+        if (cached is not null && now - cached.Ticks < CpuWattsCacheMilliseconds)
+            return (cached.CpuWatts, cached.IgpuWatts);
 
-        double? freqGhz = null;
-        try
+        double? cpuW = null;
+        double? igpuW = null;
+        lock (PdhGate)
         {
-            int count = Math.Clamp(Environment.ProcessorCount, 1, 64);
-            var infos = new ProcessorPowerInformation[count];
-            uint status = CallNtPowerInformation(
-                11,
-                IntPtr.Zero,
-                0,
-                infos,
-                (uint)(Marshal.SizeOf<ProcessorPowerInformation>() * count));
-            if (status == 0)
+            try
             {
-                uint maxCurrent = 0;
-                for (int i = 0; i < count; i++)
+                if (!_pdhInitAttempted)
                 {
-                    if (infos[i].CurrentMhz > maxCurrent)
-                        maxCurrent = infos[i].CurrentMhz;
-                }
-                if (maxCurrent > 0)
-                    freqGhz = maxCurrent / 1000.0;
-            }
-        }
-        catch { }
-
-        int? loadPercent = null;
-        try
-        {
-            if (GetSystemTimes(out ulong idle, out ulong kernel, out ulong user))
-            {
-                lock (CpuGate)
-                {
-                    if (_prevKernel != 0 || _prevUser != 0)
+                    _pdhInitAttempted = true;
+                    if (PdhOpenQueryW(null, IntPtr.Zero, out IntPtr q) == 0 && q != IntPtr.Zero)
                     {
-                        ulong dIdle = idle - _prevIdle;
-                        ulong dKernel = kernel - _prevKernel;
-                        ulong dUser = user - _prevUser;
-                        ulong total = dKernel + dUser;
-                        if (total > 0 && dIdle <= total)
+                        _pdhQuery = q;
+                        if (PdhAddEnglishCounterW(q, @"\Energy Meter(RAPL_Package0_PKG)\Power", IntPtr.Zero, out IntPtr pkg) == 0)
+                            _pdhPkgCounter = pkg;
+                        if (PdhAddEnglishCounterW(q, @"\Energy Meter(RAPL_Package0_PP1)\Power", IntPtr.Zero, out IntPtr pp1) == 0)
+                            _pdhPp1Counter = pp1;
+                    }
+                }
+
+                if (_pdhQuery != IntPtr.Zero && (_pdhPkgCounter != IntPtr.Zero || _pdhPp1Counter != IntPtr.Zero))
+                {
+                    if (PdhCollectQueryData(_pdhQuery) == 0)
+                    {
+                        if (_pdhPkgCounter != IntPtr.Zero
+                            && PdhGetFormattedCounterValue(_pdhPkgCounter, PdhFmtDouble, IntPtr.Zero, out var valPkg) == 0
+                            && valPkg.CStatus == 0)
                         {
-                            double busy = (double)(total - dIdle) / total * 100.0;
-                            loadPercent = (int)Math.Clamp(Math.Round(busy), 0, 100);
+                            double w = valPkg.DoubleValue / 1000.0;
+                            if (w is >= 0.05 and <= 250.0)
+                                cpuW = w;
+                        }
+                        if (_pdhPp1Counter != IntPtr.Zero
+                            && PdhGetFormattedCounterValue(_pdhPp1Counter, PdhFmtDouble, IntPtr.Zero, out var valPp1) == 0
+                            && valPp1.CStatus == 0)
+                        {
+                            double w = valPp1.DoubleValue / 1000.0;
+                            if (w is >= 0.05 and <= 150.0)
+                                igpuW = w;
                         }
                     }
-                    _prevIdle = idle;
-                    _prevKernel = kernel;
-                    _prevUser = user;
                 }
             }
+            catch { }
         }
-        catch { }
 
-        Volatile.Write(ref _cpuSample, new CpuSample(freqGhz, loadPercent, now));
-        return (freqGhz, loadPercent);
+        Volatile.Write(ref _packagePower, new PackagePowerSample(cpuW, igpuW, now));
+        return (cpuW, igpuW);
     }
 
     private static void TriggerAsyncActiveDgpuSample()
@@ -383,7 +398,6 @@ internal static class DiagnosticsService
             bool initialized = false;
             try
             {
-                // Дополнительная проверка перед самым обращением к NVML: никогда не будить спящую dGPU.
                 if (GpuController.GetDgpuPowerState(bypassCache: true) != GpuController.DgpuPowerState.Active)
                     return;
 
@@ -395,14 +409,11 @@ internal static class DiagnosticsService
 
                 int? temp = NvmlDeviceGetTemperature(dev, 0, out uint t) == 0 ? (int)t : null;
                 double? watts = NvmlDeviceGetPowerUsage(dev, out uint mw) == 0 ? mw / 1000.0 : null;
-                int? clock = NvmlDeviceGetClockInfo(dev, 0, out uint mhz) == 0 ? (int)mhz : null;
-                int? load = NvmlDeviceGetUtilizationRates(dev, out var util) == 0 ? (int)Math.Clamp(util.Gpu, 0u, 100u) : null;
-                Volatile.Write(ref _dgpuLive, new DgpuLiveSample(temp, watts, clock, load, Environment.TickCount64));
+                int? clockMhz = NvmlDeviceGetClockInfo(dev, 0, out uint mhz) == 0 && mhz > 0 ? (int)mhz : null;
+                int? loadPct = NvmlDeviceGetUtilizationRates(dev, out var util) == 0 ? Math.Clamp((int)util.Gpu, 0, 100) : null;
+                Volatile.Write(ref _dgpuLive, new DgpuLiveSample(temp, watts, clockMhz, loadPct, Environment.TickCount64));
             }
-            catch
-            {
-                // nvml.dll может отсутствовать или быть заблокирована; тихо оставляем только базовый статус
-            }
+            catch { }
             finally
             {
                 if (initialized)
@@ -422,32 +433,14 @@ internal static class DiagnosticsService
             text.Append('?');
     }
 
-    /// <summary>
-    /// Обороты вентиляторов вместе с целевыми, к которым их ведёт прошивка.
-    /// Если строка с целью не влезает в подсказку, остаются одни фактические:
-    /// обрезка посреди числа показала бы неверные обороты.
-    /// </summary>
     private static void AppendFans(StringBuilder text, TrayTelemetrySnapshot snap)
     {
         var start = text.Length;
-        text.Append('\n').Append(L.T("Вент.: ", "Fans: ", "风扇："));
-        var valuesStart = text.Length;
-        var target1 = snap.Fan1TargetRpm is > 0 ? snap.Fan1TargetRpm : null;
-        var target2 = snap.Fan2TargetRpm is > 0 ? snap.Fan2TargetRpm : null;
-        if (target1.HasValue || target2.HasValue)
-        {
-            AppendFan(text, snap.Fan1Rpm, target1);
-            text.Append(" / ");
-            AppendFan(text, snap.Fan2Rpm, target2);
-            if (text.Length <= MaxTooltipLength)
-                return;
-            text.Length = valuesStart;
-        }
-
+        text.Append('\n').Append(L.T("Вент: ", "Fans: ", "风扇："));
         AppendFan(text, snap.Fan1Rpm, null);
         text.Append('/');
         AppendFan(text, snap.Fan2Rpm, null);
-        text.Append(L.T(" об/мин", " RPM", " 转/分"));
+        text.Append(L.T(" об/м", " RPM", " 转"));
         if (text.Length > MaxTooltipLength)
             text.Length = start;
     }

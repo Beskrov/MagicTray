@@ -34,7 +34,17 @@ internal enum ProfileTrigger
     OnExternalMonitorConnected = 8,
     OnExternalMonitorDisconnected = 16,
     OnSessionLock = 32,
-    OnSessionUnlock = 64
+    OnSessionUnlock = 64,
+    OnSchedule = 128
+}
+
+[Flags]
+internal enum ProfileCondition
+{
+    None = 0,
+    RequireAc = 1,
+    RequireBattery = 2,
+    RequireExternalMonitor = 4
 }
 
 /// <summary>
@@ -73,6 +83,9 @@ internal sealed class SystemProfileService : IDisposable
         public ExtendedTools.DisplayColorPreset? ColorPreset { get; set; }
 
         public ProfileTrigger Triggers { get; set; } = ProfileTrigger.None;
+        public ProfileCondition Conditions { get; set; } = ProfileCondition.None;
+        public int ScheduleStartHour { get; set; } = 22;
+        public int ScheduleEndHour { get; set; } = 7;
         public int LowBatteryThresholdPercent { get; set; } = 25;
 
         public List<string> LaunchApps { get; set; } = [];
@@ -96,9 +109,7 @@ internal sealed class SystemProfileService : IDisposable
         "system", "wininit", "taskmgr", "MagicTray"
     };
 
-    private static string AppDataDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MagicTray");
+    private static string AppDataDir => AppPaths.DataDir;
 
     internal static string ConfigPath => Path.Combine(AppDataDir, "system_profiles.json");
     private static string BaselinePath => Path.Combine(AppDataDir, "session_profile_baseline.json");
@@ -117,10 +128,13 @@ internal sealed class SystemProfileService : IDisposable
     private int _lastScreenCount;
     private CancellationTokenSource? _powerDebounceCts;
     private readonly Lock _powerDebounceLock = new();
+    private System.Windows.Forms.Timer? _scheduleTimer;
     private bool _disposed;
 
     private static volatile string? _activeProfileShortName;
+    private static volatile string? _activeProfileFullName;
     internal static string? ActiveProfileShortName => _activeProfileShortName;
+    internal static string? ActiveProfileFullName => _activeProfileFullName;
 
     internal int ActiveSlot => _activeSlot;
 
@@ -171,6 +185,7 @@ internal sealed class SystemProfileService : IDisposable
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
+        SyncScheduleTimer();
     }
 
     /// <summary>
@@ -379,16 +394,72 @@ internal sealed class SystemProfileService : IDisposable
         return false;
     }
 
+    internal static bool EvaluateTriggerMatch(
+        SystemProfile p,
+        ProfileTrigger firedEvent,
+        bool onAc,
+        int screenCount,
+        TimeSpan localTime,
+        int? currentBatteryPercent = null)
+    {
+        if (firedEvent == ProfileTrigger.None || !p.Enabled || !p.Triggers.HasFlag(firedEvent))
+            return false;
+
+        if (firedEvent == ProfileTrigger.OnLowBattery
+            && currentBatteryPercent.HasValue
+            && currentBatteryPercent.Value > Math.Clamp(p.LowBatteryThresholdPercent, 5, 60))
+        {
+            return false;
+        }
+
+        if (firedEvent == ProfileTrigger.OnSchedule)
+        {
+            int start = Math.Clamp(p.ScheduleStartHour, 0, 23);
+            int end = Math.Clamp(p.ScheduleEndHour, 0, 23);
+            int hour = Math.Clamp(localTime.Hours, 0, 23);
+            bool inWindow = start == end
+                ? hour == start
+                : start < end
+                    ? (hour >= start && hour < end)
+                    : (hour >= start || hour < end);
+            if (!inWindow)
+                return false;
+        }
+
+        if (p.Conditions.HasFlag(ProfileCondition.RequireAc) && !onAc)
+            return false;
+        if (p.Conditions.HasFlag(ProfileCondition.RequireBattery) && onAc)
+            return false;
+        if (p.Conditions.HasFlag(ProfileCondition.RequireExternalMonitor) && screenCount <= 1)
+            return false;
+
+        return true;
+    }
+
     internal static SystemProfile? FindTriggeredProfile(
         IReadOnlyList<SystemProfile> profiles,
         ProfileTrigger trigger,
-        int? currentBatteryPercent = null)
+        int? currentBatteryPercent = null,
+        bool? onAc = null,
+        int? screenCount = null,
+        TimeSpan? localTime = null)
     {
         if (trigger == ProfileTrigger.None)
             return null;
 
+        bool actualAc = onAc ?? true;
+        int actualScreens = screenCount ?? 2;
+        TimeSpan actualTime = localTime ?? DateTime.Now.TimeOfDay;
+
         foreach (var p in profiles)
         {
+            if (onAc.HasValue || screenCount.HasValue || p.Conditions != ProfileCondition.None || trigger == ProfileTrigger.OnSchedule)
+            {
+                if (!EvaluateTriggerMatch(p, trigger, actualAc, actualScreens, actualTime, currentBatteryPercent))
+                    continue;
+                return p;
+            }
+
             if (!p.Enabled || !p.Triggers.HasFlag(trigger))
                 continue;
 
@@ -522,6 +593,34 @@ internal sealed class SystemProfileService : IDisposable
 
         if (!string.Equals(savedHwKey, hwKey, StringComparison.OrdinalIgnoreCase))
             HardwareSettings.LastProfilesHardwareKey = hwKey;
+    }
+
+    internal static IReadOnlyList<(int SlotIndex, string Name)> GetProfileSlotNamesForUi()
+    {
+        try
+        {
+            if (File.Exists(ConfigPath))
+            {
+                var loaded = JsonSerializer.Deserialize<List<SystemProfile>>(File.ReadAllText(ConfigPath));
+                if (loaded is { Count: > 0 })
+                {
+                    var result = new List<(int, string)>(5);
+                    for (int i = 0; i < 5; i++)
+                    {
+                        var found = loaded.FirstOrDefault(p => p.SlotIndex == i);
+                        string name = found is not null && !string.IsNullOrWhiteSpace(found.Name)
+                            ? found.Name.Trim()
+                            : L.T($"Профиль #{i + 1}", $"Profile #{i + 1}", $"方案 #{i + 1}");
+                        result.Add((i, name));
+                    }
+                    return result;
+                }
+            }
+        }
+        catch { }
+
+        var defs = CreateHardwareDefaults(HardwareCapabilities.Current);
+        return defs.Select(p => (p.SlotIndex, p.Name)).ToList();
     }
 
     private void SaveToDisk()
@@ -674,6 +773,7 @@ internal sealed class SystemProfileService : IDisposable
     {
         _activeSlot = -1;
         _activeProfileShortName = null;
+        _activeProfileFullName = null;
         _ = Task.Run(async () =>
         {
             try
@@ -1050,6 +1150,7 @@ internal sealed class SystemProfileService : IDisposable
             LaunchConfiguredApps(p.LaunchApps);
 
             _activeSlot = p.SlotIndex;
+            _activeProfileFullName = p.Name;
             _activeProfileShortName = FormatShortProfileName(p.Name);
             _updateTrayIcon();
             ActiveStateChanged?.Invoke();
@@ -1406,7 +1507,7 @@ internal sealed class SystemProfileService : IDisposable
             if (onAc) Interlocked.Exchange(ref _lastLowBatteryFired, 0);
 
             var trig = onAc ? ProfileTrigger.OnAcConnected : ProfileTrigger.OnBattery;
-            var matched = FindTriggeredProfile(snapshot, trig);
+            var matched = FindTriggeredProfile(snapshot, trig, null, onAc, Screen.AllScreens.Length, DateTime.Now.TimeOfDay);
             if (matched is not null)
             {
                 string reason = onAc
@@ -1419,7 +1520,7 @@ internal sealed class SystemProfileService : IDisposable
 
         if (!onAc && pct > 0 && Interlocked.Exchange(ref _lastLowBatteryFired, 1) == 0)
         {
-            var matchedLow = FindTriggeredProfile(snapshot, ProfileTrigger.OnLowBattery, pct);
+            var matchedLow = FindTriggeredProfile(snapshot, ProfileTrigger.OnLowBattery, pct, onAc, Screen.AllScreens.Length, DateTime.Now.TimeOfDay);
             if (matchedLow is not null)
                 ApplyProfileSlot(matchedLow.SlotIndex, L.T($"Заряд {pct}%", $"Battery {pct}%", $"电量 {pct}%"), isUnattendedAutoTrigger: true);
             else
@@ -1451,7 +1552,7 @@ internal sealed class SystemProfileService : IDisposable
         List<SystemProfile> snapshot;
         lock (_gate) snapshot = _profiles.ToList();
 
-        var matched = FindTriggeredProfile(snapshot, trig);
+        var matched = FindTriggeredProfile(snapshot, trig, null, SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online, count, DateTime.Now.TimeOfDay);
         if (matched is not null)
         {
             string reason = connected
@@ -1478,7 +1579,7 @@ internal sealed class SystemProfileService : IDisposable
         List<SystemProfile> snapshot;
         lock (_gate) snapshot = _profiles.ToList();
 
-        var matched = FindTriggeredProfile(snapshot, trig);
+        var matched = FindTriggeredProfile(snapshot, trig, null, SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online, Screen.AllScreens.Length, DateTime.Now.TimeOfDay);
         if (matched is not null)
             ApplyProfileSlot(matched.SlotIndex, trig == ProfileTrigger.OnSessionLock ? "Win+L" : L.T("Разблокировка", "Unlock", "解锁"), isUnattendedAutoTrigger: true);
     }
@@ -1486,6 +1587,48 @@ internal sealed class SystemProfileService : IDisposable
     internal void DisableScenarios()
     {
         ScenariosEnabled = false;
+        SyncScheduleTimer();
+    }
+
+    internal void SyncScheduleTimer()
+    {
+        if (_disposed)
+            return;
+        bool needSchedule;
+        lock (_gate)
+            needSchedule = ScenariosEnabled && _profiles.Any(p => p.Enabled && p.Triggers.HasFlag(ProfileTrigger.OnSchedule));
+
+        if (!needSchedule)
+        {
+            _scheduleTimer?.Stop();
+            return;
+        }
+
+        if (_scheduleTimer is null)
+        {
+            _scheduleTimer = new System.Windows.Forms.Timer { Interval = 60_000 };
+            _scheduleTimer.Tick += (_, _) => EvaluateScheduleTriggers();
+        }
+        if (!_scheduleTimer.Enabled)
+            _scheduleTimer.Start();
+    }
+
+    private void EvaluateScheduleTriggers()
+    {
+        if (_disposed || !ScenariosEnabled)
+            return;
+
+        List<SystemProfile> snapshot;
+        lock (_gate) snapshot = _profiles.ToList();
+        bool onAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+        var matched = FindTriggeredProfile(snapshot, ProfileTrigger.OnSchedule, null, onAc, Screen.AllScreens.Length, DateTime.Now.TimeOfDay);
+        if (matched is not null && _activeSlot != matched.SlotIndex)
+        {
+            ApplyProfileSlot(
+                matched.SlotIndex,
+                L.T($"Расписание ({matched.ScheduleStartHour:00}–{matched.ScheduleEndHour:00})", $"Schedule ({matched.ScheduleStartHour:00}–{matched.ScheduleEndHour:00})", $"定时 ({matched.ScheduleStartHour:00}–{matched.ScheduleEndHour:00})"),
+                isUnattendedAutoTrigger: true);
+        }
     }
 
     // --- Графический редактор 5 профилей и сценариев ---
@@ -1826,6 +1969,18 @@ internal sealed class SystemProfileService : IDisposable
         var cbTrigMonOn = new CheckBox { Text = L.T("При подключении внешнего монитора", "When external monitor connected", "连接外接显示器时"), AutoSize = true };
         var cbTrigMonOff = new CheckBox { Text = L.T("При отключении внешнего монитора", "When external monitor disconnected", "断开外接显示器时"), AutoSize = true };
         var cbTrigLock = new CheckBox { Text = L.T("При блокировке экрана (Win + L)", "On screen lock (Win + L)", "锁屏时 (Win + L)"), AutoSize = true };
+        var schedRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = new Padding(0) };
+        var cbTrigSchedule = new CheckBox { Text = L.T("По расписанию (часы):", "On schedule (hours):", "定时生效（小时）："), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 3, 6, 0) };
+        var numSchedStart = new NumericUpDown { Minimum = 0, Maximum = 23, Width = ThemePalette.Scale(form, 48) };
+        var numSchedEnd = new NumericUpDown { Minimum = 0, Maximum = 23, Width = ThemePalette.Scale(form, 48) };
+        schedRow.Controls.AddRange([cbTrigSchedule, numSchedStart, new Label { Text = "–", AutoSize = true, Margin = ThemePalette.ScalePadding(form, 3, 5, 3, 0) }, numSchedEnd]);
+
+        var condRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 4, 0, 2) };
+        var cbCondAc = new CheckBox { Text = L.T("Только от AC", "Only on AC", "仅插电"), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 0) };
+        var cbCondBat = new CheckBox { Text = L.T("Только от батареи", "Only on battery", "仅电池"), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 0) };
+        var cbCondMon = new CheckBox { Text = L.T("С внешним монитором", "With external monitor", "仅连接外接屏"), AutoSize = true };
+        condRow.Controls.AddRange([cbCondAc, cbCondBat, cbCondMon]);
+
         var lblTriggerInactiveWarning = new Label
         {
             Text = L.T(
@@ -1839,7 +1994,7 @@ internal sealed class SystemProfileService : IDisposable
             Visible = false,
             Margin = ThemePalette.ScalePadding(form, 0, 4, 0, 2)
         };
-        trigFlow.Controls.AddRange([cbTrigBat, cbTrigAc, cbTrigLow, cbTrigMonOn, cbTrigMonOff, cbTrigLock, lblTriggerInactiveWarning]);
+        trigFlow.Controls.AddRange([cbTrigBat, cbTrigAc, cbTrigLow, cbTrigMonOn, cbTrigMonOff, cbTrigLock, schedRow, condRow, lblTriggerInactiveWarning]);
 
         var txtLaunch = new TextBox { Width = ThemePalette.Scale(form, 300), PlaceholderText = "steam.exe; C:\\Tools\\app.exe" };
         var txtClose = new TextBox { Width = ThemePalette.Scale(form, 300), PlaceholderText = "qbittorrent; chrome" };
@@ -1934,23 +2089,30 @@ internal sealed class SystemProfileService : IDisposable
 
         AddSectionHeader(L.T("Сценарий (события 0% фона) и программы", "Scenario (0% idle events) & Apps", "事件触发场景与程序"));
         AddRow(L.T("Триггеры Windows:", "Windows triggers:", "Windows 事件触发："), trigFlow, L.T(
-            "События, при которых этот профиль включится сам (работает, только если вверху окна включена главная галочка автопереключения).",
-            "Events that automatically activate this profile (requires the top auto-switch checkbox to be enabled).",
-            "满足所选事件时自动切换至此配置（需同时勾选窗口顶部的自动切换总开关）。"));
+            "События, при которых этот профиль включится сам (требует галочку вверху окна).\n" +
+            "Фильтры «Только от AC / батареи / с внешним монитором» сужают выбранный триггер по условию «И» и не конфликтуют с другими правилами.\n" +
+            "Важно: если включён сценарий «При переходе на батарею» или «При подключении зарядки», классическая «Автоэкономия от батареи» автоматически уступает ему и не мешает.",
+            "Events that activate this profile (requires the top auto-switch checkbox).\n" +
+            "Filters (Only on AC / battery / external monitor) narrow the trigger with AND logic.\n" +
+            "Note: if AC/Battery scenarios are active, classic Auto Battery Saver yields automatically so they never collide.",
+            "满足所选事件时自动切换（需开启顶部总开关）。\n过滤条件采用“与”逻辑精简触发时机；开启插拔电源场景后，传统自动省电会自动让出优先级避免冲突。"));
         tip.SetToolTip(cbTrigBat, L.T("Сработает при отключении зарядки (переход на аккумулятор).", "Fires when AC charger is unplugged (battery power).", "拔掉电源切换至电池供电时触发。"));
         tip.SetToolTip(cbTrigAc, L.T("Сработает при подключении блока питания к сети.", "Fires when AC charger is plugged in.", "接通电源适配器时触发。"));
         tip.SetToolTip(cbTrigLow, L.T("Сработает на батарее, когда заряд опустится до 25% или ниже.", "Fires on battery when remaining charge reaches ≤ 25%.", "电池电量降至 25% 或以下时触发。"));
         tip.SetToolTip(cbTrigMonOn, L.T("Сработает при подключении второго монитора (HDMI / Type-C).", "Fires when an external monitor is connected.", "连接外接显示器时触发。"));
         tip.SetToolTip(cbTrigMonOff, L.T("Сработает при отключении внешнего монитора.", "Fires when the external monitor is disconnected.", "断开外接显示器时触发。"));
         tip.SetToolTip(cbTrigLock, L.T("Сработает при блокировке экрана Windows (Win + L).", "Fires when Windows locks the screen (Win + L).", "锁屏 (Win + L) 时触发。"));
+        tip.SetToolTip(cbCondAc, L.T("Доп. фильтр «И»: триггер сверху сработает только если ноутбук подключён к розетке (не конфликтует с другими профилями).", "AND filter: trigger activates only while on AC charger (does not conflict with other profiles).", "“与”过滤条件：仅在插电时允许触发（与其他方案不冲突）。"));
+        tip.SetToolTip(cbCondBat, L.T("Доп. фильтр «И»: триггер сверху сработает только при работе от батареи (удобно для ночного расписания).", "AND filter: trigger activates only while on battery (great with schedule).", "“与”过滤条件：仅在使用电池时允许触发。"));
+        tip.SetToolTip(cbCondMon, L.T("Доп. фильтр «И»: триггер сверху сработает только при подключённом внешнем мониторе.", "AND filter: trigger activates only when an external monitor is connected.", "“与”过滤条件：仅在连接外接显示器时允许触发。"));
         AddRow(L.T("Запустить программы (;):", "Launch apps (;):", "启动程序 (;)："), txtLaunch, L.T(
-            "Программы или пути к .exe через точку с запятой (;), которые запустятся при включении этого профиля (пример: steam.exe; C:\\Tools\\app.exe).",
-            "Programs or .exe paths separated by ';' to launch when this profile activates (e.g. steam.exe; C:\\Tools\\app.exe).",
-            "启用此配置时自动启动的程序列表（以分号 ';' 分隔）。"));
+            "Что писать: имя файла из PATH или полный путь к .exe, несколько — через точку с запятой (;). Пример: steam.exe; C:\\Tools\\Monitor.exe.",
+            "Format: executable name or full path to .exe separated by ';'. Example: steam.exe; C:\\Tools\\Monitor.exe.",
+            "格式：文件名或 .exe 完整路径，多个用分号 ';' 分隔。示例：steam.exe; C:\\Tools\\Monitor.exe。"));
         AddRow(L.T("Закрыть процессы (;):", "Close processes (;):", "关闭进程 (;)："), txtClose, L.T(
-            "Имена процессов без .exe через точку с запятой (;), которые мягко закроются при включении этого профиля (пример: qbittorrent; chrome).",
-            "Process names (without .exe) separated by ';' to close when this profile activates (e.g. qbittorrent; chrome).",
-            "启用此配置时自动关闭的进程名列表（无需 .exe，以分号 ';' 分隔）。"));
+            "Что писать: имена процессов БЕЗ «.exe» (как в Диспетчере задач → Подробности), через ';'. Пример: qbittorrent; chrome. Системные процессы защищены и не закрываются.",
+            "Format: process names WITHOUT '.exe' separated by ';'. Example: qbittorrent; chrome. Critical Windows processes are protected.",
+            "格式：不含 .exe 的进程名，多个用 ';' 分隔。示例：qbittorrent; chrome。系统关键进程受保护不会被关闭。"));
 
         editorScroll.Controls.Add(ed);
         body.Controls.Add(leftCol, 0, 0);
@@ -1970,12 +2132,14 @@ internal sealed class SystemProfileService : IDisposable
         void UpdateTriggerInactiveWarning()
         {
             bool anyTrigger = cbTrigBat.Checked || cbTrigAc.Checked || cbTrigLow.Checked
-                || cbTrigMonOn.Checked || cbTrigMonOff.Checked || cbTrigLock.Checked;
+                || cbTrigMonOn.Checked || cbTrigMonOff.Checked || cbTrigLock.Checked || cbTrigSchedule.Checked;
             lblTriggerInactiveWarning.Visible = anyTrigger && !cbScenariosGlobal.Checked;
+            numSchedStart.Enabled = cbTrigSchedule.Checked;
+            numSchedEnd.Enabled = cbTrigSchedule.Checked;
         }
 
         cbScenariosGlobal.CheckedChanged += (_, _) => UpdateTriggerInactiveWarning();
-        foreach (var cbTrig in new[] { cbTrigBat, cbTrigAc, cbTrigLow, cbTrigMonOn, cbTrigMonOff, cbTrigLock })
+        foreach (var cbTrig in new[] { cbTrigBat, cbTrigAc, cbTrigLow, cbTrigMonOn, cbTrigMonOff, cbTrigLock, cbTrigSchedule })
             cbTrig.CheckedChanged += (_, _) => UpdateTriggerInactiveWarning();
 
         void UpdateCpuEffectiveLabel()
@@ -2052,6 +2216,12 @@ internal sealed class SystemProfileService : IDisposable
             cbTrigMonOn.Checked = p.Triggers.HasFlag(ProfileTrigger.OnExternalMonitorConnected);
             cbTrigMonOff.Checked = p.Triggers.HasFlag(ProfileTrigger.OnExternalMonitorDisconnected);
             cbTrigLock.Checked = p.Triggers.HasFlag(ProfileTrigger.OnSessionLock);
+            cbTrigSchedule.Checked = p.Triggers.HasFlag(ProfileTrigger.OnSchedule);
+            numSchedStart.Value = Math.Clamp(p.ScheduleStartHour, 0, 23);
+            numSchedEnd.Value = Math.Clamp(p.ScheduleEndHour, 0, 23);
+            cbCondAc.Checked = p.Conditions.HasFlag(ProfileCondition.RequireAc);
+            cbCondBat.Checked = p.Conditions.HasFlag(ProfileCondition.RequireBattery);
+            cbCondMon.Checked = p.Conditions.HasFlag(ProfileCondition.RequireExternalMonitor);
 
             txtLaunch.Text = string.Join("; ", p.LaunchApps);
             txtClose.Text = string.Join("; ", p.CloseProcesses);
@@ -2093,7 +2263,15 @@ internal sealed class SystemProfileService : IDisposable
             if (cbTrigMonOn.Checked) tr |= ProfileTrigger.OnExternalMonitorConnected;
             if (cbTrigMonOff.Checked) tr |= ProfileTrigger.OnExternalMonitorDisconnected;
             if (cbTrigLock.Checked) tr |= ProfileTrigger.OnSessionLock;
+            if (cbTrigSchedule.Checked) tr |= ProfileTrigger.OnSchedule;
             p.Triggers = tr;
+            p.ScheduleStartHour = (int)numSchedStart.Value;
+            p.ScheduleEndHour = (int)numSchedEnd.Value;
+            ProfileCondition cond = ProfileCondition.None;
+            if (cbCondAc.Checked) cond |= ProfileCondition.RequireAc;
+            if (cbCondBat.Checked) cond |= ProfileCondition.RequireBattery;
+            if (cbCondMon.Checked) cond |= ProfileCondition.RequireExternalMonitor;
+            p.Conditions = cond;
 
             p.LaunchApps = txtLaunch.Text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             p.CloseProcesses = txtClose.Text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
@@ -2113,6 +2291,7 @@ internal sealed class SystemProfileService : IDisposable
             SaveUiToSlot(selectedSlot);
             lock (_gate) _profiles = working.Select(CloneProfile).ToList();
             SaveToDisk();
+            SyncScheduleTimer();
             ApplyProfileSlot(selectedSlot);
             RefreshSlotList();
         };
@@ -2185,6 +2364,9 @@ internal sealed class SystemProfileService : IDisposable
         RefreshRateHz = p.RefreshRateHz,
         ColorPreset = p.ColorPreset,
         Triggers = p.Triggers,
+        Conditions = p.Conditions,
+        ScheduleStartHour = p.ScheduleStartHour,
+        ScheduleEndHour = p.ScheduleEndHour,
         LowBatteryThresholdPercent = p.LowBatteryThresholdPercent,
         LaunchApps = [.. p.LaunchApps],
         CloseProcesses = [.. p.CloseProcesses]
@@ -2203,5 +2385,8 @@ internal sealed class SystemProfileService : IDisposable
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.SessionSwitch -= OnSessionSwitch;
+        _scheduleTimer?.Stop();
+        _scheduleTimer?.Dispose();
+        _scheduleTimer = null;
     }
 }

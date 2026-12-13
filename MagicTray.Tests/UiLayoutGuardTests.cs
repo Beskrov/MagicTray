@@ -364,7 +364,7 @@ public sealed partial class UiLayoutGuardTests
         string[] labels =
         [
             "⚡\nПульт",
-            "🎮\nГрафика",
+            "📈\nМощность",
             "🔋\nПитание",
             "🖥\nЭкран",
             "⌨\nХоткеи",
@@ -755,6 +755,28 @@ public sealed partial class UiLayoutGuardTests
                             hoverIssues.Count == 0,
                             $"TrayHoverCardPopup overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", hoverIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    foreach (Form extraDlg in new[]
+                    {
+                        SystemHygieneService.BuildDialogForTest(),
+                        HardwareHealthCheckService.BuildDialogForTest(),
+                        LiveTelemetryMiniMonitorForm.CreateForLayoutTest(),
+                        LiveTelemetryMiniMonitorForm.BuildSettingsDialogForTest(),
+                        DdcBrightnessController.BuildDialogForTest()
+                    })
+                    {
+                        using (extraDlg)
+                        {
+                            extraDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                            _ = extraDlg.Handle;
+                            ThemePalette.EnsureFormFitsContent(extraDlg, workingAreaOverride: wa);
+                            var issues = ThemePalette.InspectLayoutOverflow(extraDlg);
+                            Assert.True(
+                                issues.Count == 0,
+                                $"{extraDlg.Text} overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                                + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        }
                     }
 
                     var amdX16PlusProfile = HardwareCapabilities.Classify(new HardwareProbeInput(

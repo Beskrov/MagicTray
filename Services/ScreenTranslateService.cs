@@ -362,7 +362,11 @@ internal static class ScreenTranslateService
         IReadOnlyList<TranslatedOverlayBox> boxes,
         Size canvasSize)
     {
-        g.DrawImageUnscaled(screenshot, 0, 0);
+        g.DrawImage(
+            screenshot,
+            new Rectangle(0, 0, canvasSize.Width, canvasSize.Height),
+            new Rectangle(0, 0, screenshot.Width, screenshot.Height),
+            GraphicsUnit.Pixel);
         // Лёгкое затемнение фона отделяет переводные карточки от пёстрых сайтов и интерфейсов.
         using (var veil = new SolidBrush(Color.FromArgb(62, 6, 10, 18)))
             g.FillRectangle(veil, 0, 0, canvasSize.Width, canvasSize.Height);

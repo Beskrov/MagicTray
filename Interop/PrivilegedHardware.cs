@@ -248,6 +248,9 @@ internal static class PrivilegedHardware
     internal static Task<bool> TryRunIdleServicesTaskAsync(string spec, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, "--apply-idle-services", spec));
 
+    internal static Task<bool> TryRunHygieneTaskAsync(string spec, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-hygiene", spec));
+
     internal static bool TryRunGpuOcTaskSync(int coreMhz, int memMhz, Elevation elevation = Elevation.Never)
         => TryRunTask(elevation, "--apply-gpu-oc", $"{coreMhz},{memMhz}");
 
@@ -409,6 +412,7 @@ internal static class PrivilegedHardware
         or "--apply-charge-turbo"
         or "--apply-gpu-oc"
         or "--apply-idle-services"
+        or "--apply-hygiene"
         or "--apply-camera-off"
         or "--apply-camera-pnp"
         or "--apply-camera-bios-restore"
@@ -496,6 +500,8 @@ internal static class PrivilegedHardware
                 return StartupManager.SetElevatedStartupTask(elevatedStartup);
             case "--apply-idle-services":
                 return IdleTriggerService.RunCli(value) == 0;
+            case "--apply-hygiene":
+                return SystemHygieneService.RunCli(value) == 0;
             case "--apply-gpu-oc":
                 return GpuOverclockController.RunCli(value) == 0;
             case "--grant-brightness-access":

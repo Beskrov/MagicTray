@@ -44,6 +44,43 @@ internal sealed class BatteryProtectionService : IDisposable
         RestoreLimit
     }
 
+    internal enum OverheatGuardDecision
+    {
+        None = 0,
+        TriggerThermalPause = 1,
+        ReleaseThermalPause = 2
+    }
+
+    internal static OverheatGuardDecision EvaluateOverheatGuard(
+        int? batteryTempC,
+        bool onAc,
+        bool guardEnabled,
+        bool currentlyThrottled)
+    {
+        if (!guardEnabled || SafeModeService.IsSafeMode)
+            return currentlyThrottled ? OverheatGuardDecision.ReleaseThermalPause : OverheatGuardDecision.None;
+
+        if (!onAc)
+            return currentlyThrottled ? OverheatGuardDecision.ReleaseThermalPause : OverheatGuardDecision.None;
+
+        if (batteryTempC is >= 42 && !currentlyThrottled)
+            return OverheatGuardDecision.TriggerThermalPause;
+
+        if (batteryTempC is <= 38 && currentlyThrottled)
+            return OverheatGuardDecision.ReleaseThermalPause;
+
+        return OverheatGuardDecision.None;
+    }
+
+    internal static bool IsCalibrationReminderDue(DateTime? lastCalUtc, DateTime nowUtc, int reminderDays)
+    {
+        if (reminderDays <= 0)
+            return false;
+        if (!lastCalUtc.HasValue)
+            return true;
+        return (nowUtc - lastCalUtc.Value).TotalDays >= reminderDays;
+    }
+
     /// <summary>
     /// Определяет следующий шаг разовой зарядки до 100% с 25-минутной выдержкой для калибровки батареи:
     /// - не отменяет режим по !onAc, если кабель ещё ни разу не подключался после включения;
@@ -127,6 +164,8 @@ internal sealed class BatteryProtectionService : IDisposable
             AppLog.Info($"Charge-once complete (onAc={onAc}, percent={percent}%, fullReachedUtc={HardwareSettings.ChargeOnceFullReachedUtc:O}), restoring {targetMode}");
             if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(targetMode))
             {
+                if (HardwareSettings.ChargeOnceFullReachedUtc.HasValue)
+                    HardwareSettings.LastBatteryFullCalibrationUtc = nowUtc;
                 HardwareSettings.ChargeOnceReturnMode = null;
                 HardwareSettings.BatteryProtection = targetMode;
                 HardwareSettings.PreferredBatteryProtection = targetMode;

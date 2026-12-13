@@ -16,7 +16,8 @@ internal static class CameraSoftMuteSelfTest
         double MeanLuma,
         byte MaxChannel,
         double StdDev,
-        int SampledPixels);
+        int SampledPixels,
+        double DarkPixelRatio = 0);
 
     internal enum SoftMuteStepStatus
     {
@@ -64,6 +65,7 @@ internal static class CameraSoftMuteSelfTest
 
         int step = Math.Max(1, totalPixels / 4096);
         int count = 0;
+        int darkCount = 0;
         double mean = 0;
         double m2 = 0;
         byte maxCh = 0;
@@ -80,6 +82,7 @@ internal static class CameraSoftMuteSelfTest
             if (b > maxCh) maxCh = b;
 
             double luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (luma <= 24.0) darkCount++;
             count++;
             double delta = luma - mean;
             mean += delta / count;
@@ -88,7 +91,8 @@ internal static class CameraSoftMuteSelfTest
         }
 
         double variance = count > 1 ? m2 / count : 0;
-        return new FrameLuminanceStats(mean, maxCh, Math.Sqrt(Math.Max(0, variance)), count);
+        double darkRatio = count > 0 ? (double)darkCount / count : 0;
+        return new FrameLuminanceStats(mean, maxCh, Math.Sqrt(Math.Max(0, variance)), count, darkRatio);
     }
 
     internal static FrameLuminanceStats AnalyzeYuy2Buffer(ReadOnlySpan<byte> yuy2Bytes)
@@ -99,6 +103,7 @@ internal static class CameraSoftMuteSelfTest
 
         int step = Math.Max(1, totalPixels / 4096);
         int count = 0;
+        int darkCount = 0;
         double mean = 0;
         double m2 = 0;
         byte maxY = 0;
@@ -107,6 +112,7 @@ internal static class CameraSoftMuteSelfTest
         {
             byte y = yuy2Bytes[p * 2];
             if (y > maxY) maxY = y;
+            if (y <= 24) darkCount++;
             count++;
             double delta = y - mean;
             mean += delta / count;
@@ -115,7 +121,8 @@ internal static class CameraSoftMuteSelfTest
         }
 
         double variance = count > 1 ? m2 / count : 0;
-        return new FrameLuminanceStats(mean, maxY, Math.Sqrt(Math.Max(0, variance)), count);
+        double darkRatio = count > 0 ? (double)darkCount / count : 0;
+        return new FrameLuminanceStats(mean, maxY, Math.Sqrt(Math.Max(0, variance)), count, darkRatio);
     }
 
     internal static bool IsBaselineTooDarkOrFlat(FrameLuminanceStats baseline)
@@ -128,6 +135,10 @@ internal static class CameraSoftMuteSelfTest
             return false;
 
         if (muted.MeanLuma <= 4.0 && muted.MaxChannel <= 20 && muted.StdDev <= 2.5)
+            return true;
+
+        // Заглушка-иконка от HONOR/HUAWEI multipinmft: чёрный фон (>=72% тёмных пикселей) + белая перечёркнутая камера в центре.
+        if (muted.DarkPixelRatio >= 0.72 && (baseline.DarkPixelRatio < 0.55 || muted.MeanLuma <= baseline.MeanLuma * 0.45))
             return true;
 
         // Ровный однотонный кадр при живой базовой картинке (например, limited-range black 16 или нулевой YUV).
@@ -509,11 +520,14 @@ internal static class CameraSoftMuteSelfTest
 
     internal static void ShowInteractiveDialog(IWin32Window? owner, Action? onSettingsChanged = null)
     {
+        IWin32Window? safeOwner = owner is Control ownerCtrl && (ownerCtrl.IsDisposed || ownerCtrl.Disposing || !ownerCtrl.IsHandleCreated)
+            ? null
+            : owner;
         using var form = BuildTestDialogInternal(onSettingsChanged);
-        if (owner is Form ownerForm)
+        if (safeOwner is Form ownerForm && !ownerForm.IsDisposed && !ownerForm.Disposing)
             form.ShowDialog(ownerForm);
-        else if (owner is not null)
-            form.ShowDialog(owner);
+        else if (safeOwner is not null)
+            form.ShowDialog(safeOwner);
         else
             form.ShowDialog();
     }
@@ -623,6 +637,16 @@ internal static class CameraSoftMuteSelfTest
             Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4)
         };
 
+        var btnEnableHardPnp = new Button
+        {
+            Text = L.T("Включить жёсткое отключение (PnP)", "Enable Hard PnP disable", "启用硬件级禁用 (PnP)"),
+            Tag = "warning",
+            Visible = false,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(form, 10, 5, 10, 5),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4)
+        };
+
         var btnClose = new Button
         {
             Text = L.T("Закрыть", "Close", "关闭"),
@@ -634,6 +658,7 @@ internal static class CameraSoftMuteSelfTest
 
         btnRow.Controls.Add(btnStart);
         btnRow.Controls.Add(btnEnableSpoof);
+        btnRow.Controls.Add(btnEnableHardPnp);
         btnRow.Controls.Add(btnClose);
 
         root.Controls.Add(lblIntro, 0, 0);
@@ -663,6 +688,17 @@ internal static class CameraSoftMuteSelfTest
             onSettingsChanged?.Invoke();
         };
 
+        btnEnableHardPnp.Click += (_, _) =>
+        {
+            HardwareSettings.CameraHardPnpDisable = true;
+            btnEnableHardPnp.Enabled = false;
+            lblStatus.Text = L.T(
+                "Жёсткое отключение камеры (PnP) включено для клавиши F8.",
+                "Hard PnP camera disable enabled for F8.",
+                "已为 F8 启用硬件级禁用 (PnP)。");
+            onSettingsChanged?.Invoke();
+        };
+
         btnStart.Click += async (_, _) =>
         {
             if (running)
@@ -671,6 +707,7 @@ internal static class CameraSoftMuteSelfTest
             running = true;
             btnStart.Enabled = false;
             btnEnableSpoof.Visible = false;
+            btnEnableHardPnp.Visible = false;
             cts = new CancellationTokenSource();
 
             try
@@ -705,6 +742,12 @@ internal static class CameraSoftMuteSelfTest
                         $"启用 BIOS 辅助 ({verifiedSpoofModel})");
                     btnEnableSpoof.Enabled = true;
                     btnEnableSpoof.Visible = true;
+                }
+                else if (result.Verdict == CameraSoftMuteVerdict.AllSoftFailed
+                    && !CameraMuteController.ShouldUseHardPnpDisable())
+                {
+                    btnEnableHardPnp.Enabled = true;
+                    btnEnableHardPnp.Visible = true;
                 }
 
                 ThemePalette.Apply(form);
