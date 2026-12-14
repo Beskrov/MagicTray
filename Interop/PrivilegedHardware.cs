@@ -200,6 +200,12 @@ internal static class PrivilegedHardware
     internal static bool TryRunCameraBiosTestTask(string modelOrRestore, Elevation elevation = Elevation.Interactive)
         => TryRunTask(elevation, "--apply-camera-bios-test", modelOrRestore);
 
+    internal static bool TryRunCameraMftChainTask(string mode, Elevation elevation = Elevation.Interactive)
+        => TryRunTask(elevation, "--apply-camera-mft-chain", mode);
+
+    internal static Task<bool> TryRunCameraMftChainTaskAsync(string mode, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-camera-mft-chain", mode));
+
     internal static Task<bool> TryRunBacklightTaskAsync(
         KeyboardBacklightLevel level, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, "--apply-keyboard-backlight", level.ToString()));
@@ -418,6 +424,7 @@ internal static class PrivilegedHardware
         or "--apply-camera-bios-restore"
         or "--apply-camera-bios-sync"
         or "--apply-camera-bios-test"
+        or "--apply-camera-mft-chain"
         or "--apply-touchpad-enabled"
         or "--apply-touchscreen-disabled"
         or "--apply-vbs-hvci"
@@ -485,6 +492,8 @@ internal static class PrivilegedHardware
                 return CameraMuteController.TrySyncBiosSpoofForOsdState(cameraSpoofOff);
             case "--apply-camera-bios-test":
                 return CameraMuteController.TryApplyCameraBiosTestModel(value);
+            case "--apply-camera-mft-chain":
+                return CameraMuteController.TryApplyMultipinMftChainCommand(value);
             case "--apply-touchpad-enabled" when bool.TryParse(value, out var tpEn):
                 return ExperimentalController.SetTouchpadEnabledDirect(tpEn);
             case "--apply-touchscreen-disabled" when bool.TryParse(value, out var tsDis):

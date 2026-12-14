@@ -216,12 +216,7 @@ internal sealed partial class DriverUpdateService
         // releases for BIOS so factory/retail demo images cannot outrank production BIOS).
         var updates = availableApiUpdates.Concat(availableSiteUpdates)
             .GroupBy(update => update.Component.Id)
-            .Select(group => group
-                .OrderByDescending(update => update.Component.Id == 23 && update.IsServiceRelease)
-                .ThenByDescending(update =>
-                    IsComparableVersion(update.Version, update.Component.CurrentVersion))
-                .ThenByDescending(update => VersionParts(update.Version), VersionPartComparer.Instance)
-                .First())
+            .Select(SelectBestPackageForComponent)
             .ToList();
         var availableVersions = apiVersions.ToDictionary(item => item.Key, item => item.Value);
         foreach (var item in siteVersions)
@@ -230,6 +225,11 @@ internal sealed partial class DriverUpdateService
                 || CompareVersions(item.Value, version) > 0)
                 availableVersions[item.Key] = item.Value;
         }
+        // Для камеры (ID 76) в каталоге одной модели могут быть пакеты разных веток
+        // (например 1.5.5279.389 от ArcSoft и 1.0.0.38 от multipinmft) — показываем
+        // пользователю именно ту ветку, которую выбрал SelectBestPackageForComponent.
+        foreach (var update in updates.Where(u => u.Component.Id == 76 && !string.IsNullOrWhiteSpace(u.Version)))
+            availableVersions[76] = update.Version;
         var components = FilterVisibleComponents(requestComponents, siteComponents, updates, availableVersions);
         foreach (var update in updates.Where(update => update.IsUpdate))
         {
@@ -242,6 +242,25 @@ internal sealed partial class DriverUpdateService
         var catalogMatched = availableApiUpdates.Count > 0 || apiVersions.Count > 0 || siteCatalogMatched;
         bool isComplete = siteCheckComplete || availableApiUpdates.Count > 0 || apiVersions.Count > 0;
         return new DriverCheckResult(components, updates, availableVersions, isComplete, catalogMatched, siteMatchedDescription, isComplete ? null : siteFailureDetails);
+    }
+
+    internal static DriverUpdate SelectBestPackageForComponent(IEnumerable<DriverUpdate> candidates)
+        => candidates
+            .OrderByDescending(update => update.Component.Id == 23 && update.IsServiceRelease)
+            .ThenByDescending(update =>
+                IsComparableVersion(update.Version, update.Component.CurrentVersion))
+            .ThenByDescending(update =>
+                update.Component.Id == 76 && HasMatchingMajorMinor(update.Version, update.Component.CurrentVersion))
+            .ThenByDescending(update => VersionParts(update.Version), VersionPartComparer.Instance)
+            .First();
+
+    private static bool HasMatchingMajorMinor(string candidateVersion, string installedVersion)
+    {
+        if (string.IsNullOrWhiteSpace(installedVersion) || installedVersion == "0")
+            return false;
+        var a = VersionParts(candidateVersion);
+        var b = VersionParts(installedVersion);
+        return a.Length >= 2 && b.Length >= 2 && a[0] == b[0] && a[1] == b[1];
     }
 
     internal static bool ShouldSkipSupportCatalog(
@@ -1421,9 +1440,13 @@ internal sealed partial class DriverUpdateService
             if (wildcardMatch.Success)
             {
                 var prefix = wildcardMatch.Groups[1].Value;
-                if (Regex.IsMatch(product.Description, $@"(?<![A-Za-z0-9]){Regex.Escape(prefix)}-[A-Za-z0-9]+(?![A-Za-z0-9])", RegexOptions.IgnoreCase))
+                var subPrefix = wildcardMatch.Groups[2].Value;
+                if (Regex.IsMatch(
+                    product.Description,
+                    $@"(?<![A-Za-z0-9]){Regex.Escape(prefix)}-{Regex.Escape(subPrefix)}[A-Za-z0-9]+(?![A-Za-z0-9])",
+                    RegexOptions.IgnoreCase))
                 {
-                    score = Math.Max(score, 95 + prefix.Length);
+                    score = Math.Max(score, 95 + prefix.Length + subPrefix.Length);
                     matchedHardwareCode = true;
                 }
             }
@@ -2300,7 +2323,7 @@ internal sealed partial class DriverUpdateService
     [GeneratedRegex("[^A-Za-z0-9]")]
     private static partial Regex NonAlphanumericPattern();
 
-    [GeneratedRegex(@"^([A-Za-z]{2,6})-XX(?:-PCB)?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^([A-Za-z]{2,6})-([A-Za-z]?)X{2,3}[A-Za-z]?(?:-PCB)?$", RegexOptions.IgnoreCase)]
     private static partial Regex WildcardModelPattern();
 
     [GeneratedRegex(@"\b[A-Za-z0-9]*\d[A-Za-z0-9-]{2,}\b")]
@@ -2399,6 +2422,7 @@ internal sealed partial class DriverUpdateService
         new(16, "BT", "Bluetooth"),
         new(18, "EgisFingerPrint", "Fingerprint"),
         new(23, "BIOS", "BIOS"),
+        new(38, "OSD", "HONOR OSD"),
         new(41, "Monitor", "Monitor"),
         new(52, "NFC", "NFC"),
         new(55, "PPM", "Intel PPM"),

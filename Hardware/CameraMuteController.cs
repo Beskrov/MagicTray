@@ -38,6 +38,9 @@ internal static class CameraMuteController
     private const string WindowsWebcamConsentPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
     private const string WindowsWebcamNonPackagedPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged";
     private const string MultipinMftClsid = "{0E313280-3169-4F41-A329-9E854169634F}";
+    internal const string PlatformDmftClsid = "{3D096DDE-8971-4AD5-98F9-C74F56492630}";
+    private const string BackupMftChainValueName = "MagicTrayOrigMftChain";
+    private const string CameraDeviceClassesPath = @"SYSTEM\CurrentControlSet\Control\DeviceClasses\{e5323777-f976-4f5b-9b55-b94699c46e44}";
 
     internal enum CameraMuteMode
     {
@@ -63,8 +66,14 @@ internal static class CameraMuteController
     private static IReadOnlyList<string>? _cachedDiscoveredModels;
     private static string? _cachedRealSmbiosProduct;
     private static bool _realSmbiosProbed;
-    private static bool _multipinBoundProbed;
-    private static bool? _cachedMultipinBound;
+    private static MultipinChainDiagnostics? _cachedMultipinChainDiag;
+    private static long _cachedMultipinChainTick;
+
+    internal sealed record MultipinChainDiagnostics(
+        bool? IsBound,
+        bool IsShadowedByChain,
+        bool HasBackupChain,
+        IReadOnlyList<string> ActiveChainClsids);
 
     internal sealed record CameraBiosSpoofDiagnostics(
         bool HasMultipinMft,
@@ -309,7 +318,8 @@ internal static class CameraMuteController
         bool hasAsvidMft = false,
         CameraMuteMode? resolvedMode = null,
         bool biosSpoofActive = false,
-        string? biosSpoofTarget = null)
+        string? biosSpoofTarget = null,
+        bool multipinChainShadowed = false)
     {
         string driver = hasSonixMft && hasMultipinMft ? "Sonix+Multipin"
             : hasMultipinMft ? "multipinmft"
@@ -318,6 +328,7 @@ internal static class CameraMuteController
             : "WindowsPrivacy";
 
         string modeNote = resolvedMode.HasValue ? $", Mode={resolvedMode.Value}" : "";
+        string chainNote = hasMultipinMft && multipinChainShadowed ? ", MultipinChainShadowed=True" : "";
         string modelNote = "";
         if (hasMultipinMft)
         {
@@ -341,7 +352,7 @@ internal static class CameraMuteController
             }
         }
 
-        return $"Driver={driver}{modeNote}, StudioEffects={studioEffectsActive}, HardPnp={hardPnpEnabled}{modelNote}";
+        return $"Driver={driver}{modeNote}, StudioEffects={studioEffectsActive}, HardPnp={hardPnpEnabled}{chainNote}{modelNote}";
     }
 
     internal static string GetCameraDiagnosticSummary()
@@ -363,6 +374,7 @@ internal static class CameraMuteController
         var mode = GetActiveCameraMuteMode();
         bool biosSpoof = ShouldUseCameraBiosSpoof();
         string? spoofTarget = biosSpoof ? ResolveTargetBiosSpoofModel() : null;
+        bool chainShadowed = hasMultipin && ProbeMultipinChainDiagnostics().IsShadowedByChain;
 
         return DescribeCameraDiagnosticStatus(
             hasSonix,
@@ -373,73 +385,250 @@ internal static class CameraMuteController
             hasAsvid,
             mode,
             biosSpoof,
-            spoofTarget);
+            spoofTarget,
+            chainShadowed);
+    }
+
+    internal static void InvalidateMultipinProbeCache()
+    {
+        _cachedMultipinChainDiag = null;
+        _cachedMultipinChainTick = 0;
+        _cachedCameraSpoofDiag = null;
+        _cachedCameraSpoofDiagTick = 0;
+    }
+
+    private static List<string> ParseRegMultiString(object? raw)
+    {
+        var items = new List<string>();
+        if (raw is string[] arr)
+        {
+            foreach (var s in arr)
+            {
+                string trimmed = s?.Trim() ?? string.Empty;
+                if (trimmed.Length > 0)
+                    items.Add(trimmed);
+            }
+        }
+        else if (raw is string single && !string.IsNullOrWhiteSpace(single))
+        {
+            foreach (var part in single.Split(['\0', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (part.Length > 0)
+                    items.Add(part);
+            }
+        }
+        return items;
     }
 
     /// <summary>
-    /// Проверяет, привязан ли CLSID multipinmft.dll к активному интерфейсу камеры в реестре DeviceClasses.
+    /// Проверяет, активен ли multipinmft.dll на интерфейсе камеры в DeviceClasses.
+    /// Учитывает правило Windows FrameServer: непустой список CameraDeviceMftCLSIDChain
+    /// полностью перекрывает одиночный параметр CameraDeviceMftClsid.
     /// </summary>
-    internal static bool? IsMultipinBoundToCameraInterface()
+    internal static MultipinChainDiagnostics ProbeMultipinChainDiagnostics(bool forceRefresh = false)
     {
-        if (_multipinBoundProbed)
-            return _cachedMultipinBound;
+        if (!forceRefresh
+            && _cachedMultipinChainDiag is not null
+            && Environment.TickCount64 - _cachedMultipinChainTick < 15_000)
+        {
+            return _cachedMultipinChainDiag;
+        }
 
+        bool hasMultipinFile = HasMultipinCameraMftDriver();
+        MultipinChainDiagnostics result;
         try
         {
-            using var devClasses = Registry.LocalMachine.OpenSubKey(
-                @"SYSTEM\CurrentControlSet\Control\DeviceClasses\{e5323777-f976-4f5b-9b55-b94699c46e44}");
+            using var devClasses = Registry.LocalMachine.OpenSubKey(CameraDeviceClassesPath);
             if (devClasses is null)
             {
-                _cachedMultipinBound = null;
-                _multipinBoundProbed = true;
-                return null;
+                result = new MultipinChainDiagnostics(null, false, false, []);
             }
-
-            bool anyCameraParam = false;
-            foreach (var iface in devClasses.GetSubKeyNames())
+            else
             {
-                try
+                bool anyCameraParam = false;
+                bool anyBound = false;
+                bool anyShadowed = false;
+                bool anyBackup = false;
+                List<string>? firstChain = null;
+
+                foreach (var iface in devClasses.GetSubKeyNames())
                 {
-                    using var dp = devClasses.OpenSubKey($@"{iface}\#GLOBAL\Device Parameters");
-                    if (dp is null)
-                        continue;
-
-                    anyCameraParam = true;
-                    if (dp.GetValue("CameraDeviceMftCLSIDChain") is string[] chain
-                        && chain.Any(c => string.Equals(c?.Trim(), MultipinMftClsid, StringComparison.OrdinalIgnoreCase)))
+                    try
                     {
-                        _cachedMultipinBound = true;
-                        _multipinBoundProbed = true;
-                        return true;
-                    }
+                        using var dp = devClasses.OpenSubKey($@"{iface}\#GLOBAL\Device Parameters");
+                        if (dp is null)
+                            continue;
 
-                    if (dp.GetValue("CameraDeviceMftCLSIDChain") is string chainSingle
-                        && chainSingle.Contains(MultipinMftClsid, StringComparison.OrdinalIgnoreCase))
-                    {
-                        _cachedMultipinBound = true;
-                        _multipinBoundProbed = true;
-                        return true;
-                    }
+                        anyCameraParam = true;
+                        var chain = ParseRegMultiString(dp.GetValue("CameraDeviceMftCLSIDChain"));
+                        if (firstChain is null && chain.Count > 0)
+                            firstChain = chain;
 
-                    if (dp.GetValue("CameraDeviceMftClsid") is string clsid
-                        && string.Equals(clsid.Trim(), MultipinMftClsid, StringComparison.OrdinalIgnoreCase))
-                    {
-                        _cachedMultipinBound = true;
-                        _multipinBoundProbed = true;
-                        return true;
+                        if (dp.GetValue(BackupMftChainValueName) is not null)
+                            anyBackup = true;
+
+                        string singleClsid = (dp.GetValue("CameraDeviceMftClsid") as string)?.Trim() ?? string.Empty;
+                        bool singleMatches = string.Equals(singleClsid, MultipinMftClsid, StringComparison.OrdinalIgnoreCase);
+
+                        if (chain.Count > 0)
+                        {
+                            if (chain.Any(c => string.Equals(c, MultipinMftClsid, StringComparison.OrdinalIgnoreCase)))
+                                anyBound = true;
+                            else if (singleMatches || hasMultipinFile)
+                                anyShadowed = true;
+                        }
+                        else if (singleMatches)
+                        {
+                            anyBound = true;
+                        }
                     }
+                    catch { }
                 }
-                catch { }
-            }
 
-            _cachedMultipinBound = anyCameraParam ? false : null;
-            _multipinBoundProbed = true;
-            return _cachedMultipinBound;
+                bool? isBound = anyCameraParam ? anyBound : null;
+                bool isShadowed = !anyBound && anyShadowed;
+                result = new MultipinChainDiagnostics(
+                    isBound,
+                    isShadowed,
+                    anyBackup,
+                    firstChain is not null ? firstChain : []);
+            }
         }
         catch
         {
-            return null;
+            result = new MultipinChainDiagnostics(null, false, false, []);
         }
+
+        _cachedMultipinChainDiag = result;
+        _cachedMultipinChainTick = Environment.TickCount64;
+        return result;
+    }
+
+    internal static bool? IsMultipinBoundToCameraInterface()
+        => ProbeMultipinChainDiagnostics().IsBound;
+
+    internal static string[] BuildMultipinBoundChain(IReadOnlyList<string>? existingChain)
+    {
+        if (existingChain is not null
+            && existingChain.Any(c => string.Equals(c?.Trim(), MultipinMftClsid, StringComparison.OrdinalIgnoreCase)))
+        {
+            return existingChain.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).ToArray();
+        }
+
+        if (existingChain is not null
+            && existingChain.Any(c => string.Equals(c?.Trim(), PlatformDmftClsid, StringComparison.OrdinalIgnoreCase)))
+        {
+            return [PlatformDmftClsid, MultipinMftClsid];
+        }
+
+        return [MultipinMftClsid];
+    }
+
+    internal static bool TryApplyMultipinMftChainFix(bool enable)
+    {
+        try
+        {
+            if (enable && !HasMultipinCameraMftDriver())
+                return false;
+
+            using var devClasses = Registry.LocalMachine.OpenSubKey(CameraDeviceClassesPath);
+            if (devClasses is null)
+                return !enable;
+
+            bool anyBoundOrUpdated = false;
+            foreach (var iface in devClasses.GetSubKeyNames())
+            {
+                using var dpRead = devClasses.OpenSubKey($@"{iface}\#GLOBAL\Device Parameters");
+                if (dpRead is null)
+                    continue;
+
+                if (enable)
+                {
+                    var chain = ParseRegMultiString(dpRead.GetValue("CameraDeviceMftCLSIDChain"));
+                    string singleClsid = (dpRead.GetValue("CameraDeviceMftClsid") as string)?.Trim() ?? string.Empty;
+
+                    if (chain.Count > 0)
+                    {
+                        if (chain.Any(c => string.Equals(c, MultipinMftClsid, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            anyBoundOrUpdated = true;
+                            continue;
+                        }
+
+                        using var dpWrite = devClasses.OpenSubKey($@"{iface}\#GLOBAL\Device Parameters", writable: true);
+                        if (dpWrite is null)
+                            return false;
+
+                        if (dpWrite.GetValue(BackupMftChainValueName) is null)
+                            dpWrite.SetValue(BackupMftChainValueName, chain.ToArray(), RegistryValueKind.MultiString);
+
+                        var nextChain = BuildMultipinBoundChain(chain);
+                        dpWrite.SetValue("CameraDeviceMftCLSIDChain", nextChain, RegistryValueKind.MultiString);
+                        AppLog.Info($"Camera MFT chain bound to multipinmft on '{iface}': [{string.Join(", ", chain)}] -> [{string.Join(", ", nextChain)}]");
+                        anyBoundOrUpdated = true;
+                    }
+                    else if (string.Equals(singleClsid, MultipinMftClsid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        anyBoundOrUpdated = true;
+                    }
+                }
+                else
+                {
+                    object? rawBackup = dpRead.GetValue(BackupMftChainValueName);
+                    if (rawBackup is null)
+                        continue;
+
+                    using var dpWrite = devClasses.OpenSubKey($@"{iface}\#GLOBAL\Device Parameters", writable: true);
+                    if (dpWrite is null)
+                        return false;
+
+                    var backupChain = ParseRegMultiString(rawBackup);
+                    if (backupChain.Count > 0)
+                        dpWrite.SetValue("CameraDeviceMftCLSIDChain", backupChain.ToArray(), RegistryValueKind.MultiString);
+                    else
+                        dpWrite.DeleteValue("CameraDeviceMftCLSIDChain", throwOnMissingValue: false);
+
+                    dpWrite.DeleteValue(BackupMftChainValueName, throwOnMissingValue: false);
+                    AppLog.Info($"Camera MFT chain restored on '{iface}': [{string.Join(", ", backupChain)}]");
+                }
+            }
+
+            InvalidateMultipinProbeCache();
+            return enable ? anyBoundOrUpdated : true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (System.Security.SecurityException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"TryApplyMultipinMftChainFix({enable}) failed", ex);
+            return false;
+        }
+    }
+
+    internal static bool TryApplyMultipinMftChainCommand(string? mode)
+    {
+        string normalized = mode?.Trim() ?? string.Empty;
+        if (normalized.Equals("bind", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("true", StringComparison.OrdinalIgnoreCase)
+            || normalized == "1")
+        {
+            return TryApplyMultipinMftChainFix(true);
+        }
+
+        if (normalized.Equals("restore", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("false", StringComparison.OrdinalIgnoreCase)
+            || normalized == "0")
+        {
+            return TryApplyMultipinMftChainFix(false);
+        }
+
+        return false;
     }
 
     internal static bool CanDriverMftSoftMuteWork(
@@ -452,7 +641,7 @@ internal static class CameraMuteController
         bool multipinModelAllowlisted,
         bool biosSpoofActiveWithAllowlistedTarget)
     {
-        if (hasSonixMft || hasAsvidMft || hasHuaweiAsVidKey)
+        if (hasSonixMft || hasHuaweiAsVidKey)
             return true;
 
         if (hasMultipinMft)
@@ -462,7 +651,7 @@ internal static class CameraMuteController
             return multipinModelAllowlisted || biosSpoofActiveWithAllowlistedTarget;
         }
 
-        return hasHonorAsVidKey;
+        return hasAsvidMft || hasHonorAsVidKey;
     }
 
     internal static bool IsDriverMftSoftMuteActive()

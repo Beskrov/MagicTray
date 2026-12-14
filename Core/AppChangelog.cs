@@ -13,6 +13,16 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.6.1",
+            "2026-12-14",
+            () => L.T(
+                "• Каталог драйверов HONOR и необязательный HONOR OSD: расширен шаблон подбора моделей с буквами серии и суффиксами (FRI-HXX, BRN-HXX, FRI-GXXXA, BRN-FXXC и аналоги) без ручного перечисления каждой модели, добавлен прямой запрос компонента OSD (ID 38) в HOTA и исправлен приоритет выбора ветки драйвера камеры (ID 76), чтобы актуальная ветка (например 1.0.0.38) не перекрывалась старой сборкой ArcSoft 1.5.x.\r\n" +
+                "• Мягкое отключение камеры (F8) и цепочка фильтров MFT: исправлена диагностика привязки multipinmft.dll (учтён приоритет CameraDeviceMftCLSIDChain над CameraDeviceMftClsid и добавлена пометка MultipinChainShadowed=True); в «Экспериментальное → Камера и звук» и в окно «Проверка мягкого отключения камеры» добавлено безопасное подключение multipinmft в цепочку камеры с автоматическим резервным сохранением исходной цепочки и откатом в один клик.",
+                "• HONOR driver catalog matching & optional HONOR OSD: generalized wildcard model matching to cover sub-series and suffix codes (FRI-HXX, BRN-HXX, FRI-GXXXA, BRN-FXXC, etc.) without per-model hardcoding, added OSD (ID 38) to the HOTA request catalog, and fixed Camera (ID 76) package branch selection so newer multipin driver branches (e.g. 1.0.0.38) aren't outranked by legacy 1.5.x ArcSoft builds.\r\n" +
+                "• Soft camera mute (F8) & MFT filter chain: fixed CameraMuteController probe to respect CameraDeviceMftCLSIDChain shadowing CameraDeviceMftClsid (reporting MultipinChainShadowed=True), added an experimental toggle in Camera & Audio to bind multipinmft into the active MFT chain (with automatic backup & 1-click restore), and added automatic chain testing + one-click enable prompt inside the Camera Soft Mute Self-Test dialog.",
+                "• HONOR 驱动目录匹配与可选组件 HONOR OSD：通用扩展型号通配规则以覆盖带子系列与后缀的机型代码（如 FRI-HXX、BRN-HXX、FRI-GXXXA、BRN-FXXC 等），将 OSD (ID 38) 加入 HOTA 请求目录，并修复摄像头组件 (ID 76) 版本分支优先级，避免新版驱动（如 1.0.0.38）被旧版 1.5.x ArcSoft 包覆盖。\r\n" +
+                "• F8 摄像头柔和关闭与 MFT 滤镜链：修复 multipinmft.dll 绑定检测以准确识别 CameraDeviceMftCLSIDChain 屏蔽单值键的情况（诊断标记 MultipinChainShadowed=True）；在“实验性功能 → 相机与音频”及“摄像头柔和关闭检测”窗口中加入一键接入 multipinmft 滤镜链功能，自动备份原滤镜链并支持随时还原。")),
+        new(
             "1.6.0",
             "2026-12-14",
             () => L.T(

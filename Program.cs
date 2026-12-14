@@ -60,6 +60,7 @@ internal static class Program
             "--set-camera-bios-restore" => Interactive(AlsoRegister(SetCameraBiosRestore), value),
             "--set-camera-bios-sync" => Interactive(AlsoRegister(SetCameraBiosSync), value),
             "--set-camera-bios-test" => Interactive(AlsoRegister(SetCameraBiosTest), value),
+            "--set-camera-mft-chain" => Interactive(AlsoRegister(SetCameraMftChain), value),
             "--set-touchpad-enabled" => Interactive(AlsoRegister(SetTouchpadEnabled), value),
             "--set-touchscreen-disabled" => Interactive(AlsoRegister(SetTouchscreenDisabled), value),
             "--set-vbs-hvci" => Interactive(AlsoRegister(SetVbsHvci), value),
@@ -90,6 +91,7 @@ internal static class Program
             "--apply-camera-bios-restore" => Silent(SetCameraBiosRestore, value),
             "--apply-camera-bios-sync" => Silent(SetCameraBiosSync, value),
             "--apply-camera-bios-test" => Silent(SetCameraBiosTest, value),
+            "--apply-camera-mft-chain" => Silent(SetCameraMftChain, value),
             "--apply-touchpad-enabled" => Silent(SetTouchpadEnabled, value),
             "--apply-touchscreen-disabled" => Silent(SetTouchscreenDisabled, value),
             "--apply-vbs-hvci" => Silent(SetVbsHvci, value),
@@ -487,6 +489,9 @@ internal static class Program
 
     private static bool SetCameraBiosTest(string? value)
         => CameraMuteController.TryApplyCameraBiosTestModel(value);
+
+    private static bool SetCameraMftChain(string? value)
+        => CameraMuteController.TryApplyMultipinMftChainCommand(value);
 
     private static bool SetElevatedStartup(string? value)
         => bool.TryParse(value, out var enabled) && StartupManager.SetElevatedStartupTask(enabled);

@@ -122,6 +122,7 @@ internal static class HardwareSettings
     private const string ExperimentalCameraBiosSpoofEnabledValue = "ExperimentalCameraBiosSpoofEnabled";
     private const string ExperimentalCameraBiosTargetModelValue = "ExperimentalCameraBiosTargetModel";
     private const string ExperimentalCameraBiosSavedModelValue = "ExperimentalCameraBiosSavedModel";
+    private const string ExperimentalCameraMftChainFixEnabledValue = "ExperimentalCameraMftChainFixEnabled";
     private const string DeckHiddenSectionsValue = "DeckHiddenSections";
     private const string DeckPinnedActionsValue = "DeckPinnedActions";
     private const string PreferredBuildFlavorValue = "PreferredBuildFlavor";
@@ -1074,6 +1075,12 @@ internal static class HardwareSettings
         set => WriteString(ExperimentalCameraBiosSavedModelValue, value);
     }
 
+    internal static bool ExperimentalCameraMftChainFixEnabled
+    {
+        get => ReadInt(ExperimentalCameraMftChainFixEnabledValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalCameraMftChainFixEnabledValue, value ? 1 : 0);
+    }
+
     internal static string? DeckHiddenSectionsRaw
     {
         get => ReadString(DeckHiddenSectionsValue);
@@ -1290,6 +1297,7 @@ internal static class HardwareSettings
            || ExperimentalLegacyBacklightWmi
            || ExperimentalBiosBrightnessFallback
            || ExperimentalCameraBiosSpoofEnabled
+           || ExperimentalCameraMftChainFixEnabled
            || ExperimentalExtendedGpuOc
            || ExperimentalGpuUnderclockEnabled
            || ExperimentalFnTriggersEnabled

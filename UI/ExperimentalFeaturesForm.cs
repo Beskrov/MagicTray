@@ -370,6 +370,12 @@ internal sealed class ExperimentalFeaturesForm : Form
         HardwareSettings.ExperimentalBiosBrightnessFallback = false;
         HardwareSettings.ExperimentalCameraBiosSpoofEnabled = false;
         HardwareSettings.ExperimentalCameraBiosTargetModel = null;
+        HardwareSettings.ExperimentalCameraMftChainFixEnabled = false;
+        if (CameraMuteController.ProbeMultipinChainDiagnostics().HasBackupChain
+            && !CameraMuteController.TryApplyMultipinMftChainFix(false))
+        {
+            _ = PrivilegedHardware.TryRunCameraMftChainTaskAsync("restore", Elevation.UnlessDeclined);
+        }
         HardwareSettings.ExperimentalExtendedGpuOc = false;
         HardwareSettings.ExperimentalGpuUnderclockEnabled = false;
         HardwareSettings.ExperimentalUseClassicTrayTooltip = false;
@@ -462,10 +468,19 @@ internal sealed class ExperimentalFeaturesForm : Form
                         BuildTouchscreenCard();
                     break;
                 case "camera_audio":
-                    if (!hideUnsupported || CameraMuteController.ProbeCameraBiosSpoofDiagnostics().HasMultipinMft)
+                {
+                    var camDiag = CameraMuteController.ProbeCameraBiosSpoofDiagnostics();
+                    var mftChainDiag = CameraMuteController.ProbeMultipinChainDiagnostics();
+                    if (!hideUnsupported || camDiag.HasMultipinMft)
                         BuildCameraBiosSpoofCard();
+                    if (!hideUnsupported
+                        || (camDiag.HasMultipinMft && (mftChainDiag.IsShadowedByChain || mftChainDiag.HasBackupChain || HardwareSettings.ExperimentalCameraMftChainFixEnabled)))
+                    {
+                        BuildCameraMftChainCard();
+                    }
                     BuildMicApoCard();
                     break;
+                }
                 case "interface_system":
                     BuildClassicTrayTooltipCard();
                     BuildDeckConstructorCard();
@@ -882,6 +897,114 @@ internal sealed class ExperimentalFeaturesForm : Form
         modelFlow.Controls.Add(btnTestSoftMute);
         flow.Controls.Add(cbEnable);
         flow.Controls.Add(modelFlow);
+    }
+
+    private void BuildCameraMftChainCard()
+    {
+        bool hasMultipin = CameraMuteController.HasMultipinCameraMftDriver();
+        var diag = CameraMuteController.ProbeMultipinChainDiagnostics();
+        bool fixActive = diag.HasBackupChain || HardwareSettings.ExperimentalCameraMftChainFixEnabled;
+
+        string statusText;
+        string statusTag;
+        if (!hasMultipin)
+        {
+            statusText = L.T(
+                "Автопроверка: драйвер multipinmft.dll не обнаружен в системе.",
+                "Auto-check: multipinmft.dll driver not detected on this system.",
+                "自动检测：系统未检测到 multipinmft.dll 驱动。");
+            statusTag = "muted";
+        }
+        else if (fixActive)
+        {
+            statusText = diag.HasBackupChain
+                ? L.T(
+                    "Подключено: multipinmft добавлен в цепочку CameraDeviceMftCLSIDChain (резервная копия исходной цепочки сохранена).",
+                    "Bound: multipinmft is active in CameraDeviceMftCLSIDChain (original chain backup saved).",
+                    "已接入：multipinmft 已接入 CameraDeviceMftCLSIDChain（已备份原滤镜链）。")
+                : L.T(
+                    "Опция включена (фильтр multipinmft уже активен в цепочке камеры).",
+                    "Enabled (multipinmft is already active in the camera MFT chain).",
+                    "已启用（multipinmft 已在摄像头滤镜链中生效）。");
+            statusTag = "accent";
+        }
+        else if (diag.IsShadowedByChain)
+        {
+            string chainPreview = diag.ActiveChainClsids.Count > 0 ? string.Join(", ", diag.ActiveChainClsids) : "—";
+            statusText = L.T(
+                $"Автопроверка: multipinmft.dll установлен, но вытеснен другой цепочкой фильтров ({chainPreview}) — поэтому мягкое отключение F8 не даёт чёрный кадр.",
+                $"Auto-check: multipinmft.dll is installed, but shadowed by another MFT chain ({chainPreview}) — soft F8 mute cannot blank frames.",
+                $"自动检测：已安装 multipinmft.dll，但被其他滤镜链屏蔽（{chainPreview}），导致 F8 柔和关闭无法黑屏。");
+            statusTag = "warning";
+        }
+        else
+        {
+            statusText = L.T(
+                "Автопроверка: фильтр multipinmft уже привязан к камере, дополнительная правка цепочки не требуется.",
+                "Auto-check: multipinmft is already bound to the camera interface; no chain fix needed.",
+                "自动检测：multipinmft 已原生绑定到摄像头接口，无需修复。");
+            statusTag = "accent";
+        }
+
+        var flow = CreateFeatureCard(
+            L.T("Подключение multipinmft в цепочку фильтров камеры", "Bind multipinmft in Camera MFT Chain", "将 multipinmft 接入摄像头滤镜链"),
+            statusText,
+            statusTag,
+            L.T("сохраняет исходный список CameraDeviceMftCLSIDChain в резервный ключ и подключает multipinmft.dll вместо стороннего IHV-фильтра (например, старого модуля видеоэффектов ArcSoft), чтобы Windows FrameServer загружал чёрный кадр по клавише F8.",
+                "backs up the existing CameraDeviceMftCLSIDChain and binds multipinmft.dll in place of a third-party IHV filter (e.g., legacy ArcSoft video enhancement MFT) so Windows FrameServer applies F8 black-frame mute.",
+                "自动备份原有的 CameraDeviceMftCLSIDChain 并将 multipinmft.dll 接入摄像头滤镜链（替代第三方增强滤镜），使 Windows FrameServer 能响应 F8 黑屏拦截。"),
+            L.T("исправляет мягкое отключение камеры на моделях, где установленный драйвер ArcSoft/IHV перекрыл привязку multipinmft.dll. При включении эффекты видеоулучшения перекрытого модуля (например, размытие фона ArcSoft) перестанут применяться; снятие галочки или сброс сразу возвращает исходную цепочку.",
+                "fixes soft camera mute on laptops where an ArcSoft/IHV filter shadows multipinmft.dll. While enabled, video enhancement effects from the replaced filter (such as ArcSoft background blur) are disabled; unchecking or resetting immediately restores the original chain.",
+                "适用于 ArcSoft/厂商增强滤镜屏蔽 multipinmft.dll 的机型。启用后被替代滤镜的视频增强效果（如 ArcSoft 背景虚化）将停用；取消勾选或点击重置即可立即恢复原滤镜链。"));
+
+        var cbBindChain = new CheckBox
+        {
+            Text = L.T(
+                "Подключить multipinmft в цепочку фильтров камеры (с авто-бэкапом и откатом)",
+                "Bind multipinmft in camera MFT chain (with automatic backup & restore)",
+                "接入 multipinmft 到摄像头滤镜链（自动备份并支持一键还原）"),
+            Checked = fixActive,
+            Enabled = hasMultipin && (diag.IsShadowedByChain || fixActive),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 4)
+        };
+
+        cbBindChain.Click += async (_, _) =>
+        {
+            bool target = cbBindChain.Checked;
+            string mode = target ? "bind" : "restore";
+            bool ok = CameraMuteController.TryApplyMultipinMftChainFix(target)
+                || await PrivilegedHardware.TryRunCameraMftChainTaskAsync(mode, Elevation.Interactive);
+
+            if (!ok)
+            {
+                cbBindChain.Checked = !target;
+                _notify(L.T(
+                    "Не удалось изменить цепочку фильтров камеры (требуются права администратора).",
+                    "Could not modify the camera MFT chain (administrator rights required).",
+                    "无法修改摄像头滤镜链（需要管理员权限）。"));
+                return;
+            }
+
+            HardwareSettings.ExperimentalCameraMftChainFixEnabled = target;
+            if (target)
+                _ = await Task.Run(() => PrivilegedHardware.TryRunGrantCameraAccessTask(Elevation.Interactive));
+
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+            _onChanged?.Invoke();
+            _notify(target
+                ? L.T(
+                    "Фильтр multipinmft подключён к камере. Предыдущая цепочка сохранена для отката.",
+                    "multipinmft bound to camera MFT chain. Previous chain backed up for restore.",
+                    "已将 multipinmft 接入摄像头滤镜链，原滤镜链已备份。")
+                : L.T(
+                    "Исходная цепочка фильтров камеры восстановлена.",
+                    "Original camera MFT chain restored.",
+                    "已恢复原始摄像头滤镜链。"));
+        };
+
+        flow.Controls.Add(cbBindChain);
     }
 
     private void BuildExperimentalFnTriggersCard()

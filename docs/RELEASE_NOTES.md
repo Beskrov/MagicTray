@@ -1,3 +1,29 @@
+## MagicTray v1.6.1
+
+Targeted compatibility and bugfix release for HONOR laptop model wildcard matching (e.g., AMD `FRI-HXX` / `BRN-HXX`), optional `HONOR OSD` discovery, camera driver branch prioritization, and soft camera mute (`multipinmft` MFT filter chain binding).
+
+### Highlights (EN)
+- **HONOR Driver Catalog & Optional `HONOR OSD` (`DriverUpdateService`):**
+  - Generalized `WildcardModelPattern` so sub-series and suffix model codes (`FRI-HXX`, `FRI-HXX-PCB`, `BRN-HXX`, `FRI-GXXXA`, `BRN-FXXC`, etc.) automatically match their official HONOR support catalog entries without per-model hardcoding.
+  - Added `HONOR OSD` (`componentID = 38`) to `ComponentCatalog` so it is queried directly from HOTA even when not yet installed (still displayed cleanly inside *3. Optional Drivers*).
+  - Fixed camera package (`ID 76`) branch selection (`SelectBestPackageForComponent`) to prefer the branch matching the installed driver's major/minor family (e.g., `1.0.0.38` over legacy `1.5.5279.389`).
+- **Soft Camera Mute (`F8`) & MFT Filter Chain Fix (`CameraMuteController` + `CameraSoftMuteSelfTest` + *Experimental*):**
+  - Updated `ProbeMultipinChainDiagnostics` / `IsMultipinBoundToCameraInterface` to respect Windows FrameServer priority (`CameraDeviceMftCLSIDChain` overrides `CameraDeviceMftClsid`) and surface `MultipinChainShadowed=True` in diagnostics.
+  - Added a reversible **Bind `multipinmft` in Camera MFT Chain** toggle under *Experimental → Camera & Audio* (backs up `CameraDeviceMftCLSIDChain` to `MagicTrayOrigMftChain` for 1-click restore / Reset all).
+  - Updated the *Camera Soft Mute Self-Test* wizard to automatically test temporary `multipinmft` chain binding when shadowed and offer a one-click **Enable** button (reminding where to revert it in *Experimental*).
+
+### Основные изменения (RU)
+- **Подбор драйверов HONOR и необязательный `HONOR OSD` (`DriverUpdateService`):**
+  - Обобщён шаблон моделей `WildcardModelPattern`, чтобы модели с буквой подсерии и суффиксами (`FRI-HXX`, `FRI-HXX-PCB`, `BRN-HXX`, `FRI-GXXXA`, `BRN-FXXC` и т.п.) автоматически находили свой каталог на сервере поддержки HONOR без ручного зашивания каждой модели.
+  - Компонент `HONOR OSD` (`ID 38`) добавлен в `ComponentCatalog` для запроса напрямую у облака HOTA, даже если он не установлен (в списке по-прежнему находится в сворачиваемой секции *«3. Необязательные драйверы»*).
+  - Исправлен выбор ветки драйвера камеры (`ID 76`): приоритет отдаётся ветке, совпадающей по мажорной/минорной версии с установленным драйвером (например, свежий `1.0.0.38` вместо устаревшего пакета `1.5.5279.389` от ArcSoft).
+- **Мягкое отключение камеры (`F8`) и цепочка фильтров MFT (`CameraMuteController`, `CameraSoftMuteSelfTest`, «Экспериментальное»):**
+  - Исправлена диагностика привязки `multipinmft.dll`: учтено правило Windows FrameServer, по которому непустой `CameraDeviceMftCLSIDChain` перекрывает `CameraDeviceMftClsid` (в отчёт диагностики выводится `MultipinChainShadowed=True`).
+  - Во вкладке **«Экспериментальное → Камера и звук»** добавлен переключатель **«Подключить multipinmft в цепочку фильтров камеры»** с автоматическим сохранением исходной цепочки (`MagicTrayOrigMftChain`) и мгновенным откатом.
+  - В **«Проверку мягкого отключения камеры»** добавлен автоматический тест подключения `multipinmft` (с обязательным откатом после теста) и кнопка быстрого включения результата с подсказкой, где опцию можно выключить.
+
+---
+
 ## MagicTray v1.6.0
 
 Major feature, stability, and UX release bringing per-user & portable storage, the upgraded **Live Telemetry Mini-Monitor** with non-intrusive ETW FPS & NVMe SSD monitoring, **Power & Noise Control 2.0** (Hygiene Wizard + Quick Health Check), **Auto-Scenarios 2.0**, unified **Tray Hover Card** & **Fn+ HUD Toast** icons, persistent reboot dGPU state, reliable ICC calibration, camera soft-mute self-test, and a cleaner modular project layout (`Core/`, `Hardware/`, `Interop/`, `Services/`, `UI/`, `Assets/`, `docs/`).
