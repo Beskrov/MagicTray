@@ -1,3 +1,39 @@
+## MagicTray v1.6.2
+
+Safety, reliability, tray-first UX, integrated/discrete GPU tooling, `honorcamera.dll` (`Camera 1.0.0.38`) support, and experimental visual/window-layout upgrades.
+
+### Highlights (EN)
+- **Reliability, Diagnostics & CI (`AtomicFileWriter` + `CfgMgr32` + Safe Startup):**
+  - Atomic `.tmp` write-through + `.bak` automatic recovery (`AtomicFileWriter`) for custom hotkeys, system/app profiles, telemetry rollback ledger, and saved window layouts.
+  - Passive `CfgMgr32` (`CM_Get_DevNode_Status`) dGPU PNP error code diagnostics (`Code 43 / 10 / 22 / 28 / 31 / 45`) in Self-Check, Quick Health Check, and Diagnostics export without waking `D3cold`.
+  - Holding **`Shift`** during startup skips automatic profile/GPU/OC/color re-application cleanly; fixed `ObjectDisposedException` when Control Deck closes with active child dialogs (`SafeModalOwner` + `ShowDialogSafe` + Safe Mode crash-flag retention); CI workflow adds `Windows Defender` CLI scanning and `SLSA Build Provenance` attestation.
+- **Discrete GPU Clock Cap (`NVML`), Live iGPU Telemetry & 48 Hz Display Fix:**
+  - Added native `nvmlDeviceSetGpuLockedClocks` / `ResetGpuLockedClocks` core clock cap (`Off` or `900–2700 MHz`) across GPU Overclock, Control Deck *Power* tab, Session Profiles, and App Auto-Profiles, locking/clearing manual core OC offsets while active and resetting on dGPU off.
+  - Added passive, Admin-free native telemetry (`IntegratedGpuMonitor`) for AMD Radeon and Intel Arc/UHD iGPUs via `D3DKMT` (`°C`) and `PDH` (`%`, adapter GB, watts) in the Mini-Monitor and Tray Hover Card without touching discrete GPUs.
+  - Fixed minimum **48 Hz** refresh-rate switching (`SetDisplayRefreshRate` previously ignored frequencies below `59 Hz`, falling back to `60 Hz` on `48/60/120 Hz` panels) and exposed refresh selection + intermediate rates in Session Profile Manager even on `48/60 Hz` displays (`HasMultipleRefreshRates`).
+- **Default Compact Tray Menu, Appearance Hub & Mixed-DPI Circle Search:**
+  - The slim, borderless **Styled Compact Tray Menu** (`StyledTrayMenuPopup`) is now enabled by default (switchable back to Classic Win32 in **Control Deck → Tools → Appearance & Tray...**), featuring in-place drill-down submenus with `← Back`, configurable & orderable quick header icons (up to 6 from 23 actions), a thin custom-themed scrollbar, unified crisp Autostart icon & accent checkmarks, and a smart live status/tips ticker (`0%` idle load).
+  - Consolidated Theme, **8 neutral UI styles**, **12 full-bleed vector tray icons**, and tray menu options into the unified **Appearance & Tray** dialog (with 1-click *Defaults* reset); added **Programs & Apps**, **Live Mini-Monitor**, **Windows Quick Tools**, **PC Power**, and **Text Layout** sections to Tray Menu Constructor; updated **Disable all background activity** in *Tools* to stop background services cleanly without hiding Control Deck toggles; added event-driven **Window Layout Protection** (`0%` idle CPU) in *Experimental*.
+  - Fixed mixed-DPI scaling (`150% + 200%`) in **Circle to Search** and **Live Region Translate**, plus an optional toggle in *Display* to capture **all connected monitors simultaneously** (defaults to the monitor under the cursor).
+- **Camera Filter Detection (`honorcamera.dll` / `FRI-HXX`) & Early Tray Hover Fix:**
+  - Dynamic CLSID resolution supports renamed `honorcamera.dll` (`Camera 1.0.0.38`), `CameraMuteController` detects `UVC-EnablePlatformDmft` shadowing legacy `CameraDeviceMftClsid` and explicitly writes `CameraDeviceMftCLSIDChain = ["{0E313280-3169-4F41-A329-9E854169634F}"]` to match official HONOR INF behavior, `ID 76` prefers latest release date when version is unknown, and early `NotifyIcon.MouseMove` startup `NullReferenceException` is fixed.
+
+### Основные изменения (RU)
+- **Надёжность, диагностика и защита при старте (`AtomicFileWriter`, `CfgMgr32`, `Shift`):**
+  - Атомарная запись всех JSON-конфигов с автоматическим откатом на `.bak` (`AtomicFileWriter`), удержание **`Shift`** при запуске для пропуска автоприменения профилей/dGPU/разгона/цвета, защита от `ObjectDisposedException` при закрытии Пульта с дочерними окнами (`SafeModalOwner` + `ShowDialogSafe` + сохранение флага сбоя в безопасном режиме), пассивные коды PnP-ошибок dGPU (`Code 43 / 10 / 22 / ...`) без пробуждения `D3cold`, а также автосканирование Defender и `SLSA Build Provenance` в CI.
+- **Макс. частота ядра dGPU (`NVML`), телеметрия `iGPU` и фикс `48 Гц`:**
+  - Во вкладке **«Мощность»**, окне разгона и профилях явно обозначен **потолок максимальной частоты ядра dGPU** (`Авто` или `≤ 1200–2550 МГц`): при выборе потолка ручной разгон ядра (`+МГц`) автоматически блокируется и обнуляется, а при выключении видеокарты потолок сбрасывается.
+  - В мини-мониторе и карточке трея для **AMD Radeon / Intel Arc/UHD** без прав администратора отображаются температура (`°C` через `D3DKMT`), загрузка (`%`), память (`ГБ`) и мощность (Вт).
+  - Исправлен переход на минимальную частоту **48 Гц** (в `SetDisplayRefreshRate` снят старый фильтр `>= 59 Гц`, сбрасывавший на `60 Гц` на панелях `48/60/120 Гц`), а выбор частоты и промежуточных значений открыт в редакторе профилей также для панелей `48/60 Гц` (`HasMultipleRefreshRates`).
+- **Компактное меню трея по умолчанию, «Оформление» и мультимониторный OCR:**
+  - **Компактное стилизованное меню трея** теперь включено по умолчанию (переключение на классическое системное Win32 — в единой плитке **Сервис → Оформление и трей...**): подменю раскрываются на месте с кнопкой **«← Назад»**, тонкий скроллбар в цветах темы, до **6** настраиваемых значков шапки, **4** значка внизу с единой иконкой автозапуска и синими галочками, а также умная живая строка статусов (`0%` нагрузки в фоне).
+  - В окне **«Оформление и трей»** собраны тема, **8** цветовых стилей, **12** чётких векторных иконок трея и быстрый возврат к стандарту; в **Конструктор трея** добавлены **5** новых секций; кнопка **«Отключить всю фоновую активность»** в «Сервисе» отключает службы без скрытия пунктов Пульта; в «Экспериментальном» добавлена **Защита раскладки окон**.
+  - В **«Обведи и найди»** и **«Живом переводе»** исправлен масштаб на разномасштабных мониторах (`150% + 200%`), а во вкладке **«Экран»** добавлена опция захвата сразу **всех мониторов** (по умолчанию выключена — захватывается экран под курсором).
+- **Драйвер камеры (`honorcamera.dll` / `FRI-HXX`) и раннее наведение трея:**
+  - Поиск активного MFT-фильтра по CLSID поддерживает переименованный `honorcamera.dll` (`1.0.0.38`), исправлена привязка `CameraDeviceMftCLSIDChain` при активном `UVC-EnablePlatformDmft` (явно прописывается цепочка с `{0E313280-3169-4F41-A329-9E854169634F}`, как в штатном `oem48.inf`), определяется версия Extension-драйвера и дата релиза для `ID 76`, а также устранён `NullReferenceException` при раннем наведении мыши на иконку трея.
+
+---
+
 ## MagicTray v1.6.1
 
 Targeted compatibility and bugfix release for HONOR laptop model wildcard matching (e.g., AMD `FRI-HXX` / `BRN-HXX`), optional `HONOR OSD` discovery, camera driver branch prioritization, and soft camera mute (`multipinmft` MFT filter chain binding).
@@ -45,7 +81,7 @@ Major feature, stability, and UX release bringing per-user & portable storage, t
 ---
 
 ### Основные изменения (RU)
-- **Живой мини-монитор телеметрии (перенесён в «Сервис» и в конструктор хоткеев):**
+- **Мини-монитор телеметрии (перенесён в «Сервис» и в конструктор хоткеев):**
   - Попиксельная прозрачность через `UpdateLayeredWindow`: ползунок прозрачности меняет только фон карточки, оставляя текст, подложку текста (работающую в обоих режимах) и график кадров на 100% чёткими.
   - Безопасный счётчик `FPS / 1% Low` и график времени кадра без внедрения DLL в игры (через системный `ETW` Windows, с кнопкой перезапуска от администратора прямо в окне настроек), пассивный мониторинг **SSD** (`°C` и `%` через PDH + NVMe IOCTL), задержка **Ping**, строка **«Тюнинг»** (`CPU Turbo` + разгон `dGPU` / режим `iGPU`), единый порядок показателей (`°C → % → Вт → частота/объём`) и **мигающий красный сигнал троттлинга / перегрева** (CPU ≥ 95°C, активный GPU ≥ 86°C, ОЗУ/SSD ≥ 70°C, Батарея ≥ 45°C).
   - Игровой оверлей без рамки (клик сквозь) включается прямо на панели мини-монитора (`🎮`), а для удобного выхода автоматически появляются пункты в меню трея (ПКМ) и во вкладке **«Сервис»**.

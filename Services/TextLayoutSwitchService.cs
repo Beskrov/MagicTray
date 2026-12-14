@@ -853,7 +853,7 @@ internal sealed class TextLayoutSwitchService : IDisposable
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
 
-        if (form.ShowDialog(owner) == DialogResult.OK)
+        if (ThemePalette.ShowDialogSafe(form, owner) == DialogResult.OK)
         {
             if (isCaseAction)
             {

@@ -168,7 +168,7 @@ internal static class AdminShortcutService
     {
         using var form = CreateShortcutDialogForm(out var cbDesktop, out var cbStartMenu);
 
-        if (form.ShowDialog(owner) != DialogResult.OK)
+        if (ThemePalette.ShowDialogSafe(form, owner) != DialogResult.OK)
             return;
 
         if (!cbDesktop.Checked && !cbStartMenu.Checked)

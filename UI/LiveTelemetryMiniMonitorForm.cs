@@ -83,10 +83,12 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
         int? dgpuTempC,
         int? ramTempC,
         int? batteryTempC,
-        int? ssdTempC = null) => metric switch
+        int? ssdTempC = null,
+        int? igpuTempC = null) => metric switch
     {
         MiniMonitorMetrics.Cpu when cpuTempC >= CpuThrottleTempC => ThermalAlertKind.Throttle,
         MiniMonitorMetrics.Gpu when dgpuState == GpuController.DgpuPowerState.Active && dgpuTempC >= GpuThrottleTempC => ThermalAlertKind.Throttle,
+        MiniMonitorMetrics.Gpu when dgpuState == GpuController.DgpuPowerState.NotPresent && igpuTempC >= CpuThrottleTempC => ThermalAlertKind.Throttle,
         MiniMonitorMetrics.Ram when ramTempC >= RamOverheatTempC => ThermalAlertKind.Overheat,
         MiniMonitorMetrics.Ssd when ssdTempC >= SsdOverheatTempC => ThermalAlertKind.Overheat,
         MiniMonitorMetrics.Battery when batteryTempC >= BatteryOverheatTempC => ThermalAlertKind.Overheat,
@@ -396,7 +398,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
         _fontColorPreset = startTimer ? HardwareSettings.MiniMonitorFontColorPreset : 0;
         _showFrameGraph = !startTimer || HardwareSettings.MiniMonitorShowFrameGraph;
 
-        Text = L.T("MagicTray — Живой мини-монитор", "MagicTray — Live Mini-Monitor", "MagicTray — 实时迷你监控");
+        Text = L.T("MagicTray — Мини-монитор", "MagicTray — Mini-Monitor", "MagicTray — 迷你监控");
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
@@ -495,6 +497,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
             _blinkTimer?.Dispose();
             _fpsService?.Dispose();
             CloseSsdPdhQuery();
+            IntegratedGpuMonitor.DisposeQuery();
             _tip?.Dispose();
             if (ReferenceEquals(_instance, this))
                 _instance = null;
@@ -506,6 +509,9 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
 
     internal static bool IsOverlayModeActive
         => _instance is { IsDisposed: false, Visible: true, _overlayMode: true };
+
+    internal static bool IsOpen
+        => _instance is { IsDisposed: false, Visible: true };
 
     internal static void ExitOverlayMode()
     {
@@ -1280,7 +1286,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
         form.CancelButton = btnCancel;
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
-        if (form.ShowDialog(owner) == DialogResult.OK)
+        if (ThemePalette.ShowDialogSafe(form, owner) == DialogResult.OK)
         {
             HardwareSettings.MiniMonitorHotkeyModifiers = pickedMod;
             HardwareSettings.MiniMonitorHotkeyKey = pickedKey;
@@ -1807,9 +1813,12 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
 
         if (!snap.HasDiscreteGpu)
         {
-            _rowValues[MiniMonitorMetrics.Gpu] = snap.IgpuWatts is >= 0.2
-                ? $"{snap.IgpuLabel} · {snap.IgpuWatts.Value:0.0} {L.T("Вт", "W", "W")}"
-                : snap.IgpuLabel;
+            _rowValues[MiniMonitorMetrics.Gpu] = IntegratedGpuMonitor.FormatIntegratedGpuRow(
+                snap.IgpuLabel,
+                snap.IgpuTempC,
+                snap.IgpuLoadPercent,
+                snap.IgpuWatts,
+                snap.IgpuUsedVramGb);
         }
         else if (snap.DgpuState == GpuController.DgpuPowerState.Active)
         {
@@ -1913,11 +1922,11 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
 
         _rowValues[MiniMonitorMetrics.Uptime] = uptimeMs.HasValue ? FormatUptime(uptimeMs.Value) : "—";
 
-        _rowAlerts[MiniMonitorMetrics.Cpu] = EvaluateRowAlert(MiniMonitorMetrics.Cpu, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC);
-        _rowAlerts[MiniMonitorMetrics.Gpu] = EvaluateRowAlert(MiniMonitorMetrics.Gpu, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC);
-        _rowAlerts[MiniMonitorMetrics.Ram] = EvaluateRowAlert(MiniMonitorMetrics.Ram, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC);
-        _rowAlerts[MiniMonitorMetrics.Ssd] = EvaluateRowAlert(MiniMonitorMetrics.Ssd, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC);
-        _rowAlerts[MiniMonitorMetrics.Battery] = EvaluateRowAlert(MiniMonitorMetrics.Battery, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC);
+        _rowAlerts[MiniMonitorMetrics.Cpu] = EvaluateRowAlert(MiniMonitorMetrics.Cpu, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC, snap.IgpuTempC);
+        _rowAlerts[MiniMonitorMetrics.Gpu] = EvaluateRowAlert(MiniMonitorMetrics.Gpu, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC, snap.IgpuTempC);
+        _rowAlerts[MiniMonitorMetrics.Ram] = EvaluateRowAlert(MiniMonitorMetrics.Ram, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC, snap.IgpuTempC);
+        _rowAlerts[MiniMonitorMetrics.Ssd] = EvaluateRowAlert(MiniMonitorMetrics.Ssd, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC, snap.IgpuTempC);
+        _rowAlerts[MiniMonitorMetrics.Battery] = EvaluateRowAlert(MiniMonitorMetrics.Battery, snap.CpuTempC, snap.DgpuState, snap.DgpuTempC, ramTempC, snap.BatteryTempC, ssdTempC, snap.IgpuTempC);
 
         if (_blinkTimer is not null)
         {

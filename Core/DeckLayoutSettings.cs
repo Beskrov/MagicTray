@@ -237,6 +237,16 @@ internal static class DeckLayoutSettings
         return L.T($"[⚠ Эксперим.] {action.Label}", $"[⚠ Exp.] {action.Label}", $"[⚠ 实验性] {action.Label}");
     }
 
+    internal static bool IsBackgroundRequiredAction(string? actionId)
+        => actionId is "auto_power_toggle"
+            or "keep_awake_toggle"
+            or "clipboard_history"
+            or "text_layout_convert"
+            or "text_case_cycle"
+            or "exp_touchpad_auto_toggle"
+            or "kb_als_toggle"
+            or "app_profiles_dialog";
+
     internal static IReadOnlyList<CustomHotkeyManager.ActionDef> GetAvailableDeckActions(DeckSupportSnapshot? support = null)
     {
         var s = support ?? DeckSupportSnapshot.CaptureCurrent();
@@ -244,6 +254,8 @@ internal static class DeckLayoutSettings
             .Where(a => !string.Equals(a.Id, "open_dashboard", StringComparison.OrdinalIgnoreCase)
                      && !string.Equals(a.Id, "open_url", StringComparison.OrdinalIgnoreCase)
                      && !string.Equals(a.Id, "run_exe", StringComparison.OrdinalIgnoreCase)
+                     && !string.Equals(a.Id, "wifi_toggle", StringComparison.OrdinalIgnoreCase)
+                     && !string.Equals(a.Id, "tray_menu_dialog", StringComparison.OrdinalIgnoreCase)
                      && IsDeckActionSupported(a.Id, s))
             .Select(a => a with { Label = FormatDeckActionLabel(a) })
             .ToArray();
@@ -277,10 +289,7 @@ internal static class DeckLayoutSettings
     internal static void ShowConstructorDialog(IWin32Window? owner, Action? onSaved = null)
     {
         using var form = CreateConstructorDialogCore(onSaved);
-        if (owner is not null)
-            form.ShowDialog(owner);
-        else
-            form.ShowDialog();
+        _ = ThemePalette.ShowDialogSafe(form, owner);
     }
 
     private sealed class ActionListEntry(string id, string label)

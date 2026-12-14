@@ -127,13 +127,8 @@ internal static class DdcBrightnessController
 
     internal static void ShowDialog(IWin32Window? owner, Action<string> notify)
     {
-        if (owner is Control ownerCtrl && ownerCtrl.IsDisposed)
-            owner = null;
         using var form = BuildFormCore(notify, probeEmptyForTest: false);
-        if (owner is not null)
-            form.ShowDialog(owner);
-        else
-            form.ShowDialog();
+        _ = ThemePalette.ShowDialogSafe(form, owner);
     }
 
     private static Form BuildFormCore(Action<string>? notify, bool probeEmptyForTest)

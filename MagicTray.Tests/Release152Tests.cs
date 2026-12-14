@@ -149,7 +149,7 @@ public class Release152Tests
             hasMultipinMft: true,
             studioEffectsActive: false,
             hardPnpEnabled: false,
-            systemProductName: "FRI-HXX",
+            systemProductName: "XYZ-999",
             hasAsvidMft: false,
             resolvedMode: CameraMuteController.CameraMuteMode.WindowsPrivacy);
         Assert.Contains("WindowsPrivacy soft fallback", fallbackDiag);

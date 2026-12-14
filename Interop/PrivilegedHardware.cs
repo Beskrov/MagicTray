@@ -260,6 +260,12 @@ internal static class PrivilegedHardware
     internal static bool TryRunGpuOcTaskSync(int coreMhz, int memMhz, Elevation elevation = Elevation.Never)
         => TryRunTask(elevation, "--apply-gpu-oc", $"{coreMhz},{memMhz}");
 
+    internal static Task<bool> TryRunGpuClockLimitTaskAsync(int maxClockMhz, Elevation elevation = Elevation.Interactive)
+        => Task.Run(() => TryRunTask(elevation, "--apply-gpu-clock-limit", maxClockMhz.ToString()));
+
+    internal static bool TryRunGpuClockLimitTaskSync(int maxClockMhz, Elevation elevation = Elevation.Never)
+        => TryRunTask(elevation, "--apply-gpu-clock-limit", maxClockMhz.ToString());
+
     internal static Task<bool> TryReadSensorsTaskAsync()
         => Task.Run(() => TryReadSensorsTask(Elevation.UnlessDeclined));
 
@@ -417,6 +423,7 @@ internal static class PrivilegedHardware
         or "--apply-bios-power-mode"
         or "--apply-charge-turbo"
         or "--apply-gpu-oc"
+        or "--apply-gpu-clock-limit"
         or "--apply-idle-services"
         or "--apply-hygiene"
         or "--apply-camera-off"
@@ -513,6 +520,8 @@ internal static class PrivilegedHardware
                 return SystemHygieneService.RunCli(value) == 0;
             case "--apply-gpu-oc":
                 return GpuOverclockController.RunCli(value) == 0;
+            case "--apply-gpu-clock-limit":
+                return GpuOverclockController.RunClockLimitCli(value) == 0;
             case "--grant-brightness-access":
                 HonorAcpiDirect.GrantAccess();
                 return true;

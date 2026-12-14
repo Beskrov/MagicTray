@@ -70,7 +70,8 @@ internal sealed record SelfCheckSnapshot(
     LaptopVendor Vendor = LaptopVendor.Generic,
     string DisplayDetails = "",
     string CameraSummary = "",
-    string PrivilegedTaskStatus = "");
+    string PrivilegedTaskStatus = "",
+    uint? DgpuProblemCode = null);
 
 /// <summary>
 /// Пассивная CLI-самодиагностика без создания окна/иконки трея, захвата SingleInstance,
@@ -204,6 +205,9 @@ internal static class SelfCheckService
 
         bool hasDiscreteGpu = Probe("GPU.HasDiscreteGpu", errors, false, GpuController.HasDiscreteGpu);
         var dgpuPowerState = Probe("GPU.DgpuPowerState", errors, GpuController.DgpuPowerState.Unknown, () => GpuController.GetDgpuPowerState(bypassCache: true));
+        uint? dgpuProblemCode = hasDiscreteGpu
+            ? Probe<uint?>("GPU.ProblemCode", errors, null, () => GpuController.TryGetDiscreteGpuProblemCode(out uint code) ? code : null)
+            : null;
         bool hasMonitorOnNvidia = Probe("GPU.HasMonitorOnNvidia", errors, false, GpuController.HasMonitorOnNvidia);
 
         IReadOnlyList<SettingsBackupService.DisplayMetricInfo> displayMetrics = [];
@@ -327,7 +331,8 @@ internal static class SelfCheckService
             Vendor: profile?.Vendor ?? LaptopVendor.Generic,
             DisplayDetails: displayDetails,
             CameraSummary: cameraSummary,
-            PrivilegedTaskStatus: privTaskStatus);
+            PrivilegedTaskStatus: privTaskStatus,
+            DgpuProblemCode: dgpuProblemCode);
     }
 
     internal static string FormatReport(SelfCheckSnapshot s)
@@ -378,6 +383,8 @@ internal static class SelfCheckService
             ? "Sleeping (D3 passive)"
             : s.DgpuPowerState.ToString();
         sb.AppendLine($"DgpuPowerState={dgpuStateLabel}");
+        if (s.DgpuProblemCode.HasValue)
+            sb.AppendLine($"DgpuProblemCode={s.DgpuProblemCode.Value}");
         sb.AppendLine($"HasMonitorOnNvidia={s.HasMonitorOnNvidia}");
         sb.AppendLine($"DisplayCount={s.DisplayCount}");
         if (!string.IsNullOrWhiteSpace(s.DisplayDetails))

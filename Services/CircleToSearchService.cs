@@ -32,10 +32,75 @@ internal sealed class CircleToSearchService : IDisposable
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(Point pt, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
 
     private static readonly Guid FolderIdScreenshots = new("B7BEDE81-DF94-4682-A7D8-57A52620B86F");
+    private const uint MonitorDefaultToNearest = 2;
+    private const int MdtEffectiveDpi = 0;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const int WmDpiChanged = 0x02E0;
+
+    internal static uint GetMonitorEffectiveDpi(Point screenPoint)
+    {
+        try
+        {
+            IntPtr mon = MonitorFromPoint(screenPoint, MonitorDefaultToNearest);
+            if (mon != IntPtr.Zero && GetDpiForMonitor(mon, MdtEffectiveDpi, out uint dpiX, out _) == 0 && dpiX >= 96 && dpiX <= 480)
+                return dpiX;
+        }
+        catch { }
+        return 96u;
+    }
+
+    internal static float ComputeMonitorScaleFactor(uint dpi)
+        => Math.Clamp(dpi / 96f, 1.0f, 3.0f);
+
+    internal static Rectangle MapClientRectToBitmapRect(Rectangle clientRect, Size clientSize, Size bitmapSize)
+    {
+        if (clientRect.Width <= 0 || clientRect.Height <= 0
+            || clientSize.Width <= 0 || clientSize.Height <= 0
+            || bitmapSize.Width <= 0 || bitmapSize.Height <= 0)
+        {
+            return Rectangle.Empty;
+        }
+
+        int left, top, right, bottom;
+        if (clientSize == bitmapSize)
+        {
+            left = clientRect.Left;
+            top = clientRect.Top;
+            right = clientRect.Right;
+            bottom = clientRect.Bottom;
+        }
+        else
+        {
+            double sx = (double)bitmapSize.Width / clientSize.Width;
+            double sy = (double)bitmapSize.Height / clientSize.Height;
+            left = (int)Math.Floor(clientRect.Left * sx);
+            top = (int)Math.Floor(clientRect.Top * sy);
+            right = (int)Math.Ceiling(clientRect.Right * sx);
+            bottom = (int)Math.Ceiling(clientRect.Bottom * sy);
+        }
+
+        left = Math.Clamp(left, 0, bitmapSize.Width - 1);
+        top = Math.Clamp(top, 0, bitmapSize.Height - 1);
+        right = Math.Clamp(right, left + 1, bitmapSize.Width);
+        bottom = Math.Clamp(bottom, top + 1, bitmapSize.Height);
+        int w = right - left;
+        int h = bottom - top;
+        return w > 0 && h > 0 ? new Rectangle(left, top, w, h) : Rectangle.Empty;
+    }
 
     internal static string GetCopyImageButtonText(bool alsoSave) => alsoSave
         ? L.T("📋 Скопировать и сохранить картинку", "📋 Copy & save image", "📋 复制并保存图片")
@@ -105,9 +170,7 @@ internal sealed class CircleToSearchService : IDisposable
             InitialDirectory = GetDefaultScreenshotsDirectory(),
             ShowNewFolderButton = true
         };
-        IWin32Window? safeOwner = owner is Control ownerCtrl && (ownerCtrl.IsDisposed || ownerCtrl.Disposing || !ownerCtrl.IsHandleCreated)
-            ? null
-            : owner;
+        IWin32Window? safeOwner = ThemePalette.ResolveSafeOwner(owner);
         DialogResult res = safeOwner is not null ? fbd.ShowDialog(safeOwner) : fbd.ShowDialog();
         if (res == DialogResult.OK && !string.IsNullOrWhiteSpace(fbd.SelectedPath))
         {
@@ -137,14 +200,60 @@ internal sealed class CircleToSearchService : IDisposable
 
     private sealed class CircleOverlayForm : Form
     {
-        public CircleOverlayForm()
+        private readonly Rectangle _targetBounds;
+
+        public CircleOverlayForm(Rectangle targetBounds)
         {
+            _targetBounds = targetBounds;
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = targetBounds;
             DoubleBuffered = true;
             SetStyle(
                 ControlStyles.OptimizedDoubleBuffer |
                 ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.UserPaint,
                 true);
+        }
+
+        private void EnforceExactBounds()
+        {
+            if (IsDisposed || !IsHandleCreated)
+                return;
+            _ = SetWindowPos(
+                Handle,
+                IntPtr.Zero,
+                _targetBounds.X,
+                _targetBounds.Y,
+                _targetBounds.Width,
+                _targetBounds.Height,
+                SwpNoZOrder | SwpNoActivate);
+            if (Bounds != _targetBounds)
+                Bounds = _targetBounds;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            EnforceExactBounds();
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            EnforceExactBounds();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmDpiChanged)
+            {
+                EnforceExactBounds();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
     }
 
@@ -154,7 +263,8 @@ internal sealed class CircleToSearchService : IDisposable
     private bool _hotkeyRegistered;
     private static uint _activeMods;
     private static uint _activeKey;
-    private CircleOverlayForm? _activeOverlay;
+    private readonly List<CircleOverlayForm> _activeOverlays = [];
+    private bool _closingOverlays;
     private bool _disposed;
 
     internal static readonly (uint Mods, uint Key)[] DefaultFallbackCombos =
@@ -337,35 +447,239 @@ internal sealed class CircleToSearchService : IDisposable
         _ => "https://lens.google.com/"
     };
 
+    internal static IReadOnlyList<Rectangle> ResolveOverlayMonitorBounds(
+        IReadOnlyList<Rectangle> allScreenBounds,
+        Point cursorPoint,
+        bool allMonitors = false)
+    {
+        if (allScreenBounds is null || allScreenBounds.Count == 0)
+            return [];
+
+        var seen = new HashSet<Rectangle>();
+        var ordered = new List<Rectangle>(allScreenBounds.Count);
+        int cursorIndex = -1;
+
+        foreach (var rect in allScreenBounds)
+        {
+            if (rect.Width <= 0 || rect.Height <= 0 || !seen.Add(rect))
+                continue;
+            if (cursorIndex < 0 && rect.Contains(cursorPoint))
+                cursorIndex = ordered.Count;
+            ordered.Add(rect);
+        }
+
+        if (ordered.Count == 0)
+            return [];
+
+        if (!allMonitors)
+            return [ordered[cursorIndex >= 0 ? cursorIndex : 0]];
+
+        if (cursorIndex > 0)
+        {
+            Rectangle primary = ordered[cursorIndex];
+            ordered.RemoveAt(cursorIndex);
+            ordered.Insert(0, primary);
+        }
+
+        return ordered;
+    }
+
+    private sealed class MonitorOverlaySession
+    {
+        public required CircleOverlayForm Overlay { get; init; }
+        public required Func<bool> IsBusy { get; init; }
+        public required Func<bool> HasDrawerOpen { get; init; }
+        public required Action<bool> SetHintVisible { get; init; }
+        public required Action ClearSelectionForSiblingSwitch { get; init; }
+        public required Action SyncSharedOptionsFromSettings { get; init; }
+    }
+
+    private void CloseAllOverlays()
+    {
+        if (_closingOverlays)
+            return;
+
+        _closingOverlays = true;
+        var snapshot = _activeOverlays.ToArray();
+        _activeOverlays.Clear();
+        try
+        {
+            foreach (var ov in snapshot)
+            {
+                if (ov is { IsDisposed: false })
+                {
+                    try { ov.Close(); }
+                    catch { }
+                }
+            }
+        }
+        finally
+        {
+            _closingOverlays = false;
+            if (_activeOverlays.Count == 0 && snapshot.Length > 0)
+                ProcessEfficiency.TrimWorkingSet();
+        }
+    }
+
     internal void LaunchOverlay(Action<string>? notify = null)
     {
         if (_disposed)
             return;
 
-        if (_activeOverlay is { IsDisposed: false } existing)
+        if (_activeOverlays.Any(o => !o.IsDisposed))
         {
-            existing.Close();
+            CloseAllOverlays();
             return;
         }
+        _activeOverlays.Clear();
 
         var notifier = notify ?? _notify;
-        var screenBounds = Screen.FromPoint(Cursor.Position).Bounds;
-        var screenshot = new Bitmap(screenBounds.Width, screenBounds.Height, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(screenshot))
-            g.CopyFromScreen(screenBounds.Location, Point.Empty, screenBounds.Size, CopyPixelOperation.SourceCopy);
-
-        var overlay = new CircleOverlayForm
+        var cursorPt = Cursor.Position;
+        var allScreenBounds = Screen.AllScreens.Select(static s => s.Bounds).ToArray();
+        var monitorBoundsList = ResolveOverlayMonitorBounds(
+            allScreenBounds,
+            cursorPt,
+            allMonitors: HardwareSettings.CircleSearchAllMonitors);
+        if (monitorBoundsList.Count == 0)
         {
-            AutoScaleMode = AutoScaleMode.None,
-            FormBorderStyle = FormBorderStyle.None,
-            StartPosition = FormStartPosition.Manual,
-            Bounds = screenBounds,
+            var fallback = Screen.FromPoint(cursorPt).Bounds;
+            if (fallback.Width <= 0 || fallback.Height <= 0)
+                return;
+            monitorBoundsList = [fallback];
+        }
+
+        // Важно: снимаем скриншоты всех мониторов ДО показа любого оверлея,
+        // иначе затемнение первого окна попадёт в снимок соседнего монитора.
+        var captures = new List<(Rectangle Bounds, Bitmap Screenshot)>(monitorBoundsList.Count);
+        try
+        {
+            foreach (var bounds in monitorBoundsList)
+            {
+                var bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
+                try
+                {
+                    using (var g = Graphics.FromImage(bmp))
+                        g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
+                    captures.Add((bounds, bmp));
+                }
+                catch
+                {
+                    bmp.Dispose();
+                    throw;
+                }
+            }
+        }
+        catch
+        {
+            foreach (var (_, bmp) in captures)
+                bmp.Dispose();
+            throw;
+        }
+
+        var sessions = new List<MonitorOverlaySession>(captures.Count);
+        CircleOverlayForm? activeMonitorOverlay = null;
+
+        bool AnyMonitorBusy() => sessions.Any(static s => !s.Overlay.IsDisposed && s.IsBusy());
+
+        void SetActiveMonitor(CircleOverlayForm target, bool clearSiblingSelection)
+        {
+            if (target.IsDisposed)
+                return;
+
+            activeMonitorOverlay = target;
+            foreach (var s in sessions)
+            {
+                if (s.Overlay.IsDisposed)
+                    continue;
+
+                bool isTarget = ReferenceEquals(s.Overlay, target);
+                if (clearSiblingSelection && !isTarget && !s.HasDrawerOpen())
+                    s.ClearSelectionForSiblingSwitch();
+                if (isTarget)
+                    s.SyncSharedOptionsFromSettings();
+                s.SetHintVisible(isTarget);
+            }
+        }
+
+        try
+        {
+            for (int i = 0; i < captures.Count; i++)
+            {
+                var (bounds, bmp) = captures[i];
+                var session = CreateMonitorOverlay(
+                    bounds,
+                    bmp,
+                    isInitialActiveMonitor: i == 0,
+                    notifier,
+                    isActiveMonitor: ov => ReferenceEquals(activeMonitorOverlay, ov),
+                    anyMonitorBusy: AnyMonitorBusy,
+                    setActiveMonitor: SetActiveMonitor,
+                    closeAllOverlays: CloseAllOverlays);
+                sessions.Add(session);
+                _activeOverlays.Add(session.Overlay);
+            }
+            captures.Clear();
+        }
+        catch
+        {
+            foreach (var (bounds, bmp) in captures)
+            {
+                if (sessions.All(s => s.Overlay.Bounds != bounds))
+                    bmp.Dispose();
+            }
+            CloseAllOverlays();
+            throw;
+        }
+
+        if (_activeOverlays.Count == 0)
+            return;
+
+        activeMonitorOverlay = _activeOverlays[0];
+        foreach (var ov in _activeOverlays)
+        {
+            if (!ov.IsDisposed)
+                ov.Show();
+        }
+
+        var initial = _activeOverlays[0];
+        if (!initial.IsDisposed && initial.IsHandleCreated)
+        {
+            SetForegroundWindow(initial.Handle);
+            initial.Activate();
+        }
+    }
+
+    private MonitorOverlaySession CreateMonitorOverlay(
+        Rectangle screenBounds,
+        Bitmap screenshot,
+        bool isInitialActiveMonitor,
+        Action<string>? notifier,
+        Func<CircleOverlayForm, bool> isActiveMonitor,
+        Func<bool> anyMonitorBusy,
+        Action<CircleOverlayForm, bool> setActiveMonitor,
+        Action closeAllOverlays)
+    {
+        var monitorCenter = new Point(
+            screenBounds.Left + screenBounds.Width / 2,
+            screenBounds.Top + screenBounds.Height / 2);
+        uint targetDpi = GetMonitorEffectiveDpi(monitorCenter);
+        float monitorScale = ComputeMonitorScaleFactor(targetDpi);
+        int S(int logicalPx) => Math.Max(1, (int)Math.Round(logicalPx * monitorScale));
+        Padding SPad(int l, int t, int r, int b) => new(
+            (int)Math.Round(l * monitorScale),
+            (int)Math.Round(t * monitorScale),
+            (int)Math.Round(r * monitorScale),
+            (int)Math.Round(b * monitorScale));
+
+        var overlayFont = new Font("Segoe UI", 12f * monitorScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        var overlay = new CircleOverlayForm(screenBounds)
+        {
+            Font = overlayFont,
             ShowInTaskbar = false,
             TopMost = true,
             KeyPreview = true,
             Cursor = Cursors.Cross
         };
-        _activeOverlay = overlay;
 
         // Верхняя плавающая панель: перевод экрана поверх снимка + подсказка
         var hintPanel = new Panel
@@ -373,13 +687,14 @@ internal sealed class CircleToSearchService : IDisposable
             Tag = "card",
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = ThemePalette.ScalePadding(overlay, 10, 6, 10, 6),
-            Cursor = Cursors.Default
+            Padding = SPad(10, 6, 10, 6),
+            Cursor = Cursors.Default,
+            Visible = isInitialActiveMonitor
         };
         var hintRow = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
+            WrapContents = true,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Fill,
@@ -390,9 +705,10 @@ internal sealed class CircleToSearchService : IDisposable
         {
             Text = text,
             Tag = tag,
+            Font = overlayFont,
             AutoSize = true,
-            Padding = ThemePalette.ScalePadding(overlay, 8, 2, 8, 2),
-            Margin = ThemePalette.ScalePadding(overlay, 0, 0, 6, 0)
+            Padding = SPad(8, 2, 8, 2),
+            Margin = SPad(0, 0, 6, 2)
         };
         var btnTranslateScreen = MakeTopBtn(L.T("🌐 Перевести весь экран", "🌐 Translate screen", "🌐 翻译全屏"), "primary");
         var btnLiveZone = MakeTopBtn(L.T("▶ Живой перевод зоны", "▶ Live zone", "▶ 区域实时翻译"));
@@ -405,12 +721,13 @@ internal sealed class CircleToSearchService : IDisposable
         var cbSaveShot = new CheckBox
         {
             Text = L.T("💾 Сохранять в Снимки", "💾 Save to Screenshots", "💾 保存到截图"),
+            Font = overlayFont,
             Checked = HardwareSettings.CircleSearchSaveImageToScreenshots,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(overlay, 0, 3, 4, 0)
+            Margin = SPad(0, 3, 4, 2)
         };
         var btnFolderTop = MakeTopBtn("📁");
-        btnFolderTop.Margin = ThemePalette.ScalePadding(overlay, 0, 0, 8, 0);
+        btnFolderTop.Margin = SPad(0, 0, 8, 2);
         btnFolderTop.Click += (_, _) =>
         {
             overlay.TopMost = false;
@@ -442,8 +759,9 @@ internal sealed class CircleToSearchService : IDisposable
         var lblHint = new Label
         {
             Text = defaultHintText,
+            Font = overlayFont,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(overlay, 4, 5, 8, 0)
+            Margin = SPad(4, 5, 8, 2)
         };
         var btnCloseTop = MakeTopBtn("✕");
         btnCloseTop.Margin = new Padding(0);
@@ -454,14 +772,14 @@ internal sealed class CircleToSearchService : IDisposable
 
         // Выдвижная панель поиска справа (WebView2) — фиксированный снимок остаётся открытым слева
         int drawerTargetWidth = Math.Clamp(
-            (int)(overlay.ClientSize.Width * 0.40),
-            ThemePalette.Scale(overlay, 480),
-            ThemePalette.Scale(overlay, 760));
+            (int)(screenBounds.Width * 0.40),
+            Math.Min(S(480), Math.Max(S(280), screenBounds.Width / 2)),
+            S(760));
         var searchDrawer = new Panel
         {
             Tag = "card",
             Visible = false,
-            Bounds = new Rectangle(overlay.ClientSize.Width, 0, drawerTargetWidth, overlay.ClientSize.Height),
+            Bounds = new Rectangle(screenBounds.Width, 0, drawerTargetWidth, screenBounds.Height),
             Padding = new Padding(0),
             Cursor = Cursors.Default
         };
@@ -470,8 +788,8 @@ internal sealed class CircleToSearchService : IDisposable
         {
             Tag = "card",
             Dock = DockStyle.Top,
-            Height = ThemePalette.Scale(overlay, 44),
-            Padding = ThemePalette.ScalePadding(overlay, 8, 6, 8, 6)
+            Height = S(44),
+            Padding = SPad(8, 6, 8, 6)
         };
         var drawerNavLeft = new FlowLayoutPanel
         {
@@ -497,9 +815,10 @@ internal sealed class CircleToSearchService : IDisposable
         {
             Text = text,
             Tag = tag,
+            Font = overlayFont,
             AutoSize = true,
-            Padding = ThemePalette.ScalePadding(overlay, 7, 2, 7, 2),
-            Margin = ThemePalette.ScalePadding(overlay, 0, 0, 4, 0)
+            Padding = SPad(7, 2, 7, 2),
+            Margin = SPad(0, 0, 4, 0)
         };
         var btnBack = MakeDrawerBtn("←");
         var btnForward = MakeDrawerBtn("→");
@@ -516,9 +835,10 @@ internal sealed class CircleToSearchService : IDisposable
         var lblDrawerUrl = new Label
         {
             Dock = DockStyle.Fill,
+            Font = overlayFont,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
-            Padding = ThemePalette.ScalePadding(overlay, 6, 0, 6, 0),
+            Padding = SPad(6, 0, 6, 0),
             Text = L.T("Поиск...", "Searching...", "搜索中...")
         };
         drawerHeader.Controls.Add(lblDrawerUrl);
@@ -535,14 +855,15 @@ internal sealed class CircleToSearchService : IDisposable
         overlay.Controls.Add(searchDrawer);
 
         // Плавающая панель действий после выделения
+        int barMaxW = Math.Min(S(610), Math.Max(S(340), screenBounds.Width - S(32)));
         var actionBar = new Panel
         {
             Tag = "card",
             Visible = false,
-            Width = ThemePalette.Scale(overlay, 610),
+            Width = barMaxW,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = ThemePalette.ScalePadding(overlay, 12, 10, 12, 10),
+            Padding = SPad(12, 10, 12, 10),
             Cursor = Cursors.Default
         };
         var barRoot = new FlowLayoutPanel
@@ -558,10 +879,11 @@ internal sealed class CircleToSearchService : IDisposable
         var txtOcr = new TextBox
         {
             Multiline = true,
+            Font = overlayFont,
             ScrollBars = ScrollBars.Vertical,
-            Width = ThemePalette.Scale(overlay, 582),
-            Height = ThemePalette.Scale(overlay, 76),
-            Margin = ThemePalette.ScalePadding(overlay, 0, 0, 0, 8)
+            Width = Math.Max(S(260), barMaxW - S(28)),
+            Height = S(76),
+            Margin = SPad(0, 0, 0, 8)
         };
 
         var primaryRow = new FlowLayoutPanel
@@ -569,16 +891,17 @@ internal sealed class CircleToSearchService : IDisposable
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
             AutoSize = true,
-            MaximumSize = new Size(ThemePalette.Scale(overlay, 586), 0),
-            Margin = ThemePalette.ScalePadding(overlay, 0, 0, 0, 6)
+            MaximumSize = new Size(Math.Max(S(260), barMaxW - S(24)), 0),
+            Margin = SPad(0, 0, 0, 6)
         };
         Button MakeBtn(string text, string? tag = null) => new()
         {
             Text = text,
             Tag = tag,
+            Font = overlayFont,
             AutoSize = true,
-            Padding = ThemePalette.ScalePadding(overlay, 9, 3, 9, 3),
-            Margin = ThemePalette.ScalePadding(overlay, 0, 0, 5, 4)
+            Padding = SPad(9, 3, 9, 3),
+            Margin = SPad(0, 0, 5, 4)
         };
 
         var btnCopyText = MakeBtn(L.T("📝 Копировать текст", "📝 Copy text", "📝 复制文字"), "primary");
@@ -601,9 +924,18 @@ internal sealed class CircleToSearchService : IDisposable
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
             AutoSize = true,
+            MaximumSize = new Size(Math.Max(S(260), barMaxW - S(24)), 0),
             Margin = new Padding(0)
         };
-        var cmbLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Margin = ThemePalette.ScalePadding(overlay, 4, 2, 10, 0) };
+        int MeasureTargetComboWidth(ComboBox cb, int minLogicalW)
+        {
+            int maxW = 0;
+            foreach (var it in cb.Items)
+                maxW = Math.Max(maxW, TextRenderer.MeasureText(it?.ToString() ?? "", overlayFont).Width);
+            return Math.Max(maxW + S(40), S(minLogicalW));
+        }
+
+        var cmbLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = overlayFont, Margin = SPad(4, 2, 10, 2) };
         string[] langTags = ["auto", "ru", "en-US", "zh-Hans-CN"];
         cmbLang.Items.AddRange([
             L.T("OCR: Авто", "OCR: Auto", "OCR：自动"),
@@ -611,10 +943,10 @@ internal sealed class CircleToSearchService : IDisposable
             L.T("OCR: English", "OCR: English", "OCR：英语"),
             L.T("OCR: 中文 (Китайский)", "OCR: 中文 (Chinese)", "OCR：中文")
         ]);
-        cmbLang.Width = ThemePalette.MeasureComboWidth(cmbLang, overlay, 152);
+        cmbLang.Width = MeasureTargetComboWidth(cmbLang, 152);
         cmbLang.SelectedIndex = Math.Max(0, Array.IndexOf(langTags, HardwareSettings.CircleSearchOcrLang));
 
-        var cmbEngine = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Margin = ThemePalette.ScalePadding(overlay, 0, 2, 10, 0) };
+        var cmbEngine = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = overlayFont, Margin = SPad(0, 2, 10, 2) };
         string[] engineIds = ["auto", "google", "yandex", "bing", "duckduckgo"];
         cmbEngine.Items.AddRange([
             L.T("Поиск: Авто (система)", "Search: Auto (OS default)", "搜索：自动"),
@@ -623,12 +955,12 @@ internal sealed class CircleToSearchService : IDisposable
             "Bing",
             "DuckDuckGo"
         ]);
-        cmbEngine.Width = ThemePalette.MeasureComboWidth(cmbEngine, overlay, 165);
+        cmbEngine.Width = MeasureTargetComboWidth(cmbEngine, 165);
         cmbEngine.SelectedIndex = Math.Max(0, Array.IndexOf(engineIds, HardwareSettings.CircleSearchEngine));
 
         var btnRetry = MakeBtn(L.T("↻ Заново", "↻ Redraw", "↻ 重选"));
         var btnCancel = MakeBtn("✕");
-        btnRetry.Margin = ThemePalette.ScalePadding(overlay, 0, 0, 5, 0);
+        btnRetry.Margin = SPad(0, 0, 5, 0);
         btnCancel.Margin = new Padding(0);
         optionsRow.Controls.AddRange([cmbLang, cmbEngine, btnRetry, btnCancel]);
 
@@ -637,16 +969,18 @@ internal sealed class CircleToSearchService : IDisposable
         overlay.Controls.Add(actionBar);
 
         int GetWorkWidth() => searchDrawer.Visible
-            ? Math.Max(320, overlay.ClientSize.Width - searchDrawer.Width)
+            ? Math.Max(S(320), overlay.ClientSize.Width - searchDrawer.Width)
             : overlay.ClientSize.Width;
 
         void RepositionHintPanel()
         {
-            hintPanel.PerformLayout();
             int workW = GetWorkWidth();
-            int maxLeft = Math.Max(12, workW - hintPanel.Width - 12);
-            hintPanel.Left = Math.Clamp((workW - hintPanel.Width) / 2, 12, maxLeft);
-            hintPanel.Top = ThemePalette.Scale(overlay, 16);
+            hintRow.MaximumSize = new Size(Math.Max(S(300), workW - S(44)), 0);
+            hintPanel.PerformLayout();
+            int edgePad = S(12);
+            int maxLeft = Math.Max(edgePad, workW - hintPanel.Width - edgePad);
+            hintPanel.Left = Math.Clamp((workW - hintPanel.Width) / 2, edgePad, maxLeft);
+            hintPanel.Top = S(16);
         }
 
         ThemePalette.Apply(overlay);
@@ -749,12 +1083,15 @@ internal sealed class CircleToSearchService : IDisposable
         void StartLiveZoneSession(Rectangle clientRegion)
         {
             string ocrLang = langTags[Math.Clamp(cmbLang.SelectedIndex, 0, langTags.Length - 1)];
+            Rectangle mappedRegion = MapClientRectToBitmapRect(clientRegion, overlay.ClientSize, screenshot.Size);
+            if (mappedRegion.IsEmpty)
+                mappedRegion = clientRegion;
             var screenRegion = new Rectangle(
-                screenBounds.Left + clientRegion.Left,
-                screenBounds.Top + clientRegion.Top,
-                clientRegion.Width,
-                clientRegion.Height);
-            overlay.Close();
+                screenBounds.Left + mappedRegion.Left,
+                screenBounds.Top + mappedRegion.Top,
+                mappedRegion.Width,
+                mappedRegion.Height);
+            closeAllOverlays();
             _liveTranslator.Start(screenRegion, ocrLang, notifier);
         }
 
@@ -813,7 +1150,13 @@ internal sealed class CircleToSearchService : IDisposable
                 string ocrLang = langTags[Math.Clamp(cmbLang.SelectedIndex, 0, langTags.Length - 1)];
                 string targetLang = HardwareSettings.CircleSearchTranslateTarget;
 
-                using Bitmap ocrSource = region is { Width: > 1, Height: > 1 } r
+                Rectangle? mappedRegion = region is { Width: > 1, Height: > 1 } rawRegion
+                    ? MapClientRectToBitmapRect(rawRegion, overlay.ClientSize, screenshot.Size)
+                    : null;
+                if (mappedRegion is { IsEmpty: true })
+                    mappedRegion = null;
+
+                using Bitmap ocrSource = mappedRegion is { } r
                     ? screenshot.Clone(r, PixelFormat.Format32bppArgb)
                     : (Bitmap)screenshot.Clone();
 
@@ -837,7 +1180,7 @@ internal sealed class CircleToSearchService : IDisposable
                 }
 
                 List<OcrLineBox> shiftedLines = rawLines;
-                if (region is { } offsetRegion && rawLines.Count > 0)
+                if (mappedRegion is { } offsetRegion && rawLines.Count > 0)
                 {
                     shiftedLines = new List<OcrLineBox>(rawLines.Count);
                     foreach (var line in rawLines)
@@ -954,7 +1297,7 @@ internal sealed class CircleToSearchService : IDisposable
             actionBar.PerformLayout();
             int barW = actionBar.Width;
             int barH = actionBar.Height;
-            int margin = ThemePalette.Scale(overlay, 10);
+            int margin = S(10);
             int workW = GetWorkWidth();
 
             int x = Math.Clamp(sel.Left + (sel.Width - barW) / 2, margin, Math.Max(margin, workW - barW - margin));
@@ -1082,7 +1425,7 @@ internal sealed class CircleToSearchService : IDisposable
             {
                 if (WindowsOcrBridge.PromptInstallChineseOcrPack(overlay))
                 {
-                    overlay.Close();
+                    closeAllOverlays();
                     return;
                 }
             }
@@ -1121,8 +1464,8 @@ internal sealed class CircleToSearchService : IDisposable
         };
 
         btnRetry.Click += (_, _) => ClearSelection();
-        btnCancel.Click += (_, _) => overlay.Close();
-        btnCloseTop.Click += (_, _) => overlay.Close();
+        btnCancel.Click += (_, _) => closeAllOverlays();
+        btnCloseTop.Click += (_, _) => closeAllOverlays();
         btnCloseDrawer.Click += (_, _) => CloseSearchDrawer();
         btnBack.Click += (_, _) => webViewHost?.GoBack();
         btnForward.Click += (_, _) => webViewHost?.GoForward();
@@ -1130,7 +1473,7 @@ internal sealed class CircleToSearchService : IDisposable
         btnOpenExternal.Click += (_, _) =>
         {
             string url = webViewHost is { IsReady: true } ? webViewHost.CurrentUrl : lastDrawerUrl;
-            overlay.Close();
+            closeAllOverlays();
             OpenBrowserUrl(url);
         };
 
@@ -1213,7 +1556,7 @@ internal sealed class CircleToSearchService : IDisposable
             }
             else
             {
-                overlay.Close();
+                closeAllOverlays();
                 notifier?.Invoke(L.T("Текст с экрана скопирован в буфер обмена.", "Screen text copied to clipboard.", "屏幕文字已复制到剪贴板。"));
             }
         };
@@ -1282,7 +1625,7 @@ internal sealed class CircleToSearchService : IDisposable
             }
             else
             {
-                overlay.Close();
+                closeAllOverlays();
                 if (savedPath is not null)
                 {
                     ToastPopup.Show(
@@ -1298,10 +1641,22 @@ internal sealed class CircleToSearchService : IDisposable
             }
         };
 
+        overlay.MouseEnter += (_, _) =>
+        {
+            if (!anyMonitorBusy() && !isActiveMonitor(overlay))
+                setActiveMonitor(overlay, false);
+        };
+
         overlay.MouseDown += (_, e) =>
         {
             if (e.Button != MouseButtons.Left && e.Button != MouseButtons.Right)
                 return;
+            setActiveMonitor(overlay, true);
+            if (!overlay.IsDisposed && overlay.IsHandleCreated)
+            {
+                SetForegroundWindow(overlay.Handle);
+                overlay.Activate();
+            }
             ClearTranslationState();
             actionBar.Visible = false;
             DisposeCrop();
@@ -1353,14 +1708,15 @@ internal sealed class CircleToSearchService : IDisposable
                 return;
             }
 
-            if (selectionRect.Width < 12 || selectionRect.Height < 12)
+            Rectangle bmpSel = MapClientRectToBitmapRect(selectionRect, overlay.ClientSize, screenshot.Size);
+            if (bmpSel.Width < 12 || bmpSel.Height < 12)
             {
                 ClearSelection();
                 return;
             }
 
             DisposeCrop();
-            croppedBitmap = screenshot.Clone(selectionRect, PixelFormat.Format32bppArgb);
+            croppedBitmap = screenshot.Clone(bmpSel, PixelFormat.Format32bppArgb);
             PositionActionBar(selectionRect);
             actionBar.Visible = true;
             overlay.Invalidate();
@@ -1390,13 +1746,17 @@ internal sealed class CircleToSearchService : IDisposable
             if (selectionRect.Width >= 2 && selectionRect.Height >= 2)
             {
                 if (translatedBoxes.Count == 0)
-                    e.Graphics.DrawImage(screenshot, selectionRect, selectionRect, GraphicsUnit.Pixel);
+                {
+                    var bmpSel = MapClientRectToBitmapRect(selectionRect, overlay.ClientSize, screenshot.Size);
+                    if (bmpSel.Width >= 2 && bmpSel.Height >= 2)
+                        e.Graphics.DrawImage(screenshot, selectionRect, bmpSel, GraphicsUnit.Pixel);
+                }
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
                 var accent = ThemePalette.Current.Accent;
                 if (!rectMode && !liveZonePickMode && lassoPoints.Count >= 3 && dragging)
                 {
-                    using var lassoPen = new Pen(accent, ThemePalette.Scale(overlay, 3))
+                    using var lassoPen = new Pen(accent, S(3))
                     {
                         LineJoin = LineJoin.Round,
                         StartCap = LineCap.Round,
@@ -1406,7 +1766,7 @@ internal sealed class CircleToSearchService : IDisposable
                 }
                 else if (translatedBoxes.Count == 0 || dragging)
                 {
-                    using var boxPen = new Pen(accent, ThemePalette.Scale(overlay, 2));
+                    using var boxPen = new Pen(accent, S(2));
                     e.Graphics.DrawRectangle(boxPen, selectionRect);
                 }
             }
@@ -1430,7 +1790,7 @@ internal sealed class CircleToSearchService : IDisposable
                     CloseSearchDrawer();
                     return;
                 }
-                overlay.Close();
+                closeAllOverlays();
                 return;
             }
 
@@ -1474,15 +1834,56 @@ internal sealed class CircleToSearchService : IDisposable
             webViewHost = null;
             DisposeCrop();
             screenshot.Dispose();
-            if (ReferenceEquals(_activeOverlay, overlay))
-                _activeOverlay = null;
+            overlayFont.Dispose();
+            _activeOverlays.Remove(overlay);
             overlay.Dispose();
-            ProcessEfficiency.TrimWorkingSet();
+            if (!_closingOverlays)
+                closeAllOverlays();
         };
 
-        overlay.Show();
-        SetForegroundWindow(overlay.Handle);
-        overlay.Activate();
+        return new MonitorOverlaySession
+        {
+            Overlay = overlay,
+            IsBusy = () => dragging || liveZonePickMode || actionBar.Visible || searchDrawer.Visible || translatedBoxes.Count > 0,
+            HasDrawerOpen = () => searchDrawer.Visible,
+            SetHintVisible = visible =>
+            {
+                if (overlay.IsDisposed || hintPanel.IsDisposed)
+                    return;
+                hintPanel.Visible = visible;
+                if (visible)
+                {
+                    RepositionHintPanel();
+                    hintPanel.BringToFront();
+                }
+            },
+            ClearSelectionForSiblingSwitch = () =>
+            {
+                if (!overlay.IsDisposed)
+                    ClearSelection();
+            },
+            SyncSharedOptionsFromSettings = () =>
+            {
+                if (overlay.IsDisposed)
+                    return;
+                btnOcrLangTop.Text = GetOcrLangBadge(HardwareSettings.CircleSearchOcrLang);
+                btnTargetLang.Text = GetTargetLangBadge(HardwareSettings.CircleSearchTranslateTarget);
+                syncingLang = true;
+                try
+                {
+                    int langIdx = Math.Max(0, Array.IndexOf(langTags, HardwareSettings.CircleSearchOcrLang));
+                    if (cmbLang.SelectedIndex != langIdx)
+                        cmbLang.SelectedIndex = langIdx;
+                }
+                finally { syncingLang = false; }
+                int engIdx = Math.Max(0, Array.IndexOf(engineIds, HardwareSettings.CircleSearchEngine));
+                if (cmbEngine.SelectedIndex != engIdx)
+                    cmbEngine.SelectedIndex = engIdx;
+                if (cbSaveShot.Checked != HardwareSettings.CircleSearchSaveImageToScreenshots)
+                    cbSaveShot.Checked = HardwareSettings.CircleSearchSaveImageToScreenshots;
+                RepositionHintPanel();
+            }
+        };
     }
 
     internal static string GetTargetLangBadge(string? targetLang) =>
@@ -1613,7 +2014,7 @@ internal sealed class CircleToSearchService : IDisposable
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
 
-        if (form.ShowDialog(owner) == DialogResult.OK)
+        if (ThemePalette.ShowDialogSafe(form, owner) == DialogResult.OK)
         {
             HardwareSettings.CircleSearchHotkeyModifiers = pickedMod;
             HardwareSettings.CircleSearchHotkeyKey = pickedKey;
@@ -1635,10 +2036,7 @@ internal sealed class CircleToSearchService : IDisposable
         if (_disposed) return;
         _disposed = true;
         _liveTranslator.Dispose();
-        if (_activeOverlay is { IsDisposed: false })
-        {
-            try { _activeOverlay.Close(); } catch { }
-        }
+        CloseAllOverlays();
         if (_hotkeyRegistered && _hwnd != IntPtr.Zero)
         {
             _ = UnregisterHotKey(_hwnd, CircleHotkeyId);

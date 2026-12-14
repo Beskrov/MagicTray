@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace MagicTray;
@@ -14,7 +15,20 @@ internal static class SafeModeService
     internal const string SafeModeArg = "--safe-mode";
 
     internal static volatile bool IsSafeMode;
+    internal static volatile bool IsShiftSafeStartup;
+    private static volatile bool _crashRecorded;
     private static bool _hooksInstalled;
+
+    private const int VkShift = 0x10;
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    internal static bool ResolveShiftSafeStartup(bool shiftPressed, bool isSafeMode)
+        => shiftPressed && !isSafeMode;
+
+    internal static bool ShouldClearCrashFlagsOnShutdown(bool crashRecordedInCurrentSession)
+        => !crashRecordedInCurrentSession;
 
     internal static bool ResolveShouldOfferSafeMode(
         bool lastCrashDetected,
@@ -29,6 +43,7 @@ internal static class SafeModeService
 
     internal static void InitializeForTrayStartup(string[] args)
     {
+        _crashRecorded = false;
         bool forceSafe = args.Any(a => string.Equals(a, SafeModeArg, StringComparison.OrdinalIgnoreCase));
         if (forceSafe)
         {
@@ -71,9 +86,14 @@ internal static class SafeModeService
         }
 
         HardwareSettings.SessionInProgress = true;
+        bool shiftHeld = false;
+        try { shiftHeld = (GetAsyncKeyState(VkShift) & 0x8000) != 0; } catch { }
+        IsShiftSafeStartup = ResolveShiftSafeStartup(shiftHeld, IsSafeMode);
         InstallHooks();
         if (IsSafeMode)
             AppLog.Info("MagicTray started in Safe Mode (all experimental features suspended for this session).");
+        else if (IsShiftSafeStartup)
+            AppLog.Info("MagicTray started with Shift held: startup GPU OC, clock limit, dGPU disable, and auto-scenarios skipped.");
     }
 
     internal static void MarkCleanShutdown()
@@ -81,8 +101,11 @@ internal static class SafeModeService
         try
         {
             HardwareSettings.SessionInProgress = false;
-            HardwareSettings.LastCrashDetected = false;
-            HardwareSettings.LastCrashSummary = null;
+            if (ShouldClearCrashFlagsOnShutdown(_crashRecorded))
+            {
+                HardwareSettings.LastCrashDetected = false;
+                HardwareSettings.LastCrashSummary = null;
+            }
         }
         catch
         {
@@ -93,6 +116,7 @@ internal static class SafeModeService
     {
         try
         {
+            _crashRecorded = true;
             if (exception is not null)
                 AppLog.Error("Unhandled crash recorded for Safe Mode recovery", exception);
             HardwareSettings.LastCrashDetected = true;

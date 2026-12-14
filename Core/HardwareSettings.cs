@@ -129,6 +129,7 @@ internal static class HardwareSettings
     private const string ManualDgpuDisabledValue = "ManualDgpuDisabled";
     private const string ElevatedStartupTaskEnabledValue = "ElevatedStartupTaskEnabled";
     private const string CircleSearchSaveImageToScreenshotsValue = "CircleSearchSaveImageToScreenshots";
+    private const string CircleSearchAllMonitorsValue = "CircleSearchAllMonitors";
     private const string ExperimentalUseClassicTrayTooltipValue = "ExperimentalUseClassicTrayTooltip";
     private const string ExperimentalGpuUnderclockEnabledValue = "ExperimentalGpuUnderclockEnabled";
     private const string RamTempSupportedValue = "RamTempSupported";
@@ -155,6 +156,13 @@ internal static class HardwareSettings
     private const string MiniMonitorShowFrameGraphValue = "MiniMonitorShowFrameGraph";
     private const string MiniMonitorHotkeyModifiersValue = "MiniMonitorHotkeyModifiers";
     private const string MiniMonitorHotkeyKeyValue = "MiniMonitorHotkeyKey";
+    private const string ExperimentalWindowLayoutProtectionEnabledValue = "ExperimentalWindowLayoutProtectionEnabled";
+    private const string ExperimentalAppStylePresetValue = "ExperimentalAppStylePreset";
+    private const string ExperimentalTrayIconStyleValue = "ExperimentalTrayIconStyle";
+    private const string ExperimentalStyledTrayMenuEnabledValue = "ExperimentalStyledTrayMenuEnabled";
+    private const string ExperimentalStyledTrayTickerEnabledValue = "ExperimentalStyledTrayTickerEnabled";
+    private const string TrayQuickHeaderIdsValue = "TrayQuickHeaderIds";
+    private const string BackgroundFeaturesHiddenOnDeckValue = "BackgroundFeaturesHiddenOnDeck";
 
     internal readonly record struct AutoBatteryRestoreSnapshot(
         bool DisabledDgpu,
@@ -1117,6 +1125,12 @@ internal static class HardwareSettings
         set => WriteInt(CircleSearchSaveImageToScreenshotsValue, value ? 1 : 0);
     }
 
+    internal static bool CircleSearchAllMonitors
+    {
+        get => ReadInt(CircleSearchAllMonitorsValue) is { } v && v != 0;
+        set => WriteInt(CircleSearchAllMonitorsValue, value ? 1 : 0);
+    }
+
     internal static bool ExperimentalUseClassicTrayTooltip
     {
         get => ReadInt(ExperimentalUseClassicTrayTooltipValue) is { } v && v != 0;
@@ -1285,6 +1299,48 @@ internal static class HardwareSettings
         set => WriteInt(MiniMonitorHotkeyKeyValue, checked((int)value));
     }
 
+    internal static bool ExperimentalWindowLayoutProtectionEnabled
+    {
+        get => ReadInt(ExperimentalWindowLayoutProtectionEnabledValue) is { } v && v != 0;
+        set => WriteInt(ExperimentalWindowLayoutProtectionEnabledValue, value ? 1 : 0);
+    }
+
+    internal static AppStylePreset ExperimentalAppStylePreset
+    {
+        get => ReadEnum<AppStylePreset>(ExperimentalAppStylePresetValue) ?? AppStylePreset.Classic;
+        set => WriteEnum<AppStylePreset>(ExperimentalAppStylePresetValue, value == AppStylePreset.Classic ? null : value);
+    }
+
+    internal static TrayIconStyle ExperimentalTrayIconStyle
+    {
+        get => ReadEnum<TrayIconStyle>(ExperimentalTrayIconStyleValue) ?? TrayIconStyle.ClassicM;
+        set => WriteEnum<TrayIconStyle>(ExperimentalTrayIconStyleValue, value == TrayIconStyle.ClassicM ? null : value);
+    }
+
+    internal static bool ExperimentalStyledTrayMenuEnabled
+    {
+        get => ResolveDefaultTrueFlag(ReadInt(ExperimentalStyledTrayMenuEnabledValue));
+        set => WriteInt(ExperimentalStyledTrayMenuEnabledValue, value ? 1 : 0);
+    }
+
+    internal static bool ExperimentalStyledTrayTickerEnabled
+    {
+        get => ResolveDefaultTrueFlag(ReadInt(ExperimentalStyledTrayTickerEnabledValue));
+        set => WriteInt(ExperimentalStyledTrayTickerEnabledValue, value ? 1 : 0);
+    }
+
+    internal static string? TrayQuickHeaderIds
+    {
+        get => ReadString(TrayQuickHeaderIdsValue);
+        set => WriteString(TrayQuickHeaderIdsValue, string.IsNullOrWhiteSpace(value) ? null : value.Trim());
+    }
+
+    internal static bool BackgroundFeaturesHiddenOnDeck
+    {
+        get => ReadInt(BackgroundFeaturesHiddenOnDeckValue) is { } v && v != 0;
+        set => WriteInt(BackgroundFeaturesHiddenOnDeckValue, value ? 1 : 0);
+    }
+
     internal static bool HasAnyExperimentalFeatureEnabled()
         => KvmStationEnabled
            || KvmWakeScheduleEnabled
@@ -1306,7 +1362,8 @@ internal static class HardwareSettings
            || ExperimentalClamshellAcEnabled
            || ExperimentalBatteryOverheatGuardEnabled
            || ExperimentalBatteryCalibrationReminderDays > 0
-           || ExperimentalHwinfoExportEnabled;
+           || ExperimentalHwinfoExportEnabled
+           || ExperimentalWindowLayoutProtectionEnabled;
 
     private static string? ReadString(string name)
     {

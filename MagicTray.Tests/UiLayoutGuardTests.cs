@@ -763,7 +763,10 @@ public sealed partial class UiLayoutGuardTests
                         HardwareHealthCheckService.BuildDialogForTest(),
                         LiveTelemetryMiniMonitorForm.CreateForLayoutTest(),
                         LiveTelemetryMiniMonitorForm.BuildSettingsDialogForTest(),
-                        DdcBrightnessController.BuildDialogForTest()
+                        DdcBrightnessController.BuildDialogForTest(),
+                        GpuOverclockController.BuildDialogForTest(),
+                        StyledTrayMenuPopup.CreateForLayoutTest(),
+                        TrayMenuVisibility.BuildQuickHeaderDialogForTest()
                     })
                     {
                         using (extraDlg)
@@ -1036,6 +1039,19 @@ public sealed partial class UiLayoutGuardTests
                             camIssues.Count == 0,
                             $"CameraSoftMuteTestDialog overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", camIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using (var appDlg = AppearanceSettingsDialog.BuildDialogForTest())
+                    {
+                        appDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = appDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(appDlg, workingAreaOverride: wa);
+
+                        var appIssues = ThemePalette.InspectLayoutOverflow(appDlg);
+                        Assert.True(
+                            appIssues.Count == 0,
+                            $"AppearanceSettingsDialog overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", appIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
                 }
             });

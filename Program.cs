@@ -42,6 +42,7 @@ internal static class Program
             "--set-battery-mode" => Interactive(AlsoRegister(SetBatteryMode), value),
             "--set-power-unlock" => Interactive(AlsoRegister(SetPowerUnlock), value),
             "--set-gpu-oc" => SetGpuOcAndRegister(value ?? string.Empty),
+            "--set-gpu-clock-limit" => SetGpuClockLimitAndRegister(value ?? string.Empty),
             "--set-idle-services" => IdleTriggerService.RunCli(value ?? string.Empty),
             "--set-hygiene" => SystemHygieneService.RunCli(value ?? string.Empty),
             "--set-dgpu" => Interactive(AlsoRegister(SetDgpu), value),
@@ -73,6 +74,7 @@ internal static class Program
             "--apply-battery-mode" => Silent(SetBatteryMode, value),
             "--apply-power-unlock" => Silent(SetPowerUnlock, value),
             "--apply-gpu-oc" => GpuOverclockController.RunCli(value ?? string.Empty),
+            "--apply-gpu-clock-limit" => GpuOverclockController.RunClockLimitCli(value ?? string.Empty),
             "--apply-idle-services" => IdleTriggerService.RunCli(value ?? string.Empty),
             "--apply-hygiene" => SystemHygieneService.RunCli(value ?? string.Empty),
             "--apply-dgpu" => Silent(SetDgpu, value),
@@ -329,6 +331,17 @@ internal static class Program
     private static int SetGpuOcAndRegister(string value)
     {
         int code = GpuOverclockController.RunCli(value);
+        if (code == 0 && ExtendedTools.IsAdmin())
+        {
+            try { PrivilegedHardware.EnsureRegistered(); }
+            catch { }
+        }
+        return code;
+    }
+
+    private static int SetGpuClockLimitAndRegister(string value)
+    {
+        int code = GpuOverclockController.RunClockLimitCli(value);
         if (code == 0 && ExtendedTools.IsAdmin())
         {
             try { PrivilegedHardware.EnsureRegistered(); }

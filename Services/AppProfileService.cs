@@ -23,6 +23,7 @@ internal sealed class AppProfileService : IDisposable
         public bool EnableHunterOnAc { get; set; }
         public int? GpuCoreMhz { get; set; }
         public int? GpuMemMhz { get; set; }
+        public int? GpuClockLimitMhz { get; set; }
     }
 
     private static string ConfigPath => AppPaths.GetDataFile("app_profiles.json");
@@ -40,6 +41,8 @@ internal sealed class AppProfileService : IDisposable
     private int? _savedGpuCoreMhz;
     private int? _savedGpuMemMhz;
     private bool _savedGpuOcApplied;
+    private int? _savedGpuClockLimitMhz;
+    private bool _savedGpuClockLimitApplied;
     private DateTime? _profileLostSinceUtc;
     private int _consecutiveHotOcTicks;
     private bool _disposed;
@@ -144,8 +147,9 @@ internal sealed class AppProfileService : IDisposable
         {
             try
             {
-                if (File.Exists(ConfigPath))
-                    _profiles = JsonSerializer.Deserialize<List<AppProfile>>(File.ReadAllText(ConfigPath)) ?? [];
+                string? json = AtomicFileWriter.ReadAllTextWithBackupFallback(ConfigPath, static s => !string.IsNullOrWhiteSpace(s));
+                if (json is not null)
+                    _profiles = JsonSerializer.Deserialize<List<AppProfile>>(json) ?? [];
                 else
                     _profiles = [];
             }
@@ -161,9 +165,10 @@ internal sealed class AppProfileService : IDisposable
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
+            List<AppProfile> copy;
             lock (_gate)
-                File.WriteAllText(ConfigPath, JsonSerializer.Serialize(_profiles, new JsonSerializerOptions { WriteIndented = true }));
+                copy = _profiles.ToList();
+            AtomicFileWriter.WriteAllTextAtomic(ConfigPath, JsonSerializer.Serialize(copy, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
     }
@@ -173,7 +178,8 @@ internal sealed class AppProfileService : IDisposable
         if (_disposed) return;
         bool needTimer;
         lock (_gate)
-            needTimer = _profiles.Any(p => p.Enabled) || _activeProfileExe is not null;
+            needTimer = !SafeModeService.IsShiftSafeStartup
+                && (_profiles.Any(p => p.Enabled) || _activeProfileExe is not null);
 
         if (needTimer && !_timer.Enabled) _timer.Start();
         else if (!needTimer && _timer.Enabled) _timer.Stop();
@@ -350,6 +356,8 @@ internal sealed class AppProfileService : IDisposable
             _savedGpuCoreMhz = GpuOverclockController.LastKnownCoreMhz;
             _savedGpuMemMhz = GpuOverclockController.LastKnownMemMhz;
             _savedGpuOcApplied = false;
+            _savedGpuClockLimitMhz = GpuOverclockController.LastKnownClockLimitMhz;
+            _savedGpuClockLimitApplied = false;
         }
 
         _activeProfileExe = key;
@@ -388,6 +396,23 @@ internal sealed class AppProfileService : IDisposable
             _savedGpuOcApplied = true;
             appliedParts.Add($"dGPU OC: +{c}/+{m}");
             ApplyGpuOcInBackground(c, m);
+        }
+
+        if (HardwareCapabilities.Current.HasDiscreteNvidiaGpu
+            && GpuController.IsDgpuEnabled()
+            && profile.GpuClockLimitMhz is > 0)
+        {
+            int targetLimit = GpuOverclockController.ClampGpuClockLimitMhz(profile.GpuClockLimitMhz.Value);
+            _savedGpuClockLimitApplied = true;
+            appliedParts.Add($"dGPU ≤{targetLimit} MHz");
+            _ = Task.Run(() =>
+            {
+                lock (_gpuOcGate)
+                {
+                    if (!PrivilegedHardware.TryRunGpuClockLimitTaskSync(targetLimit, Elevation.Never) && ExtendedTools.IsAdmin())
+                        GpuOverclockController.TrySetGpuClockLimitDirect(targetLimit, out _);
+                }
+            });
         }
 
         string details = appliedParts.Count > 0 ? $" ({string.Join(", ", appliedParts)})" : "";
@@ -471,6 +496,28 @@ internal sealed class AppProfileService : IDisposable
         {
             _savedGpuCoreMhz = null;
             _savedGpuMemMhz = null;
+        }
+
+        if (_savedGpuClockLimitApplied)
+        {
+            int restoreLimit = _savedGpuClockLimitMhz ?? 0;
+            _savedGpuClockLimitApplied = false;
+            _savedGpuClockLimitMhz = null;
+            if (GpuController.IsDgpuEnabled() && !GpuController.IsDgpuCurrentlySleeping())
+            {
+                _ = Task.Run(() =>
+                {
+                    lock (_gpuOcGate)
+                    {
+                        if (!PrivilegedHardware.TryRunGpuClockLimitTaskSync(restoreLimit, Elevation.Never) && ExtendedTools.IsAdmin())
+                            GpuOverclockController.TrySetGpuClockLimitDirect(restoreLimit, out _);
+                    }
+                });
+            }
+        }
+        else
+        {
+            _savedGpuClockLimitMhz = null;
         }
 
         _notify(L.T(
@@ -708,7 +755,7 @@ internal sealed class AppProfileService : IDisposable
             Title = L.T("Выберите .exe игры или программы", "Select game or app .exe", "选择游戏或应用 .exe"),
             Filter = "EXE (*.exe)|*.exe"
         };
-        if (ofd.ShowDialog(owner) != DialogResult.OK)
+        if ((ThemePalette.ResolveSafeOwner(owner) is { } safeOwner ? ofd.ShowDialog(safeOwner) : ofd.ShowDialog()) != DialogResult.OK)
             return null;
 
         string exeName = Path.GetFileName(ofd.FileName);
@@ -718,7 +765,8 @@ internal sealed class AppProfileService : IDisposable
     private static AppProfile? ShowProfileEditorDialog(IWin32Window? owner, string exeName, AppProfile? existing)
     {
         using var dlg = CreateProfileEditorDialogForm(exeName, existing, forceShowGpuControls: false, out var buildResult);
-        if (owner is Form ownerForm && !ownerForm.IsDisposed)
+        var safeOwner = ThemePalette.ResolveSafeOwner(owner);
+        if (safeOwner is Form ownerForm && !ownerForm.IsDisposed)
         {
             dlg.TopMost = ownerForm.TopMost;
             dlg.StartPosition = FormStartPosition.CenterParent;
@@ -728,7 +776,7 @@ internal sealed class AppProfileService : IDisposable
             dlg.Activate();
             dlg.BringToFront();
         };
-        var dialogRes = owner is not null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+        var dialogRes = ThemePalette.ShowDialogSafe(dlg, safeOwner);
         return dialogRes == DialogResult.OK ? buildResult() : null;
     }
 
@@ -805,8 +853,8 @@ internal sealed class AppProfileService : IDisposable
 
         var cbGpuOc = new CheckBox
         {
-            Text = L.T("Разгон dGPU NVIDIA при запуске (сброс в 0/0 после выхода)", "Apply NVIDIA dGPU OC on launch (resets on exit)", "启动时应用 NVIDIA 显卡超频（退出后归零）"),
-            Checked = existing is { } ex && (ex.GpuCoreMhz.HasValue || ex.GpuMemMhz.HasValue),
+            Text = L.T("Разгон и потолок частоты dGPU NVIDIA при запуске", "Apply NVIDIA dGPU OC & clock cap on launch", "启动时应用 NVIDIA 显卡超频与锁频上限"),
+            Checked = existing is { } ex && (ex.GpuCoreMhz.HasValue || ex.GpuMemMhz.HasValue || ex.GpuClockLimitMhz is > 0),
             AutoSize = true,
             Visible = hasNvidia,
             Margin = ThemePalette.ScalePadding(dlg, 0, 6, 0, 4)
@@ -858,23 +906,45 @@ internal sealed class AppProfileService : IDisposable
             numMem
         ]);
 
+        var clockCapFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 4, 0, 0) };
+        var cmbClockLimit = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        int selClk = 0;
+        for (int i = 0; i < GpuOverclockController.ClockLimitPresetsMhz.Length; i++)
+        {
+            int mhz = GpuOverclockController.ClockLimitPresetsMhz[i];
+            cmbClockLimit.Items.Add(mhz == 0 ? L.T("Не ограничивать", "No cap", "不限制") : $"≤{mhz} {L.T("МГц", "MHz", "MHz")}");
+            if (existing?.GpuClockLimitMhz == mhz) selClk = i;
+        }
+        cmbClockLimit.Width = ThemePalette.MeasureComboWidth(cmbClockLimit, dlg, 130);
+        cmbClockLimit.SelectedIndex = selClk;
+        clockCapFlow.Controls.AddRange([
+            new Label { Text = L.T("Макс. частота ядра (NVML):", "Max core clock (NVML):", "核心最高频率上限："), AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 4, 6, 0) },
+            cmbClockLimit
+        ]);
+
         void SyncOcEnabled()
         {
             bool on = cbGpuOc.Checked;
+            bool capActive = cmbClockLimit.SelectedIndex > 0;
+            if (capActive && numCore.Value != 0)
+                numCore.Value = 0;
             btnOcStock.Enabled = on;
-            btnOcGame.Enabled = on;
-            btnOcMax.Enabled = on;
-            numCore.Enabled = on;
+            btnOcGame.Enabled = on && !capActive;
+            btnOcMax.Enabled = on && !capActive;
+            numCore.Enabled = on && !capActive;
             numMem.Enabled = on;
+            cmbClockLimit.Enabled = on;
         }
         SyncOcEnabled();
         cbGpuOc.CheckedChanged += (_, _) => SyncOcEnabled();
-        btnOcStock.Click += (_, _) => { numCore.Value = 0; numMem.Value = 0; };
-        btnOcGame.Click += (_, _) => { numCore.Value = Math.Clamp(recCore, 0, maxCore); numMem.Value = Math.Clamp(recMem, 0, maxMem); };
-        btnOcMax.Click += (_, _) => { numCore.Value = maxCore; numMem.Value = maxMem; };
+        cmbClockLimit.SelectedIndexChanged += (_, _) => SyncOcEnabled();
+        btnOcStock.Click += (_, _) => { cmbClockLimit.SelectedIndex = 0; numCore.Value = 0; numMem.Value = 0; };
+        btnOcGame.Click += (_, _) => { cmbClockLimit.SelectedIndex = 0; numCore.Value = Math.Clamp(recCore, 0, maxCore); numMem.Value = Math.Clamp(recMem, 0, maxMem); };
+        btnOcMax.Click += (_, _) => { cmbClockLimit.SelectedIndex = 0; numCore.Value = maxCore; numMem.Value = maxMem; };
 
         ocPanel.Controls.Add(ocPresetFlow);
         ocPanel.Controls.Add(ocNumsFlow);
+        ocPanel.Controls.Add(clockCapFlow);
         flow.Controls.Add(cbGpuOc);
         flow.Controls.Add(ocPanel);
 
@@ -917,7 +987,10 @@ internal sealed class AppProfileService : IDisposable
                 ColorPreset = color,
                 EnableHunterOnAc = cbHunter.Checked,
                 GpuCoreMhz = cbGpuOc.Checked ? (int)numCore.Value : null,
-                GpuMemMhz = cbGpuOc.Checked ? (int)numMem.Value : null
+                GpuMemMhz = cbGpuOc.Checked ? (int)numMem.Value : null,
+                GpuClockLimitMhz = cbGpuOc.Checked && cmbClockLimit.SelectedIndex > 0 && cmbClockLimit.SelectedIndex < GpuOverclockController.ClockLimitPresetsMhz.Length
+                    ? GpuOverclockController.ClockLimitPresetsMhz[cmbClockLimit.SelectedIndex]
+                    : null
             };
         };
 

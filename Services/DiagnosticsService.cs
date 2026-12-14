@@ -34,7 +34,10 @@ internal sealed record TrayTelemetrySnapshot(
     int? Fan1TargetRpm,
     int? Fan2TargetRpm,
     int? DgpuClockMhz = null,
-    int? DgpuLoadPercent = null);
+    int? DgpuLoadPercent = null,
+    int? IgpuTempC = null,
+    int? IgpuLoadPercent = null,
+    double? IgpuUsedVramGb = null);
 
 internal static class DiagnosticsService
 {
@@ -203,6 +206,12 @@ internal static class DiagnosticsService
             _ => L.T("встроенная GPU", "Integrated GPU", "集成显卡")
         };
 
+        // Читаем телеметрию iGPU (D3DKMT + PDH) строго только на машинах без дискретной NVIDIA GPU,
+        // чтобы не затрагивать подсистему питания D3cold на ноутбуках с dGPU.
+        IntegratedGpuMonitor.IntegratedGpuSample igpuSample = !hasDgpu
+            ? IntegratedGpuMonitor.ReadLiveSample()
+            : default;
+
         return new TrayTelemetrySnapshot(
             BiosModeShort: biosModeShort,
             BiosModeFull: biosModeFull,
@@ -226,7 +235,10 @@ internal static class DiagnosticsService
             Fan1TargetRpm: hasHoverHardwareState ? hardwareState.Fan1TargetRpm : null,
             Fan2TargetRpm: hasHoverHardwareState ? hardwareState.Fan2TargetRpm : null,
             DgpuClockMhz: dgpuLive?.ClockMhz,
-            DgpuLoadPercent: dgpuLive?.LoadPercent);
+            DgpuLoadPercent: dgpuLive?.LoadPercent,
+            IgpuTempC: igpuSample.TempC,
+            IgpuLoadPercent: igpuSample.LoadPercent,
+            IgpuUsedVramGb: igpuSample.UsedVramGb);
     }
 
     internal static string BuildCompactToolTip()

@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 
 namespace MagicTray;
@@ -39,9 +40,11 @@ internal sealed class ToastPopup : Form
     private readonly System.Windows.Forms.Timer _closeTimer;
     private readonly System.Windows.Forms.Timer? _animTimer;
     private readonly ThemeColors _palette;
-    private readonly FlowLayoutPanel _panel;
-    private readonly Label _lblTitle;
-    private readonly Label _lblText;
+    private string _title;
+    private string _text;
+    private Rectangle _titleBounds;
+    private Rectangle _textBounds;
+    private Rectangle _textPanelBounds;
     private readonly bool _isProgressMode;
     private readonly bool _isDarkTheme;
     private ToastIconKind _icon;
@@ -201,90 +204,39 @@ internal sealed class ToastPopup : Form
         bool isProgressMode = false,
         int? progressPercent = null,
         Color? accentOverride = null,
-        ToastIconKind icon = ToastIconKind.None)
+        ToastIconKind icon = ToastIconKind.None,
+        ThemeColors? paletteOverride = null)
     {
-        _palette = ThemePalette.Current;
+        _palette = paletteOverride ?? ThemePalette.Current;
         _isDarkTheme = _palette.IsDark;
         _isProgressMode = isProgressMode;
+        _title = title ?? string.Empty;
+        _text = text ?? string.Empty;
         _icon = isProgressMode ? ToastIconKind.None : icon;
         _progressPercent = progressPercent;
         _accentOverride = accentOverride;
         var colors = ResolveColors(_palette);
         AutoScaleMode = AutoScaleMode.Dpi;
+        DoubleBuffered = true;
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint
+            | ControlStyles.UserPaint
+            | ControlStyles.OptimizedDoubleBuffer
+            | ControlStyles.ResizeRedraw,
+            true);
         BackColor = colors.Back;
         ForeColor = colors.Title;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         TopMost = true;
-        // Лёгкая полупрозрачность (WS_EX_LAYERED) даёт аккуратный HUD-вид поверх полноэкранных окон
-        // и обеспечивает корректную работу сквозных кликов WS_EX_TRANSPARENT в DWM.
-        Opacity = _isProgressMode ? 0.96 : 0.90;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        AutoSize = false;
+        Cursor = _isProgressMode ? Cursors.Hand : Cursors.Default;
 
-        bool hasIcon = !_isProgressMode && _icon != ToastIconKind.None;
-        Padding = _isProgressMode
-            ? ThemePalette.ScalePadding(this, 14, 8, 12, 12)
-            : hasIcon
-                ? ThemePalette.ScalePadding(this, 56, 8, 12, 8)
-                : ThemePalette.ScalePadding(this, 12, 7, 12, 7);
-        MinimumSize = hasIcon ? new Size(0, ThemePalette.Scale(this, 50)) : Size.Empty;
-
-        int maxPanelWidth = ThemePalette.Scale(this, _isProgressMode ? 330 : (hasIcon ? 256 : 270));
-        int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : (hasIcon ? 244 : 252));
-        bool showTitle = ShouldShowTitle(title, _isProgressMode);
-
-        _panel = new FlowLayoutPanel
-        {
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
-            Cursor = _isProgressMode ? Cursors.Hand : Cursors.Default,
-            MaximumSize = new Size(maxPanelWidth, 0),
-            Margin = new Padding(0)
-        };
-
-        _lblTitle = new Label
-        {
-            Text = title,
-            Font = _isProgressMode ? ThemePalette.BoldFont : ThemePalette.SmallBoldFont,
-            ForeColor = colors.Title,
-            BackColor = Color.Transparent,
-            Cursor = _isProgressMode ? Cursors.Hand : Cursors.Default,
-            AutoSize = true,
-            Visible = showTitle,
-            MaximumSize = new Size(maxTextWidth, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 1)
-        };
-
-        _lblText = new Label
-        {
-            Text = text,
-            Font = _isProgressMode ? ThemePalette.BaseFont : ThemePalette.SmallFont,
-            ForeColor = showTitle ? colors.Body : colors.Title,
-            BackColor = Color.Transparent,
-            Cursor = _isProgressMode ? Cursors.Hand : Cursors.Default,
-            AutoSize = true,
-            MaximumSize = new Size(maxTextWidth, 0),
-            Margin = new Padding(0)
-        };
-
-        _panel.Controls.Add(_lblTitle);
-        _panel.Controls.Add(_lblText);
-        Controls.Add(_panel);
-        PerformLayout();
-        LayoutTextPanel();
+        RecalculateLayout();
 
         if (_isProgressMode)
-        {
-            Click += (_, _) => Close();
-            _panel.Click += (_, _) => Close();
-            _lblTitle.Click += (_, _) => Close();
-            _lblText.Click += (_, _) => Close();
-        }
+            MouseClick += (_, _) => { if (!IsDisposed) Close(); };
 
         _closeTimer = new System.Windows.Forms.Timer { Interval = Math.Max(800, durationMs) };
         _closeTimer.Tick += (_, _) =>
@@ -311,6 +263,14 @@ internal sealed class ToastPopup : Form
         base.OnHandleCreated(e);
         int pref = DWMWCP_ROUND;
         _ = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+        RecalculateLayout();
+    }
+
+    protected override void OnFontChanged(EventArgs e)
+    {
+        base.OnFontChanged(e);
+        if (!IsDisposed)
+            RecalculateLayout();
     }
 
     private Rectangle GetIconBounds()
@@ -321,25 +281,100 @@ internal sealed class ToastPopup : Form
         return new Rectangle(iconX, iconY, iconBox, iconBox);
     }
 
-    private void LayoutTextPanel()
+    private (Font TitleFont, Font BodyFont) CreateScaledPixelFonts()
     {
-        if (_panel is null || _panel.IsDisposed)
-            return;
-        int x = Padding.Left;
-        int y = Math.Max(Padding.Top, (ClientSize.Height - _panel.Height) / 2);
-        if (_panel.Left != x || _panel.Top != y)
-            _panel.Location = new Point(x, y);
+        float dpiScale = Math.Max(1f, DeviceDpi / 96f);
+        float px = (_isProgressMode ? 9.0f : 8.5f) * (96f / 72f) * dpiScale;
+        var titleFont = new Font("Segoe UI", px, FontStyle.Bold, GraphicsUnit.Pixel);
+        var bodyFont = new Font("Segoe UI", px, FontStyle.Regular, GraphicsUnit.Pixel);
+        return (titleFont, bodyFont);
+    }
+
+    private void RecalculateLayout()
+    {
+        bool hasIcon = !_isProgressMode && _icon != ToastIconKind.None;
+        var pad = _isProgressMode
+            ? ThemePalette.ScalePadding(this, 14, 8, 12, 12)
+            : hasIcon
+                ? ThemePalette.ScalePadding(this, 56, 8, 12, 8)
+                : ThemePalette.ScalePadding(this, 12, 7, 12, 7);
+        int minH = hasIcon ? ThemePalette.Scale(this, 50) : 0;
+        int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : (hasIcon ? 244 : 252));
+        bool showTitle = ShouldShowTitle(_title, _isProgressMode);
+        int titleGap = showTitle && !string.IsNullOrEmpty(_text) ? Math.Max(1, ThemePalette.Scale(this, 2)) : 0;
+
+        using var fonts = CreateDisposableFonts();
+        using var measBmp = new Bitmap(1, 1);
+        using var measGraphics = Graphics.FromImage(measBmp);
+        measGraphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        using var sf = new StringFormat(StringFormatFlags.LineLimit) { HotkeyPrefix = HotkeyPrefix.None };
+
+        static Size MeasureStringPx(Graphics g, string text, Font font, int maxW, StringFormat fmt)
+        {
+            SizeF measured = g.MeasureString(text, font, new SizeF(maxW, 10000f), fmt);
+            return new Size(
+                Math.Max(1, (int)Math.Ceiling(measured.Width) + 2),
+                Math.Max(1, (int)Math.Ceiling(measured.Height) + 2));
+        }
+
+        Size titleSize = showTitle && !string.IsNullOrWhiteSpace(_title)
+            ? MeasureStringPx(measGraphics, _title, fonts.TitleFont, maxTextWidth, sf)
+            : Size.Empty;
+        Size textSize = !string.IsNullOrEmpty(_text)
+            ? MeasureStringPx(measGraphics, _text, fonts.BodyFont, maxTextWidth, sf)
+            : Size.Empty;
+
+        int contentW = Math.Max(1, Math.Min(maxTextWidth, Math.Max(titleSize.Width, textSize.Width)));
+        int contentH = Math.Max(1, titleSize.Height + titleGap + textSize.Height);
+
+        int clientW = Math.Max(ThemePalette.Scale(this, 80), pad.Left + contentW + pad.Right);
+        int progressExtra = _isProgressMode ? ThemePalette.Scale(this, 6) : 0;
+        int clientH = Math.Max(minH, pad.Top + contentH + pad.Bottom + progressExtra);
+
+        int textTop = Math.Max(pad.Top, (clientH - progressExtra - contentH) / 2);
+        _titleBounds = showTitle && titleSize.Height > 0
+            ? new Rectangle(pad.Left, textTop, contentW, titleSize.Height)
+            : Rectangle.Empty;
+        int bodyTop = showTitle && titleSize.Height > 0 ? textTop + titleSize.Height + titleGap : textTop;
+        _textBounds = textSize.Height > 0
+            ? new Rectangle(pad.Left, bodyTop, contentW, textSize.Height)
+            : Rectangle.Empty;
+        _textPanelBounds = new Rectangle(pad.Left, textTop, contentW, contentH);
+
+        if (ClientSize.Width != clientW || ClientSize.Height != clientH)
+            ClientSize = new Size(clientW, clientH);
+    }
+
+    private sealed class DisposableFontPair(Font titleFont, Font bodyFont) : IDisposable
+    {
+        internal Font TitleFont => titleFont;
+        internal Font BodyFont => bodyFont;
+        public void Dispose()
+        {
+            titleFont.Dispose();
+            bodyFont.Dispose();
+        }
+    }
+
+    private DisposableFontPair CreateDisposableFonts()
+    {
+        var (titleFont, bodyFont) = CreateScaledPixelFonts();
+        return new DisposableFontPair(titleFont, bodyFont);
     }
 
     protected override void OnLayout(LayoutEventArgs levent)
     {
         base.OnLayout(levent);
-        LayoutTextPanel();
+        if (!IsDisposed)
+            RecalculateLayout();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        base.OnPaint(e);
+        var colors = ResolveColors(_palette);
+        using (var bgBrush = new SolidBrush(colors.Back))
+            e.Graphics.FillRectangle(bgBrush, ClientRectangle);
+
         Color accent = _accentOverride ?? ResolveDefaultAccent(_icon, _palette);
         using (var softTopGlow = new SolidBrush(Color.FromArgb(_palette.IsDark ? 16 : 10, accent)))
             e.Graphics.FillRectangle(softTopGlow, 0, 0, ClientSize.Width, ClientSize.Height);
@@ -349,6 +384,24 @@ internal sealed class ToastPopup : Form
 
         if (!_isProgressMode && _icon != ToastIconKind.None)
             PaintToastIcon(e.Graphics, GetIconBounds(), _icon, accent, _palette.IsDark);
+
+        using (var fonts = CreateDisposableFonts())
+        {
+            e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            using var sf = new StringFormat(StringFormatFlags.LineLimit) { HotkeyPrefix = HotkeyPrefix.None };
+            bool showTitle = ShouldShowTitle(_title, _isProgressMode);
+            if (showTitle && !string.IsNullOrWhiteSpace(_title) && _titleBounds.Width > 0 && _titleBounds.Height > 0)
+            {
+                using var titleBrush = new SolidBrush(colors.Title);
+                e.Graphics.DrawString(_title, fonts.TitleFont, titleBrush, _titleBounds, sf);
+            }
+
+            if (!string.IsNullOrEmpty(_text) && _textBounds.Width > 0 && _textBounds.Height > 0)
+            {
+                using var textBrush = new SolidBrush(showTitle ? colors.Body : colors.Title);
+                e.Graphics.DrawString(_text, fonts.BodyFont, textBrush, _textBounds, sf);
+            }
+        }
 
         if (_isProgressMode && ClientSize.Width > 4 && ClientSize.Height > 6)
         {
@@ -688,32 +741,12 @@ internal sealed class ToastPopup : Form
         return path;
     }
 
-    private void ApplyDpiMetrics()
-    {
-        bool hasIcon = !_isProgressMode && _icon != ToastIconKind.None;
-        Padding = _isProgressMode
-            ? ThemePalette.ScalePadding(this, 14, 8, 12, 12)
-            : hasIcon
-                ? ThemePalette.ScalePadding(this, 56, 8, 12, 8)
-                : ThemePalette.ScalePadding(this, 12, 7, 12, 7);
-        MinimumSize = hasIcon ? new Size(0, ThemePalette.Scale(this, 50)) : Size.Empty;
-        int maxPanelWidth = ThemePalette.Scale(this, _isProgressMode ? 330 : (hasIcon ? 256 : 270));
-        int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : (hasIcon ? 244 : 252));
-        _panel.MaximumSize = new Size(maxPanelWidth, 0);
-        _lblTitle.MaximumSize = new Size(maxTextWidth, 0);
-        _lblText.MaximumSize = new Size(maxTextWidth, 0);
-        _lblTitle.Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 1);
-        LayoutTextPanel();
-    }
-
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
         if (IsDisposed)
             return;
-        ApplyDpiMetrics();
-        PerformLayout();
-        LayoutTextPanel();
+        RecalculateLayout();
         RepositionBottomRight();
         Invalidate();
     }
@@ -743,44 +776,17 @@ internal sealed class ToastPopup : Form
 
         _icon = icon;
         _accentOverride = accentOverride;
-        ApplyDpiMetrics();
-
-        var colors = ResolveColors(_palette);
-        bool showTitle = ShouldShowTitle(title, isProgressMode: false);
-        _lblTitle.Text = title;
-        _lblTitle.Visible = showTitle;
-        _lblText.Text = text;
-        _lblText.ForeColor = showTitle ? colors.Body : colors.Title;
+        _title = title ?? string.Empty;
+        _text = text ?? string.Empty;
 
         _closeTimer.Stop();
         _closeTimer.Interval = Math.Max(800, durationMs);
         _closeTimer.Start();
 
-        PerformLayout();
-        LayoutTextPanel();
+        RecalculateLayout();
         RepositionBottomRight();
-        if (IsHandleCreated)
-        {
-            SetWindowPos(
-                Handle,
-                HWND_TOPMOST,
-                Left,
-                Top,
-                Width,
-                Height,
-                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-        }
-        Invalidate();
-    }
-
-    private void ShowNoActivate()
-    {
         if (!IsHandleCreated)
             CreateHandle();
-        PerformLayout();
-        LayoutTextPanel();
-        RepositionBottomRight();
-        ShowWindow(Handle, SW_SHOWNOACTIVATE);
         SetWindowPos(
             Handle,
             HWND_TOPMOST,
@@ -789,6 +795,26 @@ internal sealed class ToastPopup : Form
             Width,
             Height,
             SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        Invalidate();
+        Refresh();
+    }
+
+    private void ShowNoActivate()
+    {
+        RecalculateLayout();
+        RepositionBottomRight();
+        if (!Visible)
+            Show();
+        SetWindowPos(
+            Handle,
+            HWND_TOPMOST,
+            Left,
+            Top,
+            Width,
+            Height,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        Invalidate();
+        Refresh();
         if (_closeTimer.Interval > 0 && (!_isProgressMode || _accentOverride is not null))
             _closeTimer.Start();
         if (_animTimer is not null && _isProgressMode && _progressPercent is null && !_closeTimer.Enabled)
@@ -800,8 +826,8 @@ internal sealed class ToastPopup : Form
         if (IsDisposed)
             return;
 
-        _lblTitle.Text = title;
-        _lblText.Text = text;
+        _title = title ?? string.Empty;
+        _text = text ?? string.Empty;
         _progressPercent = progressPercent;
         _accentOverride = accentOverride;
 
@@ -824,21 +850,20 @@ internal sealed class ToastPopup : Form
             _closeTimer.Stop();
         }
 
-        PerformLayout();
-        LayoutTextPanel();
+        RecalculateLayout();
         RepositionBottomRight();
-        if (IsHandleCreated)
-        {
-            SetWindowPos(
-                Handle,
-                HWND_TOPMOST,
-                Left,
-                Top,
-                Width,
-                Height,
-                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-        }
+        if (!IsHandleCreated)
+            CreateHandle();
+        SetWindowPos(
+            Handle,
+            HWND_TOPMOST,
+            Left,
+            Top,
+            Width,
+            Height,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         Invalidate();
+        Refresh();
     }
 
     protected override void OnShown(EventArgs e)
@@ -873,6 +898,9 @@ internal sealed class ToastPopup : Form
         Color? accentOverride = null,
         int durationMs = DefaultQuickDurationMs)
     {
+        if (string.IsNullOrWhiteSpace(text) && !ShouldShowTitle(title, isProgressMode: false))
+            return;
+
         Action showAction = () =>
         {
             try
@@ -956,13 +984,26 @@ internal sealed class ToastPopup : Form
     }
 
     internal (Rectangle IconBounds, Rectangle TextPanelBounds) GetLayoutBoundsForTest()
-        => (!_isProgressMode && _icon != ToastIconKind.None ? GetIconBounds() : Rectangle.Empty, _panel.Bounds);
+    {
+        RecalculateLayout();
+        return (!_isProgressMode && _icon != ToastIconKind.None ? GetIconBounds() : Rectangle.Empty, _textPanelBounds);
+    }
+
+    internal Bitmap RenderToBitmapForTest()
+    {
+        RecalculateLayout();
+        var bmp = new Bitmap(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height));
+        using var g = Graphics.FromImage(bmp);
+        OnPaint(new PaintEventArgs(g, ClientRectangle));
+        return bmp;
+    }
 
     internal static ToastPopup CreateForLayoutTest(
         string title,
         string text,
         bool isProgressMode = false,
         int? progressPercent = null,
-        ToastIconKind icon = ToastIconKind.None)
-        => new(title, text, DefaultQuickDurationMs, isProgressMode, progressPercent, accentOverride: null, icon: icon);
+        ToastIconKind icon = ToastIconKind.None,
+        ThemeColors? paletteOverride = null)
+        => new(title, text, DefaultQuickDurationMs, isProgressMode, progressPercent, accentOverride: null, icon: icon, paletteOverride: paletteOverride);
 }

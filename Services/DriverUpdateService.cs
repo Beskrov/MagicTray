@@ -251,6 +251,9 @@ internal sealed partial class DriverUpdateService
                 IsComparableVersion(update.Version, update.Component.CurrentVersion))
             .ThenByDescending(update =>
                 update.Component.Id == 76 && HasMatchingMajorMinor(update.Version, update.Component.CurrentVersion))
+            .ThenByDescending(update =>
+                update.Component.Id == 76 ? (update.ReleaseDate ?? string.Empty) : string.Empty,
+                StringComparer.Ordinal)
             .ThenByDescending(update => VersionParts(update.Version), VersionPartComparer.Instance)
             .First();
 
@@ -431,7 +434,9 @@ internal sealed partial class DriverUpdateService
             DefaultExt = saveExtension.TrimStart('.'),
             OverwritePrompt = true
         };
-        var result = owner is not null ? dialog.ShowDialog(owner) : dialog.ShowDialog();
+        var result = ThemePalette.ResolveSafeOwner(owner) is { } safeOwner
+            ? dialog.ShowDialog(safeOwner)
+            : dialog.ShowDialog();
         return result == DialogResult.OK ? dialog.FileName : null;
     }
 
@@ -739,6 +744,8 @@ internal sealed partial class DriverUpdateService
         }
         var drivers = driverList.ToArray();
         var components = MatchPnpDrivers(drivers, HardwareCapabilities.Current.CpuVendor);
+        if (!components.Any(c => c.Id == 76) && TryReadInstalledCameraExtensionComponent() is { } camExtComp)
+            components.Add(camExtComp);
         if (TryReadInstalledOsdComponent() is { } osdComp)
             components.Add(osdComp);
 
@@ -1000,6 +1007,57 @@ internal sealed partial class DriverUpdateService
         {
         }
         return null;
+    }
+
+    private static DriverComponent? TryReadInstalledCameraExtensionComponent()
+    {
+        try
+        {
+            string? dllPath = CameraMuteController.ResolveMultipinMftDllPath();
+            string? version = CameraMuteController.TryReadMultipinMftFileVersion();
+
+            if (string.IsNullOrWhiteSpace(version))
+            {
+                using var packages = Registry.LocalMachine.OpenSubKey(@"SYSTEM\DriverDatabase\DriverPackages");
+                if (packages is not null)
+                {
+                    foreach (string subName in packages.GetSubKeyNames())
+                    {
+                        if (!subName.Contains("honorcamera", StringComparison.OrdinalIgnoreCase)
+                            && !subName.Contains("luxvisions", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        using var pkgKey = packages.OpenSubKey(subName);
+                        if (pkgKey?.GetValue("Version") is byte[] verBytes && verBytes.Length >= 40)
+                        {
+                            ushort rev = BitConverter.ToUInt16(verBytes, 32);
+                            ushort build = BitConverter.ToUInt16(verBytes, 34);
+                            ushort minor = BitConverter.ToUInt16(verBytes, 36);
+                            ushort major = BitConverter.ToUInt16(verBytes, 38);
+                            if (major > 0 || minor > 0 || build > 0 || rev > 0)
+                            {
+                                version = $"{major}.{minor}.{build}.{rev}";
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(version))
+                return null;
+
+            string deviceLabel = !string.IsNullOrWhiteSpace(dllPath)
+                ? Path.GetFileName(dllPath)
+                : "honorcamera.dll";
+            return new DriverComponent(76, "LuxvisionsCameraDrv", "Camera", version, string.Empty, deviceLabel, "HonorCamera", "Honor");
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static DriverComponent? TryReadInstalledOsdComponent()

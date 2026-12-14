@@ -20,6 +20,18 @@ internal enum AppThemeMode
     Dark = 2
 }
 
+internal enum AppStylePreset
+{
+    Classic = 0,
+    CyberpunkNeon = 1,
+    RetroArcade = 2,
+    MatrixTerminal = 3,
+    CosmicOrbit = 4,
+    JadeEmpire = 5,
+    SakuraTokyo = 6,
+    RetroAmber = 7
+}
+
 internal readonly record struct ThemeColors(
     bool IsDark,
     Color Background,
@@ -136,6 +148,109 @@ internal static class ThemePalette
 
     internal static ThemeColors DarkPaletteForTests => DarkColors;
     internal static ThemeColors LightPaletteForTests => LightColors;
+
+    internal static AppStylePreset ActiveStylePreset
+        => SafeModeService.IsSafeMode ? AppStylePreset.Classic : HardwareSettings.ExperimentalAppStylePreset;
+
+    internal static string GetStylePresetLabel(AppStylePreset preset) => preset switch
+    {
+        AppStylePreset.CyberpunkNeon => L.T("Ночной неон", "Midnight Neon", "午夜霓虹"),
+        AppStylePreset.RetroArcade => L.T("Пиксельная аркада (8-бит)", "Pixel Arcade (8-bit)", "复古像素（8-bit）"),
+        AppStylePreset.MatrixTerminal => L.T("Цифровой терминал", "Digital Terminal", "数字终端"),
+        AppStylePreset.CosmicOrbit => L.T("Звёздная орбита", "Starlight Orbit", "星际轨道"),
+        AppStylePreset.JadeEmpire => L.T("Нефрит и золото", "Jade & Gold", "翡翠鎏金"),
+        AppStylePreset.SakuraTokyo => L.T("Весенняя сакура", "Spring Blossom", "春日樱华"),
+        AppStylePreset.RetroAmber => L.T("Винтажный янтарь (ЭЛТ)", "Vintage Amber (CRT)", "复古琥珀（CRT）"),
+        _ => L.T("Стандартный MagicTray", "Classic MagicTray", "经典 MagicTray")
+    };
+
+    internal static ThemeColors GetPresetColors(AppStylePreset preset, bool isDark)
+    {
+        if (preset == AppStylePreset.Classic)
+            return isDark ? DarkColors : LightColors;
+
+        return (preset, isDark) switch
+        {
+            (AppStylePreset.CyberpunkNeon, true) => new(
+                true, Color.FromArgb(18, 19, 31), Color.FromArgb(26, 28, 46), Color.FromArgb(34, 37, 60),
+                Color.FromArgb(236, 240, 255), Color.FromArgb(156, 166, 202), Color.FromArgb(62, 68, 108),
+                Color.FromArgb(38, 42, 70), Color.FromArgb(52, 58, 94),
+                Color.FromArgb(0, 212, 255), Color.FromArgb(110, 232, 255), Color.FromArgb(0, 188, 228)),
+            (AppStylePreset.CyberpunkNeon, false) => new(
+                false, Color.FromArgb(241, 244, 252), Color.White, Color.White,
+                Color.FromArgb(22, 24, 42), Color.FromArgb(90, 96, 130), Color.FromArgb(196, 204, 232),
+                Color.FromArgb(230, 234, 248), Color.FromArgb(214, 220, 242),
+                Color.FromArgb(0, 128, 184), Color.FromArgb(0, 96, 146), Color.FromArgb(0, 150, 204)),
+
+            (AppStylePreset.RetroArcade, true) => new(
+                true, Color.FromArgb(26, 20, 38), Color.FromArgb(36, 28, 52), Color.FromArgb(46, 36, 66),
+                Color.FromArgb(244, 236, 252), Color.FromArgb(174, 156, 204), Color.FromArgb(84, 62, 120),
+                Color.FromArgb(52, 40, 74), Color.FromArgb(68, 52, 96),
+                Color.FromArgb(255, 114, 190), Color.FromArgb(255, 160, 214), Color.FromArgb(216, 72, 154)),
+            (AppStylePreset.RetroArcade, false) => new(
+                false, Color.FromArgb(250, 244, 252), Color.White, Color.White,
+                Color.FromArgb(36, 22, 52), Color.FromArgb(112, 88, 138), Color.FromArgb(218, 198, 232),
+                Color.FromArgb(242, 230, 248), Color.FromArgb(230, 214, 240),
+                Color.FromArgb(176, 36, 118), Color.FromArgb(136, 20, 88), Color.FromArgb(196, 48, 134)),
+
+            (AppStylePreset.MatrixTerminal, true) => new(
+                true, Color.FromArgb(14, 24, 18), Color.FromArgb(20, 34, 25), Color.FromArgb(26, 44, 32),
+                Color.FromArgb(216, 244, 224), Color.FromArgb(132, 182, 148), Color.FromArgb(42, 76, 54),
+                Color.FromArgb(28, 48, 35), Color.FromArgb(38, 66, 48),
+                Color.FromArgb(64, 224, 128), Color.FromArgb(124, 244, 168), Color.FromArgb(34, 178, 92)),
+            (AppStylePreset.MatrixTerminal, false) => new(
+                false, Color.FromArgb(242, 249, 244), Color.White, Color.White,
+                Color.FromArgb(18, 34, 24), Color.FromArgb(84, 118, 96), Color.FromArgb(196, 220, 204),
+                Color.FromArgb(230, 242, 234), Color.FromArgb(214, 232, 220),
+                Color.FromArgb(14, 128, 62), Color.FromArgb(8, 96, 44), Color.FromArgb(18, 146, 72)),
+
+            (AppStylePreset.CosmicOrbit, true) => new(
+                true, Color.FromArgb(16, 24, 36), Color.FromArgb(23, 35, 52), Color.FromArgb(30, 44, 64),
+                Color.FromArgb(228, 238, 250), Color.FromArgb(144, 168, 198), Color.FromArgb(46, 70, 100),
+                Color.FromArgb(33, 49, 72), Color.FromArgb(44, 65, 95),
+                Color.FromArgb(92, 188, 255), Color.FromArgb(150, 214, 255), Color.FromArgb(48, 148, 230)),
+            (AppStylePreset.CosmicOrbit, false) => new(
+                false, Color.FromArgb(242, 247, 253), Color.White, Color.White,
+                Color.FromArgb(18, 30, 48), Color.FromArgb(86, 108, 136), Color.FromArgb(198, 214, 234),
+                Color.FromArgb(230, 239, 249), Color.FromArgb(214, 228, 244),
+                Color.FromArgb(16, 102, 194), Color.FromArgb(10, 74, 150), Color.FromArgb(24, 118, 216)),
+
+            (AppStylePreset.JadeEmpire, true) => new(
+                true, Color.FromArgb(18, 29, 27), Color.FromArgb(26, 41, 38), Color.FromArgb(34, 52, 48),
+                Color.FromArgb(240, 238, 226), Color.FromArgb(164, 180, 168), Color.FromArgb(52, 82, 74),
+                Color.FromArgb(36, 56, 51), Color.FromArgb(48, 74, 67),
+                Color.FromArgb(226, 186, 86), Color.FromArgb(244, 210, 122), Color.FromArgb(40, 168, 132)),
+            (AppStylePreset.JadeEmpire, false) => new(
+                false, Color.FromArgb(246, 248, 244), Color.White, Color.White,
+                Color.FromArgb(22, 36, 32), Color.FromArgb(92, 114, 106), Color.FromArgb(200, 216, 208),
+                Color.FromArgb(234, 240, 236), Color.FromArgb(218, 228, 222),
+                Color.FromArgb(16, 118, 92), Color.FromArgb(12, 88, 68), Color.FromArgb(20, 136, 106)),
+
+            (AppStylePreset.SakuraTokyo, true) => new(
+                true, Color.FromArgb(32, 24, 31), Color.FromArgb(43, 33, 42), Color.FromArgb(54, 41, 52),
+                Color.FromArgb(248, 236, 242), Color.FromArgb(190, 160, 178), Color.FromArgb(84, 62, 80),
+                Color.FromArgb(58, 44, 56), Color.FromArgb(74, 56, 72),
+                Color.FromArgb(244, 146, 182), Color.FromArgb(255, 184, 210), Color.FromArgb(224, 102, 148)),
+            (AppStylePreset.SakuraTokyo, false) => new(
+                false, Color.FromArgb(253, 246, 249), Color.White, Color.White,
+                Color.FromArgb(42, 24, 36), Color.FromArgb(122, 92, 110), Color.FromArgb(232, 206, 218),
+                Color.FromArgb(248, 236, 242), Color.FromArgb(240, 222, 232),
+                Color.FromArgb(192, 56, 108), Color.FromArgb(152, 34, 80), Color.FromArgb(212, 74, 126)),
+
+            (AppStylePreset.RetroAmber, true) => new(
+                true, Color.FromArgb(28, 23, 18), Color.FromArgb(38, 31, 24), Color.FromArgb(48, 40, 31),
+                Color.FromArgb(248, 232, 204), Color.FromArgb(184, 160, 124), Color.FromArgb(82, 66, 48),
+                Color.FromArgb(54, 44, 34), Color.FromArgb(70, 57, 44),
+                Color.FromArgb(246, 176, 62), Color.FromArgb(255, 204, 110), Color.FromArgb(218, 138, 28)),
+            (AppStylePreset.RetroAmber, false) => new(
+                false, Color.FromArgb(252, 248, 240), Color.White, Color.White,
+                Color.FromArgb(40, 30, 18), Color.FromArgb(118, 98, 72), Color.FromArgb(224, 210, 186),
+                Color.FromArgb(244, 236, 222), Color.FromArgb(234, 222, 202),
+                Color.FromArgb(176, 98, 8), Color.FromArgb(138, 72, 4), Color.FromArgb(198, 114, 16)),
+
+            _ => isDark ? DarkColors : LightColors
+        };
+    }
 
     internal static int Scale(Control c, int px) => c.LogicalToDeviceUnits(px);
 
@@ -455,6 +570,16 @@ internal static class ThemePalette
         }
     }
 
+    internal static IWin32Window? ResolveSafeOwner(IWin32Window? owner)
+        => owner is Control c && (c.IsDisposed || c.Disposing || !c.IsHandleCreated || !c.Visible)
+            ? null
+            : owner;
+
+    internal static DialogResult ShowDialogSafe(Form dialog, IWin32Window? owner)
+        => ResolveSafeOwner(owner) is { } safeOwner
+            ? dialog.ShowDialog(safeOwner)
+            : dialog.ShowDialog();
+
     private const long SystemThemeCacheTtlMs = 1000;
     private static readonly Lock ThemeCacheLock = new();
     private static AppThemeMode? _cachedMode;
@@ -566,7 +691,7 @@ internal static class ThemePalette
 
     internal static bool IsDarkActive => ResolveIsDark(Mode, IsSystemAppsDark());
 
-    internal static ThemeColors Current => IsDarkActive ? DarkColors : LightColors;
+    internal static ThemeColors Current => GetPresetColors(ActiveStylePreset, IsDarkActive);
 
     internal static void ApplyTitleBar(IntPtr hwnd, bool dark)
     {
@@ -605,11 +730,13 @@ internal static class ThemePalette
 
     internal static void Apply(Control control)
     {
+        if (control is null || control.IsDisposed || control.Disposing)
+            return;
         var palette = Current;
         ApplySingle(control, palette);
         if (control.HasChildren)
             ApplyRecursive(control, palette);
-        if (control.IsHandleCreated)
+        if (control.IsHandleCreated && !control.IsDisposed)
             control.Invalidate(true);
     }
 
@@ -617,6 +744,8 @@ internal static class ThemePalette
     {
         foreach (Control c in parent.Controls)
         {
+            if (c.IsDisposed || c.Disposing)
+                continue;
             ApplySingle(c, palette);
             if (c.HasChildren)
                 ApplyRecursive(c, palette);

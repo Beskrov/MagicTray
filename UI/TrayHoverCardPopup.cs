@@ -223,8 +223,12 @@ internal sealed class TrayHoverCardPopup : Form
             if (!snap.HasDiscreteGpu)
             {
                 _lblGpuKey.Text = "iGPU:";
-                _lblGpuVal.Text = snap.IgpuWatts is >= 0.2
-                    ? $"{snap.IgpuLabel} · {snap.IgpuWatts.Value:0.0} {L.T("Вт", "W", "W")}"
+                var igpuParts = new List<string>(3);
+                if (snap.IgpuTempC.HasValue) igpuParts.Add($"{snap.IgpuTempC.Value}°C");
+                if (snap.IgpuLoadPercent.HasValue) igpuParts.Add($"{snap.IgpuLoadPercent.Value}%");
+                if (snap.IgpuWatts is >= 0.2) igpuParts.Add($"{snap.IgpuWatts.Value:0.0} {L.T("Вт", "W", "W")}");
+                _lblGpuVal.Text = igpuParts.Count > 0
+                    ? string.Join(" · ", igpuParts)
                     : snap.IgpuLabel;
             }
             else

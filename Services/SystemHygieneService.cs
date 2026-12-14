@@ -165,8 +165,9 @@ internal static class SystemHygieneService
     {
         try
         {
-            if (File.Exists(RollbackPath))
-                return JsonSerializer.Deserialize<RollbackState>(File.ReadAllText(RollbackPath)) ?? new RollbackState();
+            string? json = AtomicFileWriter.ReadAllTextWithBackupFallback(RollbackPath, static s => !string.IsNullOrWhiteSpace(s));
+            if (json is not null)
+                return JsonSerializer.Deserialize<RollbackState>(json) ?? new RollbackState();
         }
         catch { }
         return new RollbackState();
@@ -176,8 +177,7 @@ internal static class SystemHygieneService
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.DataDir);
-            File.WriteAllText(RollbackPath, JsonSerializer.Serialize(state, JsonOptions));
+            AtomicFileWriter.WriteAllTextAtomic(RollbackPath, JsonSerializer.Serialize(state, JsonOptions));
         }
         catch (Exception ex)
         {
@@ -546,9 +546,7 @@ internal static class SystemHygieneService
 
     internal static void ShowDialog(IWin32Window? owner, Action<string> notify)
     {
-        IWin32Window? safeOwner = owner is Control ownerCtrl && (ownerCtrl.IsDisposed || ownerCtrl.Disposing || !ownerCtrl.IsHandleCreated)
-            ? null
-            : owner;
+        IWin32Window? safeOwner = ThemePalette.ResolveSafeOwner(owner);
         using var form = BuildFormCore(notify, _ => { });
         if (safeOwner is Form ownerForm && !ownerForm.IsDisposed && !ownerForm.Disposing)
         {
@@ -560,10 +558,7 @@ internal static class SystemHygieneService
             form.Activate();
             form.BringToFront();
         };
-        if (safeOwner is not null)
-            form.ShowDialog(safeOwner);
-        else
-            form.ShowDialog();
+        _ = ThemePalette.ShowDialogSafe(form, safeOwner);
         ProcessEfficiency.TrimWorkingSet();
     }
 

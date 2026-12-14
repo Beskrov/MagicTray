@@ -44,7 +44,7 @@ public class Wave2Tests
         Assert.Equal(TrayMenuPlacement.Main, defaults["charge_limit"]);
         Assert.Equal(TrayMenuPlacement.Hidden, defaults["hunter_mode"]);
         Assert.Equal(TrayMenuPlacement.Hidden, defaults["office_license"]);
-        Assert.Equal(TrayMenuPlacement.Hidden, defaults["reboot_bios"]);
+        Assert.Equal(TrayMenuPlacement.Hidden, defaults["power_actions"]);
         Assert.Equal(string.Empty, TrayMenuVisibility.SerializeLayout(defaults));
 
         // Перемещение функций между Основным, Доп. и Скрыто + сериализация.
@@ -2603,16 +2603,16 @@ public class Wave2Tests
             "display_drr",
             "mic_mute",
             "camera_mute",
-            "wifi_toggle",
-            "theme_toggle",
+            "power_actions",
+            "win_quick_tools",
+            "text_layout",
             "deck_constructor",
             "pc_manager_compat",
             "experimental",
             "kvm_station",
             "touchpad_auto",
             "touchscreen_toggle",
-            "fan_full_speed",
-            "bios_brightness"
+            "fan_full_speed"
         ];
         foreach (string id in hiddenByDefaultNewIds)
         {
@@ -2620,9 +2620,16 @@ public class Wave2Tests
             Assert.Equal(TrayMenuPlacement.Hidden, place);
         }
 
+        Assert.Equal(TrayMenuPlacement.Extra, defaults["apps_uninstall"]);
+        Assert.Equal(TrayMenuPlacement.Extra, defaults["live_mini_monitor"]);
+        Assert.DoesNotContain("reboot_bios", defaults.Keys);
+        Assert.DoesNotContain("wifi_toggle", defaults.Keys);
+        Assert.DoesNotContain("theme_toggle", defaults.Keys);
+        Assert.DoesNotContain("bios_brightness", defaults.Keys);
+
         Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["HwOSD.exe"]));
         Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["OSDMainService"]));
-        Assert.Equal(50, TrayMenuVisibility.Sections.Length);
+        Assert.Equal(51, TrayMenuVisibility.Sections.Length);
     }
 
     [Fact]

@@ -29,6 +29,8 @@ internal sealed class MicMuteService : IDisposable
     // микрофона, а вызов BIOS нужен только когда меняется сам признак mute.
     private int _ledState = -1;
 
+    internal bool IsMutedCached => _ledState == 1;
+
     /// <summary>Приводит индикатор к текущему состоянию микрофона.</summary>
     internal void Sync()
     {

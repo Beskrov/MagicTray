@@ -750,6 +750,71 @@ internal static class GpuController
         }
     }
 
+    internal static string FormatPnpProblemCode(uint problemCode) => problemCode switch
+    {
+        0 => "OK",
+        10 => L.T("Код 10 — не удалось запустить устройство", "Code 10 — device failed to start", "代码 10 — 设备启动失败"),
+        22 => L.T("Код 22 — устройство отключено", "Code 22 — device is disabled", "代码 22 — 设备已禁用"),
+        28 => L.T("Код 28 — драйвер не установлен", "Code 28 — driver not installed", "代码 28 — 未安装驱动"),
+        31 => L.T("Код 31 — ошибка загрузки драйвера", "Code 31 — Windows could not load driver", "代码 31 — 无法加载驱动"),
+        43 => L.T("Код 43 — сбой драйвера или GPU", "Code 43 — device reported hardware/driver error", "代码 43 — 显卡或驱动报告错误"),
+        45 => L.T("Код 45 — устройство отключено от шины", "Code 45 — device not connected", "代码 45 — 设备未连接"),
+        _ => L.T($"Код {problemCode} — ошибка PnP в Диспетчере устройств", $"Code {problemCode} — PnP error in Device Manager", $"代码 {problemCode} — 设备管理器错误")
+    };
+
+    /// <summary>
+    /// Пассивно проверяет PnP-код ошибки дискретной видеокарты (Code 43/10/22 и др.) через CfgMgr32,
+    /// не пробуждая спящую dGPU из D3cold.
+    /// </summary>
+    internal static bool TryGetDiscreteGpuProblemCode(out uint problemCode)
+    {
+        const uint DigcfPresent = 0x00000002;
+        const uint CrSuccess = 0x00000000;
+        const uint DnHasProblem = 0x00000400;
+
+        problemCode = 0;
+        Guid displayGuid = new("4d36e968-e325-11ce-bfc1-08002be10318");
+        IntPtr hDevInfo = SetupDiGetClassDevsPower(ref displayGuid, null, IntPtr.Zero, DigcfPresent);
+        if (hDevInfo == IntPtr.Zero || hDevInfo == new IntPtr(-1))
+            return false;
+
+        try
+        {
+            var devData = new SpDevInfoDataPower
+            {
+                cbSize = (uint)Marshal.SizeOf<SpDevInfoDataPower>()
+            };
+
+            for (uint i = 0; SetupDiEnumDeviceInfoPower(hDevInfo, i, ref devData); i++)
+            {
+                if (!TryReadHardwareId(hDevInfo, ref devData, out string hwId))
+                    continue;
+                if (hwId.IndexOf("VEN_10DE", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+
+                if (CM_Get_DevNode_Status(out uint status, out uint errCode, devData.DevInst, 0) == CrSuccess)
+                {
+                    if ((status & DnHasProblem) != 0 || errCode != 0)
+                    {
+                        problemCode = errCode;
+                        return true;
+                    }
+                    problemCode = 0;
+                    return true;
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoListPower(hDevInfo);
+        }
+    }
+
     /// <summary>
     /// Fail-safe проверка сна dGPU: возвращает true, если карта спит, отключена,
     /// отсутствует или её состояние питания не подтверждено как D0 (Active).
@@ -1179,7 +1244,14 @@ internal static class GpuController
         try
         {
             if (!enable)
+            {
+                if (GpuOverclockController.LastKnownClockLimitMhz > 0)
+                {
+                    try { GpuOverclockController.TrySetGpuClockLimitDirect(0, out _); }
+                    catch { }
+                }
                 ControlNvidiaServiceScm(start: false);
+            }
 
             // Байты little-endian: [0x06, 0x29, 0xAA, op] через OemWMIMethod.OemWMIfun (HWMI_0)
             ulong cmd = enable ? 0x01AA2906UL : 0x00AA2906UL;
@@ -2991,6 +3063,18 @@ internal static class GpuController
         catch { return 0; }
     }
 
+    internal static int SelectDisplayRefreshRateTarget(IReadOnlyList<int> supportedRates, bool highRefresh, int currentHz)
+    {
+        if (supportedRates is null || supportedRates.Count == 0)
+            return currentHz;
+
+        var valid = supportedRates.Where(static r => r >= 48).Distinct().OrderBy(static r => r).ToArray();
+        if (valid.Length == 0)
+            return currentHz;
+
+        return highRefresh ? valid[^1] : valid[0];
+    }
+
     public static int SetDisplayRefreshRate(bool highRefresh)
     {
         try
@@ -3002,25 +3086,8 @@ internal static class GpuController
             var current = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
             if (!EnumDisplaySettings(dev, -1, ref current)) return 0;
 
-            int targetHz = current.dmDisplayFrequency;
-            int minHz = int.MaxValue;
-            int maxHz = 0;
-
-            var probe = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
-            for (int i = 0; EnumDisplaySettings(dev, i, ref probe); i++)
-            {
-                if (probe.dmPelsWidth == current.dmPelsWidth &&
-                    probe.dmPelsHeight == current.dmPelsHeight &&
-                    probe.dmBitsPerPel == current.dmBitsPerPel &&
-                    probe.dmDisplayFrequency >= 59)
-                {
-                    if (probe.dmDisplayFrequency < minHz) minHz = probe.dmDisplayFrequency;
-                    if (probe.dmDisplayFrequency > maxHz) maxHz = probe.dmDisplayFrequency;
-                }
-            }
-
-            if (highRefresh && maxHz > 0) targetHz = maxHz;
-            else if (!highRefresh && minHz < int.MaxValue) targetHz = minHz;
+            var supported = GetSupportedRefreshRates();
+            int targetHz = SelectDisplayRefreshRateTarget(supported, highRefresh, current.dmDisplayFrequency);
 
             if (targetHz != current.dmDisplayFrequency && !TryApplyDisplayFrequency(dev, current, targetHz))
                 return 0;
@@ -3534,10 +3601,7 @@ internal static class GpuController
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
 
-        if (owner is not null)
-            form.ShowDialog(owner);
-        else
-            form.ShowDialog();
+        _ = ThemePalette.ShowDialogSafe(form, owner);
     }
 
     internal static string GetNvidiaServiceDiagnosticStatus()

@@ -137,8 +137,8 @@ public class HardwareSimulationTests
             Assert.Equal(GpuController.CpuTurboMode.Disabled, battery.CpuTurboMode);
             Assert.Equal(65, battery.CpuMaxThrottlePercent);
             Assert.Equal(GpuController.IntegratedGpuPowerMode.MaxBattery, battery.IgpuMode);
-            Assert.Equal(hw.HasHighRefreshDisplay ? -1 : 0, battery.RefreshRateHz);
-            Assert.Equal(hw.HasHighRefreshDisplay ? -2 : 0, quiet.RefreshRateHz);
+            Assert.Equal(hw.HasMultipleRefreshRates ? -1 : 0, battery.RefreshRateHz);
+            Assert.Equal(hw.HasMultipleRefreshRates ? -2 : 0, quiet.RefreshRateHz);
 
             var expectedPower = hw.SupportsHonorWinModes
                 ? ProfilePowerMode.UltimateHunter

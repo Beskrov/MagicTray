@@ -10,7 +10,15 @@ namespace MagicTray;
 /// </summary>
 internal sealed class ExperimentalFeaturesForm : Form
 {
-    private const int WsExComposited = 0x02000000;
+    private sealed class SmoothPanel : Panel
+    {
+        internal SmoothPanel() { DoubleBuffered = true; }
+    }
+
+    private sealed class SmoothFlowLayoutPanel : FlowLayoutPanel
+    {
+        internal SmoothFlowLayoutPanel() { DoubleBuffered = true; }
+    }
 
     internal sealed record FeatureGroupDef(
         string Id,
@@ -35,19 +43,34 @@ internal sealed class ExperimentalFeaturesForm : Form
     private readonly Action<string> _notify;
     private readonly Action? _onChanged;
     private readonly Action? _restartNormalAction;
+    internal static event Action? AppearanceOrBehaviorChanged;
+
+    internal static void NotifyAppearanceOrBehaviorChanged() => AppearanceOrBehaviorChanged?.Invoke();
     private readonly List<Button> _navButtons = [];
     private readonly Panel _rightHost;
     private readonly FlowLayoutPanel _rightContent;
     private readonly bool? _hideUnsupportedOverride;
     private int _selectedIndex;
 
-    protected override CreateParams CreateParams
+    private void ScheduleGroupRefresh()
     {
-        get
+        if (IsDisposed || Disposing)
+            return;
+        void Apply()
         {
-            var cp = base.CreateParams;
-            cp.ExStyle |= WsExComposited;
-            return cp;
+            if (IsDisposed || Disposing)
+                return;
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        }
+        if (IsHandleCreated)
+        {
+            try { BeginInvoke(Apply); }
+            catch { }
+        }
+        else
+        {
+            Apply();
         }
     }
 
@@ -57,13 +80,8 @@ internal sealed class ExperimentalFeaturesForm : Form
         Action? onChanged = null,
         Action? restartNormalAction = null)
     {
-        if (owner is Control ownerCtrl && ownerCtrl.IsDisposed)
-            owner = null;
         using var form = new ExperimentalFeaturesForm(notify, onChanged, restartNormalAction, initialIndex: 0);
-        if (owner is not null)
-            form.ShowDialog(owner);
-        else
-            form.ShowDialog();
+        _ = ThemePalette.ShowDialogSafe(form, owner);
     }
 
     internal static ExperimentalFeaturesForm CreateForLayoutTest(int groupIndex = 0, bool? hideUnsupportedOverride = null)
@@ -201,13 +219,13 @@ internal sealed class ExperimentalFeaturesForm : Form
             navPanel.Controls.Add(btn);
         }
 
-        _rightHost = new Panel
+        _rightHost = new SmoothPanel
         {
             Dock = DockStyle.Fill,
             AutoScroll = true,
             Padding = ThemePalette.ScalePadding(this, 6, 4, 8, 6)
         };
-        _rightContent = new FlowLayoutPanel
+        _rightContent = new SmoothFlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
@@ -248,8 +266,7 @@ internal sealed class ExperimentalFeaturesForm : Form
         cbHideUnsupported.CheckedChanged += (_, _) =>
         {
             HardwareSettings.ExperimentalHideUnsupported = cbHideUnsupported.Checked;
-            RenderCurrentGroup();
-            ThemePalette.Apply(_rightHost);
+            ScheduleGroupRefresh();
         };
 
         var rightBtns = new FlowLayoutPanel
@@ -469,8 +486,8 @@ internal sealed class ExperimentalFeaturesForm : Form
                     break;
                 case "camera_audio":
                 {
-                    var camDiag = CameraMuteController.ProbeCameraBiosSpoofDiagnostics();
-                    var mftChainDiag = CameraMuteController.ProbeMultipinChainDiagnostics();
+                    var camDiag = CameraMuteController.ProbeCameraBiosSpoofDiagnostics(forceRefresh: true);
+                    var mftChainDiag = CameraMuteController.ProbeMultipinChainDiagnostics(forceRefresh: true);
                     if (!hideUnsupported || camDiag.HasMultipinMft)
                         BuildCameraBiosSpoofCard();
                     if (!hideUnsupported
@@ -483,6 +500,7 @@ internal sealed class ExperimentalFeaturesForm : Form
                 }
                 case "interface_system":
                     BuildClassicTrayTooltipCard();
+                    BuildWindowLayoutProtectionCard();
                     BuildDeckConstructorCard();
                     BuildVbsHvciCard();
                     BuildOfficeCard();
@@ -520,7 +538,7 @@ internal sealed class ExperimentalFeaturesForm : Form
     {
         int outerW = GetCardOuterWidth();
         int innerW = GetCardInnerWidth();
-        var card = new Panel
+        var card = new SmoothPanel
         {
             Tag = "card",
             BorderStyle = BorderStyle.FixedSingle,
@@ -530,7 +548,7 @@ internal sealed class ExperimentalFeaturesForm : Form
             Padding = ThemePalette.ScalePadding(this, 10, 8, 10, 8),
             Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 10)
         };
-        var flow = new FlowLayoutPanel
+        var flow = new SmoothFlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
@@ -870,8 +888,8 @@ internal sealed class ExperimentalFeaturesForm : Form
                 _ = await PrivilegedHardware.TryRunRestoreCameraBiosModelTaskAsync(Elevation.Interactive);
             }
 
-            RenderCurrentGroup();
-            ThemePalette.Apply(_rightHost);
+            CameraMuteController.InvalidateMultipinProbeCache();
+            ScheduleGroupRefresh();
             _onChanged?.Invoke();
         };
 
@@ -902,7 +920,7 @@ internal sealed class ExperimentalFeaturesForm : Form
     private void BuildCameraMftChainCard()
     {
         bool hasMultipin = CameraMuteController.HasMultipinCameraMftDriver();
-        var diag = CameraMuteController.ProbeMultipinChainDiagnostics();
+        var diag = CameraMuteController.ProbeMultipinChainDiagnostics(forceRefresh: true);
         bool fixActive = diag.HasBackupChain || HardwareSettings.ExperimentalCameraMftChainFixEnabled;
 
         string statusText;
@@ -973,12 +991,15 @@ internal sealed class ExperimentalFeaturesForm : Form
         {
             bool target = cbBindChain.Checked;
             string mode = target ? "bind" : "restore";
+            cbBindChain.Enabled = false;
             bool ok = CameraMuteController.TryApplyMultipinMftChainFix(target)
                 || await PrivilegedHardware.TryRunCameraMftChainTaskAsync(mode, Elevation.Interactive);
+            CameraMuteController.InvalidateMultipinProbeCache();
 
             if (!ok)
             {
                 cbBindChain.Checked = !target;
+                cbBindChain.Enabled = true;
                 _notify(L.T(
                     "Не удалось изменить цепочку фильтров камеры (требуются права администратора).",
                     "Could not modify the camera MFT chain (administrator rights required).",
@@ -990,8 +1011,7 @@ internal sealed class ExperimentalFeaturesForm : Form
             if (target)
                 _ = await Task.Run(() => PrivilegedHardware.TryRunGrantCameraAccessTask(Elevation.Interactive));
 
-            RenderCurrentGroup();
-            ThemePalette.Apply(_rightHost);
+            ScheduleGroupRefresh();
             _onChanged?.Invoke();
             _notify(target
                 ? L.T(
@@ -1873,6 +1893,46 @@ internal sealed class ExperimentalFeaturesForm : Form
             ThemePalette.Apply(_rightHost);
         };
         flow.Controls.Add(cbHover);
+    }
+
+    private void BuildWindowLayoutProtectionCard()
+    {
+        bool enabled = HardwareSettings.ExperimentalWindowLayoutProtectionEnabled && !SafeModeService.IsSafeMode;
+        string status = enabled
+            ? L.T("ВКЛЮЧЕНО: позиции окон запоминаются по конфигурации экранов и восстанавливаются после сна/переключения мониторов (0% CPU в фоне).",
+                "ENABLED: window positions are saved per monitor topology and restored on wake or display switch (0% background CPU).",
+                "已启用：按显示器拓扑自动记忆窗口位置，并在唤醒或切换屏幕后恢复（后台 0% CPU）。")
+            : L.T("Выключено: Windows сама перемещает окна при переподключении внешнего монитора.",
+                "Disabled: Windows manages window repositioning on display changes.",
+                "已关闭：显示器变更时由 Windows 自行重排窗口。");
+
+        var flow = CreateFeatureCard(
+            L.T("Защита раскладки окон (после сна и смены мониторов)", "Window Layout Protection (Wake & Display Switch)", "窗口布局保护（唤醒与多屏切换）"),
+            status,
+            enabled ? "accent" : "muted",
+            L.T("сохраняет координаты открытых окон в window_layouts.json под текущий набор мониторов (DisplaySettingsChanged / Resume) и возвращает окна обратно на свои экраны.",
+                "stores open top-level window bounds in window_layouts.json per monitor setup and restores them after sleep or external display reconnect.",
+                "在系统睡眠或屏幕拓扑变化后，按当前屏幕组合从 window_layouts.json 恢复窗口位置。"),
+            L.T("срабатывает строго по системным событиям (одна задержка 1.2 с после пробуждения), без фоновых опросов.",
+                "runs strictly on OS display/power events with a 1.2 s settle delay — zero background polling.",
+                "仅响应系统电源与显示事件（唤醒延迟 1.2 秒），无后台轮询。"));
+
+        var cb = new CheckBox
+        {
+            Text = L.T("Запоминать и восстанавливать позиции окон при сне / смене экранов", "Remember & restore window positions across wake/display changes", "在休眠及显示器切换时自动恢复窗口位置"),
+            Checked = enabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
+        };
+        cb.Click += (_, _) =>
+        {
+            HardwareSettings.ExperimentalWindowLayoutProtectionEnabled = cb.Checked;
+            AppearanceOrBehaviorChanged?.Invoke();
+            _onChanged?.Invoke();
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+        flow.Controls.Add(cb);
     }
 
     private void BuildClamshellCard()

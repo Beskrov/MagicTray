@@ -78,6 +78,7 @@ internal sealed record HardwareProfile(
         _ => "Windows"
     };
     internal bool HasHighRefreshDisplay => MaxRefreshHz > MinRefreshHz && MaxRefreshHz >= 90;
+    internal bool HasMultipleRefreshRates => MaxRefreshHz > MinRefreshHz;
     internal bool IsIgpuOnly => !HasDiscreteNvidiaGpu;
     internal bool SupportsHunterMode => HasHonorWmi && HasDiscreteNvidiaGpu;
     internal bool SupportsHonorWinModes => HasHonorWmi
@@ -285,7 +286,7 @@ internal static class HardwareCapabilities
             layout["turbo_boost"] = TrayMenuPlacement.Main;
             layout["igpu_mode"] = TrayMenuPlacement.Main;
 
-            if (!profile.HasHighRefreshDisplay)
+            if (!profile.HasMultipleRefreshRates)
                 layout["auto_power"] = TrayMenuPlacement.Hidden;
         }
         else
@@ -339,7 +340,7 @@ internal static class HardwareCapabilities
                 _ => "iGPU"
             };
         string hzUnit = L.T("Гц", "Hz", "Hz");
-        string hzPart = p.HasHighRefreshDisplay ? $"{p.MinRefreshHz}/{p.MaxRefreshHz} {hzUnit}" : $"{p.MaxRefreshHz} {hzUnit}";
+        string hzPart = p.HasMultipleRefreshRates ? $"{p.MinRefreshHz}/{p.MaxRefreshHz} {hzUnit}" : $"{p.MaxRefreshHz} {hzUnit}";
         string brandPart = p.SupportsHonorWinModes
             ? L.T("HONOR Win BIOS (5 режимов)", "HONOR Win BIOS (5 modes)", "HONOR Win BIOS（5 模式）")
             : p.HasHonorWmi

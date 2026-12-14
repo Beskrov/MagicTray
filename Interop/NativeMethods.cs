@@ -14,6 +14,7 @@ internal static partial class NativeMethods
     internal const uint MfDisabled = 0x00000002;
     internal const uint MfChecked = 0x00000008;
     internal const uint MfByPosition = 0x00000400;
+    internal const uint MiimCheckmarks = 0x00000008;
     internal const uint MiimBitmap = 0x00000080;
     internal const uint TpmReturnCmd = 0x0100;
     internal const uint TpmLeftAlign = 0x0000;

@@ -334,7 +334,7 @@ internal sealed class KeepAwakeService : IDisposable
         UpdatePreview();
         ThemePalette.ClampFormToWorkingArea(form);
 
-        return (owner is null ? form.ShowDialog() : form.ShowDialog(owner)) == DialogResult.OK && selected > TimeSpan.Zero
+        return ThemePalette.ShowDialogSafe(form, owner) == DialogResult.OK && selected > TimeSpan.Zero
             ? selected
             : null;
     }

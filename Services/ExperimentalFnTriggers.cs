@@ -515,10 +515,7 @@ internal static class ExperimentalFnTriggers
     internal static void ShowEditorDialog(IWin32Window? owner, Action<string> notify)
     {
         using var form = CreateEditorForm(notify, isTestMode: false);
-        if (owner is not null)
-            form.ShowDialog(owner);
-        else
-            form.ShowDialog();
+        _ = ThemePalette.ShowDialogSafe(form, owner);
     }
 
     private static Form CreateEditorForm(Action<string> notify, bool isTestMode)

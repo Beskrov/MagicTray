@@ -115,8 +115,8 @@ internal static class CustomHotkeyManager
         new("circle_search", L.T("Открыть: Обведи и найди (OCR с экрана)", "Open: Circle to Search (screen OCR)", "打开：画圈搜索（屏幕识别）")),
         new("text_layout_convert", L.T("Текст: Перевести раскладку (RU ↔ EN)", "Text: Convert keyboard layout (RU ↔ EN)", "文本：转换键盘布局 (RU ↔ EN)")),
         new("text_case_cycle", L.T("Текст: Сменить регистр (CapsLock)", "Text: Toggle letter case (CapsLock fix)", "文本：切换字母大小写 (修复 CapsLock)")),
-        new("fan_noise_tester", L.T("Открыть: Анализатор шума вентиляторов", "Open: Fan Noise Analyzer", "打开：风扇噪音分析器")),
-        new("live_mini_monitor", L.T("Показать/скрыть: Живой мини-монитор (FPS / CPU / GPU)", "Toggle: Live Mini-Monitor (FPS / CPU / GPU)", "显示/隐藏：实时迷你监控 (FPS / CPU / GPU)")),
+        new("fan_noise_tester", L.T("Открыть: Контроль потребления и шума", "Open: Power & Noise Monitor", "打开：功耗与噪音监控")),
+        new("live_mini_monitor", L.T("Показать/скрыть: Мини-монитор (FPS / CPU / GPU)", "Toggle: Mini-Monitor (FPS / CPU / GPU)", "显示/隐藏：迷你监控 (FPS / CPU / GPU)")),
         new("auto_battery_saver_dialog", L.T("Открыть: Настройка автоэкономии от батареи", "Open: Auto Battery Saver Settings", "打开：电池自动省电设置")),
         new("profiles_dialog", L.T("Открыть: Редактор 5 профилей и сценариев", "Open: 5 Profiles & Scenarios Manager", "打开：5 组配置与场景编辑器")),
         new("app_profiles_dialog", L.T("Открыть: Автопрофили игр и программ", "Open: Game & App Auto-Profiles", "打开：游戏与应用自动配置")),
@@ -239,11 +239,9 @@ internal static class CustomHotkeyManager
     {
         try
         {
-            if (File.Exists(ConfigPath))
-            {
-                var json = File.ReadAllText(ConfigPath);
+            string? json = AtomicFileWriter.ReadAllTextWithBackupFallback(ConfigPath, static s => !string.IsNullOrWhiteSpace(s));
+            if (json is not null)
                 _entries = JsonSerializer.Deserialize<List<HotkeyEntry>>(json) ?? [];
-            }
         }
         catch { _entries = []; }
     }
@@ -252,8 +250,7 @@ internal static class CustomHotkeyManager
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
-            File.WriteAllText(ConfigPath, JsonSerializer.Serialize(_entries, new JsonSerializerOptions { WriteIndented = true }));
+            AtomicFileWriter.WriteAllTextAtomic(ConfigPath, JsonSerializer.Serialize(_entries, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
     }
@@ -296,6 +293,41 @@ internal static class CustomHotkeyManager
     private static bool _curtainCursorHidden;
     private static byte? _curtainSavedBrightness;
 
+    internal static readonly HashSet<string> CuratedHotkeyActionIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "profile_1", "profile_2", "profile_3", "profile_4", "profile_5", "profile_reset",
+        "perf_mode_toggle", "hunter_toggle", "bios_mode_cycle",
+        "dgpu_toggle", "gpu_oc_gaming", "gpu_oc_reset", "turbo_toggle", "igpu_mode_cycle",
+        "charge_once_100", "charge_limit_cycle", "charge_turbo_toggle",
+        "kb_backlight_cycle", "kb_als_toggle", "fn_lock_toggle",
+        "touchpad_haptics_cycle", "mic_mute_toggle", "camera_mute_toggle", "spatial_audio_toggle",
+        "refresh_rate_cycle", "color_cycle", "comfort_display_cycle", "shadow_boost_cycle",
+        "toggle_builtin_display", "screen_off", "display_als_brightness_toggle", "display_drr_toggle",
+        "open_dashboard", "keep_awake_toggle", "remote_work_toggle",
+        "clipboard_history", "circle_search", "text_layout_convert", "text_case_cycle",
+        "live_mini_monitor", "exp_fan_full_speed_toggle",
+        "win_snip", "win_screenshot_clip", "win_sleep", "win_hibernate",
+        "win_always_on_top", "win_apps_features", "win_appwiz", "win_devmgmt",
+        "open_url", "run_exe"
+    };
+
+    internal static IReadOnlyList<ActionDef> GetHotkeyPickerActions(
+        DeckLayoutSettings.DeckSupportSnapshot? support = null,
+        string? preserveActionId = null)
+    {
+        var snap = support ?? DeckLayoutSettings.DeckSupportSnapshot.CaptureCurrent();
+        var list = new List<ActionDef>(40);
+        foreach (var act in BuildLocalizedActions())
+        {
+            bool keepLegacy = !string.IsNullOrWhiteSpace(preserveActionId)
+                && string.Equals(act.Id, preserveActionId, StringComparison.OrdinalIgnoreCase);
+            if (!keepLegacy && (!CuratedHotkeyActionIds.Contains(act.Id) || !DeckLayoutSettings.IsDeckActionSupported(act.Id, snap)))
+                continue;
+            list.Add(act);
+        }
+        return list;
+    }
+
     internal static bool MatchesActionFilter(string? label, string? filter)
     {
         if (string.IsNullOrWhiteSpace(filter))
@@ -311,9 +343,14 @@ internal static class CustomHotkeyManager
         return true;
     }
 
-    internal static IReadOnlyList<(string? Id, string Label)> GetSortedActionChoices(bool includeNone, string? filter = null)
+    internal static IReadOnlyList<(string? Id, string Label)> GetSortedActionChoices(
+        bool includeNone,
+        string? filter = null,
+        string? preserveActionId = null,
+        DeckLayoutSettings.DeckSupportSnapshot? support = null)
     {
-        var list = new List<(string? Id, string Label)>(Actions.Length + 1);
+        var actions = GetHotkeyPickerActions(support, preserveActionId);
+        var list = new List<(string? Id, string Label)>(actions.Count + 1);
         if (includeNone)
         {
             string noneLabel = L.T("Выкл (не назначено)", "Off (unassigned)", "关闭（未分配）");
@@ -323,7 +360,7 @@ internal static class CustomHotkeyManager
 
         var pinnedTop = new List<(string? Id, string Label)>();
         var regular = new List<(string? Id, string Label)>();
-        foreach (var act in Actions)
+        foreach (var act in actions)
         {
             if (!MatchesActionFilter(act.Label, filter))
                 continue;
@@ -361,7 +398,7 @@ internal static class CustomHotkeyManager
         bool updating = false;
 
         int maxMeasuredW = 0;
-        var allInitial = GetSortedActionChoices(includeNone);
+        var allInitial = GetSortedActionChoices(includeNone, preserveActionId: initialActionId);
         foreach (var ch in allInitial)
             maxMeasuredW = Math.Max(maxMeasuredW, TextRenderer.MeasureText(ch.Label, cmb.Font).Width);
         int extraPad = (int)Math.Ceiling(56 * (dpiHost.DeviceDpi / 96.0));
@@ -378,7 +415,7 @@ internal static class CustomHotkeyManager
             try
             {
                 currentChoices.Clear();
-                currentChoices.AddRange(GetSortedActionChoices(includeNone, txtFilter.Text));
+                currentChoices.AddRange(GetSortedActionChoices(includeNone, txtFilter.Text, initialActionId));
                 cmb.BeginUpdate();
                 cmb.Items.Clear();
                 foreach (var ch in currentChoices)

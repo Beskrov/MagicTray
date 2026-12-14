@@ -77,6 +77,7 @@ internal sealed class SystemProfileService : IDisposable
         public int GpuCoreOffsetMhz { get; set; }
         public int GpuMemOffsetMhz { get; set; }
         public int GpuFpsCap { get; set; }
+        public int GpuClockLimitMhz { get; set; }
 
         /// <summary>0 = не менять, -1 = минимальная (60 Гц), -2 = максимальная, &gt;0 = точная частота.</summary>
         public int RefreshRateHz { get; set; }
@@ -152,6 +153,8 @@ internal sealed class SystemProfileService : IDisposable
     {
         get
         {
+            if (SafeModeService.IsShiftSafeStartup)
+                return false;
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(SettingsRegPath);
@@ -260,7 +263,7 @@ internal sealed class SystemProfileService : IDisposable
             CpuMaxThrottlePercent = 65,
             IgpuMode = GpuController.IntegratedGpuPowerMode.MaxBattery,
             DgpuAction = hasDgpu ? ProfileDgpuAction.Disable : ProfileDgpuAction.Unchanged,
-            RefreshRateHz = hw.HasHighRefreshDisplay ? -1 : 0,
+            RefreshRateHz = hw.HasMultipleRefreshRates ? -1 : 0,
             Triggers = ProfileTrigger.OnBattery
         };
 
@@ -277,7 +280,7 @@ internal sealed class SystemProfileService : IDisposable
             IgpuMode = GpuController.IntegratedGpuPowerMode.MaxBattery,
             DgpuAction = ProfileDgpuAction.Unchanged,
             SuppressIdleGpuTriggers = true,
-            RefreshRateHz = hw.HasHighRefreshDisplay ? -2 : 0,
+            RefreshRateHz = hw.HasMultipleRefreshRates ? -2 : 0,
             Triggers = ProfileTrigger.None
         };
 
@@ -308,7 +311,7 @@ internal sealed class SystemProfileService : IDisposable
             GpuCoreOffsetMhz = recCore,
             GpuMemOffsetMhz = recMem,
             GpuFpsCap = 0,
-            RefreshRateHz = hw.HasHighRefreshDisplay ? -2 : 0,
+            RefreshRateHz = hw.HasMultipleRefreshRates ? -2 : 0,
             Triggers = ProfileTrigger.None
         };
 
@@ -324,7 +327,7 @@ internal sealed class SystemProfileService : IDisposable
             CpuMaxThrottlePercent = 100,
             IgpuMode = GpuController.IntegratedGpuPowerMode.MaxPerformance,
             DgpuAction = hasDgpu ? ProfileDgpuAction.Enable : ProfileDgpuAction.Unchanged,
-            RefreshRateHz = hw.HasHighRefreshDisplay ? -2 : 0,
+            RefreshRateHz = hw.HasMultipleRefreshRates ? -2 : 0,
             Triggers = ProfileTrigger.OnAcConnected
         };
 
@@ -513,12 +516,13 @@ internal sealed class SystemProfileService : IDisposable
 
     internal void ReloadFromDisk()
     {
-        bool configExists = File.Exists(ConfigPath);
+        string? rawJson = AtomicFileWriter.ReadAllTextWithBackupFallback(ConfigPath, static s => !string.IsNullOrWhiteSpace(s));
+        bool configExists = rawJson is not null || File.Exists(ConfigPath);
         List<SystemProfile>? loaded = null;
         try
         {
-            if (configExists)
-                loaded = JsonSerializer.Deserialize<List<SystemProfile>>(File.ReadAllText(ConfigPath));
+            if (rawJson is not null)
+                loaded = JsonSerializer.Deserialize<List<SystemProfile>>(rawJson);
         }
         catch { }
 
@@ -599,9 +603,10 @@ internal sealed class SystemProfileService : IDisposable
     {
         try
         {
-            if (File.Exists(ConfigPath))
+            string? rawJson = AtomicFileWriter.ReadAllTextWithBackupFallback(ConfigPath, static s => !string.IsNullOrWhiteSpace(s));
+            if (rawJson is not null)
             {
-                var loaded = JsonSerializer.Deserialize<List<SystemProfile>>(File.ReadAllText(ConfigPath));
+                var loaded = JsonSerializer.Deserialize<List<SystemProfile>>(rawJson);
                 if (loaded is { Count: > 0 })
                 {
                     var result = new List<(int, string)>(5);
@@ -627,11 +632,10 @@ internal sealed class SystemProfileService : IDisposable
     {
         try
         {
-            Directory.CreateDirectory(AppDataDir);
             List<SystemProfile> copy;
             lock (_gate)
                 copy = _profiles.ToList();
-            File.WriteAllText(ConfigPath, JsonSerializer.Serialize(copy, new JsonSerializerOptions { WriteIndented = true }));
+            AtomicFileWriter.WriteAllTextAtomic(ConfigPath, JsonSerializer.Serialize(copy, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception ex)
         {
@@ -656,10 +660,11 @@ internal sealed class SystemProfileService : IDisposable
     {
         try
         {
-            if (!File.Exists(BaselinePath))
+            string? rawBaseline = AtomicFileWriter.ReadAllTextWithBackupFallback(BaselinePath, static s => !string.IsNullOrWhiteSpace(s));
+            if (rawBaseline is null)
                 return;
 
-            var baseline = JsonSerializer.Deserialize<SessionBaseline>(File.ReadAllText(BaselinePath));
+            var baseline = JsonSerializer.Deserialize<SessionBaseline>(rawBaseline);
             if (baseline is null)
             {
                 File.Delete(BaselinePath);
@@ -701,9 +706,10 @@ internal sealed class SystemProfileService : IDisposable
                 return GpuOverclockController.LastKnownFpsCap;
             }
 
-            if (File.Exists(BaselinePath))
+            string? existingBaselineRaw = AtomicFileWriter.ReadAllTextWithBackupFallback(BaselinePath, static s => !string.IsNullOrWhiteSpace(s));
+            if (existingBaselineRaw is not null)
             {
-                var existing = JsonSerializer.Deserialize<SessionBaseline>(File.ReadAllText(BaselinePath));
+                var existing = JsonSerializer.Deserialize<SessionBaseline>(existingBaselineRaw);
                 if (existing is not null)
                 {
                     bool changed = false;
@@ -719,12 +725,11 @@ internal sealed class SystemProfileService : IDisposable
                         changed = true;
                     }
                     if (changed)
-                        File.WriteAllText(BaselinePath, JsonSerializer.Serialize(existing));
+                        AtomicFileWriter.WriteAllTextAtomic(BaselinePath, JsonSerializer.Serialize(existing));
                 }
                 return;
             }
 
-            Directory.CreateDirectory(AppDataDir);
             var baseline = new SessionBaseline
             {
                 BootMinuteUtc = GetCurrentBootMinuteUtc(),
@@ -735,7 +740,7 @@ internal sealed class SystemProfileService : IDisposable
                 AppliedFpsCap = willApplyFpsCap,
                 PreviousGlobalFpsCap = ReadCurrentFpsCapSafe()
             };
-            File.WriteAllText(BaselinePath, JsonSerializer.Serialize(baseline));
+            AtomicFileWriter.WriteAllTextAtomic(BaselinePath, JsonSerializer.Serialize(baseline));
         }
         catch { }
     }
@@ -744,15 +749,18 @@ internal sealed class SystemProfileService : IDisposable
     {
         try
         {
-            if (!File.Exists(BaselinePath) || !GpuController.HasDiscreteGpu())
+            if (!GpuController.HasDiscreteGpu())
                 return;
-            var baseline = JsonSerializer.Deserialize<SessionBaseline>(File.ReadAllText(BaselinePath));
+            string? rawBaseline = AtomicFileWriter.ReadAllTextWithBackupFallback(BaselinePath, static s => !string.IsNullOrWhiteSpace(s));
+            if (rawBaseline is null)
+                return;
+            var baseline = JsonSerializer.Deserialize<SessionBaseline>(rawBaseline);
             if (baseline is null || !baseline.AppliedFpsCap)
                 return;
 
             GpuOverclockController.TrySetGlobalFpsCap(baseline.PreviousGlobalFpsCap ?? 0u, out _);
             baseline.AppliedFpsCap = false;
-            File.WriteAllText(BaselinePath, JsonSerializer.Serialize(baseline));
+            AtomicFileWriter.WriteAllTextAtomic(BaselinePath, JsonSerializer.Serialize(baseline));
         }
         catch { }
     }
@@ -1083,6 +1091,21 @@ internal sealed class SystemProfileService : IDisposable
                     GpuOverclockController.TrySetGlobalFpsCap((uint)p.GpuFpsCap, out _);
                 else
                     RestoreBaselineFpsCapIfApplied();
+                if (p.GpuClockLimitMhz > 0)
+                {
+                    bool limOk = await PrivilegedHardware.TryRunGpuClockLimitTaskAsync(p.GpuClockLimitMhz, Elevation.Never);
+                    if (!limOk && ExtendedTools.IsAdmin())
+                        limOk = GpuOverclockController.TrySetGpuClockLimitDirect(p.GpuClockLimitMhz, out _);
+                    if (!limOk && !isAuto)
+                        limOk = GpuOverclockController.TrySetGpuClockLimitWithElevation(p.GpuClockLimitMhz, out _);
+                    if (limOk)
+                        appliedParts.Add($"≤{p.GpuClockLimitMhz} MHz");
+                }
+                else if (GpuOverclockController.LastKnownClockLimitMhz > 0)
+                {
+                    if (!await PrivilegedHardware.TryRunGpuClockLimitTaskAsync(0, Elevation.Never) && ExtendedTools.IsAdmin())
+                        GpuOverclockController.TrySetGpuClockLimitDirect(0, out _);
+                }
             }
             else if (ShouldResetGpuOcOnProfile(
                 hw.HasDiscreteNvidiaGpu,
@@ -1104,6 +1127,11 @@ internal sealed class SystemProfileService : IDisposable
                         GpuOverclockController.ClearPendingOcResetOnWake();
                         GpuOverclockController.UpdateCachedOffsets(0, 0);
                         appliedParts.Add(L.T("Разгон сброшен (0/0)", "OC reset (0/0)", "已重置超频 (0/0)"));
+                    }
+                    if (GpuOverclockController.LastKnownClockLimitMhz > 0)
+                    {
+                        if (!await PrivilegedHardware.TryRunGpuClockLimitTaskAsync(0, Elevation.Never) && ExtendedTools.IsAdmin())
+                            GpuOverclockController.TrySetGpuClockLimitDirect(0, out _);
                     }
                 }
                 else if (dgpuOn)
@@ -1318,21 +1346,22 @@ internal sealed class SystemProfileService : IDisposable
         if (hw.HasDiscreteNvidiaGpu && p.ApplyGpuOc && p.DgpuAction != ProfileDgpuAction.Disable)
         {
             string fps = p.GpuFpsCap > 0 ? $", ≤{p.GpuFpsCap} FPS" : "";
+            string clk = p.GpuClockLimitMhz > 0 ? $", ≤{p.GpuClockLimitMhz} MHz" : "";
             parts.Add(L.T(
-                $"Разгон GPU: {p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} МГц{fps}",
-                $"GPU OC: {p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} MHz{fps}",
-                $"显卡超频：{p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} MHz{fps}"));
+                $"Разгон GPU: {p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} МГц{fps}{clk}",
+                $"GPU OC: {p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} MHz{fps}{clk}",
+                $"显卡超频：{p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} MHz{fps}{clk}"));
         }
 
         if (p.RefreshRateHz == -1)
         {
-            parts.Add(hw.HasHighRefreshDisplay
+            parts.Add(hw.HasMultipleRefreshRates
                 ? L.T($"Экран: {hw.MinRefreshHz} Гц (мин.)", $"Display: {hw.MinRefreshHz} Hz (min)", $"屏幕：{hw.MinRefreshHz} Hz（最低）")
                 : L.T("Экран: мин. Гц (встроенный)", "Display: min Hz (built-in)", "屏幕：最低刷新率（内置）"));
         }
         else if (p.RefreshRateHz == -2)
         {
-            parts.Add(hw.HasHighRefreshDisplay
+            parts.Add(hw.HasMultipleRefreshRates
                 ? L.T($"Экран: {hw.MaxRefreshHz} Гц (макс.)", $"Display: {hw.MaxRefreshHz} Hz (max)", $"屏幕：{hw.MaxRefreshHz} Hz（最高）")
                 : L.T("Экран: макс. Гц (встроенный)", "Display: max Hz (built-in)", "屏幕：最高刷新率（内置）"));
         }
@@ -1923,12 +1952,24 @@ internal sealed class SystemProfileService : IDisposable
         var numCore = new NumericUpDown { Minimum = -200, Maximum = 250, Increment = 15, Width = ThemePalette.Scale(form, 68), Enabled = hw.HasDiscreteNvidiaGpu };
         var numMem = new NumericUpDown { Minimum = -500, Maximum = 1500, Increment = 50, Width = ThemePalette.Scale(form, 74), Enabled = hw.HasDiscreteNvidiaGpu };
         var numFps = new NumericUpDown { Minimum = 0, Maximum = 360, Increment = 10, Width = ThemePalette.Scale(form, 64), Enabled = hw.HasDiscreteNvidiaGpu };
+        var cmbClockCap = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Enabled = hw.HasDiscreteNvidiaGpu };
+        foreach (int mhz in GpuOverclockController.ClockLimitPresetsMhz)
+            cmbClockCap.Items.Add(mhz == 0 ? L.T("Авто", "Auto", "自动") : $"≤{mhz}");
+        cmbClockCap.Width = ThemePalette.MeasureComboWidth(cmbClockCap, form, 76);
         ocFlow.Controls.AddRange([
             cbOc,
             new Label { Text = "Core", AutoSize = true, Margin = ThemePalette.ScalePadding(form, 2, 5, 2, 2) }, numCore,
             new Label { Text = "Mem", AutoSize = true, Margin = ThemePalette.ScalePadding(form, 4, 5, 2, 2) }, numMem,
-            new Label { Text = "FPS", AutoSize = true, Margin = ThemePalette.ScalePadding(form, 4, 5, 2, 2) }, numFps
+            new Label { Text = "FPS", AutoSize = true, Margin = ThemePalette.ScalePadding(form, 4, 5, 2, 2) }, numFps,
+            new Label { Text = L.T("Макс. ядра", "Core cap", "核心上限"), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 4, 5, 2, 2) }, cmbClockCap
         ]);
+        cmbClockCap.SelectedIndexChanged += (_, _) =>
+        {
+            bool capActive = cmbClockCap.SelectedIndex > 0;
+            if (capActive && numCore.Value != 0)
+                numCore.Value = 0;
+            numCore.Enabled = hw.HasDiscreteNvidiaGpu && !capActive;
+        };
         var ocWrap = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
         ocWrap.Controls.Add(ocFlow);
         ocWrap.Controls.Add(new Label
@@ -1944,13 +1985,20 @@ internal sealed class SystemProfileService : IDisposable
             Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 0)
         });
 
+        var hzMap = new List<int> { 0, -1 };
         var cmbHz = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-        cmbHz.Items.AddRange(new object[]
+        cmbHz.Items.Add(L.T("Не менять", "Unchanged", "保持不变"));
+        cmbHz.Items.Add(L.T($"Минимум ({hw.MinRefreshHz} Гц)", $"Minimum ({hw.MinRefreshHz} Hz)", $"最低 ({hw.MinRefreshHz} Hz)"));
+        foreach (int rate in GpuController.GetSupportedRefreshRates())
         {
-            L.T("Не менять", "Unchanged", "保持不变"),
-            L.T($"Минимум ({hw.MinRefreshHz} Гц)", $"Minimum ({hw.MinRefreshHz} Hz)", $"最低 ({hw.MinRefreshHz} Hz)"),
-            L.T($"Максимум ({hw.MaxRefreshHz} Гц)", $"Maximum ({hw.MaxRefreshHz} Hz)", $"最高 ({hw.MaxRefreshHz} Hz)")
-        });
+            if (rate > hw.MinRefreshHz && rate < hw.MaxRefreshHz)
+            {
+                hzMap.Add(rate);
+                cmbHz.Items.Add($"{rate} {L.T("Гц", "Hz", "Hz")}");
+            }
+        }
+        hzMap.Add(-2);
+        cmbHz.Items.Add(L.T($"Максимум ({hw.MaxRefreshHz} Гц)", $"Maximum ({hw.MaxRefreshHz} Hz)", $"最高 ({hw.MaxRefreshHz} Hz)"));
         cmbHz.Width = ThemePalette.MeasureComboWidth(cmbHz, form, 220);
 
         var cmbColor = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -2077,11 +2125,11 @@ internal sealed class SystemProfileService : IDisposable
         }
 
         AddSectionHeader(L.T("Экран и цвет", "Display & Color", "屏幕与色彩"));
-        if (hw.HasHighRefreshDisplay)
+        if (hw.HasMultipleRefreshRates)
             AddRow(L.T("Частота экрана (Гц):", "Refresh rate (Hz):", "屏幕刷新率 (Hz)："), cmbHz, L.T(
-                "Частота обновления встроенного экрана: минимум (60 Гц) экономит 1–2 Вт от батареи, максимум (120/165 Гц) — плавная картинка и игры.",
-                "Built-in display refresh rate: minimum (60 Hz) saves 1–2 W on battery; maximum (120/165 Hz) gives smoothest visuals.",
-                "内置屏幕刷新率：最低档（如 60 Hz）更省电，最高档更流畅。"));
+                $"Частота обновления встроенного экрана: минимум ({hw.MinRefreshHz} Гц) экономит 1–2 Вт от батареи, максимум ({hw.MaxRefreshHz} Гц) — плавная картинка и игры.",
+                $"Built-in display refresh rate: minimum ({hw.MinRefreshHz} Hz) saves 1–2 W on battery; maximum ({hw.MaxRefreshHz} Hz) gives smoothest visuals.",
+                $"内置屏幕刷新率：最低档（{hw.MinRefreshHz} Hz）更省电，最高档（{hw.MaxRefreshHz} Hz）更流畅。"));
         AddRow(L.T("Цветовой профиль:", "Color profile:", "色彩配置文件："), cmbColor, L.T(
             "• Native — полный родной цветовой охват экрана\n• sRGB — точные естественные цвета для браузера и работы\n• DCI-P3 — расширенный кино-охват.",
             "• Native — full native gamut\n• sRGB — accurate standard colors for web/office\n• DCI-P3 — wide cinema gamut.",
@@ -2207,7 +2255,16 @@ internal sealed class SystemProfileService : IDisposable
             numCore.Value = Math.Clamp(p.GpuCoreOffsetMhz, -200, 250);
             numMem.Value = Math.Clamp(p.GpuMemOffsetMhz, -500, 1500);
             numFps.Value = Math.Clamp(p.GpuFpsCap, 0, 360);
-            cmbHz.SelectedIndex = p.RefreshRateHz == -1 ? 1 : p.RefreshRateHz == -2 ? 2 : 0;
+            int clkIdx = Array.IndexOf(GpuOverclockController.ClockLimitPresetsMhz, p.GpuClockLimitMhz);
+            cmbClockCap.SelectedIndex = clkIdx >= 0 ? clkIdx : 0;
+            numCore.Enabled = hw.HasDiscreteNvidiaGpu && cmbClockCap.SelectedIndex <= 0;
+            int hzIdx = hzMap.IndexOf(p.RefreshRateHz);
+            if (hzIdx < 0 && p.RefreshRateHz > 0)
+            {
+                if (p.RefreshRateHz <= hw.MinRefreshHz) hzIdx = hzMap.IndexOf(-1);
+                else if (p.RefreshRateHz >= hw.MaxRefreshHz) hzIdx = hzMap.IndexOf(-2);
+            }
+            cmbHz.SelectedIndex = hzIdx >= 0 ? hzIdx : 0;
             cmbColor.SelectedIndex = p.ColorPreset.HasValue ? (int)p.ColorPreset.Value + 1 : 0;
 
             cbTrigBat.Checked = p.Triggers.HasFlag(ProfileTrigger.OnBattery);
@@ -2250,10 +2307,15 @@ internal sealed class SystemProfileService : IDisposable
             p.SuppressIdleGpuTriggers = cbSuppressIdleTriggers.Checked;
             p.DgpuAction = (ProfileDgpuAction)Math.Max(0, cmbDgpu.SelectedIndex);
             p.ApplyGpuOc = cbOc.Checked;
-            p.GpuCoreOffsetMhz = (int)numCore.Value;
+            p.GpuCoreOffsetMhz = cmbClockCap.SelectedIndex > 0 ? 0 : (int)numCore.Value;
             p.GpuMemOffsetMhz = (int)numMem.Value;
             p.GpuFpsCap = (int)numFps.Value;
-            p.RefreshRateHz = cmbHz.SelectedIndex == 1 ? -1 : cmbHz.SelectedIndex == 2 ? -2 : 0;
+            p.GpuClockLimitMhz = cmbClockCap.SelectedIndex >= 0 && cmbClockCap.SelectedIndex < GpuOverclockController.ClockLimitPresetsMhz.Length
+                ? GpuOverclockController.ClockLimitPresetsMhz[cmbClockCap.SelectedIndex]
+                : 0;
+            p.RefreshRateHz = cmbHz.SelectedIndex >= 0 && cmbHz.SelectedIndex < hzMap.Count
+                ? hzMap[cmbHz.SelectedIndex]
+                : 0;
             p.ColorPreset = cmbColor.SelectedIndex > 0 ? (ExtendedTools.DisplayColorPreset)(cmbColor.SelectedIndex - 1) : null;
 
             ProfileTrigger tr = ProfileTrigger.None;
@@ -2361,6 +2423,7 @@ internal sealed class SystemProfileService : IDisposable
         GpuCoreOffsetMhz = p.GpuCoreOffsetMhz,
         GpuMemOffsetMhz = p.GpuMemOffsetMhz,
         GpuFpsCap = p.GpuFpsCap,
+        GpuClockLimitMhz = p.GpuClockLimitMhz,
         RefreshRateHz = p.RefreshRateHz,
         ColorPreset = p.ColorPreset,
         Triggers = p.Triggers,

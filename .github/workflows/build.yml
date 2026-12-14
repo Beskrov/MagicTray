@@ -12,6 +12,8 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
 
@@ -32,6 +34,37 @@ jobs:
           $h1 = (Get-FileHash dist/MagicTray.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $h2 = (Get-FileHash dist/MagicTray-lite-net10.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           @("$h1  MagicTray.exe", "$h2  MagicTray-lite-net10.exe") | Set-Content -Path dist/SHA256SUMS.txt -Encoding Ascii
+
+      - name: Scan Binaries with Windows Defender
+        shell: pwsh
+        run: |
+          $mpCmd = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+          if (-not (Test-Path $mpCmd)) {
+            Write-Warning "MpCmdRun.exe not found; skipping Defender scan."
+            exit 0
+          }
+          foreach ($file in @('dist/MagicTray.exe', 'dist/MagicTray-lite-net10.exe')) {
+            $full = (Resolve-Path $file).Path
+            Write-Host "Scanning $full..."
+            & $mpCmd -Scan -ScanType 3 -File $full
+            $code = $LASTEXITCODE
+            if ($code -eq 2) {
+              Write-Error "Windows Defender detected a threat in $full (exit code 2)."
+              exit 2
+            }
+            if ($code -ne 0) {
+              Write-Warning "MpCmdRun exited with code $code for $full"
+            }
+          }
+
+      - name: Attest Build Provenance (SLSA)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/MagicTray.exe
+            dist/MagicTray-lite-net10.exe
+            dist/SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:

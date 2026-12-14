@@ -48,7 +48,7 @@ internal sealed class TrayCommandPopup : Form
     private Panel? _bodyHost;
     private int _displayChangePending;
 
-    private IWin32Window? SafeModalOwner => IsDisposed || Disposing || !IsHandleCreated ? null : this;
+    private IWin32Window? SafeModalOwner => IsDisposed || Disposing || !Visible || !IsHandleCreated ? null : this;
 
     private DialogResult ShowOwnedMessageBox(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
         => SafeModalOwner is { } owner
@@ -81,6 +81,7 @@ internal sealed class TrayCommandPopup : Form
     private readonly Action _openAppProfiles;
     private readonly Action _openFnKeys;
     private readonly Action<ApplicationUpdate> _installUpdate;
+    private readonly Action? _onToggleBackgroundMode;
 
     internal const int TabCount = 6;
     internal const int HotkeysTabIndex = 4;
@@ -97,6 +98,12 @@ internal sealed class TrayCommandPopup : Form
     private bool _pinned;
     private readonly AutoCloseState _autoClose = new();
     private volatile bool _deactivatedWhileSuppressed;
+    private int _modalChildDepth;
+    private bool _closeAfterModalChild;
+    private readonly System.Windows.Forms.Timer? _focusWatchTimer;
+    internal bool HasActiveModalChild => Volatile.Read(ref _modalChildDepth) > 0;
+    internal bool CloseDeferredAfterModalForTest => _closeAfterModalChild;
+    internal IWin32Window? SafeModalOwnerForTest => SafeModalOwner;
     private int _activeTab;
     private readonly List<Button> _tabButtons = [];
     private readonly List<Panel> _tabPages = [];
@@ -454,6 +461,38 @@ internal sealed class TrayCommandPopup : Form
         _syncDisplayRefreshUi?.Invoke();
     }
 
+    private TrayCommandPopup(bool forModalGuardTest)
+    {
+        _ = forModalGuardTest;
+        _profiles = null!;
+        _smartBacklight = null!;
+        _schedule = null!;
+        _batteryProtection = null!;
+        _keepAwake = null!;
+        _clipboard = null!;
+        _circleSearch = null!;
+        _textLayout = null!;
+        _updateTrayIcon = static () => { };
+        _notify = static _ => { };
+        _openDrivers = static () => { };
+        _openConstructor = static () => { };
+        _openHelp = static () => { };
+        _openHotkeys = static () => { };
+        _openAppProfiles = static () => { };
+        _openFnKeys = static () => { };
+        _installUpdate = static _ => { };
+        _onToggleBackgroundMode = null;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        Size = new Size(200, 120);
+    }
+
+    internal static TrayCommandPopup CreateForModalGuardTest() => new(forModalGuardTest: true);
+
+    internal void RunModalChildForTest(Action action, bool hideWhileOpen = false)
+        => RunModalChild(action, hideWhileOpen);
+
     private TrayCommandPopup(
         int initialTab,
         SystemProfileService profiles,
@@ -473,7 +512,8 @@ internal sealed class TrayCommandPopup : Form
         Action openAppProfiles,
         Action openFnKeys,
         Action<ApplicationUpdate> installUpdate,
-        bool initialPinned = false)
+        bool initialPinned = false,
+        Action? onToggleBackgroundMode = null)
     {
         _activeTab = Math.Clamp(initialTab, 0, TabCount - 1);
         _pinned = initialPinned;
@@ -495,6 +535,7 @@ internal sealed class TrayCommandPopup : Form
         _openAppProfiles = openAppProfiles;
         _openFnKeys = openFnKeys;
         _installUpdate = installUpdate;
+        _onToggleBackgroundMode = onToggleBackgroundMode;
 
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
@@ -547,7 +588,7 @@ internal sealed class TrayCommandPopup : Form
             if (e.KeyCode == Keys.Escape)
             {
                 e.Handled = true;
-                Close();
+                RequestSafeClose(forceEvenIfPinned: true);
             }
             else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D6)
             {
@@ -559,8 +600,14 @@ internal sealed class TrayCommandPopup : Form
         Activated += (_, _) => _deactivatedWhileSuppressed = false;
         Deactivate += (_, _) =>
         {
-            if (IsDisposed)
+            if (IsDisposed || Disposing)
                 return;
+
+            if (Volatile.Read(ref _modalChildDepth) > 0)
+            {
+                _deactivatedWhileSuppressed = true;
+                return;
+            }
 
             if (!ShouldCloseOnDeactivate(
                 _pinned,
@@ -573,7 +620,7 @@ internal sealed class TrayCommandPopup : Form
                 return;
             }
 
-            Close();
+            RequestSafeClose(forceEvenIfPinned: false);
         };
 
         void OnProfileStateChanged()
@@ -596,6 +643,34 @@ internal sealed class TrayCommandPopup : Form
         }
         _profiles.ActiveStateChanged += OnProfileStateChanged;
         FormClosed += (_, _) => _profiles.ActiveStateChanged -= OnProfileStateChanged;
+
+        _focusWatchTimer = new System.Windows.Forms.Timer { Interval = 250 };
+        _focusWatchTimer.Tick += (_, _) =>
+        {
+            if (IsDisposed || Disposing || !Visible)
+                return;
+
+            if (ShouldAutoCloseFromFocusPoll(
+                _pinned,
+                Volatile.Read(ref _autoClose.Depth),
+                Volatile.Read(ref _modalChildDepth),
+                Environment.TickCount64,
+                Volatile.Read(ref _autoClose.UntilTick),
+                IsForegroundOwnedByCurrentProcess()))
+            {
+                RequestSafeClose(forceEvenIfPinned: false);
+            }
+        };
+        _focusWatchTimer.Start();
+        FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_instance, this))
+                _instance = null;
+            _focusWatchTimer?.Stop();
+            _focusWatchTimer?.Dispose();
+            _tip?.Dispose();
+            _tip = null;
+        };
     }
 
     internal static void Toggle(
@@ -616,28 +691,32 @@ internal sealed class TrayCommandPopup : Form
         Action openHotkeys,
         Action openAppProfiles,
         Action openFnKeys,
-        Action<ApplicationUpdate> installUpdate)
+        Action<ApplicationUpdate> installUpdate,
+        Action? onToggleBackgroundMode = null)
     {
-        if (_instance is { IsDisposed: false } existing)
+        if (_instance is { IsDisposed: false, Disposing: false } existing)
         {
             if (initialTab != existing._activeTab)
             {
                 existing.SelectTab(initialTab);
-                if (!existing.IsDisposed && existing.IsHandleCreated)
+                if (!existing.IsDisposed && !existing.Disposing && existing.IsHandleCreated)
                     SetForegroundWindow(existing.Handle);
                 return;
             }
-            existing.Close();
+            existing.RequestSafeClose(forceEvenIfPinned: true);
             return;
         }
 
         var popup = new TrayCommandPopup(
             initialTab, profiles, smartBacklight, schedule, batteryProtection, keepAwake, clipboard, circleSearch, textLayout,
             updateTrayIcon, notify, openDrivers, openConstructor, openHelp, openHotkeys, openAppProfiles, openFnKeys,
-            installUpdate);
+            installUpdate, initialPinned: false, onToggleBackgroundMode: onToggleBackgroundMode);
         _instance = popup;
+        popup.ExtendAutoCloseSuppression(350);
         popup.Show();
-        if (!popup.IsDisposed && popup.IsHandleCreated)
+        if (!popup.IsDisposed && !popup.Disposing && popup.IsHandleCreated)
+            popup.Activate();
+        if (!popup.IsDisposed && !popup.Disposing && popup.IsHandleCreated)
             SetForegroundWindow(popup.Handle);
     }
 
@@ -691,8 +770,26 @@ internal sealed class TrayCommandPopup : Form
             && !isForegroundOwnedByCurrentProcess;
     }
 
+    internal static bool ShouldAutoCloseFromFocusPoll(
+        bool pinned,
+        int suppressDepth,
+        int modalChildDepth,
+        long nowTickMs,
+        long suppressUntilTickMs,
+        bool isForegroundOwnedByCurrentProcess)
+    {
+        return !pinned
+            && suppressDepth <= 0
+            && modalChildDepth <= 0
+            && nowTickMs >= suppressUntilTickMs
+            && !isForegroundOwnedByCurrentProcess;
+    }
+
     internal static bool IsStandaloneProcessWindow(Control? control) =>
-        control is DriverManagerForm or ExtendedTools.InfoAndHelpForm;
+        control is DriverManagerForm
+            or ExtendedTools.InfoAndHelpForm
+            or LiveTelemetryMiniMonitorForm
+            or ExperimentalFeaturesForm;
 
     private static bool IsForegroundOwnedByCurrentProcess()
     {
@@ -707,23 +804,52 @@ internal sealed class TrayCommandPopup : Form
         return true;
     }
 
+    internal void RequestSafeClose(bool forceEvenIfPinned)
+    {
+        if (IsDisposed || Disposing)
+            return;
+
+        if (InvokeRequired)
+        {
+            try
+            {
+                if (IsHandleCreated)
+                    BeginInvoke(() => RequestSafeClose(forceEvenIfPinned));
+            }
+            catch { }
+            return;
+        }
+
+        if (IsDisposed || Disposing)
+            return;
+        if (_pinned && !forceEvenIfPinned)
+            return;
+
+        if (Volatile.Read(ref _modalChildDepth) > 0)
+        {
+            _closeAfterModalChild = true;
+            if (forceEvenIfPinned)
+                _pinned = false;
+            if (Visible)
+                Hide();
+            return;
+        }
+
+        Close();
+    }
+
     internal static void CloseIfUnpinned()
     {
         var inst = _instance;
-        if (inst is null || inst.IsDisposed || inst._pinned)
+        if (inst is null || inst.IsDisposed || inst.Disposing || inst._pinned)
             return;
-        try
-        {
-            if (inst.InvokeRequired) inst.BeginInvoke(inst.Close);
-            else inst.Close();
-        }
-        catch { }
+        inst.RequestSafeClose(forceEvenIfPinned: false);
     }
 
     internal static void RefreshThemeIfOpen()
     {
         var inst = _instance;
-        if (inst is null || inst.IsDisposed)
+        if (inst is null || inst.IsDisposed || inst.Disposing)
             return;
         void Apply()
         {
@@ -778,7 +904,7 @@ internal sealed class TrayCommandPopup : Form
 
         _deactivatedWhileSuppressed = false;
         Activate();
-        if (!IsDisposed && IsHandleCreated)
+        if (!IsDisposed && !Disposing && IsHandleCreated)
             SetForegroundWindow(Handle);
     }
 
@@ -795,7 +921,7 @@ internal sealed class TrayCommandPopup : Form
     internal static IDisposable SuppressAutoCloseScope(int postGraceMs = 450, bool restoreFocusOnExit = true)
     {
         var inst = _instance;
-        if (inst is null || inst.IsDisposed)
+        if (inst is null || inst.IsDisposed || inst.Disposing)
             return NoOpDisposable.Instance;
 
         Interlocked.Increment(ref inst._autoClose.Depth);
@@ -830,7 +956,7 @@ internal sealed class TrayCommandPopup : Form
 
     private void SwitchTabPosition(PopupTabPosition newPosition)
     {
-        if (newPosition == _tabPosition)
+        if (IsDisposed || Disposing || newPosition == _tabPosition)
             return;
 
         HardwareSettings.PopupTabPosition = newPosition;
@@ -841,18 +967,20 @@ internal sealed class TrayCommandPopup : Form
         var next = new TrayCommandPopup(
             tab, _profiles, _smartBacklight, _schedule, _batteryProtection, _keepAwake, _clipboard, _circleSearch, _textLayout,
             _updateTrayIcon, _notify, _openDrivers, _openConstructor, _openHelp, _openHotkeys, _openAppProfiles, _openFnKeys,
-            _installUpdate, initialPinned: pinned);
+            _installUpdate, initialPinned: pinned, onToggleBackgroundMode: _onToggleBackgroundMode);
         _instance = next;
+        next.ExtendAutoCloseSuppression(350);
         next.Show();
-        if (!next.IsDisposed && next.IsHandleCreated)
+        if (!next.IsDisposed && !next.Disposing && next.IsHandleCreated)
             SetForegroundWindow(next.Handle);
-        Close();
+        if (!IsDisposed && !Disposing)
+            Close();
     }
 
     internal static void CloseIfOpen()
     {
-        if (_instance is { IsDisposed: false } existing)
-            existing.Close();
+        if (_instance is { IsDisposed: false, Disposing: false } existing)
+            existing.RequestSafeClose(forceEvenIfPinned: true);
     }
 
     protected override void WndProc(ref Message m)
@@ -868,7 +996,7 @@ internal sealed class TrayCommandPopup : Form
                     BeginInvoke(() =>
                     {
                         Interlocked.Exchange(ref _displayChangePending, 0);
-                        if (IsDisposed || !Visible)
+                        if (IsDisposed || Disposing || !Visible || !IsHandleCreated)
                             return;
                         var wa = Screen.FromControl(this).WorkingArea;
                         int x = Math.Clamp(Left, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - Width - ThemePalette.Scale(this, 10)));
@@ -915,19 +1043,38 @@ internal sealed class TrayCommandPopup : Form
         using var _ = SuppressAutoCloseScope(postGraceMs: 350, restoreFocusOnExit: false);
         bool prevTopMost = TopMost;
         bool wasVisible = Visible;
-        TopMost = false;
-        if (hideWhileOpen && wasVisible)
+        Interlocked.Increment(ref _modalChildDepth);
+        if (!IsDisposed && !Disposing)
+            TopMost = false;
+        if (!IsDisposed && !Disposing && hideWhileOpen && wasVisible)
             Hide();
         try { action(); }
         finally
         {
-            if (!IsDisposed)
+            int remaining = Interlocked.Decrement(ref _modalChildDepth);
+            if (!IsDisposed && !Disposing)
             {
-                TopMost = prevTopMost;
-                if (hideWhileOpen && wasVisible)
-                    Show();
-                _deactivatedWhileSuppressed = false;
-                Activate();
+                if (remaining <= 0 && _closeAfterModalChild && !_pinned)
+                {
+                    _closeAfterModalChild = false;
+                    Close();
+                }
+                else
+                {
+                    try
+                    {
+                        if (!IsDisposed && !Disposing)
+                            TopMost = prevTopMost;
+                        if (!IsDisposed && !Disposing && hideWhileOpen && wasVisible)
+                            Show();
+                        _deactivatedWhileSuppressed = false;
+                        if (!IsDisposed && !Disposing && Visible)
+                            Activate();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
             }
         }
     }
@@ -944,7 +1091,7 @@ internal sealed class TrayCommandPopup : Form
         RunModalChild(action, hideWhileOpen: true);
     }
 
-    internal static bool IsCurrentlyOpen => _instance is { IsDisposed: false, Visible: true };
+    internal static bool IsCurrentlyOpen => _instance is { IsDisposed: false, Disposing: false, Visible: true };
 
     private int GetCardWidth() => Math.Max(
         ThemePalette.Scale(this, 300),
@@ -1041,7 +1188,7 @@ internal sealed class TrayCommandPopup : Form
 
     private void EnsureTabPopulated(int idx)
     {
-        if (idx < 0 || idx >= TabCount || _tabPopulated[idx])
+        if (IsDisposed || Disposing || idx < 0 || idx >= TabCount || _tabPopulated[idx])
             return;
 
         _tabPopulated[idx] = true;
@@ -1063,7 +1210,7 @@ internal sealed class TrayCommandPopup : Form
 
     private void RebuildTab(int idx)
     {
-        if (IsDisposed || idx < 0 || idx >= _tabStacks.Count || !_tabPopulated[idx])
+        if (IsDisposed || Disposing || idx < 0 || idx >= _tabStacks.Count || !_tabPopulated[idx])
             return;
 
         _tabStacks[idx].SuspendLayout();
@@ -1087,6 +1234,8 @@ internal sealed class TrayCommandPopup : Form
 
     private void SelectTab(int idx)
     {
+        if (IsDisposed || Disposing || _tabPages.Count == 0)
+            return;
         _activeTab = Math.Clamp(idx, 0, _tabPages.Count - 1);
         bool freezeBody = !_buildingUi && _bodyHost is { IsDisposed: false, IsHandleCreated: true };
         if (freezeBody)
@@ -1291,8 +1440,10 @@ internal sealed class TrayCommandPopup : Form
             menu.AddSeparator();
             menu.AddItem(
                 L.T("🔗 Создать ярлык (Админ) на Рабочий стол / в «Пуск»…", "🔗 Create Admin shortcut (Desktop / Start Menu)...", "🔗 创建管理员快捷方式（桌面 / 开始菜单）..."),
-                () => RunModalChild(() => AdminShortcutService.ShowCreateShortcutDialog(this), hideWhileOpen: false));
+                () => RunModalChild(() => AdminShortcutService.ShowCreateShortcutDialog(SafeModalOwner), hideWhileOpen: false));
 
+            if (IsDisposed || Disposing || !IsHandleCreated)
+                return;
             int cmdId;
             using (SuppressAutoCloseScope(postGraceMs: 350, restoreFocusOnExit: true))
                 cmdId = menu.Show(Handle);
@@ -1327,6 +1478,8 @@ internal sealed class TrayCommandPopup : Form
         _tip.SetToolTip(btnTheme, L.T("Переключить светлую / тёмную тему", "Toggle Light / Dark theme", "切换浅色/深色主题"));
         btnTheme.Click += (_, _) =>
         {
+            if (IsDisposed || Disposing)
+                return;
             ThemePalette.Mode = ThemePalette.IsDarkActive ? AppThemeMode.Light : AppThemeMode.Dark;
             btnTheme.Text = ThemePalette.IsDarkActive ? "☾" : "☀";
             ThemePalette.Apply(this);
@@ -1334,21 +1487,28 @@ internal sealed class TrayCommandPopup : Form
         };
 
         bool startupOn = StartupManager.IsEnabled;
+        var clipPref = btnClip.GetPreferredSize(Size.Empty);
+        int hdrBtnH = Math.Max(clipPref.Height, ThemePalette.Scale(this, 24));
+        int hdrBtnW = Math.Max(clipPref.Width, hdrBtnH);
         var btnAutostart = new HeaderStatusButton
         {
-            Text = "⊞",
+            Text = string.Empty,
+            VectorGlyphId = "autostart",
             StatusActive = startupOn,
+            AccessibleName = L.T("Автозапуск с Windows", "Windows autostart", "Windows 开机自启"),
             Font = ThemePalette.SmallFont,
-            AutoSize = true,
-            Padding = ThemePalette.ScalePadding(this, 6, 2, 7, 2),
+            AutoSize = false,
+            Size = new Size(hdrBtnW, hdrBtnH),
             Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 0)
         };
         void SyncAutostartBtn(bool enabled)
         {
-            btnAutostart.Text = "⊞";
+            if (IsDisposed || Disposing || btnAutostart.IsDisposed)
+                return;
+            btnAutostart.Text = string.Empty;
             btnAutostart.Tag = null;
             btnAutostart.StatusActive = enabled;
-            _tip.SetToolTip(btnAutostart, L.T(
+            _tip?.SetToolTip(btnAutostart, L.T(
                 enabled
                     ? "Автозапуск с Windows: ВКЛЮЧЁН (нажмите, чтобы отключить)"
                     : "Автозапуск с Windows: ВЫКЛЮЧЕН (нажмите, чтобы включить)",
@@ -1362,6 +1522,8 @@ internal sealed class TrayCommandPopup : Form
         SyncAutostartBtn(startupOn);
         btnAutostart.Click += (_, _) =>
         {
+            if (IsDisposed || Disposing || btnAutostart.IsDisposed)
+                return;
             bool wasEnabled = StartupManager.IsEnabled;
             bool next = !wasEnabled;
             StartupManager.SetEnabled(next);
@@ -1390,7 +1552,7 @@ internal sealed class TrayCommandPopup : Form
             Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
             Margin = new Padding(0)
         };
-        btnClose.Click += (_, _) => Close();
+        btnClose.Click += (_, _) => RequestSafeClose(forceEvenIfPinned: true);
         rightHdr.Controls.AddRange([_btnUpdate, btnClip, btnAutostart, btnAdmin, btnPin, btnTheme, btnClose]);
 
         header.Controls.Add(leftHdr, 0, 0);
@@ -1641,6 +1803,8 @@ internal sealed class TrayCommandPopup : Form
 
             void SyncProfileButtonsState()
             {
+                if (IsDisposed || Disposing || profFlow.IsDisposed)
+                    return;
                 var latestSnap = _profiles.GetProfilesSnapshot();
                 int act = _profiles.ActiveSlot;
                 string sig = string.Join("|", latestSnap
@@ -1672,6 +1836,8 @@ internal sealed class TrayCommandPopup : Form
 
             void RebuildProfileButtons()
             {
+                if (IsDisposed || Disposing || profFlow.IsDisposed)
+                    return;
                 var latestSnap = _profiles.GetProfilesSnapshot();
                 int act = _profiles.ActiveSlot;
                 lastProfileSig = string.Join("|", latestSnap
@@ -1700,6 +1866,7 @@ internal sealed class TrayCommandPopup : Form
                 {
                     using (SuppressAutoCloseScope(postGraceMs: 1200, restoreFocusOnExit: true))
                         _profiles.ResetActiveProfile();
+                    if (IsDisposed || Disposing) return;
                     SyncProfileButtonsState();
                     syncBiosFromDeck?.Invoke();
                     SyncAllRefreshUi();
@@ -1730,6 +1897,7 @@ internal sealed class TrayCommandPopup : Form
                     {
                         using (SuppressAutoCloseScope(postGraceMs: 1200, restoreFocusOnExit: true))
                             _profiles.ApplyProfileSlot(slot);
+                        if (IsDisposed || Disposing) return;
                         SyncProfileButtonsState();
                         syncBiosFromDeck?.Invoke();
                         SyncAllRefreshUi();
@@ -1750,6 +1918,7 @@ internal sealed class TrayCommandPopup : Form
                 btnGear.Click += (_, _) =>
                 {
                     RunModalChild(_profiles.ShowManagerDialog, hideWhileOpen: true);
+                    if (IsDisposed || Disposing) return;
                     RebuildProfileButtons();
                     syncBiosFromDeck?.Invoke();
                 };
@@ -2282,7 +2451,7 @@ internal sealed class TrayCommandPopup : Form
                 AutoSize = true,
                 Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4)
             };
-            btnOpenDeckCfg.Click += (_, _) => RunModalChild(() => DeckLayoutSettings.ShowConstructorDialog(this, RebuildDeckTab), hideWhileOpen: false);
+            btnOpenDeckCfg.Click += (_, _) => RunModalChild(() => DeckLayoutSettings.ShowConstructorDialog(SafeModalOwner, () => { if (!IsDisposed && !Disposing) RebuildDeckTab(); }), hideWhileOpen: false);
             stack.Controls.Add(MakeCard(
                 L.T("Пульт настроен как пустой", "Deck sections are hidden", "面板板块已全部隐藏"),
                 new Label
@@ -2306,6 +2475,7 @@ internal sealed class TrayCommandPopup : Form
         bool opensModalOrWindow = actionId.EndsWith("_dialog", StringComparison.Ordinal)
             || actionId is "reboot_bios" or "clipboard_history" or "circle_search"
                 or "win_snip" or "win_screenshot_clip" or "screen_off"
+                or "win_apps_features" or "win_appwiz" or "win_devmgmt" or "live_mini_monitor"
                 or "create_color_profiles" or "driver_backup" or "office_license_fix"
                 or "open_nvidia_panel" or "fan_noise_tester";
 
@@ -2318,10 +2488,10 @@ internal sealed class TrayCommandPopup : Form
         using (SuppressAutoCloseScope(postGraceMs: 900, restoreFocusOnExit: false))
         {
             CustomHotkeyManager.ExecuteAction(actionId);
-            if (!IsDisposed)
+            if (!IsDisposed && !Disposing && IsHandleCreated)
                 BeginInvoke(() =>
                 {
-                    if (IsDisposed) return;
+                    if (IsDisposed || Disposing) return;
                     _syncBiosModeUi?.Invoke();
                     _syncDeckBatteryUi?.Invoke();
                     _syncDeckRefreshUi?.Invoke();
@@ -2631,6 +2801,21 @@ internal sealed class TrayCommandPopup : Form
             bool fpsTouched = false;
             cmbFps.SelectedIndexChanged += (_, _) => fpsTouched = true;
 
+            var cmbClockCap = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Enabled = dgpuOn, Margin = ThemePalette.ScalePadding(this, 0, 1, 6, 2) };
+            int clockIdx = 0;
+            for (int i = 0; i < GpuOverclockController.ClockLimitPresetsMhz.Length; i++)
+            {
+                int mhz = GpuOverclockController.ClockLimitPresetsMhz[i];
+                cmbClockCap.Items.Add(mhz == 0 ? L.T("Авто (без лимита)", "Auto (unlimited)", "自动（无上限）") : $"≤ {mhz} {L.T("МГц", "MHz", "MHz")}");
+                if (mhz == GpuOverclockController.LastKnownClockLimitMhz) clockIdx = i;
+            }
+            cmbClockCap.Width = ThemePalette.MeasureComboWidth(cmbClockCap, this, 132);
+            cmbClockCap.SelectedIndex = clockIdx;
+            bool clockCapTouched = false;
+            int SelectedClockCapMhz() => cmbClockCap.SelectedIndex > 0 && cmbClockCap.SelectedIndex < GpuOverclockController.ClockLimitPresetsMhz.Length
+                ? GpuOverclockController.ClockLimitPresetsMhz[cmbClockCap.SelectedIndex]
+                : 0;
+
             var ocBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
             var btnApply = new Button { Text = L.T("Применить OC", "Apply OC", "应用超频"), Tag = "primary", AutoSize = true, Enabled = dgpuOn, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
             var btnReset = new Button { Text = L.T("Сброс 0/0", "Reset 0/0", "重置 0/0"), Tag = "danger", AutoSize = true, Enabled = dgpuOn, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
@@ -2638,12 +2823,27 @@ internal sealed class TrayCommandPopup : Form
 
             void SyncOcUi()
             {
-                int c = trkCore.Value * coreStep;
+                int capMhz = SelectedClockCapMhz();
+                bool capActive = capMhz > 0;
+                bool gpuOn = trkMem.Enabled;
+                if (capActive && trkCore.Value != 0)
+                    trkCore.Value = 0;
+                trkCore.Enabled = gpuOn && !capActive;
+                btnPresetGame.Enabled = gpuOn && !capActive;
+                btnPresetMax.Enabled = gpuOn && !capActive;
+
+                int c = capActive ? 0 : trkCore.Value * coreStep;
                 int m = trkMem.Value * memStep;
                 lblCoreVal.Text = $"{GpuOverclockController.FormatSignedMhz(c)} " + L.T("МГц", "MHz", "MHz");
                 lblMemVal.Text = $"{GpuOverclockController.FormatSignedMhz(m)} " + L.T("МГц", "MHz", "MHz");
 
-                if (c < 0 || m < 0)
+                if (capActive)
+                {
+                    lblCoreVal.ForeColor = ThemePalette.Current.MutedForeground;
+                    lblZone.Text = L.T($"🔒 Лимит ядра ≤{capMhz} МГц", $"🔒 Core cap ≤{capMhz} MHz", $"🔒 核心上限 ≤{capMhz} MHz");
+                    lblZone.ForeColor = ThemePalette.Current.Accent;
+                }
+                else if (c < 0 || m < 0)
                 {
                     lblCoreVal.ForeColor = ThemePalette.SuccessColor;
                     lblZone.Text = L.T("● Андерклок", "● Underclock", "● 降频省电");
@@ -2674,9 +2874,9 @@ internal sealed class TrayCommandPopup : Form
                     lblZone.ForeColor = ThemePalette.DangerColor;
                 }
 
-                btnPresetStock.Tag = (c == 0 && m == 0) ? "primary" : null;
-                btnPresetGame.Tag = (c == recCore && m == recMem) ? "primary" : null;
-                btnPresetMax.Tag = (trkCore.Value == maxCoreSteps && trkMem.Value == maxMemSteps) ? "danger" : null;
+                btnPresetStock.Tag = (c == 0 && m == 0 && !capActive) ? "primary" : null;
+                btnPresetGame.Tag = (!capActive && c == recCore && m == recMem) ? "primary" : null;
+                btnPresetMax.Tag = (!capActive && trkCore.Value == maxCoreSteps && trkMem.Value == maxMemSteps) ? "danger" : null;
                 ThemePalette.Apply(btnPresetStock);
                 ThemePalette.Apply(btnPresetGame);
                 ThemePalette.Apply(btnPresetMax);
@@ -2684,15 +2884,21 @@ internal sealed class TrayCommandPopup : Form
             SyncOcUi();
             trkCore.ValueChanged += (_, _) => SyncOcUi();
             trkMem.ValueChanged += (_, _) => SyncOcUi();
+            cmbClockCap.SelectedIndexChanged += (_, _) =>
+            {
+                clockCapTouched = true;
+                SyncOcUi();
+            };
 
-            btnPresetStock.Click += (_, _) => { trkCore.Value = 0; trkMem.Value = 0; SyncOcUi(); };
+            btnPresetStock.Click += (_, _) => { cmbClockCap.SelectedIndex = 0; trkCore.Value = 0; trkMem.Value = 0; SyncOcUi(); };
             btnPresetGame.Click += (_, _) =>
             {
+                cmbClockCap.SelectedIndex = 0;
                 trkCore.Value = Math.Clamp(recCore / coreStep, 0, maxCoreSteps);
                 trkMem.Value = Math.Clamp(recMem / memStep, 0, maxMemSteps);
                 SyncOcUi();
             };
-            btnPresetMax.Click += (_, _) => { trkCore.Value = maxCoreSteps; trkMem.Value = maxMemSteps; SyncOcUi(); };
+            btnPresetMax.Click += (_, _) => { cmbClockCap.SelectedIndex = 0; trkCore.Value = maxCoreSteps; trkMem.Value = maxMemSteps; SyncOcUi(); };
 
             Button? btnNvPanelRef = null;
 
@@ -2701,18 +2907,27 @@ internal sealed class TrayCommandPopup : Form
                 if (IsDisposed) return;
                 bool on = GpuController.IsDgpuEnabled();
                 if (!on)
+                {
                     GpuOverclockController.ClearCachedOffsets();
-                int targetCoreStep = on ? Math.Clamp(GpuOverclockController.LastKnownCoreMhz / coreStep, minCoreSteps, maxCoreSteps) : 0;
+                    clockCapTouched = false;
+                }
+                int targetClockIdx = on
+                    ? Math.Max(0, Array.IndexOf(GpuOverclockController.ClockLimitPresetsMhz, GpuOverclockController.LastKnownClockLimitMhz))
+                    : 0;
+                int targetCoreStep = (on && targetClockIdx == 0) ? Math.Clamp(GpuOverclockController.LastKnownCoreMhz / coreStep, minCoreSteps, maxCoreSteps) : 0;
                 int targetMemStep = on ? Math.Clamp(GpuOverclockController.LastKnownMemMhz / memStep, minMemSteps, maxMemSteps) : 0;
-                trkCore.Enabled = on;
                 trkMem.Enabled = on;
                 btnPresetStock.Enabled = on;
-                btnPresetGame.Enabled = on;
-                btnPresetMax.Enabled = on;
                 cmbFps.Enabled = on;
+                cmbClockCap.Enabled = on;
                 btnApply.Enabled = on;
                 btnReset.Enabled = on;
                 if (btnNvPanelRef is not null) btnNvPanelRef.Enabled = on;
+                if (cmbClockCap.SelectedIndex != targetClockIdx)
+                {
+                    cmbClockCap.SelectedIndex = targetClockIdx;
+                    clockCapTouched = false;
+                }
                 if (trkCore.Value != targetCoreStep) trkCore.Value = targetCoreStep;
                 if (trkMem.Value != targetMemStep) trkMem.Value = targetMemStep;
                 SyncOcUi();
@@ -2722,12 +2937,18 @@ internal sealed class TrayCommandPopup : Form
             {
                 using (SuppressAutoCloseScope(postGraceMs: 500, restoreFocusOnExit: true))
                 {
-                    int c = trkCore.Value * coreStep, m = trkMem.Value * memStep;
+                    int capMhz = SelectedClockCapMhz();
+                    int c = capMhz > 0 ? 0 : trkCore.Value * coreStep, m = trkMem.Value * memStep;
                     if (GpuOverclockController.TrySetOffsetsWithElevation(c, m, out int st))
                     {
                         if (fpsTouched && cmbFps.SelectedIndex >= 0 && cmbFps.SelectedIndex < fpsPresets.Length)
                             GpuOverclockController.TrySetGlobalFpsCap(fpsPresets[cmbFps.SelectedIndex], out _);
-                        _notify(L.T($"Разгон GPU: +{c} / +{m} МГц.", $"GPU OC: +{c} / +{m} MHz.", $"显卡超频：+{c} / +{m} MHz。"));
+                        if (clockCapTouched || capMhz != GpuOverclockController.LastKnownClockLimitMhz)
+                            _ = GpuOverclockController.TrySetGpuClockLimitWithElevation(capMhz, out _);
+                        clockCapTouched = false;
+                        _notify(capMhz > 0
+                            ? L.T($"Макс. частота ядра: ≤{capMhz} МГц, память: {GpuOverclockController.FormatSignedMhz(m)} МГц.", $"Max core clock: ≤{capMhz} MHz, mem: {GpuOverclockController.FormatSignedMhz(m)} MHz.", $"核心最高频率 ≤{capMhz} MHz，显存 {GpuOverclockController.FormatSignedMhz(m)} MHz。")
+                            : L.T($"Разгон GPU: +{c} / +{m} МГц.", $"GPU OC: +{c} / +{m} MHz.", $"显卡超频：+{c} / +{m} MHz。"));
                     }
                     else if (st != 1223)
                     {
@@ -2740,16 +2961,35 @@ internal sealed class TrayCommandPopup : Form
                 using (SuppressAutoCloseScope(postGraceMs: 500, restoreFocusOnExit: true))
                 {
                     trkCore.Value = 0; trkMem.Value = 0;
+                    cmbClockCap.SelectedIndex = 0;
+                    clockCapTouched = false;
                     if (GpuOverclockController.TrySetOffsetsWithElevation(0, 0, out _))
+                    {
+                        if (GpuOverclockController.LastKnownClockLimitMhz > 0)
+                            _ = GpuOverclockController.TrySetGpuClockLimitWithElevation(0, out _);
+                        SyncOcUi();
                         _notify(L.T("Разгон сброшен (0 / 0).", "GPU OC reset (0 / 0).", "超频已重置 (0 / 0)。"));
+                    }
                 }
             };
             btnFull.Click += (_, _) => RunStandaloneModal(GpuOverclockController.ShowDialog);
 
+            var clockCapRow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
+            };
+            clockCapRow.Controls.AddRange([
+                new Label { Text = L.T("Макс. частота ядра (потолок):", "Max core clock (cap):", "核心最高频率上限："), AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 6, 0) },
+                cmbClockCap
+            ]);
             ocBtns.Controls.AddRange([new Label { Text = "FPS:", AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 4, 0) }, cmbFps, btnApply, btnReset, btnFull]);
+            Tip(cmbClockCap, L.T("Аппаратный потолок макс. частоты ядра dGPU (NVML): блокирует разгон ядра и снижает нагрев и шум без срыва кривой напряжений.", "Hardware max core clock cap (NVML): disables core OC offset and lowers heat & noise.", "NVML 核心最高频率上限：启用时禁用核心超频偏移，稳定降温降噪。"));
             Tip(cmbFps, L.T("Глобальный лимит FPS в драйвере NVIDIA: ограничивает лишнюю нагрузку и нагрев в меню/играх. Не используйте при включённой генерации кадров (DLSS / FSR FG).", "Global NVIDIA driver FPS cap: prevents unnecessary load and heat in menus/games. Do not use with Frame Generation (DLSS / FSR FG).", "全局 NVIDIA FPS 上限：限制不必要的高帧率以降低发热。开启帧生成 (DLSS / FSR FG) 时请勿启用。"));
             Tip(btnApply, L.T("Применить выбранные частоты (и лимит FPS, если он менялся) через NVAPI.", "Apply selected clock offsets (and FPS limit if changed) via NVAPI.", "通过 NVAPI 应用当前超频与帧率上限。"));
-            Tip(btnReset, L.T("Сбросить сдвиги ядра и памяти в 0 / 0 МГц.", "Reset core and memory offsets back to 0 / 0 MHz.", "将核心与显存偏移重置为 0 / 0 MHz。"));
+            Tip(btnReset, L.T("Сбросить сдвиги ядра/памяти в 0 и снять потолок частоты.", "Reset core/memory offsets to 0 and clear core clock cap.", "将核心/显存偏移重置为 0 并取消核心频率上限。"));
             Tip(btnFull, L.T("Открыть расширенное окно разгона и диагностики NVAPI.", "Open the full NVAPI overclock & diagnostics window.", "打开完整 NVAPI 超频与诊断窗口。"));
             var lblFpsFgHint = new Label
             {
@@ -2765,7 +3005,7 @@ internal sealed class TrayCommandPopup : Form
             };
             stack.Controls.Add(MakeCard(
                 L.T("Разгон NVIDIA GPU (NVAPI)", "NVIDIA GPU Overclock (NVAPI)", "NVIDIA 显卡超频 (NVAPI)"),
-                presetFlow, coreHdr, coreTrackGrid, memHdr, memTrackGrid, ocBtns, lblFpsFgHint));
+                presetFlow, coreHdr, coreTrackGrid, memHdr, memTrackGrid, clockCapRow, ocBtns, lblFpsFgHint));
 
             // 5. Режим вывода дисплея NVIDIA (Optimus / Advanced Optimus / Только ГП NVIDIA)
             var lblMuxHint = new Label
@@ -3037,7 +3277,7 @@ internal sealed class TrayCommandPopup : Form
         bool autoSaverAls = GpuController.IsAdaptiveBrightnessSupported();
         void SyncAutoPowerRow()
         {
-            if (cbAutoPower.IsDisposed) return;
+            if (IsDisposed || Disposing || cbAutoPower.IsDisposed) return;
             if (cbAutoPower.Checked != GpuController.AutoPowerModeEnabled)
                 cbAutoPower.Checked = GpuController.AutoPowerModeEnabled;
             Tip(cbAutoPower, GpuController.BuildAutoPowerTooltip(
@@ -3076,7 +3316,8 @@ internal sealed class TrayCommandPopup : Form
         btnAutoSaverCfg.Click += (_, _) =>
         {
             RunModalChild(() => HubDialogs.ShowAutoBatterySaverDialog(_notify), hideWhileOpen: true);
-            SyncAutoPowerRow();
+            if (!IsDisposed && !Disposing)
+                SyncAutoPowerRow();
         };
         autoSaverRow.Controls.AddRange([cbAutoPower, btnAutoSaverCfg]);
         univControls.Add(autoSaverRow);
@@ -3398,6 +3639,8 @@ internal sealed class TrayCommandPopup : Form
         var colorBtns = new List<Button>();
         void RebuildColorButtons()
         {
+            if (IsDisposed || Disposing || colorFlow.IsDisposed)
+                return;
             colorFlow.SuspendLayout();
             try
             {
@@ -3491,7 +3734,8 @@ internal sealed class TrayCommandPopup : Form
         btnAddCustomIcc.Click += (_, _) =>
         {
             RunModalChild(ExtendedTools.DisplayColorManager.AddCustomProfileInteractive, hideWhileOpen: true);
-            RebuildColorButtons();
+            if (!IsDisposed && !Disposing)
+                RebuildColorButtons();
         };
         var btnGenIcc = new Button { Text = L.T("Базовые (EDID)…", "Base (EDID)...", "基础 (EDID)..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
         Tip(btnGenIcc, L.T("Генерирует и устанавливает стандартные ICC-профили (EDID Native / sRGB / P3) в систему Windows.", "Generates and installs standard Windows ICC color profiles (EDID Native / sRGB / P3).", "生成并向 Windows 安装基础 ICC 色彩配置。"));
@@ -3501,7 +3745,8 @@ internal sealed class TrayCommandPopup : Form
         btnDispHub.Click += (_, _) =>
         {
             RunModalChild(() => HubDialogs.ShowDisplayHub(_notify), hideWhileOpen: true);
-            RebuildColorButtons();
+            if (!IsDisposed && !Disposing)
+                RebuildColorButtons();
         };
         colorActionsFlow.Controls.AddRange([btnAddCustomIcc, btnGenIcc, btnDispHub]);
 
@@ -3541,6 +3786,27 @@ internal sealed class TrayCommandPopup : Form
         };
         capControls.Add(cbPrtSc);
 
+        var cbCircleAllMonitors = new CheckBox
+        {
+            Text = L.T(
+                "Обведи и найди: захватывать сразу все мониторы",
+                "Circle to Search: capture all monitors at once",
+                "画圈搜索：同时截取所有显示器"),
+            Checked = HardwareSettings.CircleSearchAllMonitors,
+            AutoSize = true,
+            MaximumSize = new Size(GetCardInnerWidth(), 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+        };
+        Tip(cbCircleAllMonitors, L.T(
+            "Выкл (по умолчанию): «Обведи и найди» замораживает только тот экран, где находится курсор.\nВкл: захватывает одновременно все подключённые мониторы в их родном масштабе DPI.",
+            "Off (default): Circle to Search freezes only the monitor under the cursor.\nOn: captures all connected monitors simultaneously at each screen's native DPI.",
+            "关闭（默认）：画圈搜索仅冻结鼠标所在显示器。\n开启：同时冻结所有已连接显示器（各自保持原生 DPI 清晰度）。"));
+        cbCircleAllMonitors.CheckedChanged += (_, _) =>
+        {
+            HardwareSettings.CircleSearchAllMonitors = cbCircleAllMonitors.Checked;
+        };
+        capControls.Add(cbCircleAllMonitors);
+
         var capFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
         var btnSnip = new Button { Text = L.T("✂ Ножницы Windows", "✂ Snipping Tool", "✂ 截图工具"), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
         Tip(btnSnip, L.T("Выделить область экрана стандартными «Ножницами» Windows.", "Capture a screen region using Windows Snipping Tool.", "使用 Windows 截图工具截取区域。"));
@@ -3568,9 +3834,10 @@ internal sealed class TrayCommandPopup : Form
                 L.T("⚙ Выбрать другую папку…", "⚙ Choose another folder...", "⚙ 选择其他文件夹..."),
                 () => RunModalChild(() =>
                 {
-                    if (CircleToSearchService.ShowScreenshotsFolderPicker(this) is { } picked)
+                    if (CircleToSearchService.ShowScreenshotsFolderPicker(SafeModalOwner) is { } picked)
                     {
-                        UpdateShotFolderTip();
+                        if (!IsDisposed && !Disposing)
+                            UpdateShotFolderTip();
                         _notify(L.T($"Папка скриншотов: {picked}", $"Screenshots folder: {picked}", $"截图目录：{picked}"));
                     }
                 }, hideWhileOpen: false));
@@ -3587,6 +3854,8 @@ internal sealed class TrayCommandPopup : Form
                     });
             }
 
+            if (IsDisposed || Disposing || !IsHandleCreated)
+                return;
             int cmdId;
             using (SuppressAutoCloseScope(postGraceMs: 350, restoreFocusOnExit: true))
                 cmdId = menu.Show(Handle);
@@ -3640,13 +3909,13 @@ internal sealed class TrayCommandPopup : Form
 
         AddCoreRow(0, "📋 " + L.T("История буфера обмена", "Clipboard History", "剪贴板历史"), lblClipKey, () =>
         {
-            RunModalChild(() => _clipboard.ShowHotkeyPickerDialog(this));
-            _syncHotkeysTabUi?.Invoke();
+            RunModalChild(() => _clipboard.ShowHotkeyPickerDialog(SafeModalOwner));
+            if (!IsDisposed && !Disposing) _syncHotkeysTabUi?.Invoke();
         }, L.T("Сменить глобальную комбинацию открытия встроенной истории буфера обмена.", "Change global shortcut for Windows Clipboard History.", "更改呼出剪贴板历史的全局快捷键。"));
         AddCoreRow(1, "🎯 " + L.T("Обведи и найди (OCR)", "Circle to Search (OCR)", "画圈搜索 (OCR)"), lblCircleKey, () =>
         {
-            RunModalChild(() => _circleSearch.ShowHotkeyPickerDialog(this));
-            _syncHotkeysTabUi?.Invoke();
+            RunModalChild(() => _circleSearch.ShowHotkeyPickerDialog(SafeModalOwner));
+            if (!IsDisposed && !Disposing) _syncHotkeysTabUi?.Invoke();
         }, L.T("Сменить глобальную комбинацию выделения области экрана для распознавания текста и поиска.", "Change global shortcut for screen OCR capture & search.", "更改画圈搜索的全局快捷键。"));
 
         var lblDeckKeysHint = new Label
@@ -3692,25 +3961,30 @@ internal sealed class TrayCommandPopup : Form
                 bool enableHard = cbHardCameraPnp.Checked;
                 if (enableHard)
                 {
-                    var confirm = ShowOwnedMessageBox(
-                        L.T(
-                            "⚠ Включить жёсткое отключение камеры (PnP) вручную?\n\n" +
-                            "При выключении камеры устройство будет полностью отключаться в Windows (а не только закрашиваться драйвером/приватностью). " +
-                            "Если камера в этот момент используется браузером, Telegram или мессенджером, видеопоток зависнет или программа может закрыться с ошибкой.\n\n" +
-                            "Включайте этот режим только если мягкий режим не перекрывает картинку в нужной вам программе.",
-                            "⚠ Manually enable Hard Camera PnP disable?\n\n" +
-                            "Muting will fully disable the camera device in Windows instead of using soft driver/privacy mute. " +
-                            "If a browser or video call app is currently using the camera, video will freeze or the app may crash.\n\n" +
-                            "Enable this only if soft mode fails to blank your camera in specific apps.",
-                            "⚠ 手动开启硬件级摄像头禁用 (PnP)？\n\n" +
-                            "关闭摄像头时将直接在 Windows 中禁用摄像头硬件设备。若此时浏览器或视频通话正在使用摄像头，可能导致画面卡死或程序崩溃。\n\n" +
-                            "仅在柔和模式对特定软件无效时开启。"),
-                        "MagicTray",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning);
+                    var confirm = DialogResult.No;
+                    RunModalChild(() =>
+                    {
+                        confirm = ShowOwnedMessageBox(
+                            L.T(
+                                "⚠ Включить жёсткое отключение камеры (PnP) вручную?\n\n" +
+                                "При выключении камеры устройство будет полностью отключаться в Windows (а не только закрашиваться драйвером/приватностью). " +
+                                "Если камера в этот момент используется браузером, Telegram или мессенджером, видеопоток зависнет или программа может закрыться с ошибкой.\n\n" +
+                                "Включайте этот режим только если мягкий режим не перекрывает картинку в нужной вам программе.",
+                                "⚠ Manually enable Hard Camera PnP disable?\n\n" +
+                                "Muting will fully disable the camera device in Windows instead of using soft driver/privacy mute. " +
+                                "If a browser or video call app is currently using the camera, video will freeze or the app may crash.\n\n" +
+                                "Enable this only if soft mode fails to blank your camera in specific apps.",
+                                "⚠ 手动开启硬件级摄像头禁用 (PnP)？\n\n" +
+                                "关闭摄像头时将直接在 Windows 中禁用摄像头硬件设备。若此时浏览器或视频通话正在使用摄像头，可能导致画面卡死或程序崩溃。\n\n" +
+                                "仅在柔和模式对特定软件无效时开启。"),
+                            "MagicTray",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning);
+                    });
+                    if (IsDisposed || Disposing) return;
                     if (confirm != DialogResult.Yes)
                     {
-                        if (!IsDisposed) cbHardCameraPnp.Checked = false;
+                        if (!cbHardCameraPnp.IsDisposed) cbHardCameraPnp.Checked = false;
                         return;
                     }
                 }
@@ -3764,7 +4038,7 @@ internal sealed class TrayCommandPopup : Form
                 "Briefly (2–4 s) opens the camera locally to verify driver black frame, temporary BIOS model assist, and Windows Privacy without saving video, then restores all settings.",
                 "本地短暂打开摄像头（2–4 秒）依次检测驱动黑屏、临时 BIOS 机型辅助与 Windows 隐私拦截（不保存画面），并自动恢复所有设置。"));
             btnTestCamera.Click += (_, _) => RunModalChild(
-                () => CameraSoftMuteSelfTest.ShowInteractiveDialog(this, () => _syncHotkeysTabUi?.Invoke()),
+                () => CameraSoftMuteSelfTest.ShowInteractiveDialog(null, () => { if (!IsDisposed && !Disposing) _syncHotkeysTabUi?.Invoke(); }),
                 hideWhileOpen: true);
 
             camRow.Controls.Add(cbHard);
@@ -3806,7 +4080,8 @@ internal sealed class TrayCommandPopup : Form
                 btn.Click += (_, _) =>
                 {
                     RunModalChild(() => GpuController.ShowFnKeyActionDialog(keyTag), hideWhileOpen: true);
-                    _syncHotkeysTabUi?.Invoke();
+                    if (!IsDisposed && !Disposing)
+                        _syncHotkeysTabUi?.Invoke();
                 };
                 fnTable.Controls.Add(btn, 2, row);
                 return valLbl;
@@ -4016,8 +4291,8 @@ internal sealed class TrayCommandPopup : Form
             lblTextLayoutKey,
             () =>
             {
-                RunModalChild(() => _textLayout.ShowHotkeyPickerDialog(isCaseAction: false, this));
-                _syncHotkeysTabUi?.Invoke();
+                RunModalChild(() => _textLayout.ShowHotkeyPickerDialog(isCaseAction: false, SafeModalOwner));
+                if (!IsDisposed && !Disposing) _syncHotkeysTabUi?.Invoke();
             },
             L.T(
                 "Переводит выделенный текст между русской и английской раскладками (ghbdtn ↔ привет, руддщ ↔ hello).",
@@ -4030,8 +4305,8 @@ internal sealed class TrayCommandPopup : Form
             lblTextCaseKey,
             () =>
             {
-                RunModalChild(() => _textLayout.ShowHotkeyPickerDialog(isCaseAction: true, this));
-                _syncHotkeysTabUi?.Invoke();
+                RunModalChild(() => _textLayout.ShowHotkeyPickerDialog(isCaseAction: true, SafeModalOwner));
+                if (!IsDisposed && !Disposing) _syncHotkeysTabUi?.Invoke();
             },
             L.T(
                 "Исправляет случайный CapsLock и меняет регистр выделения по кругу (пРИВЕТ МИР → Привет мир → привет мир → ПРИВЕТ МИР).",
@@ -4115,7 +4390,8 @@ internal sealed class TrayCommandPopup : Form
         btnCustomEdit.Click += (_, _) =>
         {
             RunModalChild(_openHotkeys, hideWhileOpen: true);
-            _syncHotkeysTabUi?.Invoke();
+            if (!IsDisposed && !Disposing)
+                _syncHotkeysTabUi?.Invoke();
         };
         stack.Controls.Add(MakeCard(
             L.T("Пользовательские хоткеи (Win32)", "Custom Global Hotkeys (Win32)", "自定义全局快捷键 (Win32)"),
@@ -4325,7 +4601,7 @@ internal sealed class TrayCommandPopup : Form
         }
 
         AddTool($"💾 {L.T("Бэкап и восстановление...", "Backup & Restore...", "备份与还原...")}",
-            () => RunModalChild(() => SettingsBackupService.ShowUnifiedBackupDialog(this, _notify), hideWhileOpen: false),
+            () => RunModalChild(() => SettingsBackupService.ShowUnifiedBackupDialog(SafeModalOwner, _notify), hideWhileOpen: false),
             tip: L.T("Бэкап настроек приложения (.json), драйверов и калибровки (.zip), а также системное восстановление Windows.",
                 "Backup MagicTray settings (.json), drivers & color calibration (.zip), or Windows System Backup.",
                 "备份 MagicTray 设置 (.json)、驱动程序 (.zip) 与 Windows 系统备份。"));
@@ -4335,7 +4611,7 @@ internal sealed class TrayCommandPopup : Form
         AddTool(
             overlayActive
                 ? $"📊 {L.T("Мини-монитор (выйти из оверлея)", "Mini-monitor (exit overlay)", "迷你监控（退出叠加层）")}"
-                : $"📊 {L.T("Живой мини-монитор...", "Live mini-monitor...", "实时迷你监控...")}",
+                : $"📊 {L.T("Мини-монитор...", "Mini-Monitor...", "迷你监控...")}",
             () =>
             {
                 if (!_pinned) Close();
@@ -4348,7 +4624,7 @@ internal sealed class TrayCommandPopup : Form
             tip: overlayActive
                 ? L.T("Игровой режим сейчас активен (клики проходят сквозь окно). Нажмите, чтобы выйти из оверлея и вернуть рамку с настройками ⚙.", "Game overlay mode is active (click-through). Click to exit overlay and restore the bordered window.", "游戏叠加层当前已启用（鼠标穿透）。点击退出叠加层并恢复窗口边框与设置。")
                 : L.T("Открывает настраиваемое окно телеметрии (включая игровой оверлей с FPS, частотами GPU/CPU, температурой и Ping).", "Opens customizable live telemetry (including borderless game overlay with FPS, GPU/CPU clocks, temp & Ping).", "打开可自定义的实时监控窗口（含游戏透明叠加层、FPS、GPU/CPU 频率、温度与延迟）。"));
-        AddTool($"🩺 {L.T("Диагностика узлов...", "Hardware check...", "硬件快速体检...")}", () => RunStandaloneModal(() => HardwareHealthCheckService.ShowDialog(IsDisposed ? null : this, _notify)), tip: L.T("Быстрая пассивная проверка АКБ, SMART дисков, ошибок Диспетчера устройств, датчиков RAM DDRS и ШИМ кулеров.", "Passive check for battery wear, disk SMART status, PnP device errors, RAM thermals, and fan PWM.", "被动检测电池健康度、硬盘 SMART、设备管理器错误、内存温度与风扇 PWM。"));
+        AddTool($"🩺 {L.T("Диагностика узлов...", "Hardware check...", "硬件快速体检...")}", () => RunStandaloneModal(() => HardwareHealthCheckService.ShowDialog(SafeModalOwner, _notify)), tip: L.T("Быстрая пассивная проверка АКБ, SMART дисков, ошибок Диспетчера устройств, датчиков RAM DDRS и ШИМ кулеров.", "Passive check for battery wear, disk SMART status, PnP device errors, RAM thermals, and fan PWM.", "被动检测电池健康度、硬盘 SMART、设备管理器错误、内存温度与风扇 PWM。"));
         if (hw.HasHonorWmi)
         {
             bool hasAls = AmbientLightSensor.IsSensorAvailable();
@@ -4365,18 +4641,39 @@ internal sealed class TrayCommandPopup : Form
             }, tip: L.T($"Проверка и скачивание актуальных драйверов и BIOS с серверов {hw.VendorBrandName}.", $"Check and download official {hw.VendorBrandName} drivers and BIOS updates.", $"从 {hw.VendorBrandName} 服务器检查并下载驱动与 BIOS 更新。"));
         }
         AddTool($"☰ {L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局...")}", () => RunStandaloneModal(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
+        AddTool($"🎨 {L.T("Оформление и трей...", "Appearance & Tray...", "外观与托盘...")}",
+            () => RunModalChild(() => AppearanceSettingsDialog.ShowModal(
+                SafeModalOwner,
+                _updateTrayIcon,
+                _notify,
+                () =>
+                {
+                    if (IsDisposed || Disposing || !IsHandleCreated)
+                        return;
+                    if (_btnTheme is { IsDisposed: false } btnTheme)
+                        btnTheme.Text = ThemePalette.IsDarkActive ? "☾" : "☀";
+                    ThemePalette.Apply(this);
+                    Invalidate(true);
+                }), hideWhileOpen: false),
+            tip: L.T(
+                "Настройка темы, 8 цветовых стилей, 12 значков трея и выбор вида меню трея (компактное в стиле Пульта или классическое системное).",
+                "Configure theme, 8 color styles, 12 tray icons, and tray menu style (compact Control Deck style or classic Win32).",
+                "配置明暗主题、8 种配色风格、12 种托盘图标及右键菜单样式（控制台紧凑风格或经典系统菜单）。"));
         AddTool($"🧪 {L.T("Экспериментальное...", "Experimental...", "实验性功能...")}",
-            () => RunModalChild(() => ExperimentalFeaturesForm.ShowModal(
-                this,
+            () => RunStandaloneModal(() => ExperimentalFeaturesForm.ShowModal(
+                null,
                 _notify,
                 onChanged: () =>
                 {
+                    if (IsDisposed || Disposing || !IsHandleCreated)
+                        return;
+                    ThemePalette.Apply(this);
                     RebuildTab(0);
                     RebuildTab(1);
                 },
                 restartNormalAction: SafeModeService.IsSafeMode
                     ? () => SafeModeService.RestartWithMode(safeMode: false, Application.ExitThread)
-                    : null), hideWhileOpen: false),
+                    : null)),
             tip: L.T(
                 "Раздел с непроверенными, рискованными и редко нужными функциями не для повседневного использования (при сбоях программу можно запустить в Безопасном режиме без них).",
                 "Experimental section with untested, risky, and niche functions not meant for everyday use (restart in Safe Mode if anything causes issues).",
@@ -4483,6 +4780,8 @@ internal sealed class TrayCommandPopup : Form
 
             void SyncCompatStatus(bool bypassCache = false)
             {
+                if (IsDisposed || Disposing || lblCompatStatus.IsDisposed)
+                    return;
                 var live = bypassCache ? PcManagerCompatService.DetectLive(bypassCache: true) : competing;
                 bool osdInstalledOrRunning = PcManagerCompatService.IsConflictingOsdInstalledOrRunning(bypassCache);
                 var m = HardwareSettings.PcManagerCompatMode;
@@ -4514,6 +4813,7 @@ internal sealed class TrayCommandPopup : Form
             btnCompat.Click += (_, _) =>
             {
                 RunModalChild(() => PcManagerCompatService.ShowConflictDialog(null, _notify, triggeredByStartup: false), hideWhileOpen: true);
+                if (IsDisposed || Disposing) return;
                 SyncCompatStatus(bypassCache: true);
                 _syncHotkeysTabUi?.Invoke();
             };
@@ -4589,6 +4889,61 @@ internal sealed class TrayCommandPopup : Form
             L.T("Расположение вкладок пульта", "Control Deck Tab Position", "控制台选项卡位置"),
             posFlow,
             btnPinTray));
+
+        if (_onToggleBackgroundMode is not null)
+        {
+            var lblBgInfo = new Label
+            {
+                Text = L.T(
+                    "Мгновенно выключает все фоновые службы (автоэкономию, умную подсветку, расписание, автопрофили, буфер, автотачпад, защиту раскладки), не скрывая пункты в Пульте и меню — вы сможете снова включить любую опцию в 1 клик.",
+                    "Instantly stops all background services (auto battery saver, smart backlight, schedule, auto-profiles, clipboard, auto-touchpad, layout protection) without hiding any Deck or menu settings so you can re-enable anything later.",
+                    "一键停用所有后台服务（自动省电、智能背光、定时、自动配置、剪贴板、触控板自动开关、布局保护），且不会隐藏控制台或菜单中的任何选项。"),
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(GetCardInnerWidth(), 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 8)
+            };
+            var btnBgMode = new Button
+            {
+                Text = L.T("🔇 Отключить всю фоновую активность", "🔇 Disable all background activity", "🔇 关闭所有后台活动"),
+                Tag = "danger",
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4)
+            };
+            Tip(btnBgMode, lblBgInfo.Text);
+            btnBgMode.Click += (_, _) =>
+            {
+                var ans = DialogResult.No;
+                RunModalChild(() =>
+                {
+                    ans = MessageBox.Show(
+                        SafeModalOwner,
+                        L.T(
+                            "Отключить все фоновые службы (автоэкономию, умную подсветку, автопрофили, буфер, защиту раскладки)?\n\nВсе переключатели в Пульте и меню останутся на месте.",
+                            "Disable all background services (auto battery saver, smart backlight, auto-profiles, clipboard, layout protection)?\n\nAll toggles in the Control Deck and menu will remain visible.",
+                            "确认关闭所有后台服务（自动省电、智能背光、自动配置、剪贴板、窗口布局保护）？\n\n控制台与托盘菜单中的按钮将保留可见。"),
+                        "MagicTray",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button2);
+                });
+                if (IsDisposed || Disposing || ans != DialogResult.Yes)
+                    return;
+
+                _onToggleBackgroundMode.Invoke();
+                if (IsDisposed || Disposing)
+                    return;
+                RebuildTab(0);
+                RebuildTab(1);
+                if (IsHandleCreated)
+                    BeginInvoke(() => { if (!IsDisposed && !Disposing) RebuildTab(ToolsTabIndex); });
+            };
+            stack.Controls.Add(MakeCard(
+                L.T("Фоновая работа", "Background Activity", "后台活动"),
+                lblBgInfo,
+                btnBgMode));
+        }
     }
 
     private static string BuildCompactTelemetryText()
@@ -4615,11 +4970,15 @@ internal sealed class TrayCommandPopup : Form
     }
 
     /// <summary>
-    /// Кнопка шапки без яркой фоновой заливки: при активации рисует только синюю галочку в цвет акцента.
+    /// Кнопка шапки без яркой фоновой заливки: при активации рисует синюю галочку в цвет акцента
+    /// (и опциональный векторный значок, совпадающий со стилизованным меню трея).
     /// </summary>
     private sealed class HeaderStatusButton : Button
     {
         private bool _statusActive;
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal string? VectorGlyphId { get; set; }
 
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool StatusActive
@@ -4637,36 +4996,29 @@ internal sealed class TrayCommandPopup : Form
         protected override void OnPaint(PaintEventArgs pevent)
         {
             base.OnPaint(pevent);
-            if (!_statusActive || Width < 12 || Height < 12)
+            if (Width < 12 || Height < 12)
                 return;
 
             var g = pevent.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             float scale = Math.Max(1f, DeviceDpi / 96f);
-            float sz = 7.5f * scale;
-            float right = Width - (3.5f * scale);
-            float bottom = Height - (3.2f * scale);
-            float left = right - sz;
-            float top = bottom - (sz * 0.72f);
 
-            PointF p1 = new(left, top + (sz * 0.35f));
-            PointF p2 = new(left + (sz * 0.36f), bottom);
-            PointF p3 = new(right, top);
+            if (string.Equals(VectorGlyphId, "autostart", StringComparison.Ordinal))
+            {
+                float szGlyph = Math.Max(11f, Math.Min(Width, Height) * 0.56f);
+                var glyphRect = new RectangleF((Width - szGlyph) * 0.5f, (Height - szGlyph) * 0.5f, szGlyph, szGlyph);
+                TrayIconFactory.DrawAutostartGlyph(g, glyphRect, ForeColor, ThemePalette.Current.Accent, _statusActive);
+            }
 
-            using var halo = new Pen(BackColor, Math.Max(2.2f, 2.8f * scale))
+            if (_statusActive)
             {
-                StartCap = System.Drawing.Drawing2D.LineCap.Round,
-                EndCap = System.Drawing.Drawing2D.LineCap.Round,
-                LineJoin = System.Drawing.Drawing2D.LineJoin.Round
-            };
-            using var pen = new Pen(ThemePalette.Current.Accent, Math.Max(1.4f, 1.7f * scale))
-            {
-                StartCap = System.Drawing.Drawing2D.LineCap.Round,
-                EndCap = System.Drawing.Drawing2D.LineCap.Round,
-                LineJoin = System.Drawing.Drawing2D.LineJoin.Round
-            };
-            g.DrawLines(halo, [p1, p2, p3]);
-            g.DrawLines(pen, [p1, p2, p3]);
+                TrayIconFactory.DrawCornerCheckmark(
+                    g,
+                    new RectangleF(0f, 0f, Width, Height),
+                    ThemePalette.Current.Accent,
+                    BackColor,
+                    scale);
+            }
         }
     }
 }

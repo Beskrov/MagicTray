@@ -38,6 +38,7 @@ internal static class CameraSoftMuteSelfTest
         BiosSpoofWorksLive,
         BiosSpoofWorksOnReopen,
         MftChainFixWorks,
+        MftChainAndBiosSpoofWorks,
         WindowsPrivacyWorks,
         BaselineTooDark,
         CameraUnavailable,
@@ -58,7 +59,9 @@ internal static class CameraSoftMuteSelfTest
         int? ErrorHResult = null,
         string? ErrorDetail = null,
         SoftMuteStepStatus MftChainFixStatus = SoftMuteStepStatus.SkippedNotApplicable,
-        FrameLuminanceStats? MftChainFixStats = null);
+        FrameLuminanceStats? MftChainFixStats = null,
+        SoftMuteStepStatus MftChainAndBiosStatus = SoftMuteStepStatus.SkippedNotApplicable,
+        FrameLuminanceStats? MftChainAndBiosStats = null);
 
     internal static FrameLuminanceStats AnalyzeRgb32Buffer(ReadOnlySpan<byte> rgb32Bytes)
     {
@@ -155,7 +158,8 @@ internal static class CameraSoftMuteSelfTest
         SoftMuteStepStatus nativeStatus,
         SoftMuteStepStatus biosStatus,
         SoftMuteStepStatus privacyStatus,
-        SoftMuteStepStatus mftChainStatus = SoftMuteStepStatus.SkippedNotApplicable)
+        SoftMuteStepStatus mftChainStatus = SoftMuteStepStatus.SkippedNotApplicable,
+        SoftMuteStepStatus mftChainAndBiosStatus = SoftMuteStepStatus.SkippedNotApplicable)
     {
         if (nativeStatus == SoftMuteStepStatus.PassedLive)
             return CameraSoftMuteVerdict.NativeDriverWorksLive;
@@ -167,6 +171,8 @@ internal static class CameraSoftMuteSelfTest
             return CameraSoftMuteVerdict.BiosSpoofWorksOnReopen;
         if (mftChainStatus is SoftMuteStepStatus.PassedLive or SoftMuteStepStatus.PassedOnReopen)
             return CameraSoftMuteVerdict.MftChainFixWorks;
+        if (mftChainAndBiosStatus is SoftMuteStepStatus.PassedLive or SoftMuteStepStatus.PassedOnReopen)
+            return CameraSoftMuteVerdict.MftChainAndBiosSpoofWorks;
         if (privacyStatus is SoftMuteStepStatus.BlockedAccessDenied or SoftMuteStepStatus.PassedLive or SoftMuteStepStatus.PassedOnReopen)
             return CameraSoftMuteVerdict.WindowsPrivacyWorks;
         return CameraSoftMuteVerdict.AllSoftFailed;
@@ -374,6 +380,7 @@ internal static class CameraSoftMuteSelfTest
                     bool biosApplied = statusOffOk && (
                         CameraMuteController.TryApplyCameraBiosTestModel(testedBiosModel)
                         || PrivilegedHardware.TryRunCameraBiosTestTask(testedBiosModel, Elevation.Interactive));
+                    CameraMuteController.InvalidateMultipinProbeCache();
 
                     if (!biosApplied)
                     {
@@ -419,10 +426,13 @@ internal static class CameraSoftMuteSelfTest
 
             ct.ThrowIfCancellationRequested();
 
-            // 3b. Если multipinmft.dll установлен, но вытеснен из цепочки фильтров (CameraDeviceMftCLSIDChain),
-            // проверяем временное подключение multipinmft к цепочке камеры с гарантированным откатом.
+            // 3b. Если multipinmft.dll / honorcamera.dll установлен, но вытеснен из цепочки фильтров (CameraDeviceMftCLSIDChain),
+            // проверяем временное подключение фильтра к цепочке камеры (и при необходимости в связке с временным именем BIOS)
+            // с гарантированным откатом.
             var mftChainStatus = SoftMuteStepStatus.SkippedNotApplicable;
             FrameLuminanceStats? mftChainStats = null;
+            var mftChainAndBiosStatus = SoftMuteStepStatus.SkippedNotApplicable;
+            FrameLuminanceStats? mftChainAndBiosStats = null;
 
             bool nativeWorked = nativeStatus is SoftMuteStepStatus.PassedLive or SoftMuteStepStatus.PassedOnReopen;
             bool biosWorked = biosStatus is SoftMuteStepStatus.PassedLive or SoftMuteStepStatus.PassedOnReopen;
@@ -452,6 +462,7 @@ internal static class CameraSoftMuteSelfTest
                 bool chainBound = statusOffOk && (
                     CameraMuteController.TryApplyMultipinMftChainFix(true)
                     || PrivilegedHardware.TryRunCameraMftChainTask("bind", Elevation.Interactive));
+                CameraMuteController.InvalidateMultipinProbeCache();
 
                 if (!chainBound)
                 {
@@ -478,6 +489,53 @@ internal static class CameraSoftMuteSelfTest
                     session?.Dispose();
                     session = null;
                     WaitRespectingCancel(250, ct);
+
+                    if (mftChainStatus != SoftMuteStepStatus.PassedOnReopen
+                        && !CameraMuteController.IsMultipinModelAllowlisted(initialBiosName))
+                    {
+                        string? comboModel = CameraMuteController.ResolveBestMultipinTestTargetModel();
+                        if (!string.IsNullOrWhiteSpace(comboModel))
+                        {
+                            testedBiosModel = comboModel;
+                            onProgress?.Invoke(L.T(
+                                $"Проверка подключения фильтра + временного имени BIOS ({comboModel})…",
+                                $"Testing filter chain binding + temporary BIOS model ({comboModel})...",
+                                $"正在测试滤镜链接入 + 临时 BIOS 机型名 ({comboModel})…"));
+
+                            bool comboBiosApplied = CameraMuteController.TryApplyCameraBiosTestModel(comboModel)
+                                || PrivilegedHardware.TryRunCameraBiosTestTask(comboModel, Elevation.Interactive);
+                            CameraMuteController.InvalidateMultipinProbeCache();
+                            if (!comboBiosApplied)
+                            {
+                                mftChainAndBiosStatus = SoftMuteStepStatus.SkippedNoPermission;
+                            }
+                            else
+                            {
+                                biosWasChanged = true;
+                                CameraMuteController.RestartFrameServerIfRunning();
+                                WaitRespectingCancel(350, ct);
+
+                                if (MfCameraSession.TryOpen(out session, out _, out _) && session is not null
+                                    && session.TryCaptureStats(warmupFrames: 4, maxReads: 12, timeoutMs: 2500, ct, out var comboCaptured, out _))
+                                {
+                                    mftChainAndBiosStats = comboCaptured;
+                                    mftChainAndBiosStatus = IsFrameEffectivelyMuted(comboCaptured, baseline)
+                                        ? SoftMuteStepStatus.PassedOnReopen
+                                        : SoftMuteStepStatus.FailedStillLive;
+                                }
+                                else
+                                {
+                                    mftChainAndBiosStatus = SoftMuteStepStatus.Error;
+                                }
+
+                                session?.Dispose();
+                                session = null;
+                                WaitRespectingCancel(200, ct);
+                                RestoreBiosModelSafe(ref biosWasChanged, initialBiosSaved);
+                            }
+                        }
+                    }
+
                     RestoreMftChainSafe(ref mftChainWasChanged);
                 }
             }
@@ -494,6 +552,9 @@ internal static class CameraSoftMuteSelfTest
             session = null;
             if (statusWasChanged)
                 _ = CameraMuteController.TryWriteCameraStatusOnlyDirect(initialCameraStatus == 0);
+
+            if (!CameraMuteController.CanWriteMachineWebcamConsent())
+                _ = PrivilegedHardware.TryRunGrantCameraAccessTask(Elevation.Interactive);
 
             var privacyStatus = SoftMuteStepStatus.Error;
             if (CameraMuteController.TrySetWindowsPrivacyCameraDenied(true))
@@ -527,7 +588,7 @@ internal static class CameraSoftMuteSelfTest
                 }
             }
 
-            var verdict = DetermineVerdict(nativeStatus, biosStatus, privacyStatus, mftChainStatus);
+            var verdict = DetermineVerdict(nativeStatus, biosStatus, privacyStatus, mftChainStatus, mftChainAndBiosStatus);
             return new CameraSoftMuteTestResult(
                 CameraName: cameraName,
                 Verdict: verdict,
@@ -539,7 +600,9 @@ internal static class CameraSoftMuteSelfTest
                 BiosSpoofStats: biosStats,
                 WindowsPrivacyStatus: privacyStatus,
                 MftChainFixStatus: mftChainStatus,
-                MftChainFixStats: mftChainStats);
+                MftChainFixStats: mftChainStats,
+                MftChainAndBiosStatus: mftChainAndBiosStatus,
+                MftChainAndBiosStats: mftChainAndBiosStats);
         }
         finally
         {
@@ -573,6 +636,7 @@ internal static class CameraSoftMuteSelfTest
         bool ok = CameraMuteController.TryApplyMultipinMftChainFix(false);
         if (!ok)
             ok = PrivilegedHardware.TryRunCameraMftChainTask("restore", Elevation.UnlessDeclined);
+        CameraMuteController.InvalidateMultipinProbeCache();
         if (ok)
             mftChainWasChanged = false;
     }
@@ -582,6 +646,7 @@ internal static class CameraSoftMuteSelfTest
         bool ok = CameraMuteController.TryApplyCameraBiosTestModel("RESTORE");
         if (!ok)
             ok = PrivilegedHardware.TryRunCameraBiosTestTask("RESTORE", Elevation.UnlessDeclined);
+        CameraMuteController.InvalidateMultipinProbeCache();
         if (ok)
         {
             biosWasChanged = false;
@@ -733,6 +798,16 @@ internal static class CameraSoftMuteSelfTest
             Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4)
         };
 
+        var btnEnableChainAndBios = new Button
+        {
+            Text = L.T("Включить multipinmft + имя BIOS", "Enable multipinmft + BIOS assist", "启用滤镜链 + BIOS 辅助"),
+            Tag = "primary",
+            Visible = false,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(form, 10, 5, 10, 5),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4)
+        };
+
         var btnEnableHardPnp = new Button
         {
             Text = L.T("Включить жёсткое отключение (PnP)", "Enable Hard PnP disable", "启用硬件级禁用 (PnP)"),
@@ -755,6 +830,7 @@ internal static class CameraSoftMuteSelfTest
         btnRow.Controls.Add(btnStart);
         btnRow.Controls.Add(btnEnableSpoof);
         btnRow.Controls.Add(btnEnableMftChain);
+        btnRow.Controls.Add(btnEnableChainAndBios);
         btnRow.Controls.Add(btnEnableHardPnp);
         btnRow.Controls.Add(btnClose);
 
@@ -789,6 +865,7 @@ internal static class CameraSoftMuteSelfTest
         {
             bool applied = CameraMuteController.TryApplyMultipinMftChainFix(true)
                 || PrivilegedHardware.TryRunCameraMftChainTask("bind", Elevation.Interactive);
+            CameraMuteController.InvalidateMultipinProbeCache();
             if (!applied)
             {
                 lblStatus.Tag = "warning";
@@ -814,6 +891,41 @@ internal static class CameraSoftMuteSelfTest
             onSettingsChanged?.Invoke();
         };
 
+        btnEnableChainAndBios.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(verifiedSpoofModel))
+                return;
+
+            bool applied = CameraMuteController.TryApplyMultipinMftChainFix(true)
+                || PrivilegedHardware.TryRunCameraMftChainTask("bind", Elevation.Interactive);
+            CameraMuteController.InvalidateMultipinProbeCache();
+            if (!applied)
+            {
+                lblStatus.Tag = "warning";
+                lblStatus.Text = L.T(
+                    "Не удалось применить подключение multipinmft (нужны права администратора).",
+                    "Could not apply multipinmft chain fix (administrator rights required).",
+                    "未能应用 multipinmft 滤镜链修复（需要管理员权限）。");
+                ThemePalette.Apply(form);
+                ThemePalette.EnsureFormFitsContent(form);
+                return;
+            }
+
+            HardwareSettings.ExperimentalCameraMftChainFixEnabled = true;
+            HardwareSettings.ExperimentalCameraBiosSpoofEnabled = true;
+            HardwareSettings.ExperimentalCameraBiosTargetModel = verifiedSpoofModel;
+            _ = PrivilegedHardware.TryRunGrantCameraAccessTask(Elevation.Interactive);
+            btnEnableChainAndBios.Enabled = false;
+            lblStatus.Tag = "accent";
+            lblStatus.Text = L.T(
+                $"Связка multipinmft + BIOS ({verifiedSpoofModel}) включена для F8! Управлять можно в «Экспериментальное → Камера и звук».",
+                $"multipinmft chain + BIOS assist ({verifiedSpoofModel}) enabled for F8! Manage anytime in Experimental → Camera & Audio.",
+                $"已为 F8 启用 multipinmft 滤镜链 + BIOS 辅助 ({verifiedSpoofModel})！可在“实验性功能 → 相机与音频”中管理。");
+            ThemePalette.Apply(form);
+            ThemePalette.EnsureFormFitsContent(form);
+            onSettingsChanged?.Invoke();
+        };
+
         btnEnableHardPnp.Click += (_, _) =>
         {
             HardwareSettings.CameraHardPnpDisable = true;
@@ -834,6 +946,7 @@ internal static class CameraSoftMuteSelfTest
             btnStart.Enabled = false;
             btnEnableSpoof.Visible = false;
             btnEnableMftChain.Visible = false;
+            btnEnableChainAndBios.Visible = false;
             btnEnableHardPnp.Visible = false;
             cts = new CancellationTokenSource();
 
@@ -854,6 +967,7 @@ internal static class CameraSoftMuteSelfTest
                 lblStatus.Tag = result.Verdict is CameraSoftMuteVerdict.NativeDriverWorksLive
                     or CameraSoftMuteVerdict.BiosSpoofWorksLive
                     or CameraSoftMuteVerdict.MftChainFixWorks
+                    or CameraSoftMuteVerdict.MftChainAndBiosSpoofWorks
                     or CameraSoftMuteVerdict.WindowsPrivacyWorks
                     ? "accent"
                     : "warning";
@@ -875,6 +989,17 @@ internal static class CameraSoftMuteSelfTest
                 {
                     btnEnableMftChain.Enabled = true;
                     btnEnableMftChain.Visible = true;
+                }
+                else if (result.Verdict == CameraSoftMuteVerdict.MftChainAndBiosSpoofWorks
+                    && !string.IsNullOrWhiteSpace(result.TestedBiosModel))
+                {
+                    verifiedSpoofModel = result.TestedBiosModel;
+                    btnEnableChainAndBios.Text = L.T(
+                        $"Включить multipinmft + имя BIOS ({verifiedSpoofModel})",
+                        $"Enable multipinmft + BIOS ({verifiedSpoofModel})",
+                        $"启用滤镜链 + BIOS ({verifiedSpoofModel})");
+                    btnEnableChainAndBios.Enabled = true;
+                    btnEnableChainAndBios.Visible = true;
                 }
                 else if (result.Verdict == CameraSoftMuteVerdict.AllSoftFailed
                     && !CameraMuteController.ShouldUseHardPnpDisable())
@@ -944,6 +1069,10 @@ internal static class CameraSoftMuteSelfTest
             "Итог: фильтр multipinmft был вытеснен из цепочки камеры, но после подключения даёт чёрный кадр! Нажмите кнопку ниже, чтобы включить (откат — в «Экспериментальное → Камера и звук»).",
             "Result: multipinmft was shadowed in the camera MFT chain, and works once bound! Click below to enable (revert in Experimental → Camera & Audio).",
             "结果：multipinmft 被原滤镜链屏蔽，接入后可正常黑屏！点击下方按钮即可启用（可在“实验性功能 → 相机与音频”中还原）。"),
+        CameraSoftMuteVerdict.MftChainAndBiosSpoofWorks => L.T(
+            $"Итог: сработала связка — подключение фильтра камеры + временное имя BIOS ({r.TestedBiosModel})! Нажмите кнопку ниже, чтобы включить оба режима сразу.",
+            $"Result: combined fix works — camera MFT chain binding + temporary BIOS model ({r.TestedBiosModel})! Click below to enable both.",
+            $"结果：滤镜链修复 + 临时 BIOS 机型名 ({r.TestedBiosModel}) 组合已可黑屏！点击下方按钮即可一键启用。"),
         CameraSoftMuteVerdict.WindowsPrivacyWorks => L.T(
             "Итог: драйвер пропускает модель, но мягкая приватность Windows (ConsentStore) надёжно блокирует доступ.",
             "Result: driver skips this model, and Windows Camera Privacy reliably blocks access softly.",
@@ -1003,6 +1132,13 @@ internal static class CameraSoftMuteSelfTest
         {
             sb.AppendLine(L.T("3б. Подключение multipinmft в цепочку MFT: ", "3b. multipinmft MFT chain binding: ", "3b. 接入 multipinmft 滤镜链：")
                 + FormatStepStatus(r.MftChainFixStatus) + FormatStats(r.MftChainFixStats));
+        }
+
+        if (r.MftChainAndBiosStatus != SoftMuteStepStatus.SkippedNotApplicable)
+        {
+            sb.AppendLine(L.T("3в. Цепочка MFT + временное имя BIOS", "3c. MFT chain + temporary BIOS name", "3c. 滤镜链 + 临时 BIOS 机型名")
+                + biosModelTag + ": "
+                + FormatStepStatus(r.MftChainAndBiosStatus) + FormatStats(r.MftChainAndBiosStats));
         }
 
         sb.AppendLine(L.T("4. Приватность Windows (ConsentStore): ", "4. Windows Privacy (ConsentStore): ", "4. Windows 隐私拦截 (ConsentStore)：")

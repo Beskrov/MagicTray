@@ -91,6 +91,17 @@ internal static class HardwareHealthCheckService
         }
         catch { }
 
+        if (HardwareCapabilities.Current.HasDiscreteNvidiaGpu
+            && GpuController.TryGetDiscreteGpuProblemCode(out uint dgpuErr)
+            && dgpuErr != 0
+            && !devErrors.Any(d => d.ErrorCode == (int)dgpuErr && d.Name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)))
+        {
+            string gpuLabel = string.IsNullOrWhiteSpace(HardwareCapabilities.Current.DiscreteGpuName)
+                ? "NVIDIA dGPU"
+                : HardwareCapabilities.Current.DiscreteGpuName;
+            devErrors.Add(new DeviceErrorItem(gpuLabel, (int)dgpuErr));
+        }
+
         return new HealthCheckReport(
             BatteryHealthPercent: bat?.HealthPercent,
             BatteryCycles: bat?.Cycles,
@@ -108,7 +119,7 @@ internal static class HardwareHealthCheckService
 
     internal static bool IsBenignDeviceWarning(DeviceErrorItem item)
         => (item.ErrorCode == 10 && item.Name.Contains("Firmware", StringComparison.OrdinalIgnoreCase))
-           || item.ErrorCode == 22;
+           || (item.ErrorCode == 22 && !item.Name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase));
 
     internal static string DescribePnpErrorCode(DeviceErrorItem item)
     {
@@ -218,9 +229,7 @@ internal static class HardwareHealthCheckService
 
     internal static void ShowDialog(IWin32Window? owner, Action<string> notify)
     {
-        IWin32Window? safeOwner = owner is Control ownerCtrl && (ownerCtrl.IsDisposed || ownerCtrl.Disposing || !ownerCtrl.IsHandleCreated)
-            ? null
-            : owner;
+        IWin32Window? safeOwner = ThemePalette.ResolveSafeOwner(owner);
         using var form = BuildFormCore(notify);
         if (safeOwner is Form ownerForm && !ownerForm.IsDisposed && !ownerForm.Disposing)
         {
@@ -232,10 +241,7 @@ internal static class HardwareHealthCheckService
             form.Activate();
             form.BringToFront();
         };
-        if (safeOwner is not null)
-            form.ShowDialog(safeOwner);
-        else
-            form.ShowDialog();
+        _ = ThemePalette.ShowDialogSafe(form, safeOwner);
         ProcessEfficiency.TrimWorkingSet();
     }
 

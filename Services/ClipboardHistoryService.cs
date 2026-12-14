@@ -1469,7 +1469,7 @@ internal sealed class ClipboardHistoryService : IDisposable
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
 
-        if (form.ShowDialog(owner) == DialogResult.OK)
+        if (ThemePalette.ShowDialogSafe(form, owner) == DialogResult.OK)
         {
             HardwareSettings.ClipboardHotkeyModifiers = pickedMod;
             HardwareSettings.ClipboardHotkeyKey = pickedKey;

@@ -751,13 +751,13 @@ internal sealed class EasterEggForm : Form
     internal static void ShowGame(EasterEggGame game, IWin32Window? owner = null)
     {
         using var form = new EasterEggForm(game);
-        form.ShowDialog(owner);
+        _ = ThemePalette.ShowDialogSafe(form, owner);
     }
 
     internal static void ShowDeclassifiedAndGame(ScienceMilestone milestone, EasterEggGame initialGame, IWin32Window? owner = null)
     {
         using var form = new EasterEggForm(initialGame, milestone);
-        form.ShowDialog(owner);
+        _ = ThemePalette.ShowDialogSafe(form, owner);
     }
 
     private void SwitchGame(EasterEggGame next)

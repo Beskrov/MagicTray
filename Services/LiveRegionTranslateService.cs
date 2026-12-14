@@ -24,6 +24,9 @@ internal sealed class LiveRegionTranslateService : IDisposable
     private const int WsExNoActivate = 0x08000000;
     private const int WmNcLButtonDown = 0x00A1;
     private const int HtCaption = 0x0002;
+    private const int WmDpiChanged = 0x02E0;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
 
     [DllImport("user32.dll")]
     private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
@@ -34,14 +37,20 @@ internal sealed class LiveRegionTranslateService : IDisposable
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
     private sealed class LiveCanvasForm : Form
     {
         private readonly Color _keyColor = Color.FromArgb(255, 1, 2, 3);
         private readonly List<TranslatedOverlayBox> _boxes = [];
+        private readonly Rectangle _targetBounds;
         internal bool ExcludedFromCapture;
 
         public LiveCanvasForm(Rectangle bounds)
         {
+            _targetBounds = bounds;
+            AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             Bounds = bounds;
@@ -55,6 +64,22 @@ internal sealed class LiveRegionTranslateService : IDisposable
                 ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.UserPaint,
                 true);
+        }
+
+        private void EnforceExactBounds()
+        {
+            if (IsDisposed || !IsHandleCreated)
+                return;
+            _ = SetWindowPos(
+                Handle,
+                IntPtr.Zero,
+                _targetBounds.X,
+                _targetBounds.Y,
+                _targetBounds.Width,
+                _targetBounds.Height,
+                SwpNoZOrder | SwpNoActivate);
+            if (Bounds != _targetBounds)
+                Bounds = _targetBounds;
         }
 
         protected override bool ShowWithoutActivation => true;
@@ -72,7 +97,25 @@ internal sealed class LiveRegionTranslateService : IDisposable
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            EnforceExactBounds();
             ExcludedFromCapture = SetWindowDisplayAffinity(Handle, WdaExcludeFromCapture);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            EnforceExactBounds();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmDpiChanged)
+            {
+                EnforceExactBounds();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         internal void SetBoxes(IReadOnlyList<TranslatedOverlayBox> boxes)
@@ -275,8 +318,28 @@ internal sealed class LiveRegionTranslateService : IDisposable
 
     private LiveControlBarForm CreateControlBar(Rectangle screenRegion, Action<string>? notify)
     {
-        var bar = new LiveControlBarForm();
-        bar.Padding = ThemePalette.ScalePadding(bar, 8, 5, 8, 5);
+        float scale = CircleToSearchService.ComputeMonitorScaleFactor(
+            CircleToSearchService.GetMonitorEffectiveDpi(screenRegion.Location));
+        int S(int px) => Math.Max(1, (int)Math.Round(px * scale));
+        Padding SPad(int l, int t, int r, int b) => new(
+            (int)Math.Round(l * scale),
+            (int)Math.Round(t * scale),
+            (int)Math.Round(r * scale),
+            (int)Math.Round(b * scale));
+
+        var barFont = new Font("Segoe UI", 12f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+        var barBoldFont = new Font("Segoe UI", 12f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+        var bar = new LiveControlBarForm
+        {
+            AutoScaleMode = AutoScaleMode.None,
+            Font = barFont,
+            Padding = SPad(8, 5, 8, 5)
+        };
+        bar.Disposed += (_, _) =>
+        {
+            barFont.Dispose();
+            barBoldFont.Dispose();
+        };
 
         var row = new FlowLayoutPanel
         {
@@ -292,9 +355,9 @@ internal sealed class LiveRegionTranslateService : IDisposable
         var lbl = new Label
         {
             Text = L.T("▶ Живой перевод", "▶ Live translate", "▶ 实时翻译"),
-            Font = ThemePalette.BoldFont,
+            Font = barBoldFont,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(bar, 2, 4, 8, 0),
+            Margin = SPad(2, 4, 8, 0),
             Cursor = Cursors.SizeAll
         };
 
@@ -302,9 +365,10 @@ internal sealed class LiveRegionTranslateService : IDisposable
         {
             Text = text,
             Tag = tag,
+            Font = barFont,
             AutoSize = true,
-            Padding = ThemePalette.ScalePadding(bar, 7, 1, 7, 1),
-            Margin = ThemePalette.ScalePadding(bar, 0, 0, 4, 0)
+            Padding = SPad(7, 1, 7, 1),
+            Margin = SPad(0, 0, 4, 0)
         };
 
         var btnLang = MakeMiniBtn(CircleToSearchService.GetTargetLangBadge(HardwareSettings.CircleSearchTranslateTarget));
@@ -351,7 +415,7 @@ internal sealed class LiveRegionTranslateService : IDisposable
         bar.PerformLayout();
         var workArea = Screen.FromRectangle(screenRegion).WorkingArea;
         int x = Math.Clamp(screenRegion.Left, workArea.Left + 6, Math.Max(workArea.Left + 6, workArea.Right - bar.Width - 6));
-        int gap = ThemePalette.Scale(bar, 6);
+        int gap = S(6);
         int yAbove = screenRegion.Top - bar.Height - gap;
         int yBelow = screenRegion.Bottom + gap;
         int y = yAbove >= workArea.Top + 4

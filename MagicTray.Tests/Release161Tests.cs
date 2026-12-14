@@ -87,8 +87,8 @@ public sealed class Release161Tests
             biosSpoofActiveWithAllowlistedTarget: false));
 
         var arcSoftClsid = "{679E3D4C-DD35-4970-88B5-78BBB8887206}";
-        var rebuiltWithPlatform = CameraMuteController.BuildMultipinBoundChain([CameraMuteController.PlatformDmftClsid, arcSoftClsid]);
-        Assert.Equal([CameraMuteController.PlatformDmftClsid, "{0E313280-3169-4F41-A329-9E854169634F}"], rebuiltWithPlatform);
+        var rebuiltFromPlatformAndArcSoft = CameraMuteController.BuildMultipinBoundChain([CameraMuteController.PlatformDmftClsid, arcSoftClsid]);
+        Assert.Equal(["{0E313280-3169-4F41-A329-9E854169634F}"], rebuiltFromPlatformAndArcSoft);
 
         var rebuiltDirect = CameraMuteController.BuildMultipinBoundChain(["{11111111-2222-3333-4444-555555555555}"]);
         Assert.Equal(["{0E313280-3169-4F41-A329-9E854169634F}"], rebuiltDirect);

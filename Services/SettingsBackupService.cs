@@ -405,7 +405,7 @@ internal static partial class SettingsBackupService
             Filter = "JSON (*.json)|*.json",
             FileName = $"MagicTray-Settings-{DateTime.Now:yyyy-MM-dd}.json"
         };
-        if (sfd.ShowDialog(owner) != DialogResult.OK)
+        if ((ThemePalette.ResolveSafeOwner(owner) is { } safeOwner ? sfd.ShowDialog(safeOwner) : sfd.ShowDialog()) != DialogResult.OK)
             return;
 
         try
@@ -434,7 +434,7 @@ internal static partial class SettingsBackupService
             Title = L.T("Импорт настроек MagicTray", "Import MagicTray Settings", "导入 MagicTray 设置"),
             Filter = "JSON (*.json)|*.json"
         };
-        if (ofd.ShowDialog(owner) != DialogResult.OK)
+        if ((ThemePalette.ResolveSafeOwner(owner) is { } safeOwner ? ofd.ShowDialog(safeOwner) : ofd.ShowDialog()) != DialogResult.OK)
             return;
 
         try
@@ -574,10 +574,7 @@ internal static partial class SettingsBackupService
 
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
-        if (owner is not null)
-            form.ShowDialog(owner);
-        else
-            form.ShowDialog();
+        _ = ThemePalette.ShowDialogSafe(form, owner);
     }
 
     internal static Form BuildUnifiedBackupFormForTest()
@@ -586,10 +583,7 @@ internal static partial class SettingsBackupService
     internal static void ShowUnifiedBackupDialog(IWin32Window? owner = null, Action<string>? notify = null)
     {
         using var form = CreateUnifiedBackupFormCore(owner, notify);
-        if (owner is not null)
-            form.ShowDialog(owner);
-        else
-            form.ShowDialog();
+        _ = ThemePalette.ShowDialogSafe(form, owner);
     }
 
     private static Form CreateUnifiedBackupFormCore(IWin32Window? owner, Action<string>? notify)
@@ -921,7 +915,9 @@ internal static partial class SettingsBackupService
             string ocPart = string.Empty;
             if (hw.HasDiscreteNvidiaGpu)
             {
-                ocPart = dgpuState == GpuController.DgpuPowerState.Active
+                if (GpuController.TryGetDiscreteGpuProblemCode(out uint pnpCode) && pnpCode != 0)
+                    ocPart += $", PnpProblem={pnpCode}";
+                ocPart += dgpuState == GpuController.DgpuPowerState.Active
                     && GpuOverclockController.TryReadLiveOffsetsIfActive(out int liveCore, out int liveMem)
                     ? $", Oc=+{liveCore}/+{liveMem}MHz"
                     : $", Oc=cached(+{GpuOverclockController.LastKnownCoreMhz}/+{GpuOverclockController.LastKnownMemMhz}MHz)";

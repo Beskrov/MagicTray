@@ -34,6 +34,7 @@ internal sealed class MagicTrayContext : ApplicationContext
     private readonly TextLayoutSwitchService _textLayout;
     private readonly MicMuteService _micMute;
     private readonly CameraMuteService _cameraMute;
+    private readonly WindowLayoutProtectionService _windowLayoutProtection;
     private readonly ApplicationUpdateWatcher _applicationUpdates;
     private Icon _trayIcon;
     private bool _disposed;
@@ -219,8 +220,6 @@ internal sealed class MagicTrayContext : ApplicationContext
             Text = _tooltipCache,
             Visible = true
         };
-        _notifyIcon.MouseMove += OnTrayIconMouseMove;
-        _notifyIcon.MouseClick += OnTrayIconMouseClick;
         _backlightSchedule = new BacklightScheduleService();
         _smartBacklight = new SmartBacklightService(SuppressFirmwareBacklightFeedback);
         _batteryProtection = new BatteryProtectionService();
@@ -230,12 +229,16 @@ internal sealed class MagicTrayContext : ApplicationContext
         _systemProfiles = new SystemProfileService(ShowGpuBalloon, UpdateTrayIcon);
         _micMute = new MicMuteService();
         _cameraMute = new CameraMuteService();
+        _windowLayoutProtection = new WindowLayoutProtectionService();
+        ExperimentalFeaturesForm.AppearanceOrBehaviorChanged += OnExperimentalSettingsChanged;
         ExperimentalFnTriggers.Initialize(_uiDispatcher, ShowGpuBalloon);
         _trayHoverTimer = new System.Windows.Forms.Timer
         {
             Interval = SensorRefreshIntervalMilliseconds
         };
         _trayHoverTimer.Tick += OnTrayHoverTimerTick;
+        _notifyIcon.MouseMove += OnTrayIconMouseMove;
+        _notifyIcon.MouseClick += OnTrayIconMouseClick;
         _deviceChangeTimer = new System.Windows.Forms.Timer { Interval = 1_000 };
         _deviceChangeTimer.Tick += OnDeviceChangeTimerTick;
 
@@ -255,6 +258,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         _backlightSchedule.Start();
         _ = Task.Run(StartHardwareServices);
         if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
+            && !SafeModeService.IsShiftSafeStartup
             && GpuController.ShouldAllowAutoAcDgpuRestore(
                 HardwareSettings.ManualDgpuDisabled,
                 GpuController.AutoPowerModeEnabled,
@@ -396,14 +400,33 @@ internal sealed class MagicTrayContext : ApplicationContext
         _ = Task.Run(_cameraMute.Prepare);
         _smartBacklight.ApplyStartupBrightnessIfConfigured();
 
-        if (!SafeModeService.IsSafeMode)
+        if (!SafeModeService.IsSafeMode && !SafeModeService.IsShiftSafeStartup)
         {
+            _windowLayoutProtection.SyncEnabledState();
             if (HardwareSettings.KvmStationEnabled && HardwareSettings.KvmPreventAcHibernate)
                 _ = PrivilegedHardware.TryRunKvmHibernateTaskAsync(true, Elevation.Never);
             if (HardwareSettings.AutoDisableTouchpadOnMouse)
                 _ = SyncExperimentalTouchpadOnMouseAsync();
             if (HardwareSettings.ManualDgpuDisabled && HardwareSettings.ReapplyDgpuDisableOnReboot)
                 _ = ReapplyManualDgpuDisableAfterBootAsync();
+        }
+        else if (SafeModeService.IsShiftSafeStartup)
+        {
+            if (!_uiDispatcher.IsDisposed)
+            {
+                _uiDispatcher.BeginInvoke(() =>
+                {
+                    if (!_disposed && StartupManager.IsInteractiveDesktopPresent())
+                    {
+                        ToastPopup.Show(
+                            L.T("Безопасный старт (удержана клавиша Shift)", "Safe Startup (Shift held)", "安全启动（按住 Shift）"),
+                            L.T("Автоприменение разгона/лимитов GPU, автосценариев и повторного отключения dGPU на этом запуске пропущено.",
+                                "Startup GPU OC/clock limits, auto-scenarios, and dGPU disable enforcement were skipped for this session.",
+                                "本次启动已跳过显卡超频/锁频、自动场景及独显禁用自动应用。"),
+                            8000);
+                    }
+                });
+            }
         }
 
         _ = RefreshSensorsAsync();
@@ -510,6 +533,16 @@ internal sealed class MagicTrayContext : ApplicationContext
             _circleSearch.Dispose();
             _textLayout.Dispose();
             _micMute.Dispose();
+            ExperimentalFeaturesForm.AppearanceOrBehaviorChanged -= OnExperimentalSettingsChanged;
+            _windowLayoutProtection.Dispose();
+            if (GpuOverclockController.LastKnownClockLimitMhz > 0
+                && GpuController.HasDiscreteGpu()
+                && GpuController.IsDgpuEnabled()
+                && !GpuController.IsDgpuCurrentlySleeping())
+            {
+                _ = PrivilegedHardware.TryRunGpuClockLimitTaskSync(0, Elevation.Never)
+                    || (ExtendedTools.IsAdmin() && GpuOverclockController.TrySetGpuClockLimitDirect(0, out _));
+            }
             ApplicationUpdateWatcher.Changed -= OnApplicationUpdateChanged;
             lock (_powerLineDebounceLock)
             {
@@ -576,7 +609,8 @@ internal sealed class MagicTrayContext : ApplicationContext
             tooltip: L.T(
                 "Быстрый доступ ко всем настройкам ноутбука на 6 вкладках (также открывается левым кликом по иконке).",
                 "Quick 6-tab control deck for all laptop settings (also opens on Left-click).",
-                "6 个分页快速设置面板（左键点击托盘图标亦可打开）。"));
+                "6 个分页快速设置面板（左键点击托盘图标亦可打开）。"),
+            role: TrayMenuEntryRole.DeckHeader);
         if (LiveTelemetryMiniMonitorForm.IsOverlayModeActive)
         {
             menu.AddItem(
@@ -604,7 +638,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                     "Доступна новая версия MagicTray на GitHub Releases — открыть окно обновления и установить.",
                     "A new MagicTray release is available on GitHub Releases — open updater to install.",
                     "GitHub Releases 有新版 MagicTray — 点击打开更新窗口并安装。"),
-                iconBitmap: updateBadge);
+                iconBitmap: updateBadge,
+                role: TrayMenuEntryRole.UpdateBanner);
         }
         menu.AddSeparator();
 
@@ -623,7 +658,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                 tooltip: L.T(
                     "Функции, перенесённые в «Доп. настройки» через Конструктор меню трея.",
                     "Features placed into \"More settings\" via the Tray Menu Constructor.",
-                    "通过托盘菜单自定义器移至「更多设置」的功能。"));
+                    "通过托盘菜单自定义器移至「更多设置」的功能。"),
+                role: TrayMenuEntryRole.MoreSettingsSubMenu);
         }
         else
         {
@@ -637,12 +673,13 @@ internal sealed class MagicTrayContext : ApplicationContext
             () =>
             {
                 TrayCommandPopup.CloseIfUnpinned();
-                TrayMenuVisibility.ShowDialog(DisableAllBackgroundServices);
+                TrayMenuVisibility.ShowDialog();
             },
             tooltip: L.T(
-                "Настройка расположения всех функций, метки фоновой работы и прав администратора.",
-                "Customize menu layout, inspect background/admin badges, or disable background features.",
-                "自定义菜单布局、查看后台与管理员标记，或一键关闭所有后台功能。"));
+                "Настройка расположения всех функций и меток фоновой работы/прав администратора.",
+                "Customize menu layout and inspect background/admin badges.",
+                "自定义菜单布局并查看后台与管理员权限标记。"),
+            role: TrayMenuEntryRole.ConstructorFooter);
         if (SafeModeService.IsSafeMode)
         {
             menu.AddItem(
@@ -651,20 +688,23 @@ internal sealed class MagicTrayContext : ApplicationContext
                 tooltip: L.T(
                     "Перезапускает MagicTray в обычном режиме с включением сохранённых экспериментальных функций.",
                     "Restarts MagicTray in normal mode with saved experimental settings active.",
-                    "以正常模式重启 MagicTray 并恢复实验性功能。"));
+                    "以正常模式重启 MagicTray 并恢复实验性功能。"),
+                role: TrayMenuEntryRole.SafeModeBanner);
         }
         menu.AddItem(
             L.T("Справка и контакты...", "Help & Contacts...", "帮助与联系..."),
             ExtendedTools.ShowInfoAndHelpDialog,
             tooltip: L.T("Состояние износа батареи, светлая/тёмная тема, бэкап настроек, диагностика и справка.", "Battery health, light/dark theme, settings backup, diagnostics, and quick help.", "显示电池健康度、主题、配置备份、诊断及工具简要说明。"),
-            iconBitmap: TrayIconFactory.CreateInfoMenuBadgeBitmap());
+            iconBitmap: TrayIconFactory.CreateInfoMenuBadgeBitmap(),
+            role: TrayMenuEntryRole.HelpFooter);
         menu.AddSeparator();
         menu.AddItem(
             L.T("Запускать вместе с Windows", "Start with Windows", "开机自启动"),
             ToggleStartup,
             @checked: StartupManager.IsEnabled,
-            tooltip: L.T("Автоматический запуск MagicTray в трее при входе в Windows.", "Automatically launch MagicTray in the tray on Windows startup.", "开机登录 Windows 时自动在托盘启动 MagicTray。"));
-        menu.AddItem(L.T("Выход", "Exit", "退出"), ExitThread);
+            tooltip: L.T("Автоматический запуск MagicTray в трее при входе в Windows.", "Automatically launch MagicTray in the tray on Windows startup.", "开机登录 Windows 时自动在托盘启动 MagicTray。"),
+            role: TrayMenuEntryRole.StartupFooter);
+        menu.AddItem(L.T("Выход", "Exit", "退出"), ExitThread, role: TrayMenuEntryRole.ExitFooter);
 
         return menu;
     }
@@ -708,7 +748,7 @@ internal sealed class MagicTrayContext : ApplicationContext
     {
         "touchpad" => TouchpadHapticsController.IsSupported(),
         "hunter_mode" or "gpu_oc" => hasDgpu,
-        "auto_power" => hasDgpu || HardwareCapabilities.Current.HasHighRefreshDisplay,
+        "auto_power" => hasDgpu || HardwareCapabilities.Current.HasMultipleRefreshRates,
         "fan_dust_clean" => HardwareCapabilities.Current.HasHonorWmi
             && (HardwareSettings.DustCleanSupported == true || HardwareSettings.CustomFanCurveSupported == true),
         "charge_turbo" => HardwareCapabilities.Current.HasHonorWmi && HardwareSettings.ChargeTurboSupported != false,
@@ -739,6 +779,27 @@ internal sealed class MagicTrayContext : ApplicationContext
         _keepAwake.Stop(silent: true);
         HardwareSettings.ClipboardHistoryEnabled = false;
         _clipboardHistory.SyncListeningState();
+        if (HardwareSettings.AutoDisableTouchpadOnMouse)
+        {
+            HardwareSettings.AutoDisableTouchpadOnMouse = false;
+            _ = SyncExperimentalTouchpadOnMouseAsync();
+        }
+        if (HardwareSettings.TextLayoutAutoSwitchKeyboard)
+            HardwareSettings.TextLayoutAutoSwitchKeyboard = false;
+        HardwareSettings.ExperimentalBatteryOverheatGuardEnabled = false;
+        HardwareSettings.ExperimentalBatteryCalibrationReminderDays = 0;
+        HardwareSettings.ExperimentalWindowLayoutProtectionEnabled = false;
+        _windowLayoutProtection.Stop();
+        HardwareSettings.BackgroundFeaturesHiddenOnDeck = false;
+    }
+
+    private void ToggleBackgroundModeFromService()
+    {
+        DisableAllBackgroundServices();
+        ShowGpuBalloon(L.T(
+            "Все фоновые службы отключены. Все настройки остаются доступны в Пульте и меню.",
+            "All background services disabled. All settings remain accessible in the Deck and menu.",
+            "已关闭所有后台服务，控制台与菜单中的各项设置仍保留可见以便随时启用。"));
     }
 
     private void ShowCommandPopup(int initialTab = 0)
@@ -759,12 +820,13 @@ internal sealed class MagicTrayContext : ApplicationContext
             UpdateTrayIcon,
             ShowGpuBalloon,
             () => { _ = ShowDriverManager(); },
-            () => TrayMenuVisibility.ShowDialog(DisableAllBackgroundServices),
+            () => TrayMenuVisibility.ShowDialog(),
             ExtendedTools.ShowInfoAndHelpDialog,
             CustomHotkeyManager.ShowDialog,
             () => _appProfiles.ShowDialog(),
             ShowFnKeysDialog,
-            InstallApplicationUpdate);
+            InstallApplicationUpdate,
+            ToggleBackgroundModeFromService);
     }
 
     private void ShowFnKeysDialog()
@@ -1538,14 +1600,28 @@ internal sealed class MagicTrayContext : ApplicationContext
             }
 
             case "reboot_bios":
-                target.AddItem(
-                    L.T("Перезагрузка сразу в BIOS (UEFI)...", "Reboot directly into BIOS (UEFI)...", "直接重启进入 BIOS (UEFI)..."),
-                    () => ExtendedTools.LidAndBiosTools.RebootToBiosInteractive(),
-                    tooltip: L.T(
-                        "Перезагружает ноутбук прямо в экран BIOS без необходимости ловить клавишу F2 (удобно для настройки Lid Power On).",
-                        "Reboots directly into UEFI/BIOS without pressing F2 (handy for Lid Power On settings).",
-                        "直接重启进入 BIOS 界面，无需按 F2（方便调整开盖开机设置）。"));
+            case "power_actions":
+            {
+                if (flatOnly)
+                {
+                    target.AddItem(L.T("Сон", "Sleep", "睡眠"), () => ExecuteCustomHotkeyAction("win_sleep", null));
+                    target.AddItem(L.T("Гибернация", "Hibernate", "休眠"), () => ExecuteCustomHotkeyAction("win_hibernate", null));
+                    if (HardwareCapabilities.Current.HasHonorWmi)
+                        target.AddItem(L.T("Перезагрузка в BIOS (UEFI)...", "Reboot to BIOS (UEFI)...", "重启进入 BIOS (UEFI)..."), () => ExtendedTools.LidAndBiosTools.RebootToBiosInteractive());
+                    return true;
+                }
+                var pSub = target.AddSubMenu(L.T("Питание ПК", "PC Power", "电脑电源"));
+                pSub.AddItem(L.T("Сон", "Sleep", "睡眠"), () => ExecuteCustomHotkeyAction("win_sleep", null));
+                pSub.AddItem(L.T("Гибернация", "Hibernate", "休眠"), () => ExecuteCustomHotkeyAction("win_hibernate", null));
+                if (HardwareCapabilities.Current.HasHonorWmi)
+                {
+                    pSub.AddSeparator();
+                    pSub.AddItem(
+                        L.T("Перезагрузка в BIOS (UEFI)...", "Reboot directly into BIOS (UEFI)...", "直接重启进入 BIOS (UEFI)..."),
+                        () => ExtendedTools.LidAndBiosTools.RebootToBiosInteractive());
+                }
                 return true;
+            }
 
             case "screenshot_mode":
             {
@@ -1721,13 +1797,87 @@ internal sealed class MagicTrayContext : ApplicationContext
 
             case "fan_noise_tester":
                 target.AddItem(
-                    L.T("Анализатор шума вентиляторов...", "Fan noise analyzer...", "风扇噪音分析器..."),
+                    L.T("Контроль потребления и шума...", "Power & noise control...", "功耗与噪音控制..."),
                     () => FanNoiseDiagnosticsService.ShowDialog(ShowGpuBalloon, () => _systemProfiles.ApplyProfileSlot(1)),
                     tooltip: L.T(
-                        "Диагностика причин шума кулеров без нагрузки и при подключении зарядки (работает на любых ноутбуках).",
-                        "Diagnoses why fans spin loudly at idle or on AC plug-in (works on all laptops).",
-                        "诊断空闲或插电时风扇高速运转的原因（兼容所有笔记本）。"));
+                        "Диагностика причин шума кулеров без нагрузки, чистка телеметрии и быстрая проверка узлов.",
+                        "Diagnoses idle heat/noise, cleans allowlisted telemetry services, and checks hardware health.",
+                        "诊断空闲发热与风扇噪音、清理遥测服务并快速检查硬件。"));
                 return true;
+
+            case "live_mini_monitor":
+                target.AddItem(
+                    LiveTelemetryMiniMonitorForm.IsOverlayModeActive
+                        ? L.T("Мини-монитор (выйти из оверлея)", "Mini-monitor (exit overlay)", "迷你监控（退出叠加层）")
+                        : L.T("Мини-монитор (FPS / CPU / GPU)...", "Mini-Monitor (FPS / CPU / GPU)...", "迷你监控 (FPS / CPU / GPU)..."),
+                    () =>
+                    {
+                        if (LiveTelemetryMiniMonitorForm.IsOverlayModeActive)
+                            LiveTelemetryMiniMonitorForm.ExitOverlayMode();
+                        else
+                            LiveTelemetryMiniMonitorForm.ToggleVisible();
+                    },
+                    tooltip: L.T(
+                        "Открывает настраиваемое окно телеметрии (включая игровой оверлей FPS).",
+                        "Toggles the customizable live telemetry window (including FPS game overlay).",
+                        "切换可自定义实时监控窗口（含游戏 FPS 叠加层）。"));
+                return true;
+
+            case "apps_uninstall":
+            {
+                if (flatOnly)
+                {
+                    target.AddItem(
+                        L.T("Установка и удаление программ (Windows)...", "Installed Apps (Windows)...", "已安装的应用 (Windows)..."),
+                        () => ExecuteCustomHotkeyAction("win_apps_features", null));
+                    target.AddItem(
+                        L.T("Программы и компоненты (классика)...", "Programs and Features (classic)...", "程序和功能（经典）..."),
+                        () => ExecuteCustomHotkeyAction("win_appwiz", null));
+                    return true;
+                }
+                var appSub = target.AddSubMenu(
+                    L.T("Установка и удаление программ", "Programs & Apps", "应用与程序卸载"),
+                    tooltip: L.T(
+                        "Быстрый переход к списку установленных программ и классическому деинсталлятору Windows.",
+                        "Quick access to Windows Installed Apps and classic Programs and Features.",
+                        "快速打开 Windows 已安装应用列表及经典“程序和功能”。"));
+                appSub.AddItem(
+                    L.T("Установленные приложения (Windows 11)...", "Installed Apps (Windows 11)...", "已安装的应用 (Windows 11)..."),
+                    () => ExecuteCustomHotkeyAction("win_apps_features", null));
+                appSub.AddItem(
+                    L.T("Программы и компоненты (классика)...", "Programs and Features (classic)...", "程序和功能（经典）..."),
+                    () => ExecuteCustomHotkeyAction("win_appwiz", null));
+                return true;
+            }
+
+            case "win_quick_tools":
+            {
+                if (flatOnly)
+                {
+                    target.AddItem(L.T("Диспетчер задач", "Task Manager", "任务管理器"), () => StartupManager.LaunchNonElevated("taskmgr.exe"));
+                    target.AddItem(L.T("Диспетчер устройств", "Device Manager", "设备管理器"), () => ExecuteCustomHotkeyAction("win_devmgmt", null));
+                    return true;
+                }
+                var winSub = target.AddSubMenu(L.T("Система Windows", "Windows Tools", "Windows 系统工具"));
+                winSub.AddItem(L.T("Диспетчер задач", "Task Manager", "任务管理器"), () => StartupManager.LaunchNonElevated("taskmgr.exe"));
+                winSub.AddItem(L.T("Диспетчер устройств", "Device Manager", "设备管理器"), () => ExecuteCustomHotkeyAction("win_devmgmt", null));
+                winSub.AddItem(L.T("Электропитание (Панель управления)", "Power Options (Control Panel)", "电源选项（控制面板）"), () => StartupManager.LaunchNonElevated("powercfg.cpl"));
+                return true;
+            }
+
+            case "text_layout":
+            {
+                if (flatOnly)
+                {
+                    target.AddItem(L.T("Перевести раскладку (RU ↔ EN)", "Convert layout (RU ↔ EN)", "转换输入法布局"), () => ExecuteCustomHotkeyAction("text_layout_convert", null));
+                    target.AddItem(L.T("Сменить регистр (CapsLock)", "Cycle letter case", "切换大小写"), () => ExecuteCustomHotkeyAction("text_case_cycle", null));
+                    return true;
+                }
+                var tlSub = target.AddSubMenu(L.T("Раскладка и регистр текста", "Text Layout & Case", "文本布局与大小写"));
+                tlSub.AddItem(L.T("Перевести выделенный текст (RU ↔ EN)", "Convert selected text (RU ↔ EN)", "转换选中文本布局"), () => ExecuteCustomHotkeyAction("text_layout_convert", null));
+                tlSub.AddItem(L.T("Сменить регистр / CapsLock", "Toggle case / CapsLock fix", "切换大小写"), () => ExecuteCustomHotkeyAction("text_case_cycle", null));
+                return true;
+            }
 
             case "create_color_profiles":
                 target.AddItem(
@@ -2428,35 +2578,47 @@ internal sealed class MagicTrayContext : ApplicationContext
     private void ShowCameraNotification(bool off)
     {
         var mode = CameraMuteController.GetActiveCameraMuteMode();
+        bool softPrivacyIneffective = off
+            && mode == CameraMuteController.CameraMuteMode.WindowsPrivacy
+            && CameraMuteController.HasMultipinCameraMftDriver();
+
         ShowNotification(
-            off
-                ? L.T("Камера выключена", "Camera is off", "摄像头已关闭")
-                : L.T("Камера включена", "Camera is on", "摄像头已开启"),
-            mode switch
-            {
-                CameraMuteController.CameraMuteMode.HardPnp => off
-                    ? L.T("Камера аппаратно отключена в системе (PnP).",
-                        "Camera device disabled in Windows (PnP).",
-                        "摄像头已在系统层硬件禁用 (PnP)。")
-                    : L.T("Камера снова активна.",
-                        "Camera device is active again.",
-                        "摄像头已重新启用。"),
-                CameraMuteController.CameraMuteMode.WindowsPrivacy => off
-                    ? L.T("Доступ к камере заблокирован (приватность Windows, мягкий режим).",
-                        "Camera access blocked (Windows Privacy soft mode).",
-                        "已通过 Windows 隐私设置柔和拦截摄像头访问。")
-                    : L.T("Доступ к камере снова разрешён.",
-                        "Camera access is allowed again.",
-                        "已恢复应用程序访问摄像头。"),
-                _ => off
-                    ? L.T("Приложения получают чёрный кадр.",
-                        "Apps receive a black frame.",
-                        "应用程序只会收到黑屏画面。")
-                    : L.T("Изображение снова доступно приложениям.",
-                        "Video is available to apps again.",
-                        "应用程序可以再次获取画面。")
-            },
-            off ? ToastIconKind.CameraOff : ToastIconKind.CameraOn);
+            softPrivacyIneffective
+                ? L.T("Мягкий режим камеры не сработал", "Soft camera mute inactive", "摄像头柔和模式未生效")
+                : off
+                    ? L.T("Камера выключена", "Camera is off", "摄像头已关闭")
+                    : L.T("Камера включена", "Camera is on", "摄像头已开启"),
+            softPrivacyIneffective
+                ? L.T("Драйвер HONOR перекрыт или пропускает модель. Откройте Хоткеи → Проверить мягкое отключение…",
+                    "HONOR camera MFT is shadowed or skips this model. Open Hotkeys → Test soft mute…",
+                    "HONOR 相机滤镜被屏蔽或跳过此机型。请打开 快捷键 → 检测柔和关闭…")
+                : mode switch
+                {
+                    CameraMuteController.CameraMuteMode.HardPnp => off
+                        ? L.T("Камера аппаратно отключена в системе (PnP).",
+                            "Camera device disabled in Windows (PnP).",
+                            "摄像头已在系统层硬件禁用 (PnP)。")
+                        : L.T("Камера снова активна.",
+                            "Camera device is active again.",
+                            "摄像头已重新启用。"),
+                    CameraMuteController.CameraMuteMode.WindowsPrivacy => off
+                        ? L.T("Доступ к камере заблокирован (приватность Windows, мягкий режим).",
+                            "Camera access blocked (Windows Privacy soft mode).",
+                            "已通过 Windows 隐私设置柔和拦截摄像头访问。")
+                        : L.T("Доступ к камере снова разрешён.",
+                            "Camera access is allowed again.",
+                            "已恢复应用程序访问摄像头。"),
+                    _ => off
+                        ? L.T("Приложения получают чёрный кадр.",
+                            "Apps receive a black frame.",
+                            "应用程序只会收到黑屏画面。")
+                        : L.T("Изображение снова доступно приложениям.",
+                            "Video is available to apps again.",
+                            "应用程序可以再次获取画面。")
+                },
+            softPrivacyIneffective
+                ? ToastIconKind.Warning
+                : off ? ToastIconKind.CameraOff : ToastIconKind.CameraOn);
     }
 
     // Клавиша F9 (WMI 0x289 = KEY_WLAN).
@@ -2704,7 +2866,7 @@ internal sealed class MagicTrayContext : ApplicationContext
 
     private void OnTrayIconMouseMove(object? sender, MouseEventArgs eventArgs)
     {
-        if (_disposed || _menuOpen || TrayCommandPopup.IsCurrentlyOpen || Control.MouseButtons != MouseButtons.None)
+        if (_disposed || _trayHoverTimer is null || _notifyIcon is null || _menuOpen || TrayCommandPopup.IsCurrentlyOpen || Control.MouseButtons != MouseButtons.None)
         {
             HideTrayHoverCard();
             return;
@@ -2889,6 +3051,276 @@ internal sealed class MagicTrayContext : ApplicationContext
             ShowTrayMenu();
     }
 
+    private void OnExperimentalSettingsChanged()
+    {
+        if (_disposed || _uiDispatcher.IsDisposed)
+            return;
+        try
+        {
+            if (_uiDispatcher.InvokeRequired)
+            {
+                _uiDispatcher.BeginInvoke(OnExperimentalSettingsChanged);
+                return;
+            }
+            _windowLayoutProtection.SyncEnabledState();
+            UpdateTrayIcon();
+        }
+        catch
+        {
+        }
+    }
+
+    private StyledTrayMenuPopup? _styledTrayMenu;
+    private int _tickerTipRotation;
+
+    private IReadOnlyList<StyledTrayMenuPopup.QuickHeaderItem> BuildStyledQuickHeaderItems(bool hasDgpu)
+    {
+        var ids = TrayMenuVisibility.GetQuickHeaderIds(HardwareCapabilities.Current);
+        var list = new List<StyledTrayMenuPopup.QuickHeaderItem>(ids.Count);
+        bool cameraOff = CameraMuteController.ReadHonorCameraStatusRaw() == 0
+            || CameraMuteController.IsWindowsPrivacyCameraDenied()
+            || (CameraMuteController.TryGetCameraPnpDisabledState() == true);
+
+        IReadOnlyList<CapturedTrayMenuEntry>? ExtractChildren(string sectionId)
+        {
+            using var sub = new NativePopupMenu();
+            if (!PopulateMenuSection(sub, sectionId, hasDgpu, flatOnly: false))
+                return null;
+            var exp = sub.ExportEntries();
+            if (exp.Count == 1 && exp[0].Children is { Count: > 0 } inner)
+                return inner;
+            return exp.Count > 0 ? exp : null;
+        }
+
+        foreach (string id in ids)
+        {
+            string tipText = TrayMenuVisibility.QuickHeaderOptions
+                .FirstOrDefault(o => string.Equals(o.Id, id, StringComparison.OrdinalIgnoreCase)) is { } opt
+                ? L.T(opt.Ru, opt.En, opt.Zh)
+                : id;
+
+            switch (id.ToLowerInvariant())
+            {
+                case "open_deck":
+                    list.Add(new(id, tipText, () => ShowCommandPopup(0), IsActive: false));
+                    break;
+                case "profiles":
+                    list.Add(new(id, tipText, () => _systemProfiles.ShowManagerDialog(), IsActive: _systemProfiles.ActiveSlot >= 0, Children: ExtractChildren("profiles")));
+                    break;
+                case "power_mode":
+                case "igpu_mode":
+                case "charge_limit":
+                case "keyboard":
+                case "refresh_rate":
+                case "color_profile":
+                case "comfort_display":
+                case "power_actions":
+                case "keep_awake":
+                {
+                    string sectionKey = id.Equals("color_profile", StringComparison.OrdinalIgnoreCase) ? "color_profiles" : id;
+                    if (ExtractChildren(sectionKey) is { Count: > 0 } children)
+                    {
+                        bool active = id.ToLowerInvariant() switch
+                        {
+                            "keep_awake" => _keepAwake.IsActive,
+                            "charge_limit" => HardwareSettings.BatteryProtection is BatteryProtectionMode.Home or BatteryProtectionMode.Office or BatteryProtectionMode.Travel,
+                            "keyboard" => HardwareSettings.KeyboardBacklight is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High,
+                            "power_mode" => HardwareSettings.PerformanceModeActive || HardwareSettings.HunterModeActive,
+                            _ => false
+                        };
+                        list.Add(new(id, tipText, null, IsActive: active, Children: children));
+                    }
+                    break;
+                }
+                case "dgpu_toggle":
+                    if (hasDgpu)
+                    {
+                        bool dgpuOn = GpuController.IsDgpuEnabled();
+                        list.Add(new(
+                            id,
+                            dgpuOn
+                                ? L.T("dGPU: ВКЛ (клик — выключить)", "dGPU: ON (click to disable)", "独立显卡：开（点击关闭）")
+                                : L.T("dGPU: ВЫКЛ (клик — включить)", "dGPU: OFF (click to enable)", "独立显卡：关（点击开启）"),
+                            () => _ = ToggleDgpuAsync(!dgpuOn, changeRefreshRate: false),
+                            IsActive: dgpuOn));
+                    }
+                    break;
+                case "auto_power":
+                    list.Add(new(id, tipText, () => ExecuteCustomHotkeyAction("auto_power_toggle", null), IsActive: GpuController.AutoPowerModeEnabled));
+                    break;
+                case "live_mini_monitor":
+                    list.Add(new(id, tipText, LiveTelemetryMiniMonitorForm.ToggleVisible, IsActive: LiveTelemetryMiniMonitorForm.IsOpen));
+                    break;
+                case "fan_noise_tester":
+                    list.Add(new(id, tipText, () => FanNoiseDiagnosticsService.ShowDialog(ShowGpuBalloon, () => _systemProfiles.ApplyProfileSlot(1)), IsActive: false));
+                    break;
+                case "mic_mute":
+                    list.Add(new(id, tipText, HandleMicMuteKey, IsActive: _micMute.IsMutedCached));
+                    break;
+                case "camera_mute":
+                    list.Add(new(id, tipText, HandleCameraKey, IsActive: cameraOff));
+                    break;
+                case "circle_search":
+                    list.Add(new(id, tipText, () => _circleSearch.LaunchOverlay(ShowGpuBalloon), IsActive: false));
+                    break;
+                case "clipboard_history":
+                    list.Add(new(id, tipText, () => _clipboardHistory.ToggleFlyout(nearCursor: false, ShowGpuBalloon), IsActive: false));
+                    break;
+                case "apps_uninstall":
+                    list.Add(new(id, tipText, () => ExecuteCustomHotkeyAction("win_apps_features", null), IsActive: false));
+                    break;
+                case "drivers":
+                    list.Add(new(id, tipText, () => { _ = ShowDriverManager(); }, IsActive: false));
+                    break;
+                case "screen_off":
+                    list.Add(new(id, tipText, () => ExecuteCustomHotkeyAction("screen_off", null), IsActive: false));
+                    break;
+                case "experimental":
+                    list.Add(new(id, tipText, () => ExecuteCustomHotkeyAction("experimental_dialog", null), IsActive: false));
+                    break;
+            }
+        }
+        return list;
+    }
+
+    private IReadOnlyList<StyledTrayMenuPopup.TickerItem> BuildStyledTickerItems(bool hasDgpu)
+    {
+        if (!HardwareSettings.ExperimentalStyledTrayTickerEnabled)
+            return [];
+
+        var items = new List<StyledTrayMenuPopup.TickerItem>();
+
+        // Уровень 1: Важные системные события и предупреждения
+        if (ApplicationUpdateWatcher.Available is { } upd)
+        {
+            items.Add(new(
+                L.T($"⬆ Доступно обновление MagicTray v{upd.Version}", $"⬆ MagicTray v{upd.Version} update available", $"⬆ 有可用更新 v{upd.Version}"),
+                () => InstallApplicationUpdate(upd),
+                IsWarning: true));
+        }
+
+        if (SafeModeService.IsShiftSafeStartup)
+        {
+            items.Add(new(
+                L.T("⚡ Запуск с Shift: авторазгон и профили пропущены", "⚡ Shift startup: auto OC & scenarios skipped", "⚡ Shift 安全启动：已跳过自动超频与场景"),
+                () => ShowCommandPopup(0),
+                IsWarning: true));
+        }
+
+        if (hasDgpu && GpuController.TryGetDiscreteGpuProblemCode(out uint pnp) && pnp != 0 && pnp != 22)
+        {
+            items.Add(new(
+                L.T($"⚠ dGPU: {GpuController.FormatPnpProblemCode(pnp)}", $"⚠ dGPU: {GpuController.FormatPnpProblemCode(pnp)}", $"⚠ 独显异常：{GpuController.FormatPnpProblemCode(pnp)}"),
+                () => HardwareHealthCheckService.ShowDialog(null, ShowGpuBalloon),
+                IsWarning: true));
+        }
+
+        // Уровень 2: Активные режимы и оперативные состояния
+        var parts = new List<string>();
+        int slot = _systemProfiles.ActiveSlot;
+        if (slot >= 0)
+        {
+            var snap = _systemProfiles.GetProfilesSnapshot();
+            string pName = slot < snap.Count ? snap[slot].Name : $"#{slot + 1}";
+            parts.Add(L.T($"Профиль: {pName}", $"Profile: {pName}", $"方案：{pName}"));
+        }
+        if (GpuOverclockController.LastKnownClockLimitMhz > 0)
+            parts.Add($"GPU ≤{GpuOverclockController.LastKnownClockLimitMhz} MHz");
+        if (HardwareSettings.HunterModeActive)
+            parts.Add("HUNTER");
+        else if (HardwareSettings.PerformanceModeActive)
+            parts.Add(L.T("Турбо", "Perf", "性能"));
+        if (parts.Count > 0)
+            items.Add(new(string.Join(" • ", parts), () => ShowCommandPopup(2)));
+
+        if (_keepAwake.IsActive && _keepAwake.Remaining is { } left)
+        {
+            int mins = Math.Max(1, (int)Math.Ceiling(left.TotalMinutes));
+            items.Add(new(
+                L.T($"☕ Таймер сна: {mins} мин (клик — отмена)", $"☕ Sleep timer: {mins}m left (click to stop)", $"☕ 定时休眠：剩余 {mins} 分钟（点击取消）"),
+                () => _keepAwake.Stop()));
+        }
+
+        if (HardwareSettings.ChargeOnceReturnMode.HasValue)
+        {
+            items.Add(new(
+                L.T("🔋 Разовый заряд до 100% активен", "🔋 One-time 100% charge active", "🔋 单次充至 100% 进行中"),
+                () => ShowCommandPopup(1)));
+        }
+
+        if (_micMute.IsMutedCached)
+        {
+            items.Add(new(
+                L.T("🎤 Микрофон выключен (клик — включить)", "🎤 Microphone muted (click to unmute)", "🎤 麦克风已静音（点击恢复）"),
+                HandleMicMuteKey,
+                IsWarning: true));
+        }
+
+        bool camOff = CameraMuteController.ReadHonorCameraStatusRaw() == 0
+            || CameraMuteController.IsWindowsPrivacyCameraDenied()
+            || (CameraMuteController.TryGetCameraPnpDisabledState() == true);
+        if (camOff)
+        {
+            items.Add(new(
+                L.T("📷 Камера закрыта (клик — открыть)", "📷 Camera privacy active (click to open)", "📷 摄像头隐私开关已开启"),
+                HandleCameraKey));
+        }
+
+        // Уровень 3: Краткое здоровье АКБ и ротация полезных подсказок под текущий ПК
+        if (ExtendedTools.BatteryHealthReader.Read() is { DesignedMwh: > 0 } bh)
+        {
+            string cyc = bh.Cycles.HasValue ? $", {bh.Cycles.Value} " + L.T("ц.", "cyc.", "次") : "";
+            items.Add(new(
+                L.T($"🔋 Здоровье АКБ: {bh.HealthPercent}%{cyc}", $"🔋 Battery health: {bh.HealthPercent}%{cyc}", $"🔋 电池健康度：{bh.HealthPercent}%{cyc}"),
+                ExtendedTools.ShowInfoAndHelpDialog));
+        }
+
+        var tips = new List<StyledTrayMenuPopup.TickerItem>();
+        if (HardwareCapabilities.Current.HasHonorWmi && HardwareSettings.BatteryProtection is null)
+        {
+            tips.Add(new(
+                L.T("💡 Совет: включите лимит заряда 70–90% для ресурса батареи", "💡 Tip: set 70–90% charge limit to protect battery life", "💡 建议：开启 70–90% 充电上限以延缓电池老化"),
+                () => ShowCommandPopup(3)));
+        }
+        if (hasDgpu && !GpuController.AutoPowerModeEnabled)
+        {
+            tips.Add(new(
+                L.T("💡 Совет: «Автоэкономия от батареи» отключит dGPU без розетки", "💡 Tip: enable Auto Battery Saver to disable dGPU on battery", "💡 建议：开启电池自动省电可在拔电时自动关闭独显"),
+                () => ShowCommandPopup(1)));
+        }
+        if (hasDgpu && GpuController.IsDgpuEnabled() && GpuOverclockController.LastKnownClockLimitMhz == 0)
+        {
+            tips.Add(new(
+                L.T("💡 Совет: задайте потолок МГц ядра dGPU для тихих игр без перегрева", "💡 Tip: cap dGPU max core MHz for cooler & quieter gaming", "💡 建议：限制独显核心最高频率可大幅降低游戏温度与噪音"),
+                () => ShowCommandPopup(2)));
+        }
+        if (!LiveTelemetryMiniMonitorForm.IsOpen)
+        {
+            tips.Add(new(
+                L.T("💡 Мини-монитор: FPS / 1% Low и °C поверх игр в 1 клик", "💡 Mini-Monitor: live FPS / 1% Low & temps overlay", "💡 迷你监控：一键悬浮显示 FPS 与硬件温度"),
+                LiveTelemetryMiniMonitorForm.ToggleVisible));
+        }
+        tips.Add(new(
+            L.T("💡 «Обведи и найди»: копируйте текст с картинки без интернета", "💡 Circle to Search: offline OCR text & translation from screen", "💡 画圈搜索：离线识别并翻译屏幕任意文字"),
+            () => _circleSearch.LaunchOverlay(ShowGpuBalloon)));
+        tips.Add(new(
+            L.T("💡 Шумит кулер в простое? Запустите «Контроль потребления и шума»", "💡 Fans loud at idle? Run Power & Noise Control", "💡 待机风扇吵？运行“功耗与噪音控制”一键排查"),
+            () => FanNoiseDiagnosticsService.ShowDialog(ShowGpuBalloon, () => _systemProfiles.ApplyProfileSlot(1))));
+        tips.Add(new(
+            L.T("💡 Зажмите Shift при запуске MagicTray, чтобы пропустить автопрофили", "💡 Hold Shift on startup to bypass auto-profiles & OC", "💡 启动时按住 Shift 可跳过自动超频与方案"),
+            () => ShowCommandPopup(0)));
+
+        if (tips.Count > 0)
+        {
+            int idx1 = _tickerTipRotation++ % tips.Count;
+            items.Add(tips[idx1]);
+            if (tips.Count > 1 && items.Count < 4)
+                items.Add(tips[(idx1 + 1) % tips.Count]);
+        }
+
+        return items;
+    }
+
     private void ShowTrayMenu()
     {
         if (_disposed || _menuOpen)
@@ -2896,6 +3328,51 @@ internal sealed class MagicTrayContext : ApplicationContext
 
         HideTrayHoverCard();
         _trayHoverTimer.Stop();
+
+        if (HardwareSettings.ExperimentalStyledTrayMenuEnabled && !SafeModeService.IsSafeMode)
+        {
+            if (_styledTrayMenu is { IsDisposed: false } existingStyled)
+            {
+                existingStyled.Close();
+                _styledTrayMenu = null;
+                return;
+            }
+
+            _menuOpen = true;
+            try
+            {
+                bool hasDgpu = _cachedHasDgpu ??= GpuController.HasDiscreteGpu();
+                using var menu = CreateMenu();
+                var entries = menu.ExportEntries();
+                var quickItems = BuildStyledQuickHeaderItems(hasDgpu);
+                var tickerItems = BuildStyledTickerItems(hasDgpu);
+
+                var popup = new StyledTrayMenuPopup(
+                    quickItems,
+                    tickerItems,
+                    entries,
+                    onOpenConstructor: () => { TrayCommandPopup.CloseIfUnpinned(); TrayMenuVisibility.ShowDialog(); },
+                    onOpenHelp: ExtendedTools.ShowInfoAndHelpDialog,
+                    onToggleStartup: ToggleStartup,
+                    startupEnabled: StartupManager.IsEnabled,
+                    onExit: ExitThread,
+                    scheduleAction: act => { if (!_disposed && !_uiDispatcher.IsDisposed) _uiDispatcher.BeginInvoke(act); });
+                _styledTrayMenu = popup;
+                popup.FormClosed += (_, _) =>
+                {
+                    if (ReferenceEquals(_styledTrayMenu, popup))
+                        _styledTrayMenu = null;
+                    _menuOpen = false;
+                };
+                StyledTrayMenuPopup.ShowPopup(popup);
+                return;
+            }
+            catch
+            {
+                _menuOpen = false;
+            }
+        }
+
         _menuOpen = true;
         try
         {
@@ -3171,6 +3648,8 @@ private void HideNativeTooltip()
 
         void OnDgpuApplied()
         {
+            if (!enable)
+                GpuOverclockController.ClearCachedOffsets();
             if (interactive)
                 HardwareSettings.ManualDgpuDisabled = !enable;
             if (!interactive && !enable)
@@ -4061,7 +4540,7 @@ private void HideNativeTooltip()
                 break;
             case "tray_menu_dialog":
                 TrayCommandPopup.CloseIfUnpinned();
-                TrayMenuVisibility.ShowDialog(DisableAllBackgroundServices);
+                TrayMenuVisibility.ShowDialog();
                 break;
             case "drivers_dialog":
                 TrayCommandPopup.CloseIfUnpinned();

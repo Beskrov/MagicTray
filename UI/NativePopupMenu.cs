@@ -2,6 +2,29 @@ using System.Runtime.InteropServices;
 
 namespace MagicTray;
 
+internal enum TrayMenuEntryRole
+{
+    Standard = 0,
+    DeckHeader = 1,
+    UpdateBanner = 2,
+    MoreSettingsSubMenu = 3,
+    ConstructorFooter = 4,
+    HelpFooter = 5,
+    StartupFooter = 6,
+    ExitFooter = 7,
+    SafeModeBanner = 8
+}
+
+internal sealed record CapturedTrayMenuEntry(
+    string Text,
+    bool Enabled,
+    bool Checked,
+    bool IsSeparator,
+    Action? Callback,
+    IReadOnlyList<CapturedTrayMenuEntry>? Children,
+    string? Tooltip,
+    TrayMenuEntryRole Role = TrayMenuEntryRole.Standard);
+
 internal sealed class NativePopupMenu : IDisposable
 {
     // Идентификаторы пунктов должны укладываться в 16 бит: WM_MENUSELECT
@@ -17,6 +40,7 @@ internal sealed class NativePopupMenu : IDisposable
         internal readonly Dictionary<int, string> Tooltips = [];
         internal readonly Dictionary<(IntPtr Menu, int Index), string> SubMenuTooltips = [];
         internal readonly List<IntPtr> OwnedBitmaps = [];
+        internal readonly List<CapturedTrayMenuEntry> RootEntries = [];
         internal int NextId = FirstItemId;
     }
 
@@ -25,48 +49,54 @@ internal sealed class NativePopupMenu : IDisposable
 
     internal IntPtr Handle { get; }
     private readonly MenuState _state;
+    private readonly List<CapturedTrayMenuEntry> _entries;
     private readonly bool _isRoot;
     private bool _ownsHandle;
 
-    internal NativePopupMenu() : this(new MenuState(), ownsHandle: true, isRoot: true)
+    internal NativePopupMenu() : this(new MenuState(), ownsHandle: true, isRoot: true, entries: null)
     {
     }
 
-    private NativePopupMenu(MenuState state, bool ownsHandle, bool isRoot)
+    private NativePopupMenu(MenuState state, bool ownsHandle, bool isRoot, List<CapturedTrayMenuEntry>? entries)
     {
         Handle = NativeMethods.CreatePopupMenu();
         _state = state;
+        _entries = entries ?? state.RootEntries;
         _ownsHandle = ownsHandle;
         _isRoot = isRoot;
     }
 
     internal int ItemCount => NativeMethods.GetMenuItemCount(Handle);
     internal int OwnedBitmapCount => _state.OwnedBitmaps.Count;
+    internal IReadOnlyList<CapturedTrayMenuEntry> ExportEntries() => _entries;
 
-    internal NativePopupMenu CreateDetachedSubMenu() => new(_state, ownsHandle: true, isRoot: false);
+    internal NativePopupMenu CreateDetachedSubMenu() => new(_state, ownsHandle: true, isRoot: false, entries: []);
 
-    internal void AttachSubMenu(string text, NativePopupMenu subMenu, string? tooltip = null)
+    internal void AttachSubMenu(string text, NativePopupMenu subMenu, string? tooltip = null, TrayMenuEntryRole role = TrayMenuEntryRole.Standard)
     {
         var index = NativeMethods.GetMenuItemCount(Handle);
         subMenu._ownsHandle = false;
         NativeMethods.AppendMenuW(Handle, NativeMethods.MfPopup | NativeMethods.MfString | NativeMethods.MfEnabled,
             subMenu.Handle, text);
+        _entries.Add(new CapturedTrayMenuEntry(text, true, false, false, null, subMenu._entries, tooltip, role));
         if (tooltip is not null)
             _state.SubMenuTooltips[(Handle, index)] = tooltip;
     }
 
-    internal NativePopupMenu AddSubMenu(string text, string? tooltip = null)
+    internal NativePopupMenu AddSubMenu(string text, string? tooltip = null, TrayMenuEntryRole role = TrayMenuEntryRole.Standard)
     {
         var index = NativeMethods.GetMenuItemCount(Handle);
-        var sub = new NativePopupMenu(_state, ownsHandle: false, isRoot: false);
+        var childList = new List<CapturedTrayMenuEntry>();
+        var sub = new NativePopupMenu(_state, ownsHandle: false, isRoot: false, entries: childList);
         NativeMethods.AppendMenuW(Handle, NativeMethods.MfPopup | NativeMethods.MfString | NativeMethods.MfEnabled,
             sub.Handle, text);
+        _entries.Add(new CapturedTrayMenuEntry(text, true, false, false, null, childList, tooltip, role));
         if (tooltip is not null)
             _state.SubMenuTooltips[(Handle, index)] = tooltip;
         return sub;
     }
 
-    internal int AddItem(string text, Action? onClick, bool enabled = true, bool @checked = false, string? tooltip = null, IntPtr iconBitmap = default)
+    internal int AddItem(string text, Action? onClick, bool enabled = true, bool @checked = false, string? tooltip = null, IntPtr iconBitmap = default, TrayMenuEntryRole role = TrayMenuEntryRole.Standard)
     {
         var id = _state.NextId++;
         if (_state.NextId > LastItemId)
@@ -75,6 +105,7 @@ internal sealed class NativePopupMenu : IDisposable
             _state.Callbacks[id] = onClick;
         if (tooltip != null)
             _state.Tooltips[id] = tooltip;
+        _entries.Add(new CapturedTrayMenuEntry(text, enabled, @checked, false, onClick, null, tooltip, role));
         var flags = NativeMethods.MfString;
         if (enabled)
             flags |= NativeMethods.MfEnabled;
@@ -83,6 +114,22 @@ internal sealed class NativePopupMenu : IDisposable
         if (@checked)
             flags |= NativeMethods.MfChecked;
         NativeMethods.AppendMenuW(Handle, flags, id, text);
+        if (@checked && iconBitmap == IntPtr.Zero)
+        {
+            IntPtr checkBmp = TrayIconFactory.CreateAccentCheckmarkBitmap();
+            if (checkBmp != IntPtr.Zero)
+            {
+                _state.OwnedBitmaps.Add(checkBmp);
+                var chkMii = new NativeMethods.MenuItemInfo
+                {
+                    cbSize = (uint)Marshal.SizeOf<NativeMethods.MenuItemInfo>(),
+                    fMask = NativeMethods.MiimCheckmarks,
+                    hbmpChecked = checkBmp,
+                    hbmpUnchecked = IntPtr.Zero
+                };
+                NativeMethods.SetMenuItemInfo(Handle, (uint)id, fByPosition: false, ref chkMii);
+            }
+        }
         if (iconBitmap != IntPtr.Zero)
         {
             _state.OwnedBitmaps.Add(iconBitmap);
@@ -99,6 +146,7 @@ internal sealed class NativePopupMenu : IDisposable
 
     internal void AddSeparator()
     {
+        _entries.Add(new CapturedTrayMenuEntry(string.Empty, false, false, true, null, null, null));
         NativeMethods.AppendMenuW(Handle, NativeMethods.MfSeparator, 0, null);
     }
 

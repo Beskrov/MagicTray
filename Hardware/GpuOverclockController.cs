@@ -109,12 +109,19 @@ internal static class GpuOverclockController
     internal static string LastKnownGpuName { get; private set; } = "";
     internal static int LastKnownCoreMhz { get; private set; }
     internal static int LastKnownMemMhz { get; private set; }
+    internal static int LastKnownClockLimitMhz { get; private set; }
     internal static uint LastKnownFpsCap { get; private set; }
+
+    internal static readonly int[] ClockLimitPresetsMhz = [0, 1200, 1500, 1800, 1950, 2100, 2250, 2400, 2550];
+
+    internal static int ClampGpuClockLimitMhz(int mhz)
+        => mhz <= 0 ? 0 : Math.Clamp(mhz, 900, 2700);
 
     internal static void ClearCachedOffsets()
     {
         LastKnownCoreMhz = 0;
         LastKnownMemMhz = 0;
+        LastKnownClockLimitMhz = 0;
     }
 
     internal static void PrimeOffsetsForTest(int coreMhz, int memMhz)
@@ -138,6 +145,21 @@ internal static class GpuOverclockController
 
     [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr QueryInterface(uint id);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlInit_v2")]
+    private static extern int NvmlInit();
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlShutdown")]
+    private static extern int NvmlShutdown();
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetHandleByIndex_v2")]
+    private static extern int NvmlDeviceGetHandleByIndex(uint index, out IntPtr device);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceSetGpuLockedClocks")]
+    private static extern int NvmlDeviceSetGpuLockedClocks(IntPtr device, uint minGpuClockMHz, uint maxGpuClockMHz);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceResetGpuLockedClocks")]
+    private static extern int NvmlDeviceResetGpuLockedClocks(IntPtr device);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvAPI_Initialize();
@@ -826,6 +848,127 @@ internal static class GpuOverclockController
         return TrySetOffsetsDirect(core, mem, out int status) ? 0 : (status == 0 ? 1 : status);
     }
 
+    internal static bool TrySetGpuClockLimitDirect(int maxClockMhz, out int status)
+    {
+        status = -1;
+        int clamped = ClampGpuClockLimitMhz(maxClockMhz);
+        bool initialized = false;
+        try
+        {
+            status = NvmlInit();
+            if (status != 0)
+                return false;
+            initialized = true;
+
+            status = NvmlDeviceGetHandleByIndex(0, out IntPtr dev);
+            if (status != 0 || dev == IntPtr.Zero)
+                return false;
+
+            status = clamped == 0
+                ? NvmlDeviceResetGpuLockedClocks(dev)
+                : NvmlDeviceSetGpuLockedClocks(dev, 0u, (uint)clamped);
+
+            if (status == 0)
+            {
+                LastKnownClockLimitMhz = clamped;
+                AppLog.Info(clamped == 0
+                    ? "NVML ResetGpuLockedClocks: OK"
+                    : $"NVML SetGpuLockedClocks(0, {clamped} MHz): OK");
+                return true;
+            }
+
+            AppLog.Info($"NVML GPU clock limit ({clamped} MHz) failed: status={status}");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"NVML TrySetGpuClockLimitDirect({clamped}) error", ex);
+            return false;
+        }
+        finally
+        {
+            if (initialized)
+            {
+                try { _ = NvmlShutdown(); } catch { }
+            }
+        }
+    }
+
+    internal static bool TrySetGpuClockLimitWithElevation(int maxClockMhz, out int status)
+    {
+        int clamped = ClampGpuClockLimitMhz(maxClockMhz);
+        if (IsAdministrator())
+            return TrySetGpuClockLimitDirect(clamped, out status);
+
+        if (PrivilegedHardware.TryRunGpuClockLimitTaskSync(clamped, Elevation.Never))
+        {
+            LastKnownClockLimitMhz = clamped;
+            status = 0;
+            return true;
+        }
+
+        status = -1;
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath))
+                return false;
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = $"--set-gpu-clock-limit {clamped}",
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+                return false;
+
+            proc.WaitForExit(15000);
+            status = proc.ExitCode;
+            if (status == 0)
+                LastKnownClockLimitMhz = clamped;
+            return status == 0;
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            status = 1223;
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static int RunClockLimitCli(string? value)
+    {
+        if (!int.TryParse((value ?? "").Trim(), out int maxMhz))
+            return 2;
+
+        return TrySetGpuClockLimitDirect(maxMhz, out int status) ? 0 : (status == 0 ? 1 : status);
+    }
+
+    internal static Form BuildDialogForTest()
+    {
+        var mockCaps = new GpuOcCapabilities
+        {
+            GpuName = "NVIDIA GeForce RTX 4060 Laptop GPU",
+            CoreEditable = true,
+            MemEditable = true,
+            CurCoreMhz = 90,
+            CurMemMhz = 300,
+            MinCoreMhz = -300,
+            MinMemMhz = -500,
+            MaxCoreMhz = 150,
+            MaxMemMhz = 300
+        };
+        return BuildDialogCore(mockCaps, mockFpsSupported: true);
+    }
+
     internal static void ShowDialog()
     {
         FlushPendingOcResetIfAwake();
@@ -841,11 +984,19 @@ internal static class GpuOverclockController
             return;
         }
 
+        using var form = BuildDialogCore(caps, mockFpsSupported: null);
+        form.ShowDialog();
+        ProcessEfficiency.TrimWorkingSet();
+    }
+
+    private static Form BuildDialogCore(GpuOcCapabilities caps, bool? mockFpsSupported)
+    {
+
         bool anyEditable = caps.CoreEditable || caps.MemEditable;
         int curCore = caps.CoreEditable ? Math.Clamp(caps.CurCoreMhz, caps.MinCoreMhz, caps.MaxCoreMhz) : 0;
         int curMem = caps.MemEditable ? Math.Clamp(caps.CurMemMhz, caps.MinMemMhz, caps.MaxMemMhz) : 0;
 
-        using var form = new Form
+        var form = new Form
         {
             Text = L.T("Безопасный разгон NVIDIA GPU", "Safe NVIDIA GPU Overclock", "NVIDIA 显卡安全超频"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -1004,7 +1155,8 @@ internal static class GpuOverclockController
         trkMem.ValueChanged += (_, _) => lblMem.Text = FormatMem(trkMem.Value * MemStep, caps.MaxMemMhz);
 
         // --- Глобальный лимит FPS (NVAPI DRS) ---
-        bool fpsSupported = TryGetGlobalFpsCap(out uint curFpsCap);
+        uint curFpsCap = 0;
+        bool fpsSupported = mockFpsSupported ?? TryGetGlobalFpsCap(out curFpsCap);
         uint[] fpsPresets = [0, 60, 90, 120, 144, 165];
         var fpsPanel = new FlowLayoutPanel
         {
@@ -1073,9 +1225,94 @@ internal static class GpuOverclockController
             Tag = "muted",
             AutoSize = true,
             MaximumSize = new Size(ThemePalette.Scale(form, 520), 0),
-            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8),
             Visible = fpsSupported
         };
+
+        // --- Потолок частоты ядра GPU (NVML Clock Limit) ---
+        var clockLimitPanel = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 10)
+        };
+        var lblClockLimit = new Label
+        {
+            Text = L.T("Макс. частота ядра GPU (потолок):", "Max GPU core clock (cap):", "GPU 核心最高频率上限："),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 5, 8, 0)
+        };
+        var cmbClockLimit = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        int curClockCap = LastKnownClockLimitMhz;
+        int selectedClockIdx = 0;
+        for (int i = 0; i < ClockLimitPresetsMhz.Length; i++)
+        {
+            int val = ClockLimitPresetsMhz[i];
+            cmbClockLimit.Items.Add(val == 0
+                ? L.T("Авто (без потолка)", "Auto (unlimited)", "自动（无上限）")
+                : $"≤ {val} {L.T("МГц", "MHz", "MHz")}");
+            if (val == curClockCap)
+                selectedClockIdx = i;
+        }
+        cmbClockLimit.Width = ThemePalette.MeasureComboWidth(cmbClockLimit, form, 165);
+        cmbClockLimit.SelectedIndex = selectedClockIdx;
+
+        void SyncClockCapState()
+        {
+            bool capActive = cmbClockLimit.SelectedIndex > 0;
+            if (capActive && caps.CoreEditable && trkCore.Value != 0)
+                trkCore.Value = 0;
+            trkCore.Enabled = caps.CoreEditable && !capActive;
+            if (capActive)
+            {
+                int capVal = cmbClockLimit.SelectedIndex < ClockLimitPresetsMhz.Length ? ClockLimitPresetsMhz[cmbClockLimit.SelectedIndex] : 0;
+                lblCoreVal.ForeColor = ThemePalette.Current.MutedForeground;
+                lblCoreVal.Font = ThemePalette.BaseFont;
+                lblCoreWarn.ForeColor = ThemePalette.Current.MutedForeground;
+                lblCoreWarn.Font = ThemePalette.SmallFont;
+                lblCoreWarn.Text = L.T(
+                    $"Разгон ядра отключён: активен потолок частоты ядра ≤ {capVal} МГц.",
+                    $"Core offset disabled while max core clock cap (≤ {capVal} MHz) is selected.",
+                    $"已选择核心最高频率上限 (≤ {capVal} MHz)，核心超频偏移已禁用。");
+                lblCoreWarn.Visible = true;
+            }
+            else
+            {
+                UpdateCoreUi(trkCore.Value * CoreStep);
+            }
+        }
+        cmbClockLimit.SelectedIndexChanged += (_, _) => SyncClockCapState();
+        SyncClockCapState();
+        var btnClockLimitApply = new Button
+        {
+            Text = L.T("Задать МГц", "Set MHz", "应用上限"),
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(form, 8, 2, 8, 2),
+            Margin = ThemePalette.ScalePadding(form, 6, 0, 0, 0)
+        };
+        btnClockLimitApply.Click += (_, _) =>
+        {
+            int chosenMhz = cmbClockLimit.SelectedIndex >= 0 && cmbClockLimit.SelectedIndex < ClockLimitPresetsMhz.Length
+                ? ClockLimitPresetsMhz[cmbClockLimit.SelectedIndex]
+                : 0;
+            if (TrySetGpuClockLimitWithElevation(chosenMhz, out int st))
+            {
+                ExtendedTools.Notify(chosenMhz == 0
+                    ? L.T("Потолок частоты ядра dGPU снят.", "dGPU core clock limit cleared.", "已取消独立显卡核心频率上限。")
+                    : L.T($"Потолок частоты ядра dGPU: до {chosenMhz} МГц.", $"dGPU core clock limit: up to {chosenMhz} MHz.", $"独立显卡核心频率上限：{chosenMhz} MHz。"));
+            }
+            else if (st != 1223)
+            {
+                MessageBox.Show(
+                    L.T($"Не удалось задать потолок частоты (код NVML: {st}).", $"Failed to set GPU clock limit (NVML status: {st}).", $"无法设置核心频率上限（NVML 状态码：{st}）。"),
+                    "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        };
+        clockLimitPanel.Controls.AddRange([lblClockLimit, cmbClockLimit, btnClockLimitApply]);
 
         var infoBox = new Panel
         {
@@ -1218,8 +1455,11 @@ internal static class GpuOverclockController
         {
             trkCore.Value = 0;
             trkMem.Value = 0;
+            cmbClockLimit.SelectedIndex = 0;
             if (TrySetOffsetsWithElevation(0, 0, out int st))
             {
+                if (LastKnownClockLimitMhz > 0)
+                    _ = TrySetGpuClockLimitWithElevation(0, out _);
                 MessageBox.Show(
                     L.T("Частоты GPU сброшены на стандартные (0 / 0 МГц).",
                         "GPU clocks reset to default (0 / 0 MHz).",
@@ -1262,6 +1502,7 @@ internal static class GpuOverclockController
         root.Controls.Add(trkMem);
         if (fpsSupported) root.Controls.Add(fpsPanel);
         if (fpsSupported) root.Controls.Add(lblFpsFgWarning);
+        root.Controls.Add(clockLimitPanel);
         root.Controls.Add(infoBox);
         root.Controls.Add(btnPanel);
 
@@ -1273,8 +1514,9 @@ internal static class GpuOverclockController
         ThemePalette.Apply(form);
         UpdateCoreUi(trkCore.Value * CoreStep);
         ThemePalette.ClampFormToWorkingArea(form);
-        form.ShowDialog();
-        ProcessEfficiency.TrimWorkingSet();
+        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        return form;
     }
 
     private static string FormatCore(int mhz, int maxMhz)
