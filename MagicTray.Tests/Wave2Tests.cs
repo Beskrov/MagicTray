@@ -2113,11 +2113,16 @@ public class Wave2Tests
         var enabledRec = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.Enabled, hasDiscreteGpu: true);
         Assert.Equal((0, 0, 100), enabledRec);
 
-        // "Игровой" ставит 3600 (с dGPU) или 3400 (с iGPU).
-        var gamingDgpu = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.GamingCap, hasDiscreteGpu: true);
-        var gamingIgpu = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.GamingCap, hasDiscreteGpu: false);
+        // "Игровой" ставит адаптивный потолок (с dGPU) или -200 МГц (с iGPU).
+        var gamingDgpu = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.GamingCap, hasDiscreteGpu: true, baseClockMhzOverride: 3000);
+        var gamingIgpu = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.GamingCap, hasDiscreteGpu: false, baseClockMhzOverride: 3000);
         Assert.Equal((3600, 25, 100), gamingDgpu);
         Assert.Equal((3400, 20, 100), gamingIgpu);
+
+        var gamingHighBaseDgpu = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.GamingCap, hasDiscreteGpu: true, baseClockMhzOverride: 3800);
+        var gamingHighBaseIgpu = SystemProfileService.GetRecommendedCpuTuningForTurboMode(GpuController.CpuTurboMode.GamingCap, hasDiscreteGpu: false, baseClockMhzOverride: 3800);
+        Assert.Equal((4400, 25, 100), gamingHighBaseDgpu);
+        Assert.Equal((4200, 20, 100), gamingHighBaseIgpu);
 
         // Итоговая строка честно отражает приоритет поля МГц > 0 даже при режиме Enabled.
         string uncappedSummary = SystemProfileService.DescribeEffectiveCpuProfile(GpuController.CpuTurboMode.Enabled, 0, 0, 100);
@@ -2128,7 +2133,7 @@ public class Wave2Tests
         Assert.Contains("4200", overrideSummary);
 
         string gamingZeroSummary = SystemProfileService.DescribeEffectiveCpuProfile(GpuController.CpuTurboMode.GamingCap, 0, 25, 100);
-        Assert.Contains("3600", gamingZeroSummary);
+        Assert.Contains(GpuController.CurrentGamingCapAcMhz.ToString(), gamingZeroSummary);
     }
 
     [Fact]

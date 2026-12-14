@@ -221,9 +221,9 @@ internal static class FanCoolingController
                 "此机型 BIOS 报告支持自定义风扇曲线 (0x02 0x19)。\n为确保散热安全，直接写入 EC 曲线需先核验您的 BIOS 点位表。")
             : L.T(
                 "Прошивка BIOS данной модели ноутбука не поддерживает ручную кривую вентиляторов (команда 0x02 0x19 вернула 0).\n" +
-                "Для управления шумом используйте режимы питания (Умный / Производительный / HUNTER) и игровой лимит Turbo Boost ≤3.6 ГГц.",
+                $"Для управления шумом используйте режимы питания (Умный / Производительный / HUNTER) и игровой лимит Turbo Boost ≤{GpuController.CurrentGamingCapGhzLabel} ГГц.",
                 "This laptop's BIOS does not support manual fan curves (command 0x02 0x19 returned 0).\n" +
-                "Use power modes (Smart / Performance / HUNTER) and Gaming Turbo Boost ≤3.6 GHz to control fan noise.",
+                $"Use power modes (Smart / Performance / HUNTER) and Gaming Turbo Boost ≤{GpuController.CurrentGamingCapGhzLabel} GHz to control fan noise.",
                 "此机型 BIOS 不支持手动风扇曲线（0x02 0x19 返回 0）。\n请使用性能模式与游戏睿频限频控制风扇噪音。");
 
         MessageBox.Show(msg, L.T("MagicTray — Охлаждение", "MagicTray — Cooling", "MagicTray — 散热控制"),

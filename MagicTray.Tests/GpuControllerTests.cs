@@ -93,11 +93,17 @@ public class GpuControllerTests
         var enabledAuto = GpuController.ResolveTurboBoostValues(GpuController.CpuTurboMode.Enabled, autoPowerModeEnabled: true);
         Assert.Equal(new GpuController.TurboBoostPlanValues(2, 0, 0, 0), enabledAuto);
 
-        var gamingNoAuto = GpuController.ResolveTurboBoostValues(GpuController.CpuTurboMode.GamingCap, autoPowerModeEnabled: false);
+        var gamingNoAuto = GpuController.ResolveTurboBoostValues(GpuController.CpuTurboMode.GamingCap, autoPowerModeEnabled: false, baseClockMhzOverride: 3000);
         Assert.Equal(new GpuController.TurboBoostPlanValues(3, 3, 3600, 3000), gamingNoAuto);
 
-        var gamingAuto = GpuController.ResolveTurboBoostValues(GpuController.CpuTurboMode.GamingCap, autoPowerModeEnabled: true);
+        var gamingAuto = GpuController.ResolveTurboBoostValues(GpuController.CpuTurboMode.GamingCap, autoPowerModeEnabled: true, baseClockMhzOverride: 3000);
         Assert.Equal(new GpuController.TurboBoostPlanValues(3, 3, 3600, 2800), gamingAuto);
+
+        var gamingLowBase = GpuController.ResolveTurboBoostValues(GpuController.CpuTurboMode.GamingCap, autoPowerModeEnabled: false, baseClockMhzOverride: 2000);
+        Assert.Equal(new GpuController.TurboBoostPlanValues(3, 3, 3000, 2400), gamingLowBase);
+
+        var gamingHighBase = GpuController.ResolveTurboBoostValues(GpuController.CpuTurboMode.GamingCap, autoPowerModeEnabled: false, baseClockMhzOverride: 3800);
+        Assert.Equal(new GpuController.TurboBoostPlanValues(3, 3, 4400, 3600), gamingHighBase);
 
         var efficient = GpuController.ResolveTurboBoostValues(GpuController.CpuTurboMode.Efficient, autoPowerModeEnabled: true);
         Assert.Equal(new GpuController.TurboBoostPlanValues(3, 3, 0, 0), efficient);

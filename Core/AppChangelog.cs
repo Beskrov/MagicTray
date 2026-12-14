@@ -13,6 +13,22 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.6.3",
+            "2026-12-14",
+            () => L.T(
+                "• Защита Пульта от сбоя ObjectDisposedException и плавное обновление профилей: заменены синхронные вызовы Close() внутри кликов на отложенное закрытие после размотки UI-сообщений (CloseAndRun / RequestDeferredClose), усилены проверки IsDisposed || Disposing в async-обработчиках (в т.ч. переключение dGPU), а перерисовка кнопок профилей после закрытия редактора перенесена до показа Пульта (WM_SETREDRAW + SuspendLayout) без мигания.\r\n" +
+                "• Адаптивный игровой лимит CPU (GamingCap): потолок режима «Игровой» теперь автоматически подбирается по базовой частоте процессора (~MHz из системного профиля CPU, до 4.4 ГГц на высокочастотных AMD/Intel вместо фиксированных 3.6 ГГц), чтобы не зажимать Ryzen 7840HS/8845HS и другие быстрые CPU.\r\n" +
+                "• Ускорение открытия компактного трея и Пульта: добавлен 60-секундный кэш проверки повышенной задачи автозапуска (без лишнего COM-опроса Планировщика задач на каждый клик), 5-секундный кэш частот экрана, 5-минутный кэш здоровья АКБ для бегущей строки, отложенная (lazy) сборка выпадающих подменю в шапке трея, освобождение удалённых элементов при навигации и пропуск повторной синхронизации вкладки при первом открытии Пульта.\r\n" +
+                "• Окно драйверов и BIOS: исправлено визуальное двоение верхней строки BIOS при скачивании обновления программы (удалён конфликтующий DockStyle.Fill внутри карточек VerticalStackPanel и пересчёт AutoSize на процентах прогресса), а размер лёгкой сборки обновлён с устаревших ~2,3 МБ на актуальный размер файла (~3,5 МБ).",
+                "• TrayCommandPopup ObjectDisposedException fix & flicker-free profile refresh: replaced synchronous Close() inside button click handlers with deferred UI-safe closing (CloseAndRun / RequestDeferredClose), hardened IsDisposed || Disposing guards in async handlers (including dGPU toggles), and moved profile button refresh before restoring the Deck window using WM_SETREDRAW + SuspendLayout.\r\n" +
+                "• Adaptive CPU GamingCap: Gaming Turbo Boost cap now scales dynamically from the processor's base frequency (e.g., up to 4.4 GHz on high-base AMD/Intel CPUs instead of hardcoded 3.6 GHz) across Control Deck, tray menu, profiles, Mini-Monitor, and hints.\r\n" +
+                "• Faster Tray Menu & Control Deck startup: cached elevated startup task lookup (60s TTL avoiding Task Scheduler COM RPC on every right-click), cached supported display refresh rates (5s TTL), cached ticker battery health (5m TTL), lazy quick-header submenu construction, proper disposal of cleared menu rows with WM_SETREDRAW, and removed redundant initial Control Deck sync.\r\n" +
+                "• Driver Manager BIOS row fix & dynamic Lite build size: fixed BIOS card overlapping/doubling during app self-update progress by using DockStyle.None inside VerticalStackPanel cards, AutoSize = false on progress links, and skipping redundant base.OnLayout; updated Lite build size label from ~2.3 MB to actual/current size (~3.5 MB).",
+                "• 修复控制台 ObjectDisposedException 崩溃并优化方案刷新：将点击事件内的同步 Close() 改为延迟安全关闭（CloseAndRun / RequestDeferredClose），补全异步处理器中的 IsDisposed || Disposing 检查，并在还原控制台窗口前使用 WM_SETREDRAW 与 SuspendLayout 预先刷新配置按钮，消除闪烁。\r\n" +
+                "• 自适应 CPU 游戏限频 (GamingCap)：游戏模式频率上限现根据处理器基础主频动态计算（高基频 AMD/Intel 最高可达 4.4 GHz，不再写死 3.6 GHz），避免限制 7840HS 等高主频处理器性能。\r\n" +
+                "• 托盘菜单与控制台打开提速：为高权限开机自启任务检测增加 60 秒缓存（避免每次右键触发计划任务 COM 查询），缓存屏幕刷新率列表（5 秒）与跑马灯电池健康度（5 分钟），延迟构建顶部快捷图标子菜单，并优化导航列表重绘与控件释放。\r\n" +
+                "• 修复驱动窗口更新时 BIOS 行重影并更新轻量版体积：移除 VerticalStackPanel 卡片内冲突的 DockStyle.Fill 并关闭进度链接的 AutoSize，消除下载百分比刷新时的行重叠问题；将轻量版显示体积由过时的 2.3 MB 更新为实际/当前约 3.5 MB。")),
+        new(
             "1.6.2",
             "2026-12-14",
             () => L.T(

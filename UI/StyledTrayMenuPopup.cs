@@ -16,8 +16,13 @@ internal sealed class StyledTrayMenuPopup : Form
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwcpRound = 2;
 
+    private const int WmSetRedraw = 0x000B;
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
@@ -33,7 +38,26 @@ internal sealed class StyledTrayMenuPopup : Form
         string Tooltip,
         Action? OnClick,
         bool IsActive = false,
-        IReadOnlyList<CapturedTrayMenuEntry>? Children = null);
+        IReadOnlyList<CapturedTrayMenuEntry>? Children = null,
+        Func<IReadOnlyList<CapturedTrayMenuEntry>?>? ChildrenFactory = null)
+    {
+        private bool _lazyEvaluated;
+        private IReadOnlyList<CapturedTrayMenuEntry>? _lazyChildren;
+
+        internal bool HasChildren => (Children is { Count: > 0 }) || ChildrenFactory is not null;
+
+        internal IReadOnlyList<CapturedTrayMenuEntry>? ResolveChildren()
+        {
+            if (Children is { Count: > 0 })
+                return Children;
+            if (!_lazyEvaluated)
+            {
+                _lazyEvaluated = true;
+                _lazyChildren = ChildrenFactory?.Invoke();
+            }
+            return _lazyChildren;
+        }
+    }
 
     internal sealed record TickerItem(
         string Text,
@@ -234,7 +258,7 @@ internal sealed class StyledTrayMenuPopup : Form
             {
                 int capturedIdx = i;
                 var item = _quickItems[i];
-                bool hasChildren = item.Children is { Count: > 0 };
+                bool hasChildren = item.HasChildren;
                 var qBtn = new QuickIconButton(item.ActionId, item.IsActive, hasChildren)
                 {
                     Size = new Size(btnSz, btnSz),
@@ -457,6 +481,17 @@ internal sealed class StyledTrayMenuPopup : Form
         if (index >= _quickItems.Count)
             return;
 
+        if (index >= 0 && _expandedHeaderIndex != index)
+        {
+            var resolved = _quickItems[index].ResolveChildren();
+            if (resolved is null || resolved.Count == 0)
+            {
+                if (_quickItems[index].OnClick is { } fallbackClick)
+                    CloseAndRun(fallbackClick);
+                return;
+            }
+        }
+
         _navStack.Clear();
         _expandedHeaderIndex = (index < 0 || _expandedHeaderIndex == index) ? -1 : index;
         for (int i = 0; i < _quickButtons.Count; i++)
@@ -464,7 +499,6 @@ internal sealed class StyledTrayMenuPopup : Form
 
         _scrollOffset = 0;
         RebuildMenuList();
-        SyncChromeColors();
         // Меню НЕ меняет свою высоту при раскрытии значка из шапки — список подменяется прямо на месте!
         FitAndPositionNearCursor(preserveSize: true, preserveLocation: true);
     }
@@ -474,7 +508,6 @@ internal sealed class StyledTrayMenuPopup : Form
         _navStack.Add((title, entries));
         _scrollOffset = 0;
         RebuildMenuList();
-        SyncChromeColors();
         FitAndPositionNearCursor(preserveSize: true, preserveLocation: true);
     }
 
@@ -485,7 +518,6 @@ internal sealed class StyledTrayMenuPopup : Form
             _navStack.RemoveAt(_navStack.Count - 1);
             _scrollOffset = 0;
             RebuildMenuList();
-            SyncChromeColors();
             FitAndPositionNearCursor(preserveSize: true, preserveLocation: true);
             return;
         }
@@ -544,60 +576,77 @@ internal sealed class StyledTrayMenuPopup : Form
         if (_listPanel is null || _scrollFrame is null)
             return;
 
+        bool freezeRedraw = _listPanel.IsHandleCreated && !_listPanel.IsDisposed;
+        if (freezeRedraw)
+            _ = SendMessage(_listPanel.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
         _listPanel.SuspendLayout();
-        _listPanel.Controls.Clear();
-
-        int trackW = _scrollTrack is { Visible: true } st ? st.Width + st.Margin.Horizontal : 0;
-        int itemW = Math.Max(ThemePalette.Scale(this, 224), _scrollFrame.Width - trackW - 2);
-
-        void WireWheel(Control c) => c.MouseWheel += (_, e) => HandleWheelDelta(e.Delta);
-
-        void AddBackHeader(string title, Action onBack)
+        try
         {
-            var btnBack = new FlatMenuRowButton(
-                $"← {L.T("Назад", "Back", "返回")} • {title}",
-                isChecked: false,
-                hasSubMenu: false,
-                isExpanded: false,
-                indentLevel: 0,
-                isDanger: false,
-                isAccentLabel: true)
+            var oldControls = new Control[_listPanel.Controls.Count];
+            _listPanel.Controls.CopyTo(oldControls, 0);
+            _listPanel.Controls.Clear();
+            foreach (var old in oldControls)
+                old.Dispose();
+
+            int trackW = _scrollTrack is { Visible: true } st ? st.Width + st.Margin.Horizontal : 0;
+            int itemW = Math.Max(ThemePalette.Scale(this, 224), _scrollFrame.Width - trackW - 2);
+
+            void WireWheel(Control c) => c.MouseWheel += (_, e) => HandleWheelDelta(e.Delta);
+
+            void AddBackHeader(string title, Action onBack)
             {
-                Width = itemW,
-                Margin = new Padding(0, 1, 0, 2)
-            };
-            btnBack.Click += (_, _) => onBack();
-            WireWheel(btnBack);
-            _listPanel.Controls.Add(btnBack);
+                var btnBack = new FlatMenuRowButton(
+                    $"← {L.T("Назад", "Back", "返回")} • {title}",
+                    isChecked: false,
+                    hasSubMenu: false,
+                    isExpanded: false,
+                    indentLevel: 0,
+                    isDanger: false,
+                    isAccentLabel: true)
+                {
+                    Width = itemW,
+                    Margin = new Padding(0, 1, 0, 2)
+                };
+                btnBack.Click += (_, _) => onBack();
+                WireWheel(btnBack);
+                _listPanel.Controls.Add(btnBack);
 
-            var div = new Panel
+                var div = new Panel
+                {
+                    Height = 1,
+                    Width = Math.Max(40, itemW - 8),
+                    BackColor = ThemePalette.Current.Border,
+                    Tag = "keep-color",
+                    Margin = ThemePalette.ScalePadding(this, 4, 1, 4, 3)
+                };
+                _listPanel.Controls.Add(div);
+            }
+
+            if (_navStack.Count > 0)
             {
-                Height = 1,
-                Width = Math.Max(40, itemW - 8),
-                BackColor = ThemePalette.Current.Border,
-                Tag = "keep-color",
-                Margin = ThemePalette.ScalePadding(this, 4, 1, 4, 3)
-            };
-            _listPanel.Controls.Add(div);
+                var current = _navStack[^1];
+                AddBackHeader(current.Title, NavigateBack);
+                AddMenuRowsFlat(current.Entries, itemW, WireWheel);
+            }
+            else if (_expandedHeaderIndex >= 0 && _quickItems[_expandedHeaderIndex].ResolveChildren() is { Count: > 0 } headerChildren)
+            {
+                AddBackHeader(_quickItems[_expandedHeaderIndex].Tooltip, () => ToggleHeaderView(-1));
+                AddMenuRowsFlat(headerChildren, itemW, WireWheel);
+            }
+            else
+            {
+                AddMenuRowsFlat(_entries, itemW, WireWheel);
+            }
         }
-
-        if (_navStack.Count > 0)
+        finally
         {
-            var current = _navStack[^1];
-            AddBackHeader(current.Title, NavigateBack);
-            AddMenuRowsFlat(current.Entries, itemW, WireWheel);
+            _listPanel.ResumeLayout(true);
+            if (freezeRedraw && !_listPanel.IsDisposed && _listPanel.IsHandleCreated)
+            {
+                _ = SendMessage(_listPanel.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
+                _listPanel.Invalidate(true);
+            }
         }
-        else if (_expandedHeaderIndex >= 0 && _quickItems[_expandedHeaderIndex].Children is { Count: > 0 } headerChildren)
-        {
-            AddBackHeader(_quickItems[_expandedHeaderIndex].Tooltip, () => ToggleHeaderView(-1));
-            AddMenuRowsFlat(headerChildren, itemW, WireWheel);
-        }
-        else
-        {
-            AddMenuRowsFlat(_entries, itemW, WireWheel);
-        }
-
-        _listPanel.ResumeLayout(true);
         ApplyScrollOffset(_scrollOffset);
     }
 

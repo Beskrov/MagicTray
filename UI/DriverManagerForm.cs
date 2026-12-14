@@ -939,7 +939,7 @@ internal sealed class DriverManagerForm : Form
         {
             ColumnCount = 4,
             RowCount = 2,
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.None,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = rowBg,
@@ -1010,7 +1010,7 @@ internal sealed class DriverManagerForm : Form
         {
             Text = FormatVersionText(update, component),
             Font = LinkFont,
-            AutoSize = true,
+            AutoSize = false,
             Dock = DockStyle.Fill,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleRight,
@@ -1084,7 +1084,7 @@ internal sealed class DriverManagerForm : Form
         {
             ColumnCount = 4,
             RowCount = 3,
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.None,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = rowBg,
@@ -1115,8 +1115,8 @@ internal sealed class DriverManagerForm : Form
         var lblTitle = new Label
         {
             Text = isLite
-                ? L.T("MagicTray  •  Лёгкая версия (~2,3 МБ)", "MagicTray  •  Lite build (~2.3 MB)", "MagicTray  •  轻量版（约 2.3 MB）")
-                : L.T("MagicTray  •  Автономная версия (~48 МБ)", "MagicTray  •  Standalone build (~48 MB)", "MagicTray  •  独立完整版（约 48 MB）"),
+                ? L.T($"MagicTray  •  Лёгкая версия ({FormatBuildSizeLabel(AppBuildFlavor.Lite)})", $"MagicTray  •  Lite build ({FormatBuildSizeLabel(AppBuildFlavor.Lite)})", $"MagicTray  •  轻量版（{FormatBuildSizeLabel(AppBuildFlavor.Lite)}）")
+                : L.T($"MagicTray  •  Автономная версия ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)})", $"MagicTray  •  Standalone build ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)})", $"MagicTray  •  独立完整版（{FormatBuildSizeLabel(AppBuildFlavor.Standalone)}）"),
             Font = BoldFont,
             ForeColor = _colors.Foreground,
             AutoSize = true,
@@ -1142,13 +1142,13 @@ internal sealed class DriverManagerForm : Form
         {
             Text = isLite
                 ? L.T(
-                    "Переключиться на автономную версию (~48 МБ, для флешки / ПК без .NET 10) — настройки сохранятся",
-                    "Switch to Standalone (~48 MB, for USB / PCs without .NET 10) — keeps all settings",
-                    "切换至独立完整版（约 48 MB，适合 U 盘或未装 .NET 10 的电脑）— 保留全部设置")
+                    $"Переключиться на автономную версию ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)}, для флешки / ПК без .NET 10) — настройки сохранятся",
+                    $"Switch to Standalone ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)}, for USB / PCs without .NET 10) — keeps all settings",
+                    $"切换至独立完整版（{FormatBuildSizeLabel(AppBuildFlavor.Standalone)}，适合 U 盘或未装 .NET 10 的电脑）— 保留全部设置")
                 : L.T(
-                    "Переключиться на лёгкую версию (~2,3 МБ) — функции не отличаются, настройки сохранятся",
-                    "Switch to Lite build (~2.3 MB) — identical features, keeps all settings",
-                    "切换至轻量版（约 2.3 MB）— 功能完全一致，保留全部设置"),
+                    $"Переключиться на лёгкую версию ({FormatBuildSizeLabel(AppBuildFlavor.Lite)}) — функции не отличаются, настройки сохранятся",
+                    $"Switch to Lite build ({FormatBuildSizeLabel(AppBuildFlavor.Lite)}) — identical features, keeps all settings",
+                    $"切换至轻量版（{FormatBuildSizeLabel(AppBuildFlavor.Lite)}）— 功能完全一致，保留全部设置"),
             Font = SmallFont,
             AutoSize = true,
             AutoEllipsis = true,
@@ -1162,13 +1162,13 @@ internal sealed class DriverManagerForm : Form
         };
         _toolTip.SetToolTip(switchLink, isLite
             ? L.T(
-                "Заменит MagicTray.exe на автономную сборку (~48 МБ со встроенным .NET 10) — удобно для запуска с флешки или на других ПК без установки .NET 10. Функционал тот же, все настройки и автозапуск сохранятся.",
-                "Replaces MagicTray.exe with the standalone build (~48 MB with bundled .NET 10) — handy for running from a USB drive or on PCs without .NET 10. Identical features, all settings and autostart are preserved.",
-                "将 MagicTray.exe 替换为内置 .NET 10 的独立完整版（约 48 MB），方便放进 U 盘或在未安装 .NET 10 的电脑上直接运行。功能完全一致，所有设置与开机自启都会完整保留。")
+                $"Заменит MagicTray.exe на автономную сборку ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)} со встроенным .NET 10) — удобно для запуска с флешки или на других ПК без установки .NET 10. Функционал тот же, все настройки и автозапуск сохранятся.",
+                $"Replaces MagicTray.exe with the standalone build ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)} with bundled .NET 10) — handy for running from a USB drive or on PCs without .NET 10. Identical features, all settings and autostart are preserved.",
+                $"将 MagicTray.exe 替换为内置 .NET 10 的独立完整版（{FormatBuildSizeLabel(AppBuildFlavor.Standalone)}），方便放进 U 盘或在未安装 .NET 10 的电脑上直接运行。功能完全一致，所有设置与开机自启都会完整保留。")
             : L.T(
-                "Заменит MagicTray.exe на лёгкую сборку (~2,3 МБ, использует системный .NET 10 Desktop Runtime). Функционал полностью идентичен, все настройки, профили и автозапуск сохранятся.",
-                "Replaces MagicTray.exe with the lite build (~2.3 MB, uses system .NET 10 Desktop Runtime). Features are 100% identical and all settings, profiles, and autostart are preserved.",
-                "将 MagicTray.exe 替换为轻量版（约 2.3 MB，使用系统 .NET 10 Desktop Runtime）。功能完全一致，所有设置、配置方案与开机自启都会完整保留。"));
+                $"Заменит MagicTray.exe на лёгкую сборку ({FormatBuildSizeLabel(AppBuildFlavor.Lite)}, использует системный .NET 10 Desktop Runtime). Функционал полностью идентичен, все настройки, профили и автозапуск сохранятся.",
+                $"Replaces MagicTray.exe with the lite build ({FormatBuildSizeLabel(AppBuildFlavor.Lite)}, uses system .NET 10 Desktop Runtime). Features are 100% identical and all settings, profiles, and autostart are preserved.",
+                $"将 MagicTray.exe 替换为轻量版（{FormatBuildSizeLabel(AppBuildFlavor.Lite)}，使用系统 .NET 10 Desktop Runtime）。功能完全一致，所有设置、配置方案与开机自启都会完整保留。"));
         switchLink.LinkClicked += async (_, _) =>
             await RunUiActionAsync(() => SwitchBuildFlavorAsync(targetFlavor, switchLink), "Build flavor switch failed");
 
@@ -1181,7 +1181,7 @@ internal sealed class DriverManagerForm : Form
                 ? L.T($"Обновить → {displayedVersion.ToString(3)}", $"Update → {displayedVersion.ToString(3)}", $"更新 → {displayedVersion.ToString(3)}")
                 : displayedVersion.ToString(3),
             Font = LinkFont,
-            AutoSize = true,
+            AutoSize = false,
             Dock = DockStyle.Fill,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleRight,
@@ -1196,8 +1196,8 @@ internal sealed class DriverManagerForm : Form
         if (update is not null)
         {
             string flavorText = update.Flavor == AppBuildFlavor.Lite
-                ? L.T("лёгкая, ~2,3 МБ", "Lite, ~2.3 MB", "轻量版，约 2.3 MB")
-                : L.T("автономная, ~48 МБ", "Standalone, ~48 MB", "独立版，约 48 MB");
+                ? L.T($"лёгкая, {FormatBuildSizeLabel(AppBuildFlavor.Lite)}", $"Lite, {FormatBuildSizeLabel(AppBuildFlavor.Lite)}", $"轻量版，{FormatBuildSizeLabel(AppBuildFlavor.Lite)}")
+                : L.T($"автономная, {FormatBuildSizeLabel(AppBuildFlavor.Standalone)}", $"Standalone, {FormatBuildSizeLabel(AppBuildFlavor.Standalone)}", $"独立版，{FormatBuildSizeLabel(AppBuildFlavor.Standalone)}");
             _toolTip.SetToolTip(link, L.T(
                 $"Нажмите, чтобы скачать и установить MagicTray {update.Version.ToString(3)} ({flavorText}). Все настройки сохранятся.",
                 $"Click to download and install MagicTray {update.Version.ToString(3)} ({flavorText}). All settings are preserved.",
@@ -1569,33 +1569,35 @@ internal sealed class DriverManagerForm : Form
                 return;
         }
 
+        string liteSize = FormatBuildSizeLabel(AppBuildFlavor.Lite);
+        string standaloneSize = FormatBuildSizeLabel(AppBuildFlavor.Standalone);
         string confirmPrompt = targetFlavor == AppBuildFlavor.Lite
             ? L.T(
                 $"Обнаружен .NET 10 Desktop Runtime ({detectedRuntime ?? "10.0"}).\n\n"
-                + "Переключить MagicTray на лёгкую версию (~2,3 МБ вместо ~48 МБ)?\n\n"
+                + $"Переключить MagicTray на лёгкую версию ({liteSize} вместо {standaloneSize})?\n\n"
                 + "• Функционал полностью идентичен — ничего не отключается.\n"
                 + "• Все ваши настройки, профили, хоткеи и автозапуск сохранятся.\n"
                 + "• Файл MagicTray.exe обновится на месте и программа перезапустится.",
                 $".NET 10 Desktop Runtime ({detectedRuntime ?? "10.0"}) is installed.\n\n"
-                + "Switch MagicTray to the Lite build (~2.3 MB instead of ~48 MB)?\n\n"
+                + $"Switch MagicTray to the Lite build ({liteSize} instead of {standaloneSize})?\n\n"
                 + "• Features are 100% identical — nothing is removed.\n"
                 + "• All settings, profiles, hotkeys, and autostart are preserved.\n"
                 + "• MagicTray.exe will be replaced in place and restarted automatically.",
                 $"已检测到 .NET 10 Desktop Runtime（{detectedRuntime ?? "10.0"}）。\n\n"
-                + "是否将 MagicTray 切换至轻量版（约 2.3 MB，原约 48 MB）？\n\n"
+                + $"是否将 MagicTray 切换至轻量版（{liteSize}，原 {standaloneSize}）？\n\n"
                 + "• 功能 100% 一致，没有任何删减。\n"
                 + "• 所有设置、配置方案、快捷键和开机自启都会保留。\n"
                 + "• 将原地替换 MagicTray.exe 并自动重启。")
             : L.T(
-                "Переключить MagicTray на автономную версию (~48 МБ со встроенным .NET 10)?\n\n"
+                $"Переключить MagicTray на автономную версию ({standaloneSize} со встроенным .NET 10)?\n\n"
                 + "• Автономная версия не зависит от системного .NET 10.\n"
                 + "• Функционал полностью идентичен, все настройки и автозапуск сохранятся.\n"
                 + "• Файл MagicTray.exe обновится на месте и программа перезапустится.",
-                "Switch MagicTray to the Standalone build (~48 MB with bundled .NET 10)?\n\n"
+                $"Switch MagicTray to the Standalone build ({standaloneSize} with bundled .NET 10)?\n\n"
                 + "• Runs without requiring system .NET 10.\n"
                 + "• Features are 100% identical and all settings & autostart are preserved.\n"
                 + "• MagicTray.exe will be replaced in place and restarted automatically.",
-                "是否将 MagicTray 切换至独立完整版（约 48 MB，内置 .NET 10）？\n\n"
+                $"是否将 MagicTray 切换至独立完整版（{standaloneSize}，内置 .NET 10）？\n\n"
                 + "• 无需系统安装 .NET 10 即可独立运行。\n"
                 + "• 功能 100% 一致，所有设置和开机自启都会保留。\n"
                 + "• 将原地替换 MagicTray.exe 并自动重启。");
@@ -1698,24 +1700,26 @@ internal sealed class DriverManagerForm : Form
                 Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
             };
 
+            string liteSizeHint = FormatBuildSizeLabel(AppBuildFlavor.Lite);
+            string standaloneSizeHint = FormatBuildSizeLabel(AppBuildFlavor.Standalone);
             var lblWhy = new Label
             {
                 Text = L.T(
                     "Зачем он нужен:\n"
                     + "• Это официальная бесплатная системная библиотека Microsoft (~55 МБ, ставится в Windows один раз).\n"
-                    + "• С ней лёгкая версия MagicTray весит всего ~2,3 МБ вместо ~48 МБ и обновляется в 20 раз быстрее.\n"
+                    + $"• С ней лёгкая версия MagicTray весит всего {liteSizeHint} вместо {standaloneSizeHint} и обновляется в 14 раз быстрее.\n"
                     + "• Функционал полностью одинаковый, все ваши настройки, профили и автозапуск сохранятся.\n\n"
-                    + "Если не хотите ничего дополнительно устанавливать, можно остаться на автономной версии (~48 МБ) — она уже работает полностью автономно.",
+                    + $"Если не хотите ничего дополнительно устанавливать, можно остаться на автономной версии ({standaloneSizeHint}) — она уже работает полностью автономно.",
                     "Why is it needed:\n"
                     + "• It is Microsoft's official free Windows system runtime (~55 MB, installed once).\n"
-                    + "• With it installed, the Lite build of MagicTray is only ~2.3 MB instead of ~48 MB and updates ~20× faster.\n"
+                    + $"• With it installed, the Lite build of MagicTray is only {liteSizeHint} instead of {standaloneSizeHint} and updates ~14× faster.\n"
                     + "• Features are 100% identical, and all your settings, profiles, and autostart are preserved.\n\n"
-                    + "If you prefer not to install anything extra, you can simply stay on the Standalone build (~48 MB).",
+                    + $"If you prefer not to install anything extra, you can simply stay on the Standalone build ({standaloneSizeHint}).",
                     "为什么需要安装它：\n"
                     + "• 这是微软官方免费的 Windows 运行库（约 55 MB，只需安装一次）。\n"
-                    + "• 安装后，MagicTray 轻量版体积仅约 2.3 MB（独立版约 48 MB），更新下载快 20 倍。\n"
+                    + $"• 安装后，MagicTray 轻量版体积仅 {liteSizeHint}（独立版 {standaloneSizeHint}），更新下载快 14 倍。\n"
                     + "• 功能完全一致，您的所有设置、配置方案与开机自启都会完整保留。\n\n"
-                    + "如不想额外安装组件，继续使用当前独立完整版（约 48 MB）即可。"),
+                    + $"如不想额外安装组件，继续使用当前独立完整版（{standaloneSizeHint}）即可。"),
                 Font = ThemePalette.BaseFont,
                 AutoSize = true,
                 MaximumSize = new Size(contentWidth, 0),
@@ -2422,6 +2426,34 @@ internal sealed class DriverManagerForm : Form
         catch { return "—"; }
     }
 
+    internal static string FormatBuildSizeLabel(AppBuildFlavor flavor)
+    {
+        double? measuredMb = null;
+        try
+        {
+            if (flavor == ApplicationUpdateService.CurrentBuildFlavor
+                && Environment.ProcessPath is { Length: > 0 } exePath
+                && File.Exists(exePath))
+            {
+                double mb = new FileInfo(exePath).Length / (1024.0 * 1024.0);
+                if (mb is >= 1.0 and <= 200.0)
+                    measuredMb = mb;
+            }
+        }
+        catch { }
+
+        if (flavor == AppBuildFlavor.Lite)
+        {
+            double val = measuredMb ?? 3.5;
+            string ru = val.ToString("0.0", new System.Globalization.CultureInfo("ru-RU"));
+            string en = val.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+            return L.T($"~{ru} МБ", $"~{en} MB", $"约 {en} MB");
+        }
+
+        int standaloneVal = measuredMb is { } m ? Math.Max(10, (int)Math.Round(m)) : 48;
+        return L.T($"~{standaloneVal} МБ", $"~{standaloneVal} MB", $"约 {standaloneVal} MB");
+    }
+
     private const int WmSetRedraw = 0x000B;
 
     [DllImport("user32.dll")]
@@ -2470,7 +2502,6 @@ internal sealed class DriverManagerForm : Form
 
         protected override void OnLayout(LayoutEventArgs levent)
         {
-            base.OnLayout(levent);
             if (!IsCollapsed)
                 LayoutVerticalChildren();
         }
@@ -2513,10 +2544,12 @@ internal sealed class DriverManagerForm : Form
                     continue;
 
                 y += c.Margin.Top;
+                int targetX = Padding.Left + c.Margin.Left;
                 int childW = Math.Max(1, availW - c.Margin.Horizontal);
                 var pref = c.GetPreferredSize(new Size(childW, 0));
                 int childH = Math.Max(c.MinimumSize.Height, pref.Height);
-                c.SetBounds(Padding.Left + c.Margin.Left, y, childW, childH, BoundsSpecified.All);
+                if (c.Left != targetX || c.Top != y || c.Width != childW || c.Height != childH)
+                    c.SetBounds(targetX, y, childW, childH, BoundsSpecified.All);
                 if (c is VerticalStackPanel nested)
                     nested.LayoutVerticalChildren();
                 y += childH + c.Margin.Bottom;

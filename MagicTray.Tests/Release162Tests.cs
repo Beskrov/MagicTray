@@ -936,4 +936,95 @@ public sealed class Release162Tests
     }
 
     private static int HotkeysTabForScreenshot() => TrayCommandPopup.HotkeysTabIndex;
+
+    [Theory]
+    [InlineData(0, 3600u)]
+    [InlineData(2000, 3000u)]
+    [InlineData(3000, 3600u)]
+    [InlineData(3800, 4400u)]
+    [InlineData(4500, 4400u)]
+    public void GpuController_ComputeAdaptiveGamingCapMhz_ScalesFromBaseClock(int baseMhz, uint expectedAcMhz)
+    {
+        Assert.Equal(expectedAcMhz, GpuController.ComputeAdaptiveGamingCapMhz(baseMhz));
+    }
+
+    [Fact]
+    public void GpuController_FormatGamingCapGhz_FormatsWithInvariantDecimalDot()
+    {
+        Assert.Equal("3.6", GpuController.FormatGamingCapGhz(3600));
+        Assert.Equal("4.4", GpuController.FormatGamingCapGhz(4400));
+        Assert.Equal("3.0", GpuController.FormatGamingCapGhz(3000));
+    }
+
+    [Fact]
+    public void TrayCommandPopup_DisposedSafetyGuards_DoNotThrow()
+    {
+        using var popup = TrayCommandPopup.CreateForModalGuardTest();
+        _ = popup.Handle;
+        popup.Show();
+        popup.Close();
+        popup.Dispose();
+
+        popup.RequestSafeClose(forceEvenIfPinned: true);
+        popup.RestoreFocusForTest();
+        TrayCommandPopup.CloseIfUnpinned();
+        TrayCommandPopup.CloseIfOpen();
+        using var scope = TrayCommandPopup.SuppressAutoCloseScope();
+        Assert.True(popup.IsDisposed);
+    }
+
+    [Fact]
+    public void StyledTrayMenuPopup_QuickHeaderItem_EvaluatesChildrenFactoryLazilyOnce()
+    {
+        int evalCount = 0;
+        var entry = new CapturedTrayMenuEntry("Option", true, false, false, null, null, null);
+        var item = new StyledTrayMenuPopup.QuickHeaderItem(
+            "profiles",
+            "Profiles",
+            OnClick: null,
+            IsActive: false,
+            ChildrenFactory: () =>
+            {
+                evalCount++;
+                return [entry];
+            });
+
+        Assert.True(item.HasChildren);
+        Assert.Equal(0, evalCount);
+
+        var first = item.ResolveChildren();
+        var second = item.ResolveChildren();
+        Assert.Equal(1, evalCount);
+        Assert.Same(first, second);
+        Assert.Single(first!);
+    }
+
+    [Fact]
+    public void DriverManagerForm_LayoutAndLiteBuildSize_FixDoublingAndOutdatedLabel()
+    {
+        var origLang = L.OverrideForTests;
+        try
+        {
+            foreach (var lang in new[] { AppLanguage.Russian, AppLanguage.English, AppLanguage.Chinese })
+            {
+                L.OverrideForTests = lang;
+                string lite = DriverManagerForm.FormatBuildSizeLabel(AppBuildFlavor.Lite);
+                string standalone = DriverManagerForm.FormatBuildSizeLabel(AppBuildFlavor.Standalone);
+                Assert.DoesNotContain("2.3", lite);
+                Assert.DoesNotContain("2,3", lite);
+                Assert.False(string.IsNullOrWhiteSpace(standalone));
+            }
+        }
+        finally
+        {
+            L.OverrideForTests = origLang;
+        }
+
+        string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+        string src = File.ReadAllText(Path.Combine(repoRoot, "UI", "DriverManagerForm.cs"));
+        Assert.DoesNotContain("~2,3 МБ", src);
+        Assert.DoesNotContain("~2.3 MB", src);
+        Assert.DoesNotContain("约 2.3 MB", src);
+        Assert.DoesNotContain("base.OnLayout(levent);", src);
+    }
 }

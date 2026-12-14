@@ -1786,7 +1786,7 @@ internal static class GpuController
     {
         /// <summary>Стандартный буст (от сети Агрессивный; от батареи — Выкл при Авторежиме).</summary>
         Enabled = 0,
-        /// <summary>Игровой лимит без фризов: Efficient Enabled (3) + потолок частоты 3600 МГц на P/E-ядрах.</summary>
+        /// <summary>Игровой лимит без фризов: Efficient Enabled (3) + адаптивный потолок частоты под CPU (≤3.0–4.4 ГГц).</summary>
         GamingCap = 1,
         /// <summary>Мягкий буст: Efficient Enabled (3) без жёсткого потолка частоты.</summary>
         Efficient = 2,
@@ -1800,9 +1800,41 @@ internal static class GpuController
         uint AcMaxFreqMhz,
         uint DcMaxFreqMhz);
 
-    private const uint GamingCapAcMhz = 3600;
-    private const uint GamingCapDcMhz = 3000;
-    private const uint GamingCapDcAutoMhz = 2800;
+    private const uint DefaultGamingCapAcMhz = 3600;
+    private static readonly Lazy<int> CachedCpuBaseClockMhz = new(ReadCpuBaseClockMhzFromRegistry);
+
+    internal static int GetCpuBaseClockMhz() => CachedCpuBaseClockMhz.Value;
+
+    private static int ReadCpuBaseClockMhzFromRegistry()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+            if (key?.GetValue("~MHz") is { } raw)
+            {
+                int mhz = Convert.ToInt32(raw);
+                if (mhz is >= 800 and <= 6500)
+                    return mhz;
+            }
+        }
+        catch { }
+        return 0;
+    }
+
+    internal static uint ComputeAdaptiveGamingCapMhz(int baseClockMhz)
+    {
+        if (baseClockMhz <= 0)
+            return DefaultGamingCapAcMhz;
+        int raw = Math.Clamp(baseClockMhz + 600, 3000, 4400);
+        return (uint)(((raw + 50) / 100) * 100);
+    }
+
+    internal static uint CurrentGamingCapAcMhz => ComputeAdaptiveGamingCapMhz(GetCpuBaseClockMhz());
+
+    internal static string FormatGamingCapGhz(uint capMhz)
+        => (capMhz / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+
+    internal static string CurrentGamingCapGhzLabel => FormatGamingCapGhz(CurrentGamingCapAcMhz);
 
     internal enum IntegratedGpuPowerMode
     {
@@ -1912,33 +1944,47 @@ internal static class GpuController
         set => TurboBoostMode = value ? CpuTurboMode.Disabled : CpuTurboMode.Enabled;
     }
 
-    internal static TurboBoostPlanValues ResolveTurboBoostValues(CpuTurboMode mode, bool autoPowerModeEnabled) => mode switch
+    internal static TurboBoostPlanValues ResolveTurboBoostValues(
+        CpuTurboMode mode,
+        bool autoPowerModeEnabled,
+        int? baseClockMhzOverride = null)
     {
-        CpuTurboMode.GamingCap => new TurboBoostPlanValues(
-            AcBoostMode: 3, // Efficient Enabled
-            DcBoostMode: 3,
-            AcMaxFreqMhz: GamingCapAcMhz,
-            DcMaxFreqMhz: autoPowerModeEnabled ? GamingCapDcAutoMhz : GamingCapDcMhz),
-        CpuTurboMode.Efficient => new TurboBoostPlanValues(
-            AcBoostMode: 3, // Efficient Enabled
-            DcBoostMode: 3,
-            AcMaxFreqMhz: 0,
-            DcMaxFreqMhz: 0),
-        CpuTurboMode.Disabled => new TurboBoostPlanValues(
-            AcBoostMode: 0, // Disabled
-            DcBoostMode: 0,
-            AcMaxFreqMhz: 0,
-            DcMaxFreqMhz: 0),
-        _ => new TurboBoostPlanValues(
-            AcBoostMode: 2, // Aggressive
-            DcBoostMode: autoPowerModeEnabled ? 0u : 2u,
-            AcMaxFreqMhz: 0,
-            DcMaxFreqMhz: 0)
-    };
+        if (mode == CpuTurboMode.GamingCap)
+        {
+            int effectiveBase = baseClockMhzOverride ?? GetCpuBaseClockMhz();
+            uint acMax = ComputeAdaptiveGamingCapMhz(effectiveBase);
+            uint dcMax = (uint)Math.Clamp((int)acMax - 600, 2200, 3600);
+            uint dcAutoMax = (uint)Math.Clamp((int)dcMax - 200, 2000, 3400);
+            return new TurboBoostPlanValues(
+                AcBoostMode: 3, // Efficient Enabled
+                DcBoostMode: 3,
+                AcMaxFreqMhz: acMax,
+                DcMaxFreqMhz: autoPowerModeEnabled ? dcAutoMax : dcMax);
+        }
+
+        return mode switch
+        {
+            CpuTurboMode.Efficient => new TurboBoostPlanValues(
+                AcBoostMode: 3, // Efficient Enabled
+                DcBoostMode: 3,
+                AcMaxFreqMhz: 0,
+                DcMaxFreqMhz: 0),
+            CpuTurboMode.Disabled => new TurboBoostPlanValues(
+                AcBoostMode: 0, // Disabled
+                DcBoostMode: 0,
+                AcMaxFreqMhz: 0,
+                DcMaxFreqMhz: 0),
+            _ => new TurboBoostPlanValues(
+                AcBoostMode: 2, // Aggressive
+                DcBoostMode: autoPowerModeEnabled ? 0u : 2u,
+                AcMaxFreqMhz: 0,
+                DcMaxFreqMhz: 0)
+        };
+    }
 
     internal static string GetTurboBoostModeShortLabel(CpuTurboMode mode) => mode switch
     {
-        CpuTurboMode.GamingCap => L.T("Игровой (≤3.6 ГГц)", "Gaming (≤3.6 GHz)", "游戏限频 (≤3.6 GHz)"),
+        CpuTurboMode.GamingCap => L.T($"Игровой (≤{CurrentGamingCapGhzLabel} ГГц)", $"Gaming (≤{CurrentGamingCapGhzLabel} GHz)", $"游戏限频 (≤{CurrentGamingCapGhzLabel} GHz)"),
         CpuTurboMode.Efficient => L.T("Мягкий (Efficient)", "Efficient", "高效节能"),
         CpuTurboMode.Disabled => L.T("Выкл.", "Off", "关闭"),
         _ => L.T("Полный", "Full", "全开")
@@ -1947,9 +1993,9 @@ internal static class GpuController
     internal static string GetTurboBoostModeToast(CpuTurboMode mode, bool autoPowerModeEnabled) => mode switch
     {
         CpuTurboMode.GamingCap => L.T(
-            "Turbo Boost: Игровой (до 3.6 ГГц, Efficient) — меньше нагрев без подвисаний.",
-            "Turbo Boost: Gaming cap (up to 3.6 GHz, Efficient) — cooler CPU without stutters.",
-            "CPU 睿频：游戏模式（最高 3.6 GHz，高效）— 降温且不卡顿。"),
+            $"Turbo Boost: Игровой (до {CurrentGamingCapGhzLabel} ГГц, Efficient) — меньше нагрев без подвисаний.",
+            $"Turbo Boost: Gaming cap (up to {CurrentGamingCapGhzLabel} GHz, Efficient) — cooler CPU without stutters.",
+            $"CPU 睿频：游戏模式（最高 {CurrentGamingCapGhzLabel} GHz，高效）— 降温且不卡顿。"),
         CpuTurboMode.Efficient => L.T(
             "Turbo Boost: Мягкий (Efficient Enabled) — плавный буст без лишних пиков.",
             "Turbo Boost: Efficient Enabled — smoother boost without aggressive spikes.",
@@ -2945,8 +2991,23 @@ internal static class GpuController
         }
     }
 
+    private static IReadOnlyList<int>? _cachedRefreshRates;
+    private static long _refreshRatesCacheTick;
+    private const long RefreshRatesCacheTtlMs = 5_000;
+
+    internal static void InvalidateRefreshRatesCache()
+    {
+        Interlocked.Exchange(ref _refreshRatesCacheTick, 0);
+        _cachedRefreshRates = null;
+    }
+
     internal static IReadOnlyList<int> GetSupportedRefreshRates()
     {
+        long now = Environment.TickCount64;
+        long cachedAt = Interlocked.Read(ref _refreshRatesCacheTick);
+        if (_cachedRefreshRates is { } cached && cachedAt != 0 && (now - cachedAt) < RefreshRatesCacheTtlMs)
+            return cached;
+
         var result = new SortedSet<int>();
         try
         {
@@ -2980,7 +3041,10 @@ internal static class GpuController
             }
         }
         catch { }
-        return result.ToList();
+        var list = result.ToList();
+        _cachedRefreshRates = list;
+        Interlocked.Exchange(ref _refreshRatesCacheTick, now == 0 ? 1 : now);
+        return list;
     }
 
     internal static int GetCurrentRefreshRate()
@@ -2999,6 +3063,7 @@ internal static class GpuController
 
     private static bool TryApplyDisplayFrequency(string dev, DEVMODE current, int targetHz)
     {
+        InvalidateRefreshRatesCache();
         current.dmDisplayFrequency = targetHz;
         current.dmFields = 0x00400000;
         int rc;
@@ -3006,6 +3071,7 @@ internal static class GpuController
             rc = ChangeDisplaySettingsEx(dev, ref current, IntPtr.Zero, 0x00000001, IntPtr.Zero);
         if (rc == 0)
         {
+            InvalidateRefreshRatesCache();
             ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
             return true;
         }
@@ -3024,6 +3090,7 @@ internal static class GpuController
                     fallbackRc = ChangeDisplaySettingsEx(dev, ref probe, IntPtr.Zero, 0x00000001, IntPtr.Zero);
                 if (fallbackRc == 0)
                 {
+                    InvalidateRefreshRatesCache();
                     ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
                     return true;
                 }

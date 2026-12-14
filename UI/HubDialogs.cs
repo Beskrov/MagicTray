@@ -551,7 +551,7 @@ internal static class HubDialogs
         cmbTurbo.Items.AddRange(new object[]
         {
             L.T("Включён (стандартный)", "Enabled (standard)", "开启（标准）"),
-            L.T("Игровой (до 3.6 ГГц — отдаёт TDP графике)", "Gaming cap (≤3.6 GHz — frees TDP for GPU)", "游戏限频（≤3.6 GHz — 为显卡释放功耗）"),
+            L.T($"Игровой (до {GpuController.CurrentGamingCapGhzLabel} ГГц — отдаёт TDP графике)", $"Gaming cap (≤{GpuController.CurrentGamingCapGhzLabel} GHz — frees TDP for GPU)", $"游戏限频（≤{GpuController.CurrentGamingCapGhzLabel} GHz — 为显卡释放功耗）"),
             L.T("Мягкий (Efficient Enabled)", "Efficient Enabled", "高效节能模式"),
             L.T("Отключён (макс. тишина / батарея)", "Disabled (max quiet / battery)", "完全关闭（最静音/续航）")
         });
@@ -618,9 +618,9 @@ internal static class HubDialogs
             igpuExtraControls.Add(btnHubIgpuApp);
         }
         igpuExtraControls.Add(hub.MakeHint(L.T(
-            "Совет для игр: режим «Игровой (≤3.6 ГГц)» снижает нагрев процессора и отдаёт общий теплопакет видеокарте (как RTX, так и встроенной Intel Arc / AMD Radeon).",
-            "Gaming tip: \"Gaming cap (≤3.6 GHz)\" reduces CPU heat and frees shared TDP for the GPU (both RTX and integrated Intel Arc / AMD Radeon).",
-            "游戏建议：「游戏限频 (≤3.6 GHz)」可降低 CPU 发热并将功耗让给显卡（RTX 或 Intel Arc / AMD 核显）。")));
+            $"Совет для игр: режим «Игровой (≤{GpuController.CurrentGamingCapGhzLabel} ГГц)» снижает нагрев процессора и отдаёт общий теплопакет видеокарте (как RTX, так и встроенной Intel Arc / AMD Radeon).",
+            $"Gaming tip: \"Gaming cap (≤{GpuController.CurrentGamingCapGhzLabel} GHz)\" reduces CPU heat and frees shared TDP for the GPU (both RTX and integrated Intel Arc / AMD Radeon).",
+            $"游戏建议：「游戏限频 (≤{GpuController.CurrentGamingCapGhzLabel} GHz)」可降低 CPU 发热并将功耗让给显卡（RTX 或 Intel Arc / AMD 核显）。")));
 
         hub.AddSection(
             L.T("Процессор (CPU) и встроенная графика (iGPU)", "CPU & Integrated GPU (iGPU)", "处理器 (CPU) 与核显 (iGPU)"),

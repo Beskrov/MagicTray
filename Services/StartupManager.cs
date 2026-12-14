@@ -44,11 +44,26 @@ internal static class StartupManager
         }
     }
 
+    private static long _elevatedTaskCacheTick;
+    private static bool _elevatedTaskCached;
+    private const long ElevatedTaskCacheTtlMs = 60_000;
+
+    internal static void InvalidateElevatedTaskCache()
+    {
+        Interlocked.Exchange(ref _elevatedTaskCacheTick, 0);
+    }
+
     internal static bool IsElevatedStartupTaskInstalled()
     {
+        long now = Environment.TickCount64;
+        long cachedAt = Interlocked.Read(ref _elevatedTaskCacheTick);
+        if (cachedAt != 0 && (now - cachedAt) < ElevatedTaskCacheTtlMs)
+            return _elevatedTaskCached;
+
         dynamic? service = null;
         dynamic? folder = null;
         dynamic? task = null;
+        bool installed = false;
         try
         {
             var serviceType = Type.GetTypeFromProgID("Schedule.Service");
@@ -58,11 +73,11 @@ internal static class StartupManager
             service.Connect();
             folder = service.GetFolder("\\");
             task = folder.GetTask(ElevatedStartupTaskName);
-            return Convert.ToBoolean(task.Enabled);
+            installed = Convert.ToBoolean(task.Enabled);
         }
         catch
         {
-            return false;
+            installed = false;
         }
         finally
         {
@@ -70,6 +85,9 @@ internal static class StartupManager
             if (folder is not null && Marshal.IsComObject(folder)) Marshal.FinalReleaseComObject(folder);
             if (service is not null && Marshal.IsComObject(service)) Marshal.FinalReleaseComObject(service);
         }
+        _elevatedTaskCached = installed;
+        Interlocked.Exchange(ref _elevatedTaskCacheTick, now == 0 ? 1 : now);
+        return installed;
     }
 
     internal static bool SetElevatedStartupTask(bool enabled)
@@ -103,6 +121,7 @@ internal static class StartupManager
                 catch { }
                 try { folder.DeleteTask(ElevatedStartupTaskName, 0); } catch { }
                 HardwareSettings.ElevatedStartupTaskEnabled = false;
+                InvalidateElevatedTaskCache();
                 if (wasInstalled && restoreNormalRun)
                 {
                     string? exe = Environment.ProcessPath;
@@ -139,6 +158,7 @@ internal static class StartupManager
 
             folder.RegisterTaskDefinition(ElevatedStartupTaskName, definition, 6, null, null, 3, null);
             HardwareSettings.ElevatedStartupTaskEnabled = true;
+            InvalidateElevatedTaskCache();
 
             // Удаляем обычный Run и ярлык, чтобы при входе не запускались две копии.
             try
@@ -359,6 +379,7 @@ internal static class StartupManager
             File.Delete(LegacyShortcutPath);
             if (IsElevatedStartupTaskInstalled())
                 SetElevatedStartupTask(false, restoreNormalRun: false);
+            InvalidateElevatedTaskCache();
         }
     }
 

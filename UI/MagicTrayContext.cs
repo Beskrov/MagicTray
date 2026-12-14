@@ -1466,10 +1466,10 @@ internal sealed class MagicTrayContext : ApplicationContext
                     @checked: curTurbo == GpuController.CpuTurboMode.Enabled,
                     tooltip: L.T("Полная частота CPU от сети (Агрессивный). От батареи при «Автоэкономии от батареи» буст отключается.", "Full CPU boost on AC (Aggressive). On battery, Auto battery saver disables boost.", "插电时全速睿频（激进）；使用电池且开启“电池自动省电”时关闭睿频。"));
                 turboSub.AddItem(
-                    L.T("Игровой (до 3.6 ГГц, без фризов)", "Gaming (up to 3.6 GHz, stutter-free)", "游戏限频（最高 3.6 GHz，无卡顿）"),
+                    L.T($"Игровой (до {GpuController.CurrentGamingCapGhzLabel} ГГц, без фризов)", $"Gaming (up to {GpuController.CurrentGamingCapGhzLabel} GHz, stutter-free)", $"游戏限频（最高 {GpuController.CurrentGamingCapGhzLabel} GHz，无卡顿）"),
                     () => SetTurboMode(GpuController.CpuTurboMode.GamingCap),
                     @checked: curTurbo == GpuController.CpuTurboMode.GamingCap,
-                    tooltip: L.T("Режим Efficient Enabled + потолок 3.6 ГГц: срезает пики нагрева и сохраняет плавный frame-time.", "Efficient Enabled + 3.6 GHz cap: cuts heat spikes and keeps smooth gaming frame times.", "高效睿频 + 3.6 GHz 上限：降低温度峰值，同时保持游戏帧时间稳定。"));
+                    tooltip: L.T($"Режим Efficient Enabled + потолок {GpuController.CurrentGamingCapGhzLabel} ГГц: срезает пики нагрева и сохраняет плавный frame-time.", $"Efficient Enabled + {GpuController.CurrentGamingCapGhzLabel} GHz cap: cuts heat spikes and keeps smooth gaming frame times.", $"高效睿频 + {GpuController.CurrentGamingCapGhzLabel} GHz 上限：降低温度峰值，同时保持游戏帧时间稳定。"));
                 turboSub.AddItem(
                     L.T("Мягкий буст (Efficient)", "Efficient boost", "高效睿频 (Efficient)"),
                     () => SetTurboMode(GpuController.CpuTurboMode.Efficient),
@@ -3072,14 +3072,14 @@ internal sealed class MagicTrayContext : ApplicationContext
 
     private StyledTrayMenuPopup? _styledTrayMenu;
     private int _tickerTipRotation;
+    private (int HealthPercent, int? Cycles)? _cachedBatteryTicker;
+    private long _cachedBatteryTickerTick;
+    private const long BatteryTickerCacheTtlMs = 300_000;
 
-    private IReadOnlyList<StyledTrayMenuPopup.QuickHeaderItem> BuildStyledQuickHeaderItems(bool hasDgpu)
+    private IReadOnlyList<StyledTrayMenuPopup.QuickHeaderItem> BuildStyledQuickHeaderItems(bool hasDgpu, bool cameraOff)
     {
         var ids = TrayMenuVisibility.GetQuickHeaderIds(HardwareCapabilities.Current);
         var list = new List<StyledTrayMenuPopup.QuickHeaderItem>(ids.Count);
-        bool cameraOff = CameraMuteController.ReadHonorCameraStatusRaw() == 0
-            || CameraMuteController.IsWindowsPrivacyCameraDenied()
-            || (CameraMuteController.TryGetCameraPnpDisabledState() == true);
 
         IReadOnlyList<CapturedTrayMenuEntry>? ExtractChildren(string sectionId)
         {
@@ -3105,7 +3105,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                     list.Add(new(id, tipText, () => ShowCommandPopup(0), IsActive: false));
                     break;
                 case "profiles":
-                    list.Add(new(id, tipText, () => _systemProfiles.ShowManagerDialog(), IsActive: _systemProfiles.ActiveSlot >= 0, Children: ExtractChildren("profiles")));
+                    list.Add(new(id, tipText, () => _systemProfiles.ShowManagerDialog(), IsActive: _systemProfiles.ActiveSlot >= 0, ChildrenFactory: () => ExtractChildren("profiles")));
                     break;
                 case "power_mode":
                 case "igpu_mode":
@@ -3118,7 +3118,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                 case "keep_awake":
                 {
                     string sectionKey = id.Equals("color_profile", StringComparison.OrdinalIgnoreCase) ? "color_profiles" : id;
-                    if (ExtractChildren(sectionKey) is { Count: > 0 } children)
+                    if (IsSectionApplicable(sectionKey, hasDgpu)
+                        && (sectionKey != "refresh_rate" || GpuController.GetSupportedRefreshRates().Count > 1))
                     {
                         bool active = id.ToLowerInvariant() switch
                         {
@@ -3128,7 +3129,8 @@ internal sealed class MagicTrayContext : ApplicationContext
                             "power_mode" => HardwareSettings.PerformanceModeActive || HardwareSettings.HunterModeActive,
                             _ => false
                         };
-                        list.Add(new(id, tipText, null, IsActive: active, Children: children));
+                        string capturedKey = sectionKey;
+                        list.Add(new(id, tipText, null, IsActive: active, ChildrenFactory: () => ExtractChildren(capturedKey)));
                     }
                     break;
                 }
@@ -3183,7 +3185,7 @@ internal sealed class MagicTrayContext : ApplicationContext
         return list;
     }
 
-    private IReadOnlyList<StyledTrayMenuPopup.TickerItem> BuildStyledTickerItems(bool hasDgpu)
+    private IReadOnlyList<StyledTrayMenuPopup.TickerItem> BuildStyledTickerItems(bool hasDgpu, bool camOff)
     {
         if (!HardwareSettings.ExperimentalStyledTrayTickerEnabled)
             return [];
@@ -3256,9 +3258,6 @@ internal sealed class MagicTrayContext : ApplicationContext
                 IsWarning: true));
         }
 
-        bool camOff = CameraMuteController.ReadHonorCameraStatusRaw() == 0
-            || CameraMuteController.IsWindowsPrivacyCameraDenied()
-            || (CameraMuteController.TryGetCameraPnpDisabledState() == true);
         if (camOff)
         {
             items.Add(new(
@@ -3266,8 +3265,16 @@ internal sealed class MagicTrayContext : ApplicationContext
                 HandleCameraKey));
         }
 
-        // Уровень 3: Краткое здоровье АКБ и ротация полезных подсказок под текущий ПК
-        if (ExtendedTools.BatteryHealthReader.Read() is { DesignedMwh: > 0 } bh)
+        // Уровень 3: Краткое здоровье АКБ (с кэшем на 5 мин) и ротация полезных подсказок под текущий ПК
+        long nowTick = Environment.TickCount64;
+        if (_cachedBatteryTickerTick == 0 || (nowTick - _cachedBatteryTickerTick) >= BatteryTickerCacheTtlMs)
+        {
+            _cachedBatteryTicker = ExtendedTools.BatteryHealthReader.Read() is { DesignedMwh: > 0 } fresh
+                ? (fresh.HealthPercent, fresh.Cycles)
+                : null;
+            _cachedBatteryTickerTick = nowTick == 0 ? 1 : nowTick;
+        }
+        if (_cachedBatteryTicker is { } bh)
         {
             string cyc = bh.Cycles.HasValue ? $", {bh.Cycles.Value} " + L.T("ц.", "cyc.", "次") : "";
             items.Add(new(
@@ -3342,10 +3349,13 @@ internal sealed class MagicTrayContext : ApplicationContext
             try
             {
                 bool hasDgpu = _cachedHasDgpu ??= GpuController.HasDiscreteGpu();
+                bool cameraOff = CameraMuteController.ReadHonorCameraStatusRaw() == 0
+                    || CameraMuteController.IsWindowsPrivacyCameraDenied()
+                    || (CameraMuteController.ShouldUseHardPnpDisable() && CameraMuteController.TryGetCameraPnpDisabledState() == true);
                 using var menu = CreateMenu();
                 var entries = menu.ExportEntries();
-                var quickItems = BuildStyledQuickHeaderItems(hasDgpu);
-                var tickerItems = BuildStyledTickerItems(hasDgpu);
+                var quickItems = BuildStyledQuickHeaderItems(hasDgpu, cameraOff);
+                var tickerItems = BuildStyledTickerItems(hasDgpu, cameraOff);
 
                 var popup = new StyledTrayMenuPopup(
                     quickItems,

@@ -402,7 +402,7 @@ public sealed class Release160Tests
             L.OverrideForTests = AppLanguage.Russian;
 
             Assert.Equal(
-                "CPU ≤3.6 · dGPU +90/+300",
+                $"CPU ≤{GpuController.CurrentGamingCapGhzLabel} · dGPU +90/+300",
                 LiveTelemetryMiniMonitorForm.FormatTuningSummary(
                     GpuController.CpuTurboMode.GamingCap,
                     hasDiscreteGpu: true,

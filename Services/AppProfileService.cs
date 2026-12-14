@@ -810,7 +810,7 @@ internal sealed class AppProfileService : IDisposable
         var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         cmbTurbo.Items.AddRange([
             L.T("Не менять", "Do not change", "不更改"),
-            L.T("Игровой (≤3.6 ГГц, без фризов)", "Gaming (≤3.6 GHz, stutter-free)", "游戏限频 (≤3.6 GHz)"),
+            L.T($"Игровой (≤{GpuController.CurrentGamingCapGhzLabel} ГГц, без фризов)", $"Gaming (≤{GpuController.CurrentGamingCapGhzLabel} GHz, stutter-free)", $"游戏限频 (≤{GpuController.CurrentGamingCapGhzLabel} GHz)"),
             L.T("Включён (стандартный)", "Enabled (standard)", "开启（标准）"),
             L.T("Мягкий буст (Efficient)", "Efficient", "高效节能"),
             L.T("Отключён полностью", "Disabled", "完全关闭")

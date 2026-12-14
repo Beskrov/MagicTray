@@ -118,18 +118,20 @@ public class HardwareSimulationTests
             Assert.Equal(2600, quiet.CpuMaxFreqMhz);
             Assert.Equal(100, quiet.CpuMaxThrottlePercent);
 
+            int expectedDgpuCap = (int)GpuController.CurrentGamingCapAcMhz;
+            int expectedIgpuCap = Math.Max(2800, expectedDgpuCap - 200);
             if (hw.HasDiscreteNvidiaGpu)
             {
                 Assert.True(gaming.ApplyGpuOc);
                 Assert.Equal(ProfileDgpuAction.Enable, gaming.DgpuAction);
-                Assert.Equal(3600, gaming.CpuMaxFreqMhz);
+                Assert.Equal(expectedDgpuCap, gaming.CpuMaxFreqMhz);
                 Assert.Equal(ProfileDgpuAction.Disable, battery.DgpuAction);
             }
             else
             {
                 Assert.False(gaming.ApplyGpuOc);
                 Assert.Equal(ProfileDgpuAction.Unchanged, gaming.DgpuAction);
-                Assert.Equal(3400, gaming.CpuMaxFreqMhz);
+                Assert.Equal(expectedIgpuCap, gaming.CpuMaxFreqMhz);
                 Assert.Equal(GpuController.IntegratedGpuPowerMode.MaxPerformance, gaming.IgpuMode);
                 Assert.Equal(ProfileDgpuAction.Unchanged, battery.DgpuAction);
             }
@@ -270,7 +272,7 @@ public class HardwareSimulationTests
         Assert.Equal(TrayMenuPlacement.Main, layout["igpu_mode"]);
 
         Assert.False(presets[2].ApplyGpuOc);
-        Assert.Equal(3400, presets[2].CpuMaxFreqMhz);
+        Assert.Equal(Math.Max(2800, (int)GpuController.CurrentGamingCapAcMhz - 200), presets[2].CpuMaxFreqMhz);
         Assert.Equal(GpuController.IntegratedGpuPowerMode.MaxPerformance, presets[2].IgpuMode);
         Assert.Equal(-2, presets[2].RefreshRateHz);
     }
@@ -341,11 +343,12 @@ public class HardwareSimulationTests
         var rtxHw = HardwareCapabilities.Classify(HardwareCapabilities.KnownModelArchetypes[0].Probe);
         var rtxPresets = SystemProfileService.CreateHardwareDefaults(rtxHw);
         string rtxGamingDesc = SystemProfileService.DescribeProfileShort(rtxPresets[2], rtxHw);
-        Assert.Contains("3600", rtxGamingDesc);
+        string expectedCapToken = GpuController.CurrentGamingCapAcMhz.ToString();
+        Assert.Contains(expectedCapToken, rtxGamingDesc);
         Assert.Contains("HUNTER", rtxGamingDesc);
         Assert.Contains(L.T("Разгон GPU", "GPU OC", "显卡超频"), rtxGamingDesc);
         Assert.Contains(L.T("dGPU: Вкл.", "dGPU: On", "独显：开"), rtxGamingDesc);
-        Assert.DoesNotContain("• ≤3600", rtxGamingDesc);
+        Assert.DoesNotContain($"• ≤{expectedCapToken}", rtxGamingDesc);
 
         var amdSpec = HardwareCapabilities.KnownModelArchetypes.Single(s => s.DisplayName.Contains("7840HS"));
         var amdHw = HardwareCapabilities.Classify(amdSpec.Probe);

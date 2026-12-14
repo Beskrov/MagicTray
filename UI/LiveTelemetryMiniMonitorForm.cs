@@ -1743,7 +1743,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
         string cpuPart = turboMode switch
         {
             GpuController.CpuTurboMode.Enabled => "CPU Turbo",
-            GpuController.CpuTurboMode.GamingCap => "CPU ≤3.6",
+            GpuController.CpuTurboMode.GamingCap => $"CPU ≤{GpuController.CurrentGamingCapGhzLabel}",
             GpuController.CpuTurboMode.Efficient => "CPU Eff.",
             GpuController.CpuTurboMode.Disabled => "CPU NoTurbo",
             _ => "CPU ?"

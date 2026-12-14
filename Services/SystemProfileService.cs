@@ -196,14 +196,21 @@ internal sealed class SystemProfileService : IDisposable
     /// </summary>
     internal static (int MaxFreqMhz, int EppPercent, int MaxThrottlePercent) GetRecommendedCpuTuningForTurboMode(
         GpuController.CpuTurboMode mode,
-        bool hasDiscreteGpu) => mode switch
+        bool hasDiscreteGpu,
+        int? baseClockMhzOverride = null) => mode switch
     {
         GpuController.CpuTurboMode.Enabled => (0, 0, 100),
-        GpuController.CpuTurboMode.GamingCap => (hasDiscreteGpu ? 3600 : 3400, hasDiscreteGpu ? 25 : 20, 100),
+        GpuController.CpuTurboMode.GamingCap => (ComputeGamingProfileMaxMhz(hasDiscreteGpu, baseClockMhzOverride), hasDiscreteGpu ? 25 : 20, 100),
         GpuController.CpuTurboMode.Efficient => (0, 50, 100),
         GpuController.CpuTurboMode.Disabled => (0, 85, 100),
         _ => (0, -1, 0)
     };
+
+    private static int ComputeGamingProfileMaxMhz(bool hasDiscreteGpu, int? baseClockMhzOverride = null)
+    {
+        int acCap = (int)GpuController.ComputeAdaptiveGamingCapMhz(baseClockMhzOverride ?? GpuController.GetCpuBaseClockMhz());
+        return hasDiscreteGpu ? acCap : Math.Max(2800, acCap - 200);
+    }
 
     internal static string DescribeEffectiveCpuProfile(
         GpuController.CpuTurboMode? mode,
@@ -234,7 +241,13 @@ internal sealed class SystemProfileService : IDisposable
         else if (maxFreqMhz > 0)
             freqDesc = L.T($"потолок {maxFreqMhz} МГц (приоритет у поля «Потолок CPU»)", $"cap {maxFreqMhz} MHz (from MHz field)", $"上限 {maxFreqMhz} MHz（优先采用下方上限）");
         else if (mode == GpuController.CpuTurboMode.GamingCap)
-            freqDesc = L.T("потолок 3600 МГц от сети (встроенный в «Игровой» при 0)", "3600 MHz AC cap (Gaming built-in at 0)", "插电 3600 MHz（游戏模式内置默认值）");
+        {
+            uint builtInCap = GpuController.CurrentGamingCapAcMhz;
+            freqDesc = L.T(
+                $"потолок {builtInCap} МГц от сети (встроенный в «Игровой» при 0)",
+                $"{builtInCap} MHz AC cap (Gaming built-in at 0)",
+                $"插电 {builtInCap} MHz（游戏模式内置默认值）");
+        }
         else
             freqDesc = L.T("без потолка МГц", "uncapped MHz", "不限频");
 
@@ -301,8 +314,8 @@ internal sealed class SystemProfileService : IDisposable
             Enabled = true,
             PowerMode = highPerfBiosMode,
             CpuTurboMode = GpuController.CpuTurboMode.GamingCap,
-            // На моделях с dGPU отдаём теплопакет RTX (≤3.6 ГГц), на моделях с iGPU — встроенной графике Arc/Radeon (≤3.4 ГГц).
-            CpuMaxFreqMhz = hasDgpu ? 3600 : 3400,
+            // На моделях с dGPU отдаём теплопакет RTX (адаптивный потолок под CPU), на моделях с iGPU оставляем небольшой запас (-200 МГц).
+            CpuMaxFreqMhz = ComputeGamingProfileMaxMhz(hasDgpu),
             CpuEppPercent = hasDgpu ? 25 : 20,
             CpuMaxThrottlePercent = 100,
             IgpuMode = hasDgpu ? GpuController.IntegratedGpuPowerMode.Balanced : GpuController.IntegratedGpuPowerMode.MaxPerformance,
@@ -1323,7 +1336,7 @@ internal sealed class SystemProfileService : IDisposable
                 GpuController.CpuTurboMode.Efficient => L.T("Турбобуст: Мягкий", "Turbo Boost: Efficient", "睿频：节能"),
                 GpuController.CpuTurboMode.GamingCap => p.CpuMaxFreqMhz > 0
                     ? L.T($"Турбобуст: Игровой (≤{p.CpuMaxFreqMhz} МГц)", $"Turbo Boost: Gaming (≤{p.CpuMaxFreqMhz} MHz)", $"睿频：游戏限频 (≤{p.CpuMaxFreqMhz} MHz)")
-                    : L.T("Турбобуст: Игровой (≤3.6 ГГц)", "Turbo Boost: Gaming (≤3.6 GHz)", "睿频：游戏限频 (≤3.6 GHz)"),
+                    : L.T($"Турбобуст: Игровой (≤{GpuController.CurrentGamingCapGhzLabel} ГГц)", $"Turbo Boost: Gaming (≤{GpuController.CurrentGamingCapGhzLabel} GHz)", $"睿频：游戏限频 (≤{GpuController.CurrentGamingCapGhzLabel} GHz)"),
                 _ => ""
             };
             if (turboText.Length > 0)
@@ -1406,15 +1419,16 @@ internal sealed class SystemProfileService : IDisposable
             || name.Equals("Gaming", StringComparison.OrdinalIgnoreCase)
             || name.Equals("游戏模式", StringComparison.OrdinalIgnoreCase))
         {
+            string gamingCapStr = GpuController.FormatGamingCapGhz((uint)ComputeGamingProfileMaxMhz(hw.HasDiscreteNvidiaGpu));
             return hw.HasDiscreteNvidiaGpu
                 ? L.T(
-                    "Зачем: отдаёт теплопакет видеокарте RTX (потолок CPU 3.6 ГГц убирает лишний нагрев и троттлинг + включает безопасный разгон GPU) ради более высокого и ровного FPS.",
-                    "Why: frees shared thermal headroom for the RTX GPU (3.6 GHz CPU cap prevents thermal throttling + enables safe GPU OC) for steadier, higher gaming FPS.",
-                    "设计思路：限制 CPU 峰值在 3.6 GHz 并开启安全显卡超频，把共享散热功耗让给独立显卡，换取更稳更高的游戏帧率。")
+                    $"Зачем: отдаёт теплопакет видеокарте RTX (потолок CPU {gamingCapStr} ГГц убирает лишний нагрев и троттлинг + включает безопасный разгон GPU) ради более высокого и ровного FPS.",
+                    $"Why: frees shared thermal headroom for the RTX GPU ({gamingCapStr} GHz CPU cap prevents thermal throttling + enables safe GPU OC) for steadier, higher gaming FPS.",
+                    $"设计思路：限制 CPU 峰值在 {gamingCapStr} GHz 并开启安全显卡超频，把共享散热功耗让给独立显卡，换取更稳更高的游戏帧率。")
                 : L.T(
-                    "Зачем: отдаёт теплопакет встроенной графике (потолок CPU 3.4 ГГц убирает лишний нагрев и троттлинг) ради более ровного FPS в играх.",
-                    "Why: frees shared thermal headroom for the integrated GPU (3.4 GHz CPU cap prevents throttling) for steadier gaming FPS.",
-                    "设计思路：限制 CPU 峰值在 3.4 GHz，把共享散热功耗留给核显，换取更稳的游戏帧率。");
+                    $"Зачем: отдаёт теплопакет встроенной графике (потолок CPU {gamingCapStr} ГГц убирает лишний нагрев и троттлинг) ради более ровного FPS в играх.",
+                    $"Why: frees shared thermal headroom for the integrated GPU ({gamingCapStr} GHz CPU cap prevents throttling) for steadier gaming FPS.",
+                    $"设计思路：限制 CPU 峰值在 {gamingCapStr} GHz，把共享散热功耗留给核显，换取更稳的游戏帧率。");
         }
 
         if (name.Equals("Максимум (Работа)", StringComparison.OrdinalIgnoreCase)
@@ -2067,29 +2081,32 @@ internal sealed class SystemProfileService : IDisposable
                 "Фирменный теплопакет и кривая вентиляторов в BIOS:\n• Умный — баланс тишины и скорости\n• Произв. — повышенная мощность от розетки\n• HUNTER — максимум мощности и оборотов (нужен штатный БП).",
                 "Firmware power limit & fan curve:\n• Smart — balanced\n• Performance — higher AC wattage\n• HUNTER — peak power & fan speed (requires original charger).",
                 "BIOS 功耗与风扇策略：\n• 智能 — 均衡\n• 高性能 — 插电提高功耗\n• HUNTER — 极限性能与高风速（需原装电源）。"));
+        uint gamingDefaultCap = GpuController.CurrentGamingCapAcMhz;
+        int acCap = ComputeGamingProfileMaxMhz(hasDiscreteGpu: true);
+        int igpuCap = ComputeGamingProfileMaxMhz(hasDiscreteGpu: false);
         AddRow(L.T("CPU Turbo Boost:", "CPU Turbo Boost:", "CPU 睿频模式："), cmbTurbo, L.T(
             "Управляет политикой Turbo Boost Windows (PERFBOOSTMODE) и при переключении подставляет рекомендуемые значения в поля ниже (их можно донастроить вручную):\n" +
             "• Вкл. (стандартный) — Aggressive, 0 МГц (без потолка), EPP 0 (для рендера и тяжёлой работы CPU)\n" +
-            "• Игровой — Efficient, потолок 3600/3400 МГц, EPP 25/20 (отдаёт теплопакет видеокарте в играх)\n" +
+            $"• Игровой — Efficient, потолок {acCap}/{igpuCap} МГц, EPP 25/20 (отдаёт теплопакет видеокарте в играх)\n" +
             "• Мягкий — Efficient, 0 МГц (плавный авто-буст), EPP 50\n" +
             "• Отключён — Disabled (только базовая частота), EPP 85.\n\n" +
             "Приоритет: если в поле «Потолок CPU (МГц)» указано число > 0, действует именно оно; если 0 — используется потолок выбранного режима.",
             "Controls Windows PERFBOOSTMODE and auto-fills recommended values in the fields below when changed (you can still customize them manually):\n" +
             "• Enabled — Aggressive, 0 MHz (uncapped), EPP 0 (best for heavy CPU work)\n" +
-            "• Gaming — Efficient, 3600/3400 MHz cap, EPP 25/20 (frees thermal headroom for GPU in games)\n" +
+            $"• Gaming — Efficient, adaptive MHz cap ({acCap}/{igpuCap} MHz), EPP 25/20 (frees thermal headroom for GPU in games)\n" +
             "• Efficient — Efficient, 0 MHz (smooth boost), EPP 50\n" +
             "• Disabled — base clock only, EPP 85.\n\n" +
             "Priority: a non-zero CPU max MHz value overrides the preset cap; 0 uses the selected Turbo mode's default.",
             "控制 Windows 睿频策略 (PERFBOOSTMODE)，切换时会自动填充下方推荐数值（仍可手动微调）：\n" +
             "• 开启（标准）— Aggressive，0 MHz（不限频），EPP 0（适合 CPU 重载办公）\n" +
-            "• 游戏模式 — Efficient，3600/3400 MHz 上限，EPP 25/20（为显卡留出散热功耗空间）\n" +
+            $"• 游戏模式 — Efficient，{acCap}/{igpuCap} MHz 上限，EPP 25/20（为显卡留出散热功耗空间）\n" +
             "• 高效节能 — Efficient，0 MHz（平滑升频），EPP 50\n" +
             "• 关闭 — 仅基础频率，EPP 85。\n\n" +
             "优先级：下方 MHz 上限大于 0 时优先生效；为 0 时遵循所选睿频模式的默认上限。"));
         AddRow(L.T("Потолок CPU (МГц, 0=авто):", "CPU max MHz (0=auto):", "CPU 上限 (MHz, 0=自动)："), maxMhzWrap, L.T(
-            "Ограничивает максимальную частоту процессора (PROCFREQMAX, в МГц) и имеет приоритет над встроенным лимитом режима Turbo Boost при значении > 0.\n0 = по умолчанию режима (без потолка для «Вкл.»/«Мягкий», 3600 МГц для «Игровой»).",
-            "Caps maximum CPU frequency (PROCFREQMAX, MHz) and overrides the Turbo preset when > 0.\n0 = mode default (uncapped for Enabled/Efficient, 3600 MHz for Gaming).",
-            "限制 CPU 最高频率 (PROCFREQMAX, MHz)，大于 0 时优先覆盖睿频预设上限。\n0 = 使用模式默认（标准/节能为不限频，游戏模式为 3600 MHz）。"));
+            $"Ограничивает максимальную частоту процессора (PROCFREQMAX, в МГц) и имеет приоритет над встроенным лимитом режима Turbo Boost при значении > 0.\n0 = по умолчанию режима (без потолка для «Вкл.»/«Мягкий», {gamingDefaultCap} МГц для «Игровой»).",
+            $"Caps maximum CPU frequency (PROCFREQMAX, MHz) and overrides the Turbo preset when > 0.\n0 = mode default (uncapped for Enabled/Efficient, {gamingDefaultCap} MHz for Gaming).",
+            $"限制 CPU 最高频率 (PROCFREQMAX, MHz)，大于 0 时优先覆盖睿频预设上限。\n0 = 使用模式默认（标准/节能为不限频，游戏模式为 {gamingDefaultCap} MHz）。"));
         tip.SetToolTip(numMaxMhz, L.T(
             "0 = по умолчанию режима (полная частота в «Вкл.»). Число > 0 принудительно задаёт потолок МГц (приоритетнее пресета Turbo).",
             "0 = mode default (uncapped in Enabled). Any value > 0 enforces an explicit MHz cap (takes priority over the Turbo preset).",

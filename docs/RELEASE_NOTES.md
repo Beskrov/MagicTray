@@ -1,3 +1,33 @@
+## MagicTray v1.6.3
+
+Stability, responsiveness, and UI layout update: eliminates a `TrayCommandPopup` `ObjectDisposedException` crash, makes CPU `GamingCap` adaptive per processor base clock, accelerates tray menu and Control Deck opening, and fixes BIOS row doubling during app updates.
+
+### Highlights (EN)
+- **Control Deck Stability & Smooth Profile Refresh (`TrayCommandPopup`):**
+  - Eliminated `ObjectDisposedException` crashes when closing or switching away from the Control Deck: button click actions that close the popup (`CloseAndRun`) and `Deactivate` / focus auto-close (`RequestDeferredClose`) now hide immediately and defer `Close()` until WinForms unwinds message dispatch, and all `async` hardware toggle handlers re-check `IsDisposed || Disposing || _closePending` after awaiting.
+  - Updated `RunModalChild` (`beforeShowRestore`) so Session Profile buttons sync **before** re-showing the Control Deck using `WM_SETREDRAW` and `SuspendLayout`/`ResumeLayout`, eliminating post-edit flicker.
+- **Adaptive CPU Gaming Cap (`GamingCap`):**
+  - Replaced hardcoded `3.6 / 3.4 GHz` (`3600 / 3400 MHz`) with adaptive targets calculated from `CentralProcessor\0\~MHz` (`ComputeAdaptiveGamingCapMhz`, `3.0–4.4 GHz` range) so high-base CPUs like AMD Ryzen 7 7840HS aren't capped below optimal frequencies.
+- **Faster Tray Menu & Control Deck Open (`StyledTrayMenuPopup`, `MagicTrayContext`, `StartupManager`):**
+  - Cached Task Scheduler COM checks (`IsElevatedStartupTaskInstalled`, 60s TTL), display refresh rate enumeration (5s TTL), and ticker battery health reads (5m TTL); evaluated quick-header submenus lazily on click (`ChildrenFactory`); added single-pass camera mute state probing; wrapped submenu navigation in `WM_SETREDRAW` with explicit control disposal.
+- **Driver Manager BIOS Row Fix & Dynamic Lite Size (`DriverManagerForm`):**
+  - Fixed visual BIOS card doubling during application update downloads by removing conflicting `Dock = DockStyle.Fill` on `VerticalStackPanel` cards, setting `AutoSize = false` on progress links, and guarding `VerticalStackPanel.OnLayout` / `SetBounds`.
+  - Replaced outdated hardcoded `~2.3 MB` Lite build labels with dynamic/current `~3.5 MB` sizing (`FormatBuildSizeLabel`).
+
+### Основные изменения (RU)
+- **Защита Пульта от `ObjectDisposedException` и плавное обновление профилей (`TrayCommandPopup`):**
+  - Устранено падение `Cannot access a disposed object. Object name: 'MagicTray.TrayCommandPopup'`: закрытие при клике на кнопки запуска внешних окон/действий (`CloseAndRun`) и при потере фокуса (`RequestDeferredClose`) теперь сразу скрывает Пульт и безопасно вызывает `Close()` после завершения обработки сообщения WinForms, а все `async`-переключатели (`dGPU`, `BIOS`, `Fn-Lock`, камера и др.) проверяют `IsDisposed || Disposing || _closePending` после ожидания.
+  - После закрытия редактора профилей список кнопок теперь перестраивается **до** повторного показа Пульта (`beforeShowRestore` + `WM_SETREDRAW` + `SuspendLayout`), без заметного подёргивания.
+- **Адаптивный игровой лимит CPU (`GamingCap`):**
+  - Вместо жёстко зашитых `3.6 / 3.4 ГГц` (`3600 / 3400 МГц`) игровой порог теперь вычисляется автоматически по базовой частоте процессора (`~MHz` из реестра, диапазон `3.0–4.4 ГГц`), чтобы не зажимать процессоры с высокой базовой частотой вроде AMD Ryzen 7 7840HS.
+- **Ускорение открытия компактного трея и Пульта (`StyledTrayMenuPopup`, `MagicTrayContext`, `StartupManager`):**
+  - Добавлено кэширование проверки повышенной задачи автозапуска в Планировщике Windows (`60 с` TTL — без лишних COM-вызовов при каждом ПКМ/ЛКМ), списка частот экрана (`5 с` TTL) и здоровья батареи для бегущей строки (`5 мин` TTL), отложенное построение подменю верхних иконок (`ChildrenFactory`), однократная проверка статуса камеры и `WM_SETREDRAW` + `Dispose()` при переключении вложенных списков.
+- **Окно драйверов и BIOS (`DriverManagerForm`):**
+  - Исправлено визуальное двоение строки BIOS при скачивании обновления программы: убран конфликт `Dock = DockStyle.Fill` внутри карточек `VerticalStackPanel`, отключён `AutoSize` у ссылок прогресса и убран лишний пересчёт компоновки в `VerticalStackPanel.OnLayout`.
+  - Устаревший размер лёгкой сборки `~2,3 МБ` заменён на актуальное определение размера (`~3,5 МБ`).
+
+---
+
 ## MagicTray v1.6.2
 
 Safety, reliability, tray-first UX, integrated/discrete GPU tooling, `honorcamera.dll` (`Camera 1.0.0.38`) support, and experimental visual/window-layout upgrades.

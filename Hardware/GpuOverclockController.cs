@@ -1350,17 +1350,17 @@ internal static class GpuOverclockController
                     "• Безопасность: напряжение не повышается, лимиты мощности и температуры VBIOS сохраняются. После перезагрузки Windows частоты всегда сбрасываются в 0 / 0.\n" +
                     "• Риски: при завышенных значениях возможны артефакты или вылет игры/драйвера — просто снизьте сдвиг или нажмите «Сбросить».\n" +
                     "• Совместимость: не используйте одновременно с кривой частот MSI Afterburner. Для применения требуются права администратора.\n" +
-                    "• Совет: для макс. мощности включите режим HUNTER. При нагреве не обязательно полностью отключать Turbo Boost CPU (это может снизить стабильность кадров в играх) — лучше ограничить процессор в Пульте MagicTray (режим «Игровой ≤3.6 ГГц» или «Мягкий / Efficient») либо задать лимит мощности/температуры через ThrottleStop / Intel XTU (для Intel) или Universal x86 Tuning Utility / UXTU (для AMD Ryzen).",
+                    $"• Совет: для макс. мощности включите режим HUNTER. При нагреве не обязательно полностью отключать Turbo Boost CPU (это может снизить стабильность кадров в играх) — лучше ограничить процессор в Пульте MagicTray (режим «Игровой ≤{GpuController.CurrentGamingCapGhzLabel} ГГц» или «Мягкий / Efficient») либо задать лимит мощности/температуры через ThrottleStop / Intel XTU (для Intel) или Universal x86 Tuning Utility / UXTU (для AMD Ryzen).",
                     "• What it does: shifts P0 Core/Memory boost clocks via NVIDIA NVAPI (similar to Hunter Camp).\n" +
                     "• Safety: voltage is untouched; VBIOS power/thermal limits remain active. Clocks always reset to 0 / 0 on Windows reboot.\n" +
                     "• Risks: unstable offsets may cause artifacts or game/driver crashes — lower the offset or click Reset.\n" +
                     "• Compatibility: avoid using alongside MSI Afterburner VF-curve. Administrator rights are required to apply.\n" +
-                    "• Tip: enable HUNTER mode for max power limit. If temps run high, you don't need to fully disable CPU Turbo Boost (which can hurt 1% low FPS) — instead limit the CPU in MagicTray Control Deck (\"Gaming ≤3.6 GHz\" or \"Efficient\") or set power/thermal limits via ThrottleStop / Intel XTU (Intel) or Universal x86 Tuning Utility / UXTU (AMD Ryzen).",
+                    $"• Tip: enable HUNTER mode for max power limit. If temps run high, you don't need to fully disable CPU Turbo Boost (which can hurt 1% low FPS) — instead limit the CPU in MagicTray Control Deck (\"Gaming ≤{GpuController.CurrentGamingCapGhzLabel} GHz\" or \"Efficient\") or set power/thermal limits via ThrottleStop / Intel XTU (Intel) or Universal x86 Tuning Utility / UXTU (AMD Ryzen).",
                     "• 作用：通过 NVIDIA NVAPI 调整 P0 游戏状态的核心与显存频率（类似 Hunter Camp）。\n" +
                     "• 安全性：不提高电压，保留 VBIOS 功耗与温度限制。重启 Windows 后自动恢复默认 (0 / 0)。\n" +
                     "• 风险：频率过高可能导致画面花屏或游戏/驱动崩溃，降低数值或点击重置即可。\n" +
                     "• 兼容性：请勿与 MSI Afterburner 电压频率曲线同时使用。应用更改需要管理员权限。\n" +
-                    "• 建议：开启 HUNTER 模式以获取最大功耗上限。若温度较高，不必完全关闭 CPU 睿频（否则可能影响游戏最低帧），建议在 MagicTray 控制台限制 CPU 频率（“游戏限频 ≤3.6 GHz”或“高效模式”），或配合 ThrottleStop / Intel XTU（Intel）、Universal x86 Tuning Utility / UXTU（AMD Ryzen）限制功耗与温度。")
+                    $"• 建议：开启 HUNTER 模式以获取最大功耗上限。若温度较高，不必完全关闭 CPU 睿频（否则可能影响游戏最低帧），建议在 MagicTray 控制台限制 CPU 频率（“游戏限频 ≤{GpuController.CurrentGamingCapGhzLabel} GHz”或“高效模式”），或配合 ThrottleStop / Intel XTU（Intel）、Universal x86 Tuning Utility / UXTU（AMD Ryzen）限制功耗与温度。")
                 : L.T(
                     "На этой модели ноутбука VBIOS видеокарты заблокировал изменение частот (bIsEditable = 0). Разгон через NVAPI недоступен.",
                     "The GPU VBIOS on this laptop locks clock adjustments (bIsEditable = 0). NVAPI overclocking is unavailable.",
