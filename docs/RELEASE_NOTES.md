@@ -1,3 +1,17 @@
+## MagicTray v1.6.4
+
+Hotfix for Control Deck window launches (fixes a regression introduced in `v1.6.3`).
+
+### Highlights (EN)
+- **Control Deck Window Opening Fix (`TrayCommandPopup`):**
+  - Fixed a race in `CloseAndRun()` where `Hide()` synchronously triggered `Deactivate` → `RequestDeferredClose()`, destroying the popup handle before the queued `BeginInvoke` action could execute. Opening **Experimental**, **App Auto-Profiles**, **Help & Contacts**, **Drivers & BIOS**, **Mini-Monitor**, **Clipboard History**, **Circle to Search**, and **Noise Control** from an unpinned Control Deck now reliably executes via `SynchronizationContext.Current` after closing cleanly.
+
+### Основные изменения (RU)
+- **Срочное исправление открытия окон из Пульта (`TrayCommandPopup`):**
+  - Устранена гонка между `CloseAndRun()` и `Deactivate` (появившаяся в `v1.6.3`): вызов `Hide()` синхронно запускал `RequestDeferredClose()`, из-за чего дескриптор окна уничтожался до срабатывания отложенного действия. Теперь открытие **«Экспериментального»**, **«Автопрофилей игр»**, **«Справки и контактов»**, **«Драйверов и BIOS»**, **«Мини-монитора»**, буфера обмена и OCR из незакреплённого Пульта стабильно выполняется через `SynchronizationContext.Current` уже после безопасного закрытия окна.
+
+---
+
 ## MagicTray v1.6.3
 
 Stability, responsiveness, and UI layout update: eliminates a `TrayCommandPopup` `ObjectDisposedException` crash, makes CPU `GamingCap` adaptive per processor base clock, accelerates tray menu and Control Deck opening, and fixes BIOS row doubling during app updates.

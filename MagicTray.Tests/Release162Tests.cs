@@ -1027,4 +1027,43 @@ public sealed class Release162Tests
         Assert.DoesNotContain("约 2.3 MB", src);
         Assert.DoesNotContain("base.OnLayout(levent);", src);
     }
+
+    [Fact]
+    public void TrayCommandPopup_CloseAndRun_ExecutesActionAndClosesPopupEvenAfterDeactivate()
+    {
+        bool actionRan = false;
+        bool popupDisposed = false;
+        Exception? staEx = null;
+
+        var t = new Thread(() =>
+        {
+            try
+            {
+                using var popup = TrayCommandPopup.CreateForModalGuardTest();
+                _ = popup.Handle;
+                popup.Show();
+                popup.CloseAndRunForTest(() => actionRan = true);
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while ((!actionRan || !popup.IsDisposed) && sw.ElapsedMilliseconds < 500)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(5);
+                }
+
+                popupDisposed = popup.IsDisposed;
+            }
+            catch (Exception ex)
+            {
+                staEx = ex;
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+
+        Assert.Null(staEx);
+        Assert.True(actionRan);
+        Assert.True(popupDisposed);
+    }
 }

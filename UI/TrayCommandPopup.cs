@@ -53,6 +53,8 @@ internal sealed class TrayCommandPopup : Form
 
     internal void RestoreFocusForTest() => RestoreFocusAfterSuppressedAction();
 
+    internal void CloseAndRunForTest(Action action) => CloseAndRun(action);
+
     private void CloseSafely()
     {
         if (ReferenceEquals(_instance, this))
@@ -65,7 +67,7 @@ internal sealed class TrayCommandPopup : Form
 
     private void RequestDeferredClose(bool forceEvenIfPinned)
     {
-        if (IsDisposed || Disposing)
+        if (IsDisposed || Disposing || _closePending)
             return;
         if (_pinned && !forceEvenIfPinned)
             return;
@@ -104,6 +106,15 @@ internal sealed class TrayCommandPopup : Form
             _instance = null;
         if (Visible)
             Hide();
+        if (SynchronizationContext.Current is { } syncCtx)
+        {
+            syncCtx.Post(_ =>
+            {
+                CloseSafely();
+                action();
+            }, null);
+            return;
+        }
         if (IsHandleCreated)
         {
             try
@@ -723,7 +734,7 @@ internal sealed class TrayCommandPopup : Form
         Activated += (_, _) => _deactivatedWhileSuppressed = false;
         Deactivate += (_, _) =>
         {
-            if (IsDisposed || Disposing)
+            if (IsDisposed || Disposing || _closePending)
                 return;
 
             if (Volatile.Read(ref _modalChildDepth) > 0)

@@ -13,6 +13,13 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.6.4",
+            "2026-12-14",
+            () => L.T(
+                "• Срочный фикс открытия окон из Пульта: исправлена гонка в CloseAndRun() и Deactivate, из-за которой в v1.6.3 при нажатии в незакреплённом Пульте на «Экспериментальное…», «Автопрофили игр…», «Справка и контакты…», «Драйверы и BIOS…», «Мини-монитор…» и др. окно Пульта закрывалось до запуска отложенного действия.",
+                "• Hotfix for opening windows from Control Deck: fixed a race between CloseAndRun() and Deactivate where clicking Experimental, App Auto-Profiles, Help & Contacts, Drivers & BIOS, Mini-Monitor, or Clipboard in an unpinned Deck closed the popup HWND before the deferred action executed.",
+                "• 紧急修复从控制台打开窗口失效：修复 CloseAndRun() 与 Deactivate 之间的竞态，解决未固定控制台时点击“实验性功能”“应用自动配置”“帮助与联系”“驱动与 BIOS”等弹窗被提前关闭导致无法打开的问题。")),
+        new(
             "1.6.3",
             "2026-12-14",
             () => L.T(
