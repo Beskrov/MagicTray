@@ -67,6 +67,7 @@ internal sealed class DriverManagerForm : Form
     private ApplicationUpdateCheck? _lastAppCheck;
     private bool _initialListRendered;
     private bool _optionalExpanded;
+    private bool _screenshotMode;
     private readonly Dictionary<int, DriverRow> _driverRows = [];
     private readonly Dictionary<(int ComponentId, string Version), string> _downloadedPaths = [];
     private LinkLabel? _applicationVersion;
@@ -442,6 +443,8 @@ internal sealed class DriverManagerForm : Form
 
     private async Task InitializeAsync()
     {
+        if (_screenshotMode)
+            return;
         _ = LoadSerialNumberAsync();
         if (!_initialListRendered)
         {
@@ -608,6 +611,25 @@ internal sealed class DriverManagerForm : Form
                 SyncUpdateAllButton();
             }
         }
+    }
+
+    internal void LoadScreenshotSample(
+        string headerTitle,
+        string statusText,
+        IReadOnlyList<DriverComponent> components,
+        IReadOnlyList<DriverUpdate> updates)
+    {
+        _screenshotMode = true;
+        _modelHeader.Text = headerTitle;
+        _statusLabel.Text = statusText;
+        _statusLabel.ForeColor = updates.Count > 0 ? _updateColor : _okColor;
+        _serialBox.Text = "XXXX-XXXX-XXXX-XXXX";
+        _components = components;
+        _lastUpdates = updates;
+        _lastAppCheck = null;
+        _optionalExpanded = false;
+        RenderRows(components, updates, null);
+        SyncUpdateAllButton();
     }
 
     internal void PopulateForLayoutTest(
@@ -900,6 +922,7 @@ internal sealed class DriverManagerForm : Form
             Text = text,
             Font = SectionFont,
             ForeColor = _colors.Accent,
+            UseMnemonic = false,
             AutoSize = true,
             Margin = new Padding(S(4), first ? S(4) : S(12), S(4), S(4))
         };

@@ -490,6 +490,57 @@ internal sealed class TrayCommandPopup : Form
 
     internal static TrayCommandPopup CreateForModalGuardTest() => new(forModalGuardTest: true);
 
+    internal static TrayCommandPopup CreateForScreenshot(int initialTab)
+    {
+        Action<string> noopNotify = static _ => { };
+        Action noop = static () => { };
+        var profiles = new SystemProfileService(noopNotify, noop);
+        profiles.UseMemoryDefaultsForScreenshot(HardwareCapabilities.Current);
+        var smartBacklight = new SmartBacklightService();
+        var schedule = new BacklightScheduleService();
+        var batteryProtection = new BatteryProtectionService();
+        var keepAwake = new KeepAwakeService(noopNotify);
+        var clipboard = new ClipboardHistoryService(IntPtr.Zero);
+        var circleSearch = new CircleToSearchService(IntPtr.Zero);
+        var textLayout = new TextLayoutSwitchService(IntPtr.Zero);
+
+        var popup = new TrayCommandPopup(
+            initialTab,
+            profiles,
+            smartBacklight,
+            schedule,
+            batteryProtection,
+            keepAwake,
+            clipboard,
+            circleSearch,
+            textLayout,
+            noop,
+            noopNotify,
+            noop,
+            noop,
+            noop,
+            noop,
+            noop,
+            noop,
+            static _ => { },
+            initialPinned: true,
+            onToggleBackgroundMode: noop);
+
+        popup._focusWatchTimer?.Stop();
+        popup.FormClosed += (_, _) =>
+        {
+            textLayout.Dispose();
+            circleSearch.Dispose();
+            clipboard.Dispose();
+            keepAwake.Dispose();
+            batteryProtection.Dispose();
+            schedule.Dispose();
+            smartBacklight.Dispose();
+            profiles.Dispose();
+        };
+        return popup;
+    }
+
     internal void RunModalChildForTest(Action action, bool hideWhileOpen = false)
         => RunModalChild(action, hideWhileOpen);
 
@@ -1153,6 +1204,7 @@ internal sealed class TrayCommandPopup : Form
             Text = title,
             Font = ThemePalette.BoldFont,
             Tag = "accent",
+            UseMnemonic = false,
             AutoSize = true,
             MaximumSize = new Size(innerW, 0),
             Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)

@@ -110,6 +110,70 @@ internal sealed class StyledTrayMenuPopup : Form
             scheduleAction: null);
     }
 
+    internal static StyledTrayMenuPopup CreateForScreenshot()
+    {
+        var quick = new List<QuickHeaderItem>
+        {
+            new("open_deck", L.T("Пульт MagicTray", "Control Deck", "控制台"), static () => { }, IsActive: true),
+            new("profiles", L.T("Профили", "Profiles", "配置"), null, IsActive: true, Children:
+            [
+                new(L.T("1. От батареи (Офис)", "1. Battery (Office)", "1. 电池办公"), true, false, false, static () => { }, null, null),
+                new(L.T("3. Игровой", "3. Gaming", "3. 游戏模式"), true, true, false, static () => { }, null, null)
+            ]),
+            new("dgpu_toggle", "dGPU ON/OFF", static () => { }, IsActive: false),
+            new("charge_limit", L.T("Заряд АКБ", "Charge limit", "充电限制"), null, IsActive: true, Children:
+            [
+                new(L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"), true, true, false, static () => { }, null, null)
+            ]),
+            new("live_mini_monitor", L.T("Мини-монитор", "Mini-Monitor", "迷你监控"), static () => { }, IsActive: false),
+            new("apps_uninstall", L.T("Программы", "Programs", "程序"), static () => { }, IsActive: false)
+        };
+        var tickers = new List<TickerItem>
+        {
+            new(L.T(
+                "Умный • АКБ 84% • dGPU спит (0 Вт) • v1.6.2",
+                "Balanced • Battery 84% • dGPU D3cold • v1.6.2",
+                "智能 • 电池 84% • 独显休眠 • v1.6.2"),
+                static () => { },
+                IsWarning: false)
+        };
+        var entries = new List<CapturedTrayMenuEntry>
+        {
+            new(L.T("⊞ Пульт MagicTray (вкладки)", "⊞ Control Deck (tabs)", "⊞ MagicTray 控制台"), true, false, false, static () => { }, null, null),
+            new(L.T("Профили и производительность", "Profiles & Performance", "配置与性能"), true, true, false, null,
+                [new CapturedTrayMenuEntry(L.T("Игровой", "Gaming", "游戏模式"), true, true, false, static () => { }, null, null)],
+                null),
+            new(L.T("Заряд батареи (Офис: 70–90%)", "Battery Charge Limit (Office: 70–90%)", "电池充电上限（办公：70–90%）"), true, true, false, null,
+                [new CapturedTrayMenuEntry(L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"), true, true, false, static () => { }, null, null)],
+                null),
+            new(L.T("NVIDIA RTX 4060 (D3cold — спит)", "NVIDIA RTX 4060 (D3cold — sleeping)", "NVIDIA RTX 4060（D3cold 休眠）"), true, false, false, null,
+                [new CapturedTrayMenuEntry(L.T("Включить dGPU", "Enable dGPU", "开启独显"), true, false, false, static () => { }, null, null)],
+                null),
+            new(L.T("Подсветка и клавиатура", "Keyboard & Backlight", "键盘与背光"), true, false, false, null,
+                [new CapturedTrayMenuEntry(L.T("Авто ALS", "Auto ALS", "自动 ALS"), true, true, false, static () => { }, null, null)],
+                null),
+            new(L.T("Цветовые профили экрана", "Display Color Profiles", "屏幕色彩配置"), true, true, false, null,
+                [new CapturedTrayMenuEntry("Native", true, true, false, static () => { }, null, null)],
+                null),
+            new(L.T("Обведи и найди (OCR)...", "Circle to Search (OCR)...", "画圈搜索 (OCR)..."), true, false, false, static () => { }, null, null),
+            new(L.T("Установка и удаление программ...", "Programs & Apps...", "程序与卸载..."), true, false, false, static () => { }, null, null),
+            new(L.T("Доп. настройки", "More settings", "更多设置"), true, false, false, null,
+                [new CapturedTrayMenuEntry(L.T("Контроль шума...", "Power & noise...", "功耗与噪音..."), true, false, false, static () => { }, null, null)],
+                null,
+                TrayMenuEntryRole.MoreSettingsSubMenu)
+        };
+        return new StyledTrayMenuPopup(
+            quick,
+            tickers,
+            entries,
+            onOpenConstructor: static () => { },
+            onOpenHelp: static () => { },
+            onToggleStartup: static () => { },
+            startupEnabled: true,
+            onExit: static () => { },
+            scheduleAction: null);
+    }
+
     internal StyledTrayMenuPopup(
         IReadOnlyList<QuickHeaderItem> quickItems,
         IReadOnlyList<TickerItem> tickerItems,

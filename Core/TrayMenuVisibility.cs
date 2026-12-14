@@ -1107,6 +1107,7 @@ internal static class TrayMenuVisibility
             {
                 Text = L.T(sec.Ru, sec.En, sec.Zh),
                 Tag = supported ? null : "keep-color",
+                UseMnemonic = false,
                 AutoSize = true,
                 Anchor = AnchorStyles.Left,
                 Margin = ThemePalette.ScalePadding(form, 2, 5, 8, 4)
@@ -1153,6 +1154,7 @@ internal static class TrayMenuVisibility
                     Text = GroupTitle(sec.Group),
                     Font = ThemePalette.BoldFont,
                     Tag = "accent",
+                    UseMnemonic = false,
                     AutoSize = true,
                     Margin = ThemePalette.ScalePadding(form, 2, row == 0 ? 2 : 10, 2, 4)
                 };

@@ -792,4 +792,148 @@ public sealed class Release162Tests
         var panel60Only = panel4860 with { MinRefreshHz = 60, MaxRefreshHz = 60 };
         Assert.False(panel60Only.HasMultipleRefreshRates);
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+
+    [Fact]
+    public void CaptureReadmeScreenshots_WhenRequested()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("MAGICTRAY_CAPTURE_SCREENSHOTS"), "1", StringComparison.Ordinal))
+            return;
+
+        string? rootDir = AppContext.BaseDirectory;
+        while (!string.IsNullOrEmpty(rootDir) && !Directory.Exists(Path.Combine(rootDir, "Assets", "Screenshots")))
+            rootDir = Path.GetDirectoryName(rootDir);
+        Assert.False(string.IsNullOrWhiteSpace(rootDir), "Could not locate Assets\\Screenshots root directory.");
+
+        string screenshotsRoot = Path.Combine(rootDir!, "Assets", "Screenshots");
+        Exception? staException = null;
+        var thread = new Thread(() =>
+        {
+            var prevTheme = ThemePalette.Mode;
+            var prevStyle = HardwareSettings.ExperimentalAppStylePreset;
+            var prevTabPos = HardwareSettings.PopupTabPosition;
+            var prevLang = L.OverrideForTests;
+            try
+            {
+                try { System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false); } catch { }
+                ThemePalette.Mode = AppThemeMode.Light;
+                HardwareSettings.ExperimentalAppStylePreset = AppStylePreset.Classic;
+                HardwareSettings.PopupTabPosition = PopupTabPosition.Bottom;
+
+                static void EnsureGdiTextRendering(System.Windows.Forms.Control root)
+                {
+                    foreach (System.Windows.Forms.Control c in root.Controls)
+                    {
+                        if (c is System.Windows.Forms.ButtonBase b) b.UseCompatibleTextRendering = false;
+                        else if (c is System.Windows.Forms.Label l) l.UseCompatibleTextRendering = false;
+                        if (c.HasChildren) EnsureGdiTextRendering(c);
+                    }
+                }
+
+                static void CaptureForm(System.Windows.Forms.Form form, string outPath)
+                {
+                    form.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+                    form.Location = new System.Drawing.Point(40, 40);
+                    _ = form.Handle;
+                    EnsureGdiTextRendering(form);
+                    ThemePalette.Apply(form);
+                    form.PerformLayout();
+                    form.Show();
+                    System.Windows.Forms.Application.DoEvents();
+                    Thread.Sleep(60);
+                    System.Windows.Forms.Application.DoEvents();
+
+                    int w = Math.Max(1, form.Width);
+                    int h = Math.Max(1, form.Height);
+                    using var bmp = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    bool printed = false;
+                    if (form.FormBorderStyle != System.Windows.Forms.FormBorderStyle.None)
+                    {
+                        using var g = System.Drawing.Graphics.FromImage(bmp);
+                        IntPtr hdc = g.GetHdc();
+                        try
+                        {
+                            printed = PrintWindow(form.Handle, hdc, 2);
+                        }
+                        finally
+                        {
+                            g.ReleaseHdc(hdc);
+                        }
+                    }
+                    if (!printed)
+                        form.DrawToBitmap(bmp, new System.Drawing.Rectangle(0, 0, w, h));
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                    bmp.Save(outPath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+
+                static void CaptureForLang(AppLanguage lang, string targetDir)
+                {
+                    L.OverrideForTests = lang;
+
+                    using (var deckMain = TrayCommandPopup.CreateForScreenshot(0))
+                        CaptureForm(deckMain, Path.Combine(targetDir, "deck_main.png"));
+
+                    using (var deckGpu = TrayCommandPopup.CreateForScreenshot(1))
+                        CaptureForm(deckGpu, Path.Combine(targetDir, "deck_gpu.png"));
+
+                    using (var deckHotkeys = TrayCommandPopup.CreateForScreenshot(HotkeysTabForScreenshot()))
+                        CaptureForm(deckHotkeys, Path.Combine(targetDir, "deck_hotkeys.png"));
+
+                    using (var trayMenu = StyledTrayMenuPopup.CreateForScreenshot())
+                        CaptureForm(trayMenu, Path.Combine(targetDir, "tray_menu.png"));
+
+                    using (var trayCtor = TrayMenuVisibility.BuildDialogForTest())
+                        CaptureForm(trayCtor, Path.Combine(targetDir, "tray_constructor.png"));
+
+                    var bios = new DriverComponent(23, "BIOS", "BIOS", "1.15", "DRA-XX", "HONOR MagicBook Pro 16 HUNTER");
+                    var igpu = new DriverComponent(3, "Graphics", "Graphics", "32.0.101.9175", string.Empty, "Intel(R) Arc(TM) Graphics");
+                    var dgpu = new DriverComponent(301, "NvGraphics", "NVIDIA Graphics", "32.0.16.2140", string.Empty, "NVIDIA GeForce RTX 4060 Laptop GPU");
+                    var chip = new DriverComponent(1, "Chipset", "Chipset", "10.1.47.12", string.Empty, "Intel Chipset");
+                    var wifi = new DriverComponent(15, "WiFi", "Wi-Fi", "24.90.0.3", string.Empty, "Intel Wi-Fi 6E AX211");
+                    var osd = new DriverComponent(38, "OSD", "HONOR OSD", "11.0.4.49", "APP", "HONOR OSD");
+                    DriverComponent[] comps = [bios, igpu, dgpu, chip, wifi, osd];
+                    DriverUpdate[] updates =
+                    [
+                        new(bios, "1.16", "1", "https://example.invalid/bios.zip", 1024, null, "2026-12-01", true, IsServiceRelease: true),
+                        new(igpu, "32.0.101.9175", "2", "https://example.invalid/igpu.zip", 1024, null, "2026-11-03", false),
+                        new(dgpu, "32.0.16.2140", "3", "https://example.invalid/dgpu.zip", 1024, null, "2026-10-18", false),
+                        new(chip, "10.1.47.12", "4", "https://example.invalid/chip.zip", 1024, null, "2024-07-09", false),
+                        new(wifi, "24.90.0.3", "5", "https://example.invalid/wifi.zip", 1024, null, "2026-08-15", false),
+                        new(osd, "11.0.4.69", "6", "https://example.invalid/osd.zip", 1024, null, "2026-04-23", true)
+                    ];
+                    string hdr = "HONOR MagicBook Pro 16 HUNTER  •  BIOS 1.15";
+                    string status = lang == AppLanguage.Russian
+                        ? "Каталог HONOR: найдено обновление BIOS 1.16 (Service) • остальные драйверы актуальны"
+                        : "HONOR catalog: BIOS 1.16 (Service) update available • all other drivers are up to date";
+
+                    using var drvForm = new DriverManagerForm();
+                    drvForm.LoadScreenshotSample(hdr, status, comps, updates);
+                    CaptureForm(drvForm, Path.Combine(targetDir, "drivers_bios.png"));
+                }
+
+                CaptureForLang(AppLanguage.English, screenshotsRoot);
+                CaptureForLang(AppLanguage.Russian, Path.Combine(screenshotsRoot, "ru"));
+            }
+            catch (Exception ex)
+            {
+                staException = ex;
+            }
+            finally
+            {
+                L.OverrideForTests = prevLang;
+                HardwareSettings.PopupTabPosition = prevTabPos;
+                HardwareSettings.ExperimentalAppStylePreset = prevStyle;
+                ThemePalette.Mode = prevTheme;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(staException);
+    }
+
+    private static int HotkeysTabForScreenshot() => TrayCommandPopup.HotkeysTabIndex;
 }

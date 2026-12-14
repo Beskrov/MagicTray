@@ -343,6 +343,12 @@ internal sealed class SystemProfileService : IDisposable
         return [batteryOffice, quiet, gaming, workMax, custom5];
     }
 
+    internal void UseMemoryDefaultsForScreenshot(HardwareProfile hw)
+    {
+        lock (_gate)
+            _profiles = CreateHardwareDefaults(hw);
+    }
+
     internal static bool TryMigrateLegacyPowerOrder(List<SystemProfile> profiles)
     {
         if (profiles.Count < 4)
