@@ -7,9 +7,10 @@ using System.Windows.Forms;
 namespace MagicTray;
 
 /// <summary>
-/// Автопрофили под игры и программы:
-/// при запуске выбранного .exe автоматически применяет Turbo Boost, цветовой профиль
-/// и (по желанию) HUNTER от сети, а после закрытия игры возвращает всё обратно.
+/// Автопрофили под игры и программы (v2.0):
+/// при запуске выбранного .exe временно применяет выбранный базовый профиль настроек
+/// и/или точечные параметры (BIOS, Turbo Boost, iGPU, Гц, цвет, тени, разгон/потолок/FPS dGPU),
+/// а после выхода возвращает активный системный профиль (или базовые настройки).
 /// Когда активных профилей нет — фоновый таймер не работает (0% CPU, не будит dGPU).
 /// </summary>
 internal sealed class AppProfileService : IDisposable
@@ -18,39 +19,74 @@ internal sealed class AppProfileService : IDisposable
     {
         public string ExeName { get; set; } = "";
         public bool Enabled { get; set; } = true;
+        public int? BaseSystemProfileSlot { get; set; }
+        public ProfilePowerMode PowerMode { get; set; } = ProfilePowerMode.Unchanged;
         public GpuController.CpuTurboMode? TurboMode { get; set; } = GpuController.CpuTurboMode.GamingCap;
+        public GpuController.IntegratedGpuPowerMode? IgpuMode { get; set; }
+        public int RefreshRateHz { get; set; }
         public ExtendedTools.DisplayColorPreset? ColorPreset { get; set; }
+        public ShadowBoostLevel? ShadowBoost { get; set; }
         public bool EnableHunterOnAc { get; set; }
         public int? GpuCoreMhz { get; set; }
         public int? GpuMemMhz { get; set; }
         public int? GpuClockLimitMhz { get; set; }
+        public int? GpuFpsCap { get; set; }
     }
+
+    internal sealed record EffectiveAppSettings(
+        ProfilePowerMode PowerMode,
+        GpuController.CpuTurboMode? TurboMode,
+        int CpuMaxFreqMhz,
+        int CpuEppPercent,
+        int CpuMaxThrottlePercent,
+        GpuController.IntegratedGpuPowerMode? IgpuMode,
+        int RefreshRateHz,
+        ExtendedTools.DisplayColorPreset? ColorPreset,
+        ShadowBoostLevel? ShadowBoost,
+        int? GpuCoreMhz,
+        int? GpuMemMhz,
+        int GpuClockLimitMhz,
+        int? GpuFpsCap);
 
     private static string ConfigPath => AppPaths.GetDataFile("app_profiles.json");
 
     private readonly Action<string> _notify;
     private readonly Action _updateTrayIcon;
+    private readonly SystemProfileService? _systemProfiles;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly object _gate = new();
     private readonly object _gpuOcGate = new();
     private List<AppProfile> _profiles = [];
     private string? _activeProfileExe;
+    internal bool IsOverrideActive => _activeProfileExe is not null;
+    private HonorBiosPowerMode? _savedBiosMode;
+    private bool _appliedBiosMode;
     private GpuController.CpuTurboMode? _savedTurboMode;
+    private bool _appliedTurbo;
+    private GpuController.IntegratedGpuPowerMode? _savedIgpuMode;
+    private bool _appliedIgpu;
+    private int _savedRefreshRateHz;
+    private bool _appliedRefresh;
     private ExtendedTools.DisplayColorPreset? _savedColorPreset;
-    private bool? _savedHunterActive;
+    private bool _appliedColor;
+    private ShadowBoostLevel _savedShadowBoost;
+    private bool _appliedShadow;
     private int? _savedGpuCoreMhz;
     private int? _savedGpuMemMhz;
     private bool _savedGpuOcApplied;
     private int? _savedGpuClockLimitMhz;
     private bool _savedGpuClockLimitApplied;
+    private uint? _savedGpuFpsCap;
+    private bool _savedGpuFpsCapApplied;
     private DateTime? _profileLostSinceUtc;
     private int _consecutiveHotOcTicks;
     private bool _disposed;
 
-    internal AppProfileService(Action<string> notify, Action updateTrayIcon)
+    internal AppProfileService(Action<string> notify, Action updateTrayIcon, SystemProfileService? systemProfiles = null)
     {
         _notify = notify;
         _updateTrayIcon = updateTrayIcon;
+        _systemProfiles = systemProfiles;
         _timer = new System.Windows.Forms.Timer { Interval = 4_000 };
         _timer.Tick += OnTimerTick;
         ReloadFromDisk();
@@ -346,73 +382,207 @@ internal sealed class AppProfileService : IDisposable
         });
     }
 
+    internal static EffectiveAppSettings ResolveEffectiveSettings(
+        AppProfile app,
+        SystemProfileService.SystemProfile? baseProfile,
+        HardwareProfile hw)
+    {
+        ProfilePowerMode powerMode = !hw.HasHonorWmi
+            ? ProfilePowerMode.Unchanged
+            : app.PowerMode != ProfilePowerMode.Unchanged
+                ? app.PowerMode
+                : app.EnableHunterOnAc
+                    ? ProfilePowerMode.Hunter
+                    : baseProfile?.PowerMode ?? ProfilePowerMode.Unchanged;
+
+        GpuController.CpuTurboMode? turboMode = app.TurboMode ?? baseProfile?.CpuTurboMode;
+        int maxFreqMhz = app.TurboMode.HasValue ? 0 : (baseProfile?.CpuMaxFreqMhz ?? 0);
+        int eppPercent = app.TurboMode.HasValue ? -1 : (baseProfile?.CpuEppPercent ?? -1);
+        int maxThrottlePct = app.TurboMode.HasValue ? 100 : (baseProfile?.CpuMaxThrottlePercent ?? 100);
+
+        GpuController.IntegratedGpuPowerMode? igpuMode = hw.IgpuVendor == IntegratedGpuVendor.Unknown
+            ? null
+            : (app.IgpuMode ?? baseProfile?.IgpuMode);
+
+        int refreshHz = !hw.HasMultipleRefreshRates
+            ? 0
+            : (app.RefreshRateHz != 0 ? app.RefreshRateHz : (baseProfile?.RefreshRateHz ?? 0));
+
+        ExtendedTools.DisplayColorPreset? color = app.ColorPreset ?? baseProfile?.ColorPreset;
+
+        int clockCap = 0;
+        if (hw.HasDiscreteNvidiaGpu)
+        {
+            if (app.GpuClockLimitMhz.HasValue)
+                clockCap = app.GpuClockLimitMhz.Value > 0 ? GpuOverclockController.ClampGpuClockLimitMhz(app.GpuClockLimitMhz.Value) : 0;
+            else if (baseProfile is { ApplyGpuOc: true, GpuClockLimitMhz: > 0 })
+                clockCap = GpuOverclockController.ClampGpuClockLimitMhz(baseProfile.GpuClockLimitMhz);
+        }
+
+        int? gpuCore = null;
+        int? gpuMem = null;
+        int? fpsCap = null;
+        if (hw.HasDiscreteNvidiaGpu)
+        {
+            gpuMem = app.GpuMemMhz ?? (baseProfile is { ApplyGpuOc: true } ? baseProfile.GpuMemOffsetMhz : null);
+            gpuCore = clockCap > 0
+                ? (gpuMem.HasValue || app.GpuCoreMhz.HasValue ? 0 : null)
+                : (app.GpuCoreMhz ?? (baseProfile is { ApplyGpuOc: true } ? baseProfile.GpuCoreOffsetMhz : null));
+            fpsCap = app.GpuFpsCap ?? (baseProfile is { ApplyGpuOc: true, GpuFpsCap: > 0 } ? baseProfile.GpuFpsCap : null);
+        }
+
+        return new EffectiveAppSettings(
+            PowerMode: powerMode,
+            TurboMode: turboMode,
+            CpuMaxFreqMhz: maxFreqMhz,
+            CpuEppPercent: eppPercent,
+            CpuMaxThrottlePercent: maxThrottlePct,
+            IgpuMode: igpuMode,
+            RefreshRateHz: refreshHz,
+            ColorPreset: color,
+            ShadowBoost: app.ShadowBoost,
+            GpuCoreMhz: gpuCore,
+            GpuMemMhz: gpuMem,
+            GpuClockLimitMhz: clockCap,
+            GpuFpsCap: fpsCap);
+    }
+
     private void ActivateProfile(AppProfile profile, string key)
     {
+        var hw = HardwareCapabilities.Current;
+        var baseProfile = profile.BaseSystemProfileSlot is int slot && slot >= 0
+            ? _systemProfiles?.GetProfileSlotSnapshot(slot)
+            : null;
+        var eff = ResolveEffectiveSettings(profile, baseProfile, hw);
+
         if (_activeProfileExe is null)
         {
+            _savedBiosMode = hw.HasHonorWmi ? BiosPowerModeController.GetCurrentMode(hw.SupportsHonorWinModes) : null;
+            _appliedBiosMode = false;
             _savedTurboMode = GpuController.TurboBoostMode;
+            _appliedTurbo = false;
+            _savedIgpuMode = GpuController.IgpuPowerMode;
+            _appliedIgpu = false;
+            _savedRefreshRateHz = hw.HasMultipleRefreshRates ? GpuController.GetCurrentRefreshRate() : 0;
+            _appliedRefresh = false;
             _savedColorPreset = ExtendedTools.DisplayColorManager.CurrentPreset;
-            _savedHunterActive = HardwareSettings.HunterModeActive;
+            _appliedColor = false;
+            _savedShadowBoost = DisplayShadowBoostController.CurrentLevel;
+            _appliedShadow = false;
             _savedGpuCoreMhz = GpuOverclockController.LastKnownCoreMhz;
             _savedGpuMemMhz = GpuOverclockController.LastKnownMemMhz;
             _savedGpuOcApplied = false;
             _savedGpuClockLimitMhz = GpuOverclockController.LastKnownClockLimitMhz;
             _savedGpuClockLimitApplied = false;
+            _savedGpuFpsCap = null;
+            _savedGpuFpsCapApplied = false;
         }
 
         _activeProfileExe = key;
         var appliedParts = new List<string>();
+        if (baseProfile is not null)
+            appliedParts.Add(baseProfile.Name);
 
-        if (profile.TurboMode.HasValue)
+        if (hw.HasHonorWmi
+            && eff.PowerMode != ProfilePowerMode.Unchanged
+            && (eff.PowerMode == ProfilePowerMode.Smart || PerformanceModePolicy.CanEnable(out _)))
         {
-            // Применяем временно, чтобы не затирать постоянную настройку CpuTurboMode в реестре.
-            GpuController.ApplyTemporaryCpuProfile(profile.TurboMode.Value);
-            appliedParts.Add($"Turbo: {GpuController.GetTurboBoostModeShortLabel(profile.TurboMode.Value)}");
-        }
-
-        if (profile.ColorPreset.HasValue)
-        {
-            ExtendedTools.DisplayColorManager.Apply(profile.ColorPreset.Value, silent: true);
-            appliedParts.Add($"Color: {profile.ColorPreset.Value}");
-        }
-
-        if (profile.EnableHunterOnAc
-            && GpuController.HasDiscreteGpu()
-            && SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
-            && !HardwareSettings.HunterModeActive
-            && PerformanceModePolicy.CanEnable(out _))
-        {
-            appliedParts.Add("HUNTER");
-            _ = ApplyHunterPrivilegedAsync(enable: true);
-        }
-
-        if (ShouldApplyGpuOc(
-                HardwareCapabilities.Current.HasDiscreteNvidiaGpu,
-                GpuController.IsDgpuEnabled(),
-                profile.GpuCoreMhz,
-                profile.GpuMemMhz))
-        {
-            var (c, m) = ClampProfileGpuOcTarget(profile.GpuCoreMhz, profile.GpuMemMhz, GpuOverclockController.GetEffectiveGpuName());
-            _savedGpuOcApplied = true;
-            appliedParts.Add($"dGPU OC: +{c}/+{m}");
-            ApplyGpuOcInBackground(c, m);
-        }
-
-        if (HardwareCapabilities.Current.HasDiscreteNvidiaGpu
-            && GpuController.IsDgpuEnabled()
-            && profile.GpuClockLimitMhz is > 0)
-        {
-            int targetLimit = GpuOverclockController.ClampGpuClockLimitMhz(profile.GpuClockLimitMhz.Value);
-            _savedGpuClockLimitApplied = true;
-            appliedParts.Add($"dGPU ≤{targetLimit} MHz");
-            _ = Task.Run(() =>
+            HonorBiosPowerMode targetBios = SystemProfileService.ResolveTargetBiosMode(eff.PowerMode, hw);
+            if (BiosPowerModeController.GetCurrentMode(hw.SupportsHonorWinModes) != targetBios)
             {
-                lock (_gpuOcGate)
+                _appliedBiosMode = true;
+                byte raw = BiosPowerModeController.ToRawCode(targetBios, hw.SupportsHonorWinModes);
+                appliedParts.Add(BiosPowerModeController.GetShortLabel(targetBios));
+                _ = ApplyBiosModePrivilegedAsync(raw, hw.SupportsHonorWinModes);
+            }
+        }
+
+        if (eff.TurboMode.HasValue)
+        {
+            _appliedTurbo = true;
+            uint maxFreq = (uint)Math.Max(0, eff.CpuMaxFreqMhz);
+            uint epp = eff.CpuEppPercent >= 0 ? (uint)Math.Clamp(eff.CpuEppPercent, 0, 100) : 50u;
+            uint throttle = eff.CpuMaxThrottlePercent is > 0 and <= 100 ? (uint)eff.CpuMaxThrottlePercent : 100u;
+            GpuController.ApplyTemporaryCpuProfile(eff.TurboMode.Value, maxFreq, epp, throttle);
+            appliedParts.Add($"Turbo: {GpuController.GetTurboBoostModeShortLabel(eff.TurboMode.Value)}");
+        }
+
+        if (eff.IgpuMode.HasValue)
+        {
+            _appliedIgpu = true;
+            GpuController.ApplyIntegratedGpuPowerMode(eff.IgpuMode.Value, persist: false);
+            appliedParts.Add($"iGPU: {GpuController.GetIgpuModeLabel(eff.IgpuMode.Value)}");
+        }
+
+        if (eff.RefreshRateHz != 0)
+        {
+            _appliedRefresh = true;
+            int hz = eff.RefreshRateHz switch
+            {
+                -1 => GpuController.SetDisplayRefreshRate(false),
+                -2 => GpuController.SetDisplayRefreshRate(true),
+                > 0 => GpuController.SetDisplayRefreshRateExact(eff.RefreshRateHz),
+                _ => 0
+            };
+            if (hz > 0)
+                appliedParts.Add($"{hz} Hz");
+        }
+
+        if (eff.ColorPreset.HasValue && ExtendedTools.DisplayColorManager.SupportsBuiltInPresets())
+        {
+            _appliedColor = true;
+            ExtendedTools.DisplayColorManager.Apply(eff.ColorPreset.Value, silent: true);
+            appliedParts.Add(eff.ColorPreset.Value.ToString());
+        }
+
+        if (eff.ShadowBoost.HasValue && eff.ShadowBoost.Value != DisplayShadowBoostController.CurrentLevel)
+        {
+            if (DisplayShadowBoostController.Apply(eff.ShadowBoost.Value, notify: null))
+            {
+                _appliedShadow = true;
+                appliedParts.Add(L.T($"Тени: {eff.ShadowBoost.Value}", $"Shadow: {eff.ShadowBoost.Value}", $"暗部：{eff.ShadowBoost.Value}"));
+            }
+        }
+
+        bool dgpuReady = hw.HasDiscreteNvidiaGpu && GpuController.IsDgpuEnabled();
+        if (dgpuReady)
+        {
+            if (eff.GpuClockLimitMhz > 0)
+            {
+                _savedGpuClockLimitApplied = true;
+                int targetLimit = eff.GpuClockLimitMhz;
+                appliedParts.Add($"dGPU ≤{targetLimit} MHz");
+                _ = Task.Run(() =>
                 {
-                    if (!PrivilegedHardware.TryRunGpuClockLimitTaskSync(targetLimit, Elevation.Never) && ExtendedTools.IsAdmin())
-                        GpuOverclockController.TrySetGpuClockLimitDirect(targetLimit, out _);
+                    lock (_gpuOcGate)
+                    {
+                        if (!PrivilegedHardware.TryRunGpuClockLimitTaskSync(targetLimit, Elevation.Never) && ExtendedTools.IsAdmin())
+                            GpuOverclockController.TrySetGpuClockLimitDirect(targetLimit, out _);
+                    }
+                });
+            }
+
+            if (ShouldApplyGpuOc(hw.HasDiscreteNvidiaGpu, dgpuEnabled: true, eff.GpuCoreMhz, eff.GpuMemMhz))
+            {
+                var (c, m) = ClampProfileGpuOcTarget(eff.GpuCoreMhz, eff.GpuMemMhz, GpuOverclockController.GetEffectiveGpuName());
+                if (eff.GpuClockLimitMhz > 0)
+                    c = 0;
+                _savedGpuOcApplied = true;
+                appliedParts.Add($"dGPU +{c}/+{m}");
+                ApplyGpuOcInBackground(c, m);
+            }
+
+            if (eff.GpuFpsCap.HasValue)
+            {
+                if (!_savedGpuFpsCapApplied)
+                {
+                    _savedGpuFpsCap = GpuOverclockController.TryGetGlobalFpsCap(out uint prevCap) ? prevCap : GpuOverclockController.LastKnownFpsCap;
+                    _savedGpuFpsCapApplied = true;
                 }
-            });
+                uint targetFps = (uint)Math.Max(0, eff.GpuFpsCap.Value);
+                if (GpuOverclockController.TrySetGlobalFpsCap(targetFps, out _))
+                    appliedParts.Add(targetFps == 0 ? "FPS: ∞" : $"≤{targetFps} FPS");
+            }
         }
 
         string details = appliedParts.Count > 0 ? $" ({string.Join(", ", appliedParts)})" : "";
@@ -422,21 +592,22 @@ internal sealed class AppProfileService : IDisposable
             $"应用配置已激活：{profile.ExeName}{details}"));
     }
 
-    private async Task ApplyHunterPrivilegedAsync(bool enable)
+    private async Task ApplyBiosModePrivilegedAsync(byte rawCode, bool supportsWinModes)
     {
         try
         {
-            bool ok = await PrivilegedHardware.TryRunHunterTaskAsync(enable, Elevation.Never);
+            bool ok = await PrivilegedHardware.TryRunBiosPowerModeTaskAsync(rawCode, Elevation.Never);
+            if (!ok && ExtendedTools.IsAdmin())
+                ok = BiosPowerModeController.TrySetRawMode(rawCode);
             if (ok)
             {
-                HardwareSettings.HunterModeActive = enable;
-                if (enable) HardwareSettings.PerformanceModeActive = false;
+                BiosPowerModeController.SyncStateFromRawCode(rawCode, supportsWinModes);
                 _updateTrayIcon();
             }
         }
         catch (Exception ex)
         {
-            AppLog.Error($"AppProfileService HUNTER({enable}) failed", ex);
+            AppLog.Error($"AppProfileService BIOS raw mode ({rawCode}) failed", ex);
         }
     }
 
@@ -444,27 +615,112 @@ internal sealed class AppProfileService : IDisposable
     {
         string prevExe = _activeProfileExe ?? "";
         _activeProfileExe = null;
+        var hw = HardwareCapabilities.Current;
 
-        if (_savedTurboMode.HasValue)
+        if (_appliedShadow)
         {
-            GpuController.ApplyTurboBoostPolicy();
+            _appliedShadow = false;
+            DisplayShadowBoostController.Apply(_savedShadowBoost, notify: null);
+        }
+
+        int deferredSlot = _systemProfiles?.ConsumeDeferredAutoTriggerSlot() ?? -1;
+        if (deferredSlot >= 0)
+        {
+            CleanupDgpuGameOverrides();
             _savedTurboMode = null;
-        }
-
-        if (_savedColorPreset.HasValue)
-        {
-            ExtendedTools.DisplayColorManager.Apply(_savedColorPreset.Value, silent: true);
+            _savedIgpuMode = null;
             _savedColorPreset = null;
+            _savedBiosMode = null;
+            _appliedTurbo = _appliedIgpu = _appliedRefresh = _appliedColor = _appliedBiosMode = false;
+            _systemProfiles!.ApplyProfileSlot(
+                deferredSlot,
+                L.T("после выхода из игры", "after game exit", "游戏退出后"),
+                isUnattendedAutoTrigger: true);
+            SyncTimerState();
+            return;
         }
 
-        if (_savedHunterActive.HasValue)
+        if (_systemProfiles is { ActiveSlot: >= 0 } sysProfs)
         {
-            bool targetHunter = _savedHunterActive.Value;
-            _savedHunterActive = null;
-            if (HardwareSettings.HunterModeActive != targetHunter)
-                _ = ApplyHunterPrivilegedAsync(targetHunter);
+            if (_appliedColor && _savedColorPreset.HasValue)
+                ExtendedTools.DisplayColorManager.Apply(_savedColorPreset.Value, silent: true);
+            if (_appliedRefresh && _savedRefreshRateHz > 0)
+                GpuController.SetDisplayRefreshRateExact(_savedRefreshRateHz);
+            CleanupDgpuGameOverrides();
+            _savedTurboMode = null;
+            _savedIgpuMode = null;
+            _savedColorPreset = null;
+            _savedBiosMode = null;
+            _appliedTurbo = _appliedIgpu = _appliedRefresh = _appliedColor = _appliedBiosMode = false;
+            sysProfs.ReapplyActiveSlotQuiet();
+            _notify(L.T(
+                $"Автопрофиль завершён ({prevExe}): возвращён активный профиль настроек.",
+                $"App profile ended ({prevExe}): active System Profile restored.",
+                $"应用配置已结束（{prevExe}）：已恢复当前系统配置方案。"));
+            SyncTimerState();
+            return;
         }
 
+        if (_appliedTurbo || _savedTurboMode.HasValue)
+        {
+            _appliedTurbo = false;
+            _savedTurboMode = null;
+            GpuController.ApplyTurboBoostPolicy();
+            GpuController.ResetBaselineProcessorPowerSettings();
+        }
+
+        if (_appliedIgpu && _savedIgpuMode.HasValue)
+        {
+            var restoreIgpu = _savedIgpuMode.Value;
+            _appliedIgpu = false;
+            _savedIgpuMode = null;
+            GpuController.ApplyIntegratedGpuPowerMode(restoreIgpu, persist: false);
+        }
+
+        if (_appliedRefresh && _savedRefreshRateHz > 0)
+        {
+            int hz = _savedRefreshRateHz;
+            _appliedRefresh = false;
+            _savedRefreshRateHz = 0;
+            GpuController.SetDisplayRefreshRateExact(hz);
+        }
+
+        if (_appliedColor && _savedColorPreset.HasValue)
+        {
+            var col = _savedColorPreset.Value;
+            _appliedColor = false;
+            _savedColorPreset = null;
+            ExtendedTools.DisplayColorManager.Apply(col, silent: true);
+        }
+
+        if (_appliedBiosMode && _savedBiosMode.HasValue && hw.HasHonorWmi)
+        {
+            var targetBios = _savedBiosMode.Value;
+            _appliedBiosMode = false;
+            _savedBiosMode = null;
+            if (BiosPowerModeController.GetCurrentMode(hw.SupportsHonorWinModes) != targetBios)
+            {
+                byte raw = BiosPowerModeController.ToRawCode(targetBios, hw.SupportsHonorWinModes);
+                _ = ApplyBiosModePrivilegedAsync(raw, hw.SupportsHonorWinModes);
+            }
+        }
+        else
+        {
+            _appliedBiosMode = false;
+            _savedBiosMode = null;
+        }
+
+        CleanupDgpuGameOverrides();
+
+        _notify(L.T(
+            $"Автопрофиль завершён ({prevExe}): прежние настройки восстановлены.",
+            $"App profile ended ({prevExe}): previous settings restored.",
+            $"应用配置已结束（{prevExe}）：已恢复原设置。"));
+        SyncTimerState();
+    }
+
+    private void CleanupDgpuGameOverrides()
+    {
         if (_savedGpuOcApplied)
         {
             int restoreCore = _savedGpuCoreMhz ?? 0;
@@ -480,7 +736,6 @@ internal sealed class AppProfileService : IDisposable
             }
             else if (GpuController.IsDgpuCurrentlySleeping())
             {
-                // Не будим спящую видеокарту в D3cold ради обнуления: сбросим при следующем выходе в D0.
                 if (restoreCore == 0 && restoreMem == 0)
                 {
                     GpuOverclockController.MarkPendingOcResetOnWake();
@@ -520,11 +775,18 @@ internal sealed class AppProfileService : IDisposable
             _savedGpuClockLimitMhz = null;
         }
 
-        _notify(L.T(
-            $"Автопрофиль завершён ({prevExe}): прежние настройки восстановлены.",
-            $"App profile ended ({prevExe}): previous settings restored.",
-            $"应用配置已结束（{prevExe}）：已恢复原设置。"));
-        SyncTimerState();
+        if (_savedGpuFpsCapApplied)
+        {
+            uint restoreFps = _savedGpuFpsCap ?? 0u;
+            _savedGpuFpsCapApplied = false;
+            _savedGpuFpsCap = null;
+            if (GpuController.IsDgpuEnabled())
+                GpuOverclockController.TrySetGlobalFpsCap(restoreFps, out _);
+        }
+        else
+        {
+            _savedGpuFpsCap = null;
+        }
     }
 
     internal Form BuildManagerFormForTest() => CreateManagerDialogForm();
@@ -535,6 +797,19 @@ internal sealed class AppProfileService : IDisposable
             new AppProfile { ExeName = "GameExample.exe", GpuCoreMhz = 90, GpuMemMhz = 300 },
             forceShowGpuControls: true,
             out _);
+
+    internal static Form BuildProfileEditorFormForHardwareTest(
+        HardwareProfile hwProfile,
+        IReadOnlyList<SystemProfileService.SystemProfile>? systemProfilesSnapshot = null,
+        AppProfile? existing = null,
+        bool forceShowGpuControls = false)
+        => CreateProfileEditorDialogForm(
+            existing?.ExeName ?? "GameExample.exe",
+            existing,
+            forceShowGpuControls: forceShowGpuControls,
+            out _,
+            hwOverride: hwProfile,
+            systemProfilesSnapshot: systemProfilesSnapshot);
 
     internal void ShowDialog()
     {
@@ -567,9 +842,9 @@ internal sealed class AppProfileService : IDisposable
         var lblHint = new Label
         {
             Text = L.T(
-                "При запуске указанного .exe MagicTray автоматически применит Turbo Boost, цвет, HUNTER и разгон dGPU, а после закрытия вернёт прежние настройки (или 0 / 0 МГц).",
-                "When a listed .exe starts, MagicTray applies Turbo Boost, color, HUNTER, and dGPU OC automatically, then restores previous settings (or 0 / 0 MHz) when it exits.",
-                "启动指定 .exe 时自动应用睿频、色彩、HUNTER 与显卡超频，退出后自动恢复原设置（或归零至 0 / 0 MHz）。"),
+                "При запуске выбранного .exe применяется базовый профиль настроек и ваши точечные правки (BIOS, CPU, iGPU, Гц, цвет/тени, разгон и FPS dGPU). После выхода из игры возвращается прежний профиль.",
+                "When a listed .exe launches, MagicTray applies your base System Profile plus per-app overrides (BIOS, CPU, iGPU, Hz, color/shadow, dGPU OC & FPS), then restores the previous profile on exit.",
+                "启动指定 .exe 时自动应用基础系统配置与单独微调（BIOS、CPU、核显、刷新率、色彩/暗部与独显设置），退出后恢复原配置。"),
             AutoSize = true,
             Tag = "muted",
             MaximumSize = new Size(ThemePalette.Scale(form, 600), 0),
@@ -585,18 +860,41 @@ internal sealed class AppProfileService : IDisposable
         void RefreshList()
         {
             list.Items.Clear();
+            var sysSnap = _systemProfiles?.GetProfilesSnapshot();
             lock (_gate)
             {
                 foreach (var p in _profiles)
                 {
                     string st = p.Enabled ? L.T("● ВКЛ", "● ON", "● 开") : L.T("○ ВЫКЛ", "○ OFF", "○ 关");
-                    string tb = p.TurboMode.HasValue ? GpuController.GetTurboBoostModeShortLabel(p.TurboMode.Value) : "—";
-                    string col = p.ColorPreset.HasValue ? p.ColorPreset.Value.ToString() : "—";
-                    string h = p.EnableHunterOnAc ? ", HUNTER" : "";
-                    string oc = (p.GpuCoreMhz.HasValue || p.GpuMemMhz.HasValue)
-                        ? $", dGPU +{p.GpuCoreMhz ?? 0}/+{p.GpuMemMhz ?? 0}"
-                        : "";
-                    list.Items.Add($"{st}  •  {p.ExeName}  |  Turbo: {tb}, Color: {col}{h}{oc}");
+                    var summary = new List<string>();
+                    if (p.BaseSystemProfileSlot is int sIdx && sIdx >= 0)
+                    {
+                        string pName = sysSnap is not null && sIdx < sysSnap.Count ? sysSnap[sIdx].Name : $"#{sIdx + 1}";
+                        summary.Add(L.T($"Профиль: {pName}", $"Profile: {pName}", $"方案：{pName}"));
+                    }
+                    ProfilePowerMode effBios = p.PowerMode != ProfilePowerMode.Unchanged
+                        ? p.PowerMode
+                        : (p.EnableHunterOnAc ? ProfilePowerMode.Hunter : ProfilePowerMode.Unchanged);
+                    if (effBios != ProfilePowerMode.Unchanged)
+                        summary.Add($"BIOS: {effBios}");
+                    if (p.TurboMode.HasValue)
+                        summary.Add($"CPU: {GpuController.GetTurboBoostModeShortLabel(p.TurboMode.Value)}");
+                    if (p.IgpuMode.HasValue)
+                        summary.Add($"iGPU: {GpuController.GetIgpuModeLabel(p.IgpuMode.Value)}");
+                    if (p.RefreshRateHz != 0)
+                        summary.Add(p.RefreshRateHz == -1 ? "Min Hz" : p.RefreshRateHz == -2 ? "Max Hz" : $"{p.RefreshRateHz} Hz");
+                    if (p.ColorPreset.HasValue)
+                        summary.Add(p.ColorPreset.Value.ToString());
+                    if (p.ShadowBoost.HasValue)
+                        summary.Add($"Shadow: {p.ShadowBoost.Value}");
+                    if (p.GpuClockLimitMhz is > 0)
+                        summary.Add($"dGPU ≤{p.GpuClockLimitMhz} MHz");
+                    else if (p.GpuCoreMhz.HasValue || p.GpuMemMhz.HasValue)
+                        summary.Add($"dGPU +{p.GpuCoreMhz ?? 0}/+{p.GpuMemMhz ?? 0}");
+                    if (p.GpuFpsCap is > 0)
+                        summary.Add($"≤{p.GpuFpsCap} FPS");
+                    string tail = summary.Count > 0 ? string.Join(", ", summary) : "—";
+                    list.Items.Add($"{st}  •  {p.ExeName}  |  {tail}");
                 }
             }
         }
@@ -708,12 +1006,14 @@ internal sealed class AppProfileService : IDisposable
         };
         numHold.ValueChanged += (_, _) => HardwareSettings.AppProfileHoldSeconds = (int)numHold.Value;
 
+        bool showGpuGuard = HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
         var cbThermalReset = new CheckBox
         {
             Text = L.T("Авар. сброс OC dGPU при °C:", "Thermal OC reset at °C:", "过热重置超频 (°C)："),
             Checked = HardwareSettings.GpuOcThermalResetEnabled,
             Font = ThemePalette.SmallFont,
             AutoSize = true,
+            Visible = showGpuGuard,
             Margin = ThemePalette.ScalePadding(form, 0, 3, 4, 0)
         };
         var numThermalC = new NumericUpDown
@@ -722,6 +1022,7 @@ internal sealed class AppProfileService : IDisposable
             Maximum = 92,
             Value = HardwareSettings.GpuOcThermalResetTempC,
             Enabled = cbThermalReset.Checked,
+            Visible = showGpuGuard,
             Width = ThemePalette.Scale(form, 52)
         };
         cbThermalReset.CheckedChanged += (_, _) =>
@@ -748,7 +1049,7 @@ internal sealed class AppProfileService : IDisposable
         return form;
     }
 
-    private static AppProfile? ShowAddProfileDialog(IWin32Window owner)
+    private AppProfile? ShowAddProfileDialog(IWin32Window owner)
     {
         using var ofd = new OpenFileDialog
         {
@@ -762,9 +1063,14 @@ internal sealed class AppProfileService : IDisposable
         return ShowProfileEditorDialog(owner, exeName, existing: null);
     }
 
-    private static AppProfile? ShowProfileEditorDialog(IWin32Window? owner, string exeName, AppProfile? existing)
+    private AppProfile? ShowProfileEditorDialog(IWin32Window? owner, string exeName, AppProfile? existing)
     {
-        using var dlg = CreateProfileEditorDialogForm(exeName, existing, forceShowGpuControls: false, out var buildResult);
+        using var dlg = CreateProfileEditorDialogForm(
+            exeName,
+            existing,
+            forceShowGpuControls: false,
+            out var buildResult,
+            systemProfilesSnapshot: _systemProfiles?.GetProfilesSnapshot());
         var safeOwner = ThemePalette.ResolveSafeOwner(owner);
         if (safeOwner is Form ownerForm && !ownerForm.IsDisposed)
         {
@@ -784,8 +1090,11 @@ internal sealed class AppProfileService : IDisposable
         string exeName,
         AppProfile? existing,
         bool forceShowGpuControls,
-        out Func<AppProfile> buildResult)
+        out Func<AppProfile> buildResult,
+        HardwareProfile? hwOverride = null,
+        IReadOnlyList<SystemProfileService.SystemProfile>? systemProfilesSnapshot = null)
     {
+        var hw = hwOverride ?? HardwareCapabilities.Current;
         var dlg = new Form
         {
             Text = L.T($"Профиль для {exeName}", $"Profile for {exeName}", $"{exeName} 的配置"),
@@ -796,18 +1105,109 @@ internal sealed class AppProfileService : IDisposable
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
-        dlg.Padding = ThemePalette.ScalePadding(dlg, 14);
+        dlg.Padding = ThemePalette.ScalePadding(dlg, 12);
 
         var flow = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0)
         };
 
-        flow.Controls.Add(new Label { Text = L.T("Режим Turbo Boost CPU:", "CPU Turbo Boost mode:", "CPU 睿频模式："), AutoSize = true });
-        var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        var grid = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(dlg, 0, 0, 0, 10),
+            Margin = new Padding(0)
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        int comboW = ThemePalette.Scale(dlg, 250);
+        int rowIdx = 0;
+        void AddGridRow(string labelText, Control ctrl)
+        {
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var lbl = new Label
+            {
+                Text = labelText,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Margin = ThemePalette.ScalePadding(dlg, 0, 4, 10, 2)
+            };
+            ctrl.Anchor = AnchorStyles.Left;
+            ctrl.Margin = ThemePalette.ScalePadding(dlg, 0, 2, 0, 2);
+            grid.Controls.Add(lbl, 0, rowIdx);
+            grid.Controls.Add(ctrl, 1, rowIdx);
+            rowIdx++;
+        }
+
+        // 1. Базовый профиль настроек (Вариант Б)
+        var sysSlots = systemProfilesSnapshot ?? SystemProfileService.CreateHardwareDefaults(hw);
+        var cmbBaseProfile = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbBaseProfile" };
+        cmbBaseProfile.Items.Add(L.T("Не менять (ручная настройка ниже)", "None (use overrides below)", "不切换（仅下方单独覆盖）"));
+        int selBaseIdx = 0;
+        for (int i = 0; i < sysSlots.Count; i++)
+        {
+            var sp = sysSlots[i];
+            cmbBaseProfile.Items.Add($"{sp.SlotIndex + 1}. {sp.Name}");
+            if (existing?.BaseSystemProfileSlot == sp.SlotIndex)
+                selBaseIdx = i + 1;
+        }
+        cmbBaseProfile.Width = ThemePalette.MeasureComboWidth(cmbBaseProfile, dlg, comboW);
+        cmbBaseProfile.SelectedIndex = selBaseIdx;
+        AddGridRow(L.T("Базовый профиль:", "Base System Profile:", "基础系统方案："), cmbBaseProfile);
+
+        // 2. Режим BIOS (только при наличии HONOR WMI)
+        bool showBios = hw.HasHonorWmi || forceShowGpuControls;
+        var biosChoices = new List<(ProfilePowerMode Mode, string Label)>
+        {
+            (ProfilePowerMode.Unchanged, L.T("Не менять", "Do not change", "不更改"))
+        };
+        if (hw.SupportsHonorWinModes)
+        {
+            foreach (var m in BiosPowerModeController.FiveModeOrder)
+            {
+                ProfilePowerMode mapped = m switch
+                {
+                    HonorBiosPowerMode.Smart => ProfilePowerMode.Smart,
+                    HonorBiosPowerMode.Performance => ProfilePowerMode.Performance,
+                    HonorBiosPowerMode.SilentPerformance => ProfilePowerMode.SilentPerformance,
+                    HonorBiosPowerMode.Hunter => ProfilePowerMode.Hunter,
+                    HonorBiosPowerMode.UltimateHunter => ProfilePowerMode.UltimateHunter,
+                    _ => ProfilePowerMode.Smart
+                };
+                biosChoices.Add((mapped, BiosPowerModeController.GetDisplayName(m)));
+            }
+        }
+        else
+        {
+            biosChoices.Add((ProfilePowerMode.Smart, L.T("Умный", "Smart", "智能")));
+            biosChoices.Add((ProfilePowerMode.Performance, L.T("Производительный", "Performance", "高性能")));
+            if (hw.SupportsHunterMode || forceShowGpuControls)
+                biosChoices.Add((ProfilePowerMode.Hunter, L.T("HUNTER (только от сети)", "HUNTER (AC only)", "HUNTER（仅插电）")));
+        }
+
+        var cmbPowerMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbPowerMode" };
+        foreach (var ch in biosChoices)
+            cmbPowerMode.Items.Add(ch.Label);
+        ProfilePowerMode existingPower = existing is null
+            ? ProfilePowerMode.Unchanged
+            : (existing.PowerMode != ProfilePowerMode.Unchanged
+                ? existing.PowerMode
+                : (existing.EnableHunterOnAc ? ProfilePowerMode.Hunter : ProfilePowerMode.Unchanged));
+        int selPowerIdx = biosChoices.FindIndex(c => c.Mode == existingPower);
+        cmbPowerMode.Width = ThemePalette.MeasureComboWidth(cmbPowerMode, dlg, comboW);
+        cmbPowerMode.SelectedIndex = selPowerIdx >= 0 ? selPowerIdx : 0;
+        if (showBios)
+            AddGridRow(L.T("Режим BIOS (от сети):", "BIOS power mode (AC):", "BIOS 性能模式（插电）："), cmbPowerMode);
+
+        // 3. CPU Turbo Boost
+        var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbTurbo" };
         cmbTurbo.Items.AddRange([
             L.T("Не менять", "Do not change", "不更改"),
             L.T($"Игровой (≤{GpuController.CurrentGamingCapGhzLabel} ГГц, без фризов)", $"Gaming (≤{GpuController.CurrentGamingCapGhzLabel} GHz, stutter-free)", $"游戏限频 (≤{GpuController.CurrentGamingCapGhzLabel} GHz)"),
@@ -815,22 +1215,75 @@ internal sealed class AppProfileService : IDisposable
             L.T("Мягкий буст (Efficient)", "Efficient", "高效节能"),
             L.T("Отключён полностью", "Disabled", "完全关闭")
         ]);
-        cmbTurbo.Width = ThemePalette.MeasureComboWidth(cmbTurbo, dlg, 280);
-        cmbTurbo.SelectedIndex = existing?.TurboMode switch
-        {
-            GpuController.CpuTurboMode.GamingCap => 1,
-            GpuController.CpuTurboMode.Enabled => 2,
-            GpuController.CpuTurboMode.Efficient => 3,
-            GpuController.CpuTurboMode.Disabled => 4,
-            null => existing is null ? 1 : 0,
-            _ => 1
-        };
-        flow.Controls.Add(cmbTurbo);
+        cmbTurbo.Width = ThemePalette.MeasureComboWidth(cmbTurbo, dlg, comboW);
+        cmbTurbo.SelectedIndex = existing is null
+            ? 0
+            : existing.TurboMode switch
+            {
+                GpuController.CpuTurboMode.GamingCap => 1,
+                GpuController.CpuTurboMode.Enabled => 2,
+                GpuController.CpuTurboMode.Efficient => 3,
+                GpuController.CpuTurboMode.Disabled => 4,
+                null => 0,
+                _ => 0
+            };
+        AddGridRow(L.T("CPU Turbo Boost:", "CPU Turbo Boost:", "CPU 睿频模式："), cmbTurbo);
 
-        flow.Controls.Add(new Label { Text = L.T("Цветовой профиль экрана:", "Display color profile:", "屏幕色彩配置："), AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 8, 0, 0) });
-        var cmbColor = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        // 4. Встроенная графика (iGPU)
+        bool showIgpu = hw.IgpuVendor != IntegratedGpuVendor.Unknown || forceShowGpuControls;
+        var cmbIgpu = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbIgpu" };
+        cmbIgpu.Items.AddRange([
+            L.T("Не менять", "Do not change", "不更改"),
+            GpuController.GetIgpuModeLabel(GpuController.IntegratedGpuPowerMode.MaxPerformance),
+            GpuController.GetIgpuModeLabel(GpuController.IntegratedGpuPowerMode.Balanced),
+            GpuController.GetIgpuModeLabel(GpuController.IntegratedGpuPowerMode.MaxBattery)
+        ]);
+        cmbIgpu.Width = ThemePalette.MeasureComboWidth(cmbIgpu, dlg, comboW);
+        cmbIgpu.SelectedIndex = existing?.IgpuMode switch
+        {
+            GpuController.IntegratedGpuPowerMode.MaxPerformance => 1,
+            GpuController.IntegratedGpuPowerMode.Balanced => 2,
+            GpuController.IntegratedGpuPowerMode.MaxBattery => 3,
+            _ => 0
+        };
+        if (showIgpu)
+        {
+            string igpuLbl = hw.IgpuVendor == IntegratedGpuVendor.Amd
+                ? L.T("Встройка AMD Radeon:", "AMD Radeon (iGPU):", "AMD 核显模式：")
+                : L.T("Встроенная iGPU:", "Integrated iGPU:", "核显模式：");
+            AddGridRow(igpuLbl, cmbIgpu);
+        }
+
+        // 5. Частота экрана (Гц) — скрывается при одном поддерживаемом значении
+        var supportedRates = hwOverride is null ? GpuController.GetSupportedRefreshRates() : [];
+        bool showRefresh = supportedRates.Count > 1 || hw.HasMultipleRefreshRates || forceShowGpuControls;
+        var refreshChoices = new List<(int Hz, string Label)>
+        {
+            (0, L.T("Не менять", "Do not change", "不更改")),
+            (-1, L.T("Минимальная", "Minimum", "最低刷新率")),
+            (-2, L.T("Максимальная", "Maximum", "最高刷新率"))
+        };
+        foreach (int hz in supportedRates)
+            refreshChoices.Add((hz, $"{hz} {L.T("Гц", "Hz", "Hz")}"));
+        if (existing is { RefreshRateHz: > 0 } && refreshChoices.All(c => c.Hz != existing.RefreshRateHz))
+            refreshChoices.Add((existing.RefreshRateHz, $"{existing.RefreshRateHz} {L.T("Гц", "Hz", "Hz")}"));
+
+        var cmbRefresh = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbRefresh" };
+        foreach (var rc in refreshChoices)
+            cmbRefresh.Items.Add(rc.Label);
+        int selRefresh = existing is null ? 0 : refreshChoices.FindIndex(c => c.Hz == existing.RefreshRateHz);
+        cmbRefresh.Width = ThemePalette.MeasureComboWidth(cmbRefresh, dlg, comboW);
+        cmbRefresh.SelectedIndex = selRefresh >= 0 ? selRefresh : 0;
+        if (showRefresh)
+            AddGridRow(L.T("Частота экрана (Гц):", "Refresh rate (Hz):", "屏幕刷新率 (Hz)："), cmbRefresh);
+
+        // 6. Цветовой профиль экрана (только если поддерживаются пресеты)
+        bool showColor = hwOverride is not null
+            ? (hw.IsHonorOrHuaweiDevice || forceShowGpuControls)
+            : (ExtendedTools.DisplayColorManager.SupportsBuiltInPresets() || forceShowGpuControls);
+        var cmbColor = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbColor" };
         cmbColor.Items.AddRange([L.T("Не менять", "Do not change", "不更改"), "Native", "sRGB", "DCI-P3"]);
-        cmbColor.Width = ThemePalette.MeasureComboWidth(cmbColor, dlg, 280);
+        cmbColor.Width = ThemePalette.MeasureComboWidth(cmbColor, dlg, comboW);
         cmbColor.SelectedIndex = existing?.ColorPreset switch
         {
             ExtendedTools.DisplayColorPreset.Native => 1,
@@ -838,23 +1291,35 @@ internal sealed class AppProfileService : IDisposable
             ExtendedTools.DisplayColorPreset.DciP3 => 3,
             _ => 0
         };
-        flow.Controls.Add(cmbColor);
+        if (showColor)
+            AddGridRow(L.T("Цветовой профиль:", "Color profile:", "屏幕色彩配置："), cmbColor);
 
-        bool hasNvidia = forceShowGpuControls || HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
-        var cbHunter = new CheckBox
+        // 7. Тени в шутерах (универсально для Intel / AMD)
+        var cmbShadow = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbShadow" };
+        cmbShadow.Items.AddRange([
+            L.T("Не менять", "Do not change", "不更改"),
+            L.T("Выкл", "Off", "关"),
+            L.T("Мягко", "Soft", "柔和"),
+            L.T("Сильно", "Strong", "强力")
+        ]);
+        cmbShadow.Width = ThemePalette.MeasureComboWidth(cmbShadow, dlg, comboW);
+        cmbShadow.SelectedIndex = existing?.ShadowBoost switch
         {
-            Text = L.T("Включать режим HUNTER (только от сети)", "Enable HUNTER mode (when on AC)", "插电时自动开启 HUNTER 模式"),
-            Checked = existing?.EnableHunterOnAc ?? false,
-            AutoSize = true,
-            Visible = forceShowGpuControls || GpuController.HasDiscreteGpu(),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 8, 0, 4)
+            ShadowBoostLevel.Off => 1,
+            ShadowBoostLevel.Soft => 2,
+            ShadowBoostLevel.Strong => 3,
+            _ => 0
         };
-        flow.Controls.Add(cbHunter);
+        AddGridRow(L.T("Тени (шутеры):", "Shadow boost:", "暗部提亮："), cmbShadow);
 
+        flow.Controls.Add(grid);
+
+        bool hasNvidia = forceShowGpuControls || hw.HasDiscreteNvidiaGpu;
         var cbGpuOc = new CheckBox
         {
-            Text = L.T("Разгон и потолок частоты dGPU NVIDIA при запуске", "Apply NVIDIA dGPU OC & clock cap on launch", "启动时应用 NVIDIA 显卡超频与锁频上限"),
-            Checked = existing is { } ex && (ex.GpuCoreMhz.HasValue || ex.GpuMemMhz.HasValue || ex.GpuClockLimitMhz is > 0),
+            Name = "cbGpuOc",
+            Text = L.T("Переопределить разгон / потолок / FPS NVIDIA dGPU", "Override NVIDIA dGPU OC / clock cap / FPS", "覆盖 NVIDIA 独显超频 / 锁频 / FPS 上限"),
+            Checked = existing is { } ex && (ex.GpuCoreMhz.HasValue || ex.GpuMemMhz.HasValue || ex.GpuClockLimitMhz is > 0 || ex.GpuFpsCap.HasValue),
             AutoSize = true,
             Visible = hasNvidia,
             Margin = ThemePalette.ScalePadding(dlg, 0, 6, 0, 4)
@@ -867,11 +1332,12 @@ internal sealed class AppProfileService : IDisposable
 
         var ocPanel = new FlowLayoutPanel
         {
+            Name = "ocPanel",
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             AutoSize = true,
             Visible = hasNvidia,
-            Margin = ThemePalette.ScalePadding(dlg, 14, 0, 0, 8)
+            Margin = ThemePalette.ScalePadding(dlg, 12, 0, 0, 6)
         };
 
         var ocPresetFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 4) };
@@ -887,8 +1353,8 @@ internal sealed class AppProfileService : IDisposable
             Maximum = maxCore,
             Increment = 15,
             Value = Math.Clamp(existing?.GpuCoreMhz ?? recCore, 0, maxCore),
-            Width = ThemePalette.Scale(dlg, 72),
-            Margin = ThemePalette.ScalePadding(dlg, 4, 0, 10, 0)
+            Width = ThemePalette.Scale(dlg, 68),
+            Margin = ThemePalette.ScalePadding(dlg, 4, 0, 8, 0)
         };
         var numMem = new NumericUpDown
         {
@@ -896,7 +1362,7 @@ internal sealed class AppProfileService : IDisposable
             Maximum = maxMem,
             Increment = 25,
             Value = Math.Clamp(existing?.GpuMemMhz ?? recMem, 0, maxMem),
-            Width = ThemePalette.Scale(dlg, 78),
+            Width = ThemePalette.Scale(dlg, 74),
             Margin = ThemePalette.ScalePadding(dlg, 4, 0, 0, 0)
         };
         ocNumsFlow.Controls.AddRange([
@@ -906,8 +1372,8 @@ internal sealed class AppProfileService : IDisposable
             numMem
         ]);
 
-        var clockCapFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 4, 0, 0) };
-        var cmbClockLimit = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        var capAndFpsFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 4, 0, 0) };
+        var cmbClockLimit = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbClockLimit" };
         int selClk = 0;
         for (int i = 0; i < GpuOverclockController.ClockLimitPresetsMhz.Length; i++)
         {
@@ -915,11 +1381,26 @@ internal sealed class AppProfileService : IDisposable
             cmbClockLimit.Items.Add(mhz == 0 ? L.T("Не ограничивать", "No cap", "不限制") : $"≤{mhz} {L.T("МГц", "MHz", "MHz")}");
             if (existing?.GpuClockLimitMhz == mhz) selClk = i;
         }
-        cmbClockLimit.Width = ThemePalette.MeasureComboWidth(cmbClockLimit, dlg, 130);
+        cmbClockLimit.Width = ThemePalette.MeasureComboWidth(cmbClockLimit, dlg, 128);
         cmbClockLimit.SelectedIndex = selClk;
-        clockCapFlow.Controls.AddRange([
-            new Label { Text = L.T("Макс. частота ядра (NVML):", "Max core clock (NVML):", "核心最高频率上限："), AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 4, 6, 0) },
-            cmbClockLimit
+
+        int[] fpsValues = [-1, 0, 60, 90, 120, 144, 165];
+        var cmbFpsCap = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbFpsCap" };
+        int selFps = 0;
+        for (int i = 0; i < fpsValues.Length; i++)
+        {
+            int f = fpsValues[i];
+            cmbFpsCap.Items.Add(f < 0 ? L.T("Не менять", "Unchanged", "不更改") : f == 0 ? L.T("Без лимита", "Uncapped", "不限制") : $"{f} FPS");
+            if (existing?.GpuFpsCap is { } ef && ef == f) selFps = i;
+        }
+        cmbFpsCap.Width = ThemePalette.MeasureComboWidth(cmbFpsCap, dlg, 110);
+        cmbFpsCap.SelectedIndex = selFps;
+
+        capAndFpsFlow.Controls.AddRange([
+            new Label { Text = L.T("Потолок ядра:", "Core cap:", "锁频："), AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 0, 4, 4, 0) },
+            cmbClockLimit,
+            new Label { Text = "FPS:", AutoSize = true, Margin = ThemePalette.ScalePadding(dlg, 8, 4, 4, 0) },
+            cmbFpsCap
         ]);
 
         void SyncOcEnabled()
@@ -934,6 +1415,7 @@ internal sealed class AppProfileService : IDisposable
             numCore.Enabled = on && !capActive;
             numMem.Enabled = on;
             cmbClockLimit.Enabled = on;
+            cmbFpsCap.Enabled = on;
         }
         SyncOcEnabled();
         cbGpuOc.CheckedChanged += (_, _) => SyncOcEnabled();
@@ -942,13 +1424,16 @@ internal sealed class AppProfileService : IDisposable
         btnOcGame.Click += (_, _) => { cmbClockLimit.SelectedIndex = 0; numCore.Value = Math.Clamp(recCore, 0, maxCore); numMem.Value = Math.Clamp(recMem, 0, maxMem); };
         btnOcMax.Click += (_, _) => { cmbClockLimit.SelectedIndex = 0; numCore.Value = maxCore; numMem.Value = maxMem; };
 
-        ocPanel.Controls.Add(ocPresetFlow);
-        ocPanel.Controls.Add(ocNumsFlow);
-        ocPanel.Controls.Add(clockCapFlow);
-        flow.Controls.Add(cbGpuOc);
-        flow.Controls.Add(ocPanel);
+        if (hasNvidia)
+        {
+            ocPanel.Controls.Add(ocPresetFlow);
+            ocPanel.Controls.Add(ocNumsFlow);
+            ocPanel.Controls.Add(capAndFpsFlow);
+            flow.Controls.Add(cbGpuOc);
+            flow.Controls.Add(ocPanel);
+        }
 
-        var btns = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Anchor = AnchorStyles.Right, Margin = ThemePalette.ScalePadding(dlg, 0, 4, 0, 0) };
+        var btns = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Anchor = AnchorStyles.Right, Margin = ThemePalette.ScalePadding(dlg, 0, 6, 0, 0) };
         var btnOk = new Button { Text = L.T("Сохранить", "Save", "保存"), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 10, 3, 10, 3), Margin = ThemePalette.ScalePadding(dlg, 8, 0, 0, 0), DialogResult = DialogResult.OK };
         var btnCancel = new Button { Text = L.T("Отмена", "Cancel", "取消"), AutoSize = true, Padding = ThemePalette.ScalePadding(dlg, 10, 3, 10, 3), DialogResult = DialogResult.Cancel };
         btns.Controls.AddRange([btnCancel, btnOk]);
@@ -964,6 +1449,12 @@ internal sealed class AppProfileService : IDisposable
 
         buildResult = () =>
         {
+            int? baseSlot = cmbBaseProfile.SelectedIndex > 0 && cmbBaseProfile.SelectedIndex - 1 < sysSlots.Count
+                ? sysSlots[cmbBaseProfile.SelectedIndex - 1].SlotIndex
+                : null;
+            ProfilePowerMode powerMode = showBios && cmbPowerMode.SelectedIndex >= 0 && cmbPowerMode.SelectedIndex < biosChoices.Count
+                ? biosChoices[cmbPowerMode.SelectedIndex].Mode
+                : ProfilePowerMode.Unchanged;
             GpuController.CpuTurboMode? turbo = cmbTurbo.SelectedIndex switch
             {
                 1 => GpuController.CpuTurboMode.GamingCap,
@@ -972,25 +1463,57 @@ internal sealed class AppProfileService : IDisposable
                 4 => GpuController.CpuTurboMode.Disabled,
                 _ => null
             };
-            ExtendedTools.DisplayColorPreset? color = cmbColor.SelectedIndex switch
+            GpuController.IntegratedGpuPowerMode? igpu = showIgpu
+                ? cmbIgpu.SelectedIndex switch
+                {
+                    1 => GpuController.IntegratedGpuPowerMode.MaxPerformance,
+                    2 => GpuController.IntegratedGpuPowerMode.Balanced,
+                    3 => GpuController.IntegratedGpuPowerMode.MaxBattery,
+                    _ => null
+                }
+                : null;
+            int refreshHz = showRefresh && cmbRefresh.SelectedIndex >= 0 && cmbRefresh.SelectedIndex < refreshChoices.Count
+                ? refreshChoices[cmbRefresh.SelectedIndex].Hz
+                : 0;
+            ExtendedTools.DisplayColorPreset? color = showColor
+                ? cmbColor.SelectedIndex switch
+                {
+                    1 => ExtendedTools.DisplayColorPreset.Native,
+                    2 => ExtendedTools.DisplayColorPreset.Srgb,
+                    3 => ExtendedTools.DisplayColorPreset.DciP3,
+                    _ => null
+                }
+                : null;
+            ShadowBoostLevel? shadow = cmbShadow.SelectedIndex switch
             {
-                1 => ExtendedTools.DisplayColorPreset.Native,
-                2 => ExtendedTools.DisplayColorPreset.Srgb,
-                3 => ExtendedTools.DisplayColorPreset.DciP3,
+                1 => ShadowBoostLevel.Off,
+                2 => ShadowBoostLevel.Soft,
+                3 => ShadowBoostLevel.Strong,
                 _ => null
             };
+            int? fpsCap = hasNvidia && cbGpuOc.Checked && cmbFpsCap.SelectedIndex > 0 && cmbFpsCap.SelectedIndex < fpsValues.Length
+                ? fpsValues[cmbFpsCap.SelectedIndex]
+                : null;
+            int? clockLimit = hasNvidia && cbGpuOc.Checked && cmbClockLimit.SelectedIndex > 0 && cmbClockLimit.SelectedIndex < GpuOverclockController.ClockLimitPresetsMhz.Length
+                ? GpuOverclockController.ClockLimitPresetsMhz[cmbClockLimit.SelectedIndex]
+                : null;
+
             return new AppProfile
             {
                 ExeName = exeName,
                 Enabled = existing?.Enabled ?? true,
+                BaseSystemProfileSlot = baseSlot,
+                PowerMode = powerMode,
                 TurboMode = turbo,
+                IgpuMode = igpu,
+                RefreshRateHz = refreshHz,
                 ColorPreset = color,
-                EnableHunterOnAc = cbHunter.Checked,
-                GpuCoreMhz = cbGpuOc.Checked ? (int)numCore.Value : null,
-                GpuMemMhz = cbGpuOc.Checked ? (int)numMem.Value : null,
-                GpuClockLimitMhz = cbGpuOc.Checked && cmbClockLimit.SelectedIndex > 0 && cmbClockLimit.SelectedIndex < GpuOverclockController.ClockLimitPresetsMhz.Length
-                    ? GpuOverclockController.ClockLimitPresetsMhz[cmbClockLimit.SelectedIndex]
-                    : null
+                ShadowBoost = shadow,
+                EnableHunterOnAc = powerMode == ProfilePowerMode.Hunter,
+                GpuCoreMhz = hasNvidia && cbGpuOc.Checked ? (clockLimit is > 0 ? 0 : (int)numCore.Value) : null,
+                GpuMemMhz = hasNvidia && cbGpuOc.Checked ? (int)numMem.Value : null,
+                GpuClockLimitMhz = clockLimit,
+                GpuFpsCap = fpsCap
             };
         };
 

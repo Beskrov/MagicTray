@@ -1066,4 +1066,148 @@ public sealed class Release162Tests
         Assert.True(actionRan);
         Assert.True(popupDisposed);
     }
+
+    [Fact]
+    public void AppProfileService_ResolveEffectiveSettings_MergesBaseProfileOverridesIgpuAndExcludesCoreOcWithClockCap()
+    {
+        var rtxHw = new HardwareProfile(
+            ModelName: "MagicBook Pro 16",
+            BoardName: "DRA-XX",
+            CpuName: "Intel Core Ultra 7 155H",
+            CpuVendor: CpuVendor.Intel,
+            IgpuVendor: IntegratedGpuVendor.Intel,
+            HasDiscreteNvidiaGpu: true,
+            IsHonorDevice: true,
+            HasHonorWmi: true,
+            HasGoodixTouchpad: false,
+            HasSpatialAudioApo: true,
+            HasMagneticCamera: false,
+            MinRefreshHz: 60,
+            MaxRefreshHz: 165,
+            Archetype: HonorArchetype.FlagshipNvidiaDgpu,
+            DiscreteGpuName: "NVIDIA GeForce RTX 4060 Laptop GPU",
+            Vendor: LaptopVendor.Honor);
+
+        var baseSlot = new SystemProfileService.SystemProfile
+        {
+            SlotIndex = 2,
+            Name = "Игровой",
+            PowerMode = ProfilePowerMode.Hunter,
+            CpuTurboMode = GpuController.CpuTurboMode.GamingCap,
+            CpuMaxFreqMhz = 3600,
+            CpuEppPercent = 25,
+            CpuMaxThrottlePercent = 100,
+            IgpuMode = GpuController.IntegratedGpuPowerMode.Balanced,
+            RefreshRateHz = -2,
+            ColorPreset = ExtendedTools.DisplayColorPreset.DciP3,
+            ApplyGpuOc = true,
+            GpuCoreOffsetMhz = 105,
+            GpuMemOffsetMhz = 300,
+            GpuFpsCap = 120
+        };
+
+        var app = new AppProfileService.AppProfile
+        {
+            ExeName = "cs2.exe",
+            BaseSystemProfileSlot = 2,
+            PowerMode = ProfilePowerMode.Unchanged,
+            TurboMode = null,
+            IgpuMode = GpuController.IntegratedGpuPowerMode.MaxPerformance,
+            RefreshRateHz = 165,
+            ShadowBoost = ShadowBoostLevel.Strong,
+            GpuClockLimitMhz = 1950,
+            GpuMemMhz = 400
+        };
+
+        var eff = AppProfileService.ResolveEffectiveSettings(app, baseSlot, rtxHw);
+        Assert.Equal(ProfilePowerMode.Hunter, eff.PowerMode);
+        Assert.Equal(GpuController.CpuTurboMode.GamingCap, eff.TurboMode);
+        Assert.Equal(3600, eff.CpuMaxFreqMhz);
+        Assert.Equal(GpuController.IntegratedGpuPowerMode.MaxPerformance, eff.IgpuMode);
+        Assert.Equal(165, eff.RefreshRateHz);
+        Assert.Equal(ExtendedTools.DisplayColorPreset.DciP3, eff.ColorPreset);
+        Assert.Equal(ShadowBoostLevel.Strong, eff.ShadowBoost);
+        Assert.Equal(1950, eff.GpuClockLimitMhz);
+        Assert.Equal(0, eff.GpuCoreMhz);
+        Assert.Equal(400, eff.GpuMemMhz);
+        Assert.Equal(120, eff.GpuFpsCap);
+
+        // На ноутбуке без dGPU и с одним 60 Гц режимом неподдерживаемые опции отсеиваются.
+        var genericIgpuHw = rtxHw with
+        {
+            HasDiscreteNvidiaGpu = false,
+            HasHonorWmi = false,
+            MinRefreshHz = 60,
+            MaxRefreshHz = 60,
+            IgpuVendor = IntegratedGpuVendor.Amd
+        };
+        var effGeneric = AppProfileService.ResolveEffectiveSettings(app, baseSlot, genericIgpuHw);
+        Assert.Equal(ProfilePowerMode.Unchanged, effGeneric.PowerMode);
+        Assert.Equal(0, effGeneric.RefreshRateHz);
+        Assert.Equal(0, effGeneric.GpuClockLimitMhz);
+        Assert.Null(effGeneric.GpuCoreMhz);
+        Assert.Null(effGeneric.GpuMemMhz);
+        Assert.Null(effGeneric.GpuFpsCap);
+    }
+
+    [Fact]
+    public void AppProfileService_EditorDialog_HidesUnsupportedHardwareControls()
+    {
+        Exception? staEx = null;
+        var t = new Thread(() =>
+        {
+            try
+            {
+                var singleHzGenericAmd = new HardwareProfile(
+                    ModelName: "Laptop AMD",
+                    BoardName: "GENERIC-AMD",
+                    CpuName: "AMD Ryzen 7 7840HS",
+                    CpuVendor: CpuVendor.Amd,
+                    IgpuVendor: IntegratedGpuVendor.Amd,
+                    HasDiscreteNvidiaGpu: false,
+                    IsHonorDevice: false,
+                    HasHonorWmi: false,
+                    HasGoodixTouchpad: false,
+                    HasSpatialAudioApo: false,
+                    HasMagneticCamera: false,
+                    MinRefreshHz: 60,
+                    MaxRefreshHz: 60,
+                    Archetype: HonorArchetype.GenericWindowsLaptop,
+                    Vendor: LaptopVendor.Generic);
+
+                using var dlg = AppProfileService.BuildProfileEditorFormForHardwareTest(singleHzGenericAmd);
+                Assert.NotNull(dlg.Controls.Find("cmbBaseProfile", true).SingleOrDefault());
+                Assert.NotNull(dlg.Controls.Find("cmbTurbo", true).SingleOrDefault());
+                Assert.NotNull(dlg.Controls.Find("cmbIgpu", true).SingleOrDefault());
+                Assert.NotNull(dlg.Controls.Find("cmbShadow", true).SingleOrDefault());
+                Assert.Empty(dlg.Controls.Find("cmbPowerMode", true));
+                Assert.Empty(dlg.Controls.Find("cmbRefresh", true));
+                Assert.Empty(dlg.Controls.Find("cmbColor", true));
+                Assert.Empty(dlg.Controls.Find("cbGpuOc", true));
+                Assert.Empty(dlg.Controls.Find("ocPanel", true));
+            }
+            catch (Exception ex)
+            {
+                staEx = ex;
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        Assert.Null(staEx);
+    }
+
+    [Fact]
+    public void SystemProfileService_DefersUnattendedAutoTriggerWhileAppProfileActive()
+    {
+        using var svc = new SystemProfileService(_ => { }, () => { });
+        svc.UseMemoryDefaultsForScreenshot(HardwareCapabilities.Current);
+        bool overrideActive = true;
+        svc.IsAppProfileOverrideActive = () => overrideActive;
+
+        svc.ApplyProfileSlot(3, "AC connected", isUnattendedAutoTrigger: true);
+        Assert.Equal(3, svc.DeferredAutoTriggerSlotForTest);
+        Assert.Equal(3, svc.ConsumeDeferredAutoTriggerSlot());
+        Assert.Equal(-1, svc.DeferredAutoTriggerSlotForTest);
+    }
 }

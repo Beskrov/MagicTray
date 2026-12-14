@@ -13,6 +13,16 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.6.5",
+            "2026-12-14",
+            () => L.T(
+                "• Автопрофили игр 2.0 (связка с Профилями настроек + без конфликтов): в каждом автопрофиле .exe можно выбрать «Базовый профиль» (слоты 1–5) и при необходимости точечно переопределить режим BIOS (Умный / Произв. / HUNTER / 5 режимов WIN), CPU Turbo Boost, режим встроенной графики (iGPU — включая AMD Radeon), частоту экрана (Гц), цветовой профиль, «Тени (шутеры)», а на NVIDIA dGPU — разгон, потолок частоты ядра (со взаимной блокировкой сдвигом ядра) и лимит FPS.\r\n" +
+                "• Умный откат и защита от перебивания: пока запущена игра с автопрофилем, фоновые триггеры Профилей настроек не перебивают её настройки (запоминая отложенный переход); при выходе из игры восстанавливается активный Профиль настроек или применяется отложенный триггер, а неподдерживаемые на конкретном ноутбуке параметры автоматически скрываются в окне редактора.",
+                "• App Auto-Profiles 2.0 (linked with System Profiles & zero conflicts): each per-.exe profile can now inherit a Base System Profile (slots 1–5) and optionally override BIOS power mode (Smart / Perf / HUNTER / 5 Win modes), CPU Turbo Boost, integrated GPU power mode (iGPU incl. AMD Radeon), display refresh rate (Hz), color profile, Shadow Boost, and NVIDIA dGPU OC / NVML core clock cap (mutually exclusive with core offset) / driver FPS cap.\r\n" +
+                "• Conflict-free handoff & hardware-aware UI: unattended System Profile triggers defer cleanly while a game auto-profile is active and apply on exit; otherwise exiting restores your active System Profile (or Standard baseline) cleanly without clobbering it, and unsupported controls are hidden automatically per laptop.",
+                "• 应用自动配置 2.0（联动系统方案且互不冲突）：每个 .exe 配置现可先应用基础系统方案（1–5 号槽位），再按需单独覆盖 BIOS 性能模式、CPU 睿频、核显（含 AMD Radeon）功耗模式、屏幕刷新率、色彩配置、暗部提亮以及 NVIDIA 独显超频 / 核心锁频上限 / 帧率上限。\r\n" +
+                "• 无冲突接管与按硬件自动精简界面：游戏运行时，系统方案的自动触发会自动延后至退出游戏后再执行，平时退出游戏则恢复当前激活的系统方案；不支持的硬件选项会在编辑器中自动隐藏。")),
+        new(
             "1.6.4",
             "2026-12-14",
             () => L.T(

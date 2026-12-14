@@ -130,6 +130,7 @@ internal sealed class SystemProfileService : IDisposable
     private CancellationTokenSource? _powerDebounceCts;
     private readonly Lock _powerDebounceLock = new();
     private System.Windows.Forms.Timer? _scheduleTimer;
+    private int _deferredAutoTriggerSlot = -1;
     private bool _disposed;
 
     private static volatile string? _activeProfileShortName;
@@ -138,6 +139,29 @@ internal sealed class SystemProfileService : IDisposable
     internal static string? ActiveProfileFullName => _activeProfileFullName;
 
     internal int ActiveSlot => _activeSlot;
+    internal Func<bool>? IsAppProfileOverrideActive { get; set; }
+    internal int DeferredAutoTriggerSlotForTest => Volatile.Read(ref _deferredAutoTriggerSlot);
+
+    internal int ConsumeDeferredAutoTriggerSlot()
+        => Interlocked.Exchange(ref _deferredAutoTriggerSlot, -1);
+
+    internal SystemProfile? GetProfileSlotSnapshot(int slotIndex)
+    {
+        lock (_gate)
+            return slotIndex >= 0 && slotIndex < _profiles.Count ? CloneProfile(_profiles[slotIndex]) : null;
+    }
+
+    internal bool ReapplyActiveSlotQuiet()
+    {
+        int slot = _activeSlot;
+        if (slot < 0)
+            return false;
+        SystemProfile? profile = GetProfileSlotSnapshot(slot);
+        if (profile is null)
+            return false;
+        _ = Task.Run(() => ApplyProfileCoreAsync(profile, triggerReason: null, isUnattendedAutoTrigger: true, suppressNotification: true));
+        return true;
+    }
 
     internal event Action? ActiveStateChanged;
 
@@ -786,6 +810,16 @@ internal sealed class SystemProfileService : IDisposable
 
     internal void ApplyProfileSlot(int slotIndex, string? triggerReason = null, bool isUnattendedAutoTrigger = false)
     {
+        if (isUnattendedAutoTrigger && IsAppProfileOverrideActive?.Invoke() == true)
+        {
+            Interlocked.Exchange(ref _deferredAutoTriggerSlot, slotIndex);
+            AppLog.Info($"SystemProfileService: deferred auto-trigger slot {slotIndex} ('{triggerReason}') while app profile is active.");
+            return;
+        }
+
+        if (!isUnattendedAutoTrigger)
+            Interlocked.Exchange(ref _deferredAutoTriggerSlot, -1);
+
         SystemProfile? profile;
         lock (_gate)
             profile = slotIndex >= 0 && slotIndex < _profiles.Count ? CloneProfile(_profiles[slotIndex]) : null;
@@ -798,6 +832,7 @@ internal sealed class SystemProfileService : IDisposable
 
     internal void ResetActiveProfile()
     {
+        Interlocked.Exchange(ref _deferredAutoTriggerSlot, -1);
         _activeSlot = -1;
         _activeProfileShortName = null;
         _activeProfileFullName = null;
@@ -861,7 +896,7 @@ internal sealed class SystemProfileService : IDisposable
         });
     }
 
-    private async Task ApplyProfileCoreAsync(SystemProfile p, string? triggerReason, bool isUnattendedAutoTrigger)
+    private async Task ApplyProfileCoreAsync(SystemProfile p, string? triggerReason, bool isUnattendedAutoTrigger, bool suppressNotification = false)
     {
         try
         {
@@ -1202,7 +1237,8 @@ internal sealed class SystemProfileService : IDisposable
             _updateTrayIcon();
             ActiveStateChanged?.Invoke();
 
-            _notify(FormatApplySummary(p.Name, triggerReason, appliedParts, biosSkippedNote));
+            if (!suppressNotification)
+                _notify(FormatApplySummary(p.Name, triggerReason, appliedParts, biosSkippedNote));
         }
         catch (Exception ex)
         {

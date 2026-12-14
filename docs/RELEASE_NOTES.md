@@ -1,3 +1,28 @@
+## MagicTray v1.6.5
+
+App Auto-Profiles 2.0: link per-app overrides cleanly with System Profiles, support integrated GPU / BIOS modes / refresh rate / FPS cap / Shadow Boost, hide unsupported hardware options, and eliminate conflicts with System Profile triggers.
+
+### Highlights (EN)
+- **App Auto-Profiles 2.0 (`AppProfileService` — Variant B):**
+  - **Base Profile + Overrides:** pick a **Base System Profile** (slots `1–5`) per `.exe` and keep only the fields you want to override (`BIOS power mode`, `CPU Turbo Boost`, `iGPU power mode` incl. AMD Radeon, `Refresh rate Hz`, `Color profile`, `Shadow boost`, and NVIDIA dGPU `OC / NVML core clock cap / driver FPS cap`).
+  - **Mutually Exclusive Core OC & NVML Cap:** enabling an NVML core clock cap locks core offset to `0` while keeping memory OC and FPS cap available.
+  - **Hardware-Aware UI:** hides HONOR BIOS controls when Honor WMI is missing, hides `HUNTER` / `5-mode WIN` options when unsupported, hides Refresh Rate on single-Hz panels, hides iGPU when unavailable, and hides NVIDIA OC & thermal reset controls on iGPU-only laptops.
+- **Zero-Conflict Coordination (`SystemProfileService` ↔ `AppProfileService`):**
+  - Unattended System Profile triggers (`AC/Battery`, schedules, monitor hotplug, Win+L) cleanly defer while a game profile is active and execute automatically once the game closes (including Alt+Tab hold guard).
+  - Exiting a game restores your **active System Profile** (or Standard baseline) instead of resetting CPU/BIOS settings underneath it.
+- **UI Polish:** fixed `ExperimentalFeaturesForm` underclock hint referencing `Power tab` instead of the legacy `Graphics tab`.
+
+### Основные изменения (RU)
+- **Автопрофили игр 2.0 (`AppProfileService` — Вариант Б):**
+  - **Базовый профиль + точечные правки:** для любого `.exe` можно выбрать готовый **Базовый профиль настроек** (`1–5`) и переопределить только нужные параметры: `Режим BIOS (от сети)` (`Умный` / `Производительный` / `HUNTER` / 5 режимов WIN), `CPU Turbo Boost`, `Встроенную графику (iGPU)` (в т.ч. AMD Radeon), `Частоту экрана (Гц)`, `Цветовой профиль`, `Тени (шутеры)` и настройки `NVIDIA dGPU` (разгон, потолок частоты NVML и лимит FPS).
+  - **Скрытие неподдерживаемого:** на ноутбуках без RTX скрываются блоки разгона/термосброса dGPU, на одногерцовых панелях скрывается выбор Гц, а без `Honor WMI` — выбор режима BIOS.
+- **Устранение конфликтов с Профилями настроек (`SystemProfileService` ↔ `AppProfileService`):**
+  - Пока запущена игра с автопрофилем, фоновые триггеры Профилей настроек (зарядка, расписание, монитор, Win+L) откладываются и применяются сразу после выхода из игры.
+  - При закрытии игры корректно возвращается ваш **активный Профиль настроек** (не сбрасывая его до стандартного состояния в реестре).
+- **Мелкая правка текста:** в карточке андерклока в [ExperimentalFeaturesForm.cs](file:///c:/Projects/MagicTray/UI/ExperimentalFeaturesForm.cs) подпись обновлена на вкладку «Мощность».
+
+---
+
 ## MagicTray v1.6.4
 
 Hotfix for Control Deck window launches (fixes a regression introduced in `v1.6.3`).

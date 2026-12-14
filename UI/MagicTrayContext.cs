@@ -225,8 +225,9 @@ internal sealed class MagicTrayContext : ApplicationContext
         _batteryProtection = new BatteryProtectionService();
         _batteryProtection.SetNotifier(ShowGpuBalloon);
         _keepAwake = new KeepAwakeService(ShowGpuBalloon);
-        _appProfiles = new AppProfileService(ShowGpuBalloon, UpdateTrayIcon);
         _systemProfiles = new SystemProfileService(ShowGpuBalloon, UpdateTrayIcon);
+        _appProfiles = new AppProfileService(ShowGpuBalloon, UpdateTrayIcon, _systemProfiles);
+        _systemProfiles.IsAppProfileOverrideActive = () => _appProfiles.IsOverrideActive;
         _micMute = new MicMuteService();
         _cameraMute = new CameraMuteService();
         _windowLayoutProtection = new WindowLayoutProtectionService();

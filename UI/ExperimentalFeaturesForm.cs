@@ -1827,9 +1827,9 @@ internal sealed class ExperimentalFeaturesForm : Form
             L.T("Андерклок dGPU (отрицательный сдвиг частот)", "dGPU Underclock (Negative Clock Offset)", "独立显卡降频（负频率偏移）"),
             status,
             !hasNvidia ? "muted" : (enabled ? "accent" : "muted"),
-            L.T("открывает отрицательный диапазон ползунков Core/Memory во вкладке «Графика» и окне разгона (до -300/-500 МГц в рамках NVAPI freqDelta.min) для снижения нагрева и шума в нетребовательных играх.",
-                "unlocks negative Core/Memory offsets down to -300/-500 MHz (clamped by NVAPI freqDelta.min) in the Graphics tab & OC dialog to lower thermals and fan noise in lighter games.",
-                "在“显卡”页与超频窗口中解锁负频率偏移范围（最高可降至 -300/-500 MHz，受 VBIOS 下限限制），有助于降低轻载游戏发热与风扇噪音。"),
+            L.T("открывает отрицательный диапазон ползунков Core/Memory во вкладке «Мощность» и окне разгона (до -300/-500 МГц в рамках NVAPI freqDelta.min) для снижения нагрева и шума в нетребовательных играх.",
+                "unlocks negative Core/Memory offsets down to -300/-500 MHz (clamped by NVAPI freqDelta.min) in the Power tab & OC dialog to lower thermals and fan noise in lighter games.",
+                "在“性能”页与超频窗口中解锁负频率偏移范围（最高可降至 -300/-500 MHz，受 VBIOS 下限限制），有助于降低轻载游戏发热与风扇噪音。"),
             L.T("слишком агрессивное занижение частот может снизить FPS или вызвать нестабильность драйвера на некоторых VBIOS.",
                 "excessively negative offsets may reduce FPS or cause driver instability on some VBIOS versions.",
                 "过度降频可能导致帧率下降或在部分 VBIOS 上引起驱动不稳定。"));
