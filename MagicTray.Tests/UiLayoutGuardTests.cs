@@ -30,6 +30,20 @@ public sealed partial class UiLayoutGuardTests
         }
     }
 
+    private static void WithSimulatedDpiScale(float? scale, Action action)
+    {
+        float? prev = ThemePalette.DpiScaleOverrideForTest;
+        ThemePalette.DpiScaleOverrideForTest = scale;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            ThemePalette.DpiScaleOverrideForTest = prev;
+        }
+    }
+
     private static void RunOnSta(Action action)
     {
         Exception? captured = null;
@@ -945,6 +959,8 @@ public sealed partial class UiLayoutGuardTests
                     : new[] { configs[0], configs[5] };
                 foreach (var (wa, fontSize) in langConfigs)
                 {
+                    WithSimulatedDpiScale(fontSize / 9.0f, () =>
+                    {
                     using (var confirmDlg = ExperimentalFeaturesForm.BuildExtendedOcConfirmFormForTest())
                     {
                         confirmDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
@@ -1054,6 +1070,56 @@ public sealed partial class UiLayoutGuardTests
                             $"AppearanceSettingsDialog overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", appIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
+                    });
+                }
+            });
+        });
+    }
+
+    [Fact]
+    public void HotkeyPickerDialogs_NoClippingAt96DpiAnd200DpiAcrossAllLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float FontSizePt, float Scale)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f, 1.0f),
+                (new Rectangle(0, 0, 3840, 2100), 18.0f, 2.0f)
+            };
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, fontSize, scale) in configs)
+                {
+                    WithSimulatedDpiScale(scale, () =>
+                    {
+                        using var clipSvc = new ClipboardHistoryService(IntPtr.Zero);
+                        using var circleSvc = new CircleToSearchService(IntPtr.Zero);
+                        using var layoutSvc = new TextLayoutSwitchService(IntPtr.Zero);
+
+                        using var fClip = clipSvc.BuildHotkeyPickerFormForTest();
+                        using var fCircle = circleSvc.BuildHotkeyPickerFormForTest();
+                        using var fLayout = layoutSvc.BuildHotkeyPickerFormForTest(isCaseAction: false);
+                        using var fCase = layoutSvc.BuildHotkeyPickerFormForTest(isCaseAction: true);
+
+                        foreach (var (name, dlg) in new (string, Form)[]
+                        {
+                            ("ClipboardPicker", fClip),
+                            ("CircleSearchPicker", fCircle),
+                            ("TextLayoutPicker", fLayout),
+                            ("TextCasePicker", fCase)
+                        })
+                        {
+                            dlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                            _ = dlg.Handle;
+                            ThemePalette.EnsureFormFitsContent(dlg, workingAreaOverride: wa);
+                            var issues = ThemePalette.InspectLayoutOverflow(dlg);
+                            Assert.True(
+                                issues.Count == 0,
+                                $"{name} overflow [{lang}] at {scale}x ({fontSize}pt):\n"
+                                + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        }
+                    });
                 }
             });
         });

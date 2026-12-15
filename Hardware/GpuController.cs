@@ -290,6 +290,7 @@ internal static class GpuController
 
     public static bool ShowHotkeyPickerDialog()
     {
+        using var captureSuspension = CustomHotkeyManager.SuspendAllHotkeysForCapture();
         using var form = new Form
         {
             Text = L.T("Хоткей скриншота", "Screenshot hotkey", "截图快捷键"),
@@ -329,7 +330,14 @@ internal static class GpuController
             TextAlign = HorizontalAlignment.Center,
             Font = ThemePalette.TitleFont,
             Text = GetCustomHotkeyLabel(),
-            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 12)
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+        };
+        var lblStatus = new Label
+        {
+            AutoSize = true,
+            Font = ThemePalette.SmallFont,
+            MaximumSize = new Size(ThemePalette.Scale(form, 320), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
         };
 
         var btns = new FlowLayoutPanel
@@ -344,15 +352,61 @@ internal static class GpuController
         var btnCancel = new Button { Text = L.T("Отмена", "Cancel", "取消"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3), DialogResult = DialogResult.Cancel };
         btns.Controls.AddRange([btnSave, btnClear, btnCancel]);
 
+        void UpdateStatus()
+        {
+            if (pickedKey == 0)
+            {
+                lblStatus.Text = L.T("Хоткей будет отключён.", "Hotkey will be disabled.", "快捷键将被禁用。");
+                lblStatus.Tag = "muted";
+                btnSave.Enabled = true;
+            }
+            else
+            {
+                var check = CustomHotkeyManager.ValidateCandidateHotkey(
+                    pickedMod,
+                    pickedKey,
+                    "screenshot",
+                    CustomHotkeyManager.TryProbeGlobalHotkeyFree);
+                lblStatus.Text = CustomHotkeyManager.FormatValidationMessage(check);
+                lblStatus.Tag = check.HasConflict ? "danger" : "success";
+                btnSave.Enabled = check.Kind is CustomHotkeyManager.HotkeyConflictKind.None
+                    or CustomHotkeyManager.HotkeyConflictKind.OccupiedByOtherApp;
+            }
+            ThemePalette.Apply(lblStatus);
+            if (form.IsHandleCreated)
+                ThemePalette.EnsureFormFitsContent(form);
+        }
+
         btnClear.Click += (_, _) =>
         {
             pickedMod = 0;
             pickedKey = 0;
             box.Text = L.T("Выкл", "Off", "关闭");
+            UpdateStatus();
         };
 
         form.KeyDown += (_, e) =>
         {
+            if (e.KeyCode == Keys.Escape && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                form.DialogResult = DialogResult.Cancel;
+                form.Close();
+                return;
+            }
+            if (e.KeyCode == Keys.Return && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                if (btnSave.Enabled)
+                {
+                    form.DialogResult = DialogResult.OK;
+                    form.Close();
+                }
+                return;
+            }
+
             e.SuppressKeyPress = true;
             e.Handled = true;
 
@@ -364,6 +418,14 @@ internal static class GpuController
             if (e.Alt) mod |= 0x0001;
             if (e.Shift) mod |= 0x0004;
 
+            if (mod == 0
+                && !TextLayoutSwitchService.IsStandaloneKeyAllowed(e.KeyCode)
+                && e.KeyCode != Keys.Snapshot)
+            {
+                box.Text = L.T("Нужен Ctrl, Alt, Shift (или PrintScreen / F1–F24)", "Requires Ctrl, Alt, Shift (or PrintScreen / F1–F24)", "需要 Ctrl、Alt、Shift（或 PrintScreen / F1–F24）");
+                return;
+            }
+
             pickedMod = mod;
             pickedKey = (uint)e.KeyCode;
 
@@ -373,17 +435,21 @@ internal static class GpuController
             if (e.Shift) parts.Add("Shift");
             parts.Add(CustomHotkeyManager.FormatKeyName(e.KeyCode));
             box.Text = string.Join(" + ", parts);
+            UpdateStatus();
         };
 
         root.Controls.Add(lblHint);
         root.Controls.Add(box);
+        root.Controls.Add(lblStatus);
         root.Controls.Add(btns);
         form.Controls.Add(root);
         form.AcceptButton = btnSave;
         form.CancelButton = btnCancel;
+        UpdateStatus();
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
-        ThemePalette.ClampFormToWorkingArea(form);
+        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
 
         if (form.ShowDialog() == DialogResult.OK)
         {
@@ -408,6 +474,9 @@ internal static class GpuController
         _hotkeyWindow?.Dispose();
         _hotkeyWindow = null;
     }
+
+    public static void SuspendScreenshotHotkey()
+        => _hotkeyWindow?.Suspend();
 
     public static void UpdateScreenshotHotkey()
     {
@@ -455,12 +524,18 @@ internal static class GpuController
             CreateHandle(new CreateParams());
         }
 
+        public void Suspend()
+        {
+            if (Handle == IntPtr.Zero) return;
+            UnregisterHotKey(Handle, HotkeyId);
+        }
+
         public void RegisterCustom(uint modifiers, uint vk)
         {
             if (Handle == IntPtr.Zero) return;
             UnregisterHotKey(Handle, HotkeyId);
 
-            if (vk != 0)
+            if (vk != 0 && !CustomHotkeyManager.TryGetReservedShortcutReason(modifiers, vk, out _))
                 RegisterHotKey(Handle, HotkeyId, modifiers | 0x4000, vk);
         }
 

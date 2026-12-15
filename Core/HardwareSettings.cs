@@ -64,6 +64,7 @@ internal static class HardwareSettings
     private const string SmartBacklightAlsLevelValue = "SmartBacklightAlsLevel";
     private const string SmartBacklightAlsThresholdLuxValue = "SmartBacklightAlsThresholdLux";
     private const string ClipboardHistoryEnabledValue = "ClipboardHistoryEnabled";
+    private const string ClipboardHistoryOrphanHealedValue = "ClipboardHistoryOrphanHealed";
     private const string ClipboardHotkeyModifiersValue = "ClipboardHotkeyModifiers";
     private const string ClipboardHotkeyKeyValue = "ClipboardHotkeyKey";
     private const string ClipboardAutoPasteValue = "ClipboardAutoPaste";
@@ -163,6 +164,7 @@ internal static class HardwareSettings
     private const string ExperimentalStyledTrayTickerEnabledValue = "ExperimentalStyledTrayTickerEnabled";
     private const string TrayQuickHeaderIdsValue = "TrayQuickHeaderIds";
     private const string BackgroundFeaturesHiddenOnDeckValue = "BackgroundFeaturesHiddenOnDeck";
+    private const string AppLanguageOverrideValue = "AppLanguageOverride";
 
     internal readonly record struct AutoBatteryRestoreSnapshot(
         bool DisabledDgpu,
@@ -468,6 +470,12 @@ internal static class HardwareSettings
         set => WriteInt(ClipboardHistoryEnabledValue, value ? 1 : 0);
     }
 
+    internal static bool ClipboardHistoryOrphanHealed
+    {
+        get => ReadInt(ClipboardHistoryOrphanHealedValue) == 1;
+        set => WriteInt(ClipboardHistoryOrphanHealedValue, value ? 1 : 0);
+    }
+
     internal static uint ClipboardHotkeyModifiers
     {
         get => ReadInt(ClipboardHotkeyModifiersValue) is { } v ? unchecked((uint)v) : 0x0003u; // Ctrl + Alt
@@ -528,6 +536,28 @@ internal static class HardwareSettings
                 _ => "ru"
             };
             WriteString(CircleSearchTranslateTargetValue, normalized);
+        }
+    }
+
+    internal static string AppLanguageOverride
+    {
+        get => (ReadString(AppLanguageOverrideValue) ?? "auto").Trim().ToLowerInvariant() switch
+        {
+            "ru" => "ru",
+            "en" => "en",
+            "zh" => "zh",
+            _ => "auto"
+        };
+        set
+        {
+            string normalized = (value ?? "auto").Trim().ToLowerInvariant() switch
+            {
+                "ru" => "ru",
+                "en" => "en",
+                "zh" => "zh",
+                _ => "auto"
+            };
+            WriteString(AppLanguageOverrideValue, normalized);
         }
     }
 

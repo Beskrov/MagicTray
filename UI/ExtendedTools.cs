@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -2136,6 +2137,39 @@ internal static class ExtendedTools
 
     internal static InfoAndHelpForm BuildInfoAndHelpFormForTest() => BuildInfoAndHelpFormCore(forTest: true);
 
+    private sealed class CrispQrPictureBox : PictureBox
+    {
+        public CrispQrPictureBox()
+        {
+            BackColor = Color.White;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs pe)
+        {
+            pe.Graphics.Clear(Color.White);
+            if (Image is null)
+                return;
+
+            pe.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            pe.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            int side = Math.Min(ClientSize.Width, ClientSize.Height);
+            if (side <= 0)
+                return;
+            int x = (ClientSize.Width - side) / 2;
+            int y = (ClientSize.Height - side) / 2;
+            pe.Graphics.DrawImage(Image, new Rectangle(x, y, side, side));
+        }
+    }
+
+    internal static (string ResourceFileName, string Url, string Caption) ResolveDonationQrInfo(AppLanguage language) => language switch
+    {
+        AppLanguage.Russian => ("cloudtips_qr.png", "https://pay.cloudtips.ru/p/09ab6461", "QR: CloudTips (СБП)"),
+        AppLanguage.Chinese => ("tribute_web_qr.png", "https://web.tribute.tg/d/ViY", "QR：Tribute 网页版"),
+        _ => ("tribute_web_qr.png", "https://web.tribute.tg/d/ViY", "QR: Tribute Web")
+    };
+
     private static InfoAndHelpForm BuildInfoAndHelpFormCore(bool forTest)
     {
 
@@ -2358,7 +2392,7 @@ internal static class ExtendedTools
         var themeRow = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
+            WrapContents = true,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = new Padding(0, 2, 0, 0)
@@ -2390,7 +2424,61 @@ internal static class ExtendedTools
                 TrayCommandPopup.RefreshThemeIfOpen();
             }
         };
-        themeRow.Controls.AddRange(new Control[] { lblTheme, cmbTheme });
+
+        var btnLang = new Button
+        {
+            Text = L.Current switch
+            {
+                AppLanguage.Russian => "🌐 RU",
+                AppLanguage.Chinese => "🌐 中文",
+                _ => "🌐 EN"
+            },
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(form, 5, 1, 5, 1),
+            Margin = ThemePalette.ScalePadding(form, 8, 1, 0, 0),
+            Cursor = Cursors.Hand
+        };
+
+        var langMenu = new ContextMenuStrip();
+        disposables.Add(langMenu);
+        void AddLangChoice(string label, string code)
+        {
+            var item = new ToolStripMenuItem(label)
+            {
+                Checked = string.Equals(L.GetUserLanguageCode(), code, StringComparison.OrdinalIgnoreCase)
+            };
+            item.Click += (_, _) =>
+            {
+                L.SetUserLanguage(code);
+                TrayCommandPopup.CloseIfUnpinned();
+                if (!form.IsDisposed)
+                {
+                    form.BeginInvoke(() =>
+                    {
+                        if (form.IsDisposed)
+                            return;
+                        var prevLoc = form.Location;
+                        form.Close();
+                        ShowInfoAndHelpDialog();
+                        if (_infoAndHelpForm is { IsDisposed: false } reopened)
+                        {
+                            reopened.Location = prevLoc;
+                            ThemePalette.ClampFormToWorkingArea(reopened);
+                        }
+                    });
+                }
+            };
+            langMenu.Items.Add(item);
+        }
+        AddLangChoice(L.T("Авто (система)", "Auto (system)", "自动（跟随系统）"), "auto");
+        AddLangChoice("Русский (RU)", "ru");
+        AddLangChoice("English (EN)", "en");
+        AddLangChoice("中文 (ZH)", "zh");
+        btnLang.Click += (_, _) => langMenu.Show(btnLang, new Point(0, btnLang.Height));
+
+        themeRow.Controls.AddRange(new Control[] { lblTheme, cmbTheme, btnLang });
 
         var cbElevatedStartup = new CheckBox
         {
@@ -2450,6 +2538,10 @@ internal static class ExtendedTools
 
         var linkTip = new ToolTip();
         disposables.Add(linkTip);
+        linkTip.SetToolTip(btnLang, L.T(
+            "Сменить язык интерфейса (Авто / RU / EN / 中文)",
+            "Switch interface language (Auto / RU / EN / 中文)",
+            "切换界面语言（自动 / RU / EN / 中文）"));
         linkTip.SetToolTip(cbElevatedStartup, L.T(
             "Включает старт MagicTray с правами администратора через Планировщик заданий (0 окон UAC).\nМинус Windows: нельзя перетаскивать файлы мышкой (Drag-and-Drop) из обычного Проводника в окна программы; сторонние ссылки и приложения из хоткеев запускаются с обычными правами.",
             "Starts MagicTray elevated via Task Scheduler (0 UAC prompts).\nWindows limitation: drag-and-drop from standard Explorer into elevated windows is blocked; external URLs and hotkey apps still launch non-elevated.",
@@ -2493,11 +2585,6 @@ internal static class ExtendedTools
             linkTip.SetToolTip(lnk, $"{url}\n({L.T("ПКМ — скопировать ссылку", "Right-click to copy", "右键复制链接")})");
             return lnk;
         }
-
-        var lnkOffice = MakeLink(
-            L.T("Скачать официальный образ Microsoft Office 2021 (heidoc.net)", "Download official Microsoft Office 2021 image (heidoc.net)", "下载官方 Microsoft Office 2021 镜像 (heidoc.net)"),
-            "https://www.heidoc.net/joomla/technology-science/microsoft/16-office-2021-direct-download-links",
-            new Padding(0, 2, 0, 6));
 
         var lnk4pda = MakeLink(
             L.T("Пост с информацией о ноутбуках Honor на 4PDA", "Honor laptops guide on 4PDA", "4PDA 上的 Honor 笔记本指南"),
@@ -2546,6 +2633,12 @@ internal static class ExtendedTools
         var lnkTribute = MakeLink(
             L.T("♥ Поддержать проект (Telegram Tribute)", "♥ Support the project (Telegram Tribute)", "♥ 支持项目（Telegram Tribute）"),
             "https://t.me/tribute/app?startapp=dViY",
+            new Padding(0, 0, 0, 4),
+            warmAccent);
+
+        var lnkTributeWeb = MakeLink(
+            L.T("♥ Поддержать проект (Tribute Web — браузер)", "♥ Support the project (Tribute Web — browser)", "♥ 支持项目（Tribute 网页版）"),
+            "https://web.tribute.tg/d/ViY",
             new Padding(0, 0, 0, 8),
             warmAccent);
 
@@ -2557,7 +2650,7 @@ internal static class ExtendedTools
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = new Padding(0, 0, 14, 0)
         };
-        leftLinks.Controls.AddRange(new Control[] { lblBrand, lnkGitHub, lblGitHubStars, lnkTg, lnkMail, lnkCloudTips, lnkTribute, lnkOffice, lnk4pda });
+        leftLinks.Controls.AddRange(new Control[] { lblBrand, lnkGitHub, lblGitHubStars, lnkTg, lnkMail, lnkCloudTips, lnkTribute, lnkTributeWeb, lnk4pda });
 
         var linksRow = new FlowLayoutPanel
         {
@@ -2568,8 +2661,9 @@ internal static class ExtendedTools
         };
         linksRow.Controls.Add(leftLinks);
 
-        var asm = System.Reflection.Assembly.GetExecutingAssembly();
-        var qrRes = asm.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith("cloudtips_qr.png", StringComparison.OrdinalIgnoreCase));
+        var qrInfo = ResolveDonationQrInfo(L.Current);
+        var asm = Assembly.GetExecutingAssembly();
+        var qrRes = asm.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith(qrInfo.ResourceFileName, StringComparison.OrdinalIgnoreCase));
         if (qrRes is not null)
         {
             using var qrStream = asm.GetManifestResourceStream(qrRes);
@@ -2584,19 +2678,18 @@ internal static class ExtendedTools
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     Margin = new Padding(4, 2, 0, 0)
                 };
-                var picQr = new PictureBox
+                var picQr = new CrispQrPictureBox
                 {
                     Image = new Bitmap(tmpImg),
-                    SizeMode = PictureBoxSizeMode.Zoom,
-                    Size = ThemePalette.ScaleSize(form, 124, 124),
+                    Size = ThemePalette.ScaleSize(form, 148, 148),
                     Cursor = Cursors.Hand,
                     Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
                 };
-                picQr.Click += (_, _) => OpenUrl("https://pay.cloudtips.ru/p/09ab6461");
+                picQr.Click += (_, _) => OpenUrl(qrInfo.Url);
                 form.FormClosed += (_, _) => { picQr.Image?.Dispose(); picQr.Image = null; };
                 var lblQr = new Label
                 {
-                    Text = L.T("QR: CloudTips (СБП)", "QR: CloudTips (SBP)", "QR：CloudTips"),
+                    Text = qrInfo.Caption,
                     AutoSize = true,
                     Tag = "muted",
                     Margin = new Padding(6, 0, 0, 0)

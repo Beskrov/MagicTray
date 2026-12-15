@@ -1788,6 +1788,44 @@ internal sealed class ExperimentalFeaturesForm : Form
             L.T("Восстановить OEM-лицензию Office...", "Repair Office OEM license...", "修复 Office OEM 许可证..."),
             () => ExtendedTools.OfficeLicenseFixer.RunInteractive(),
             tag: "danger"));
+
+        const string officeIsoUrl = "https://www.heidoc.net/joomla/technology-science/microsoft/16-office-2021-direct-download-links";
+        var lnkOfficeIso = new LinkLabel
+        {
+            Text = L.T(
+                "Скачать официальный образ Microsoft Office 2021 (heidoc.net)",
+                "Download official Microsoft Office 2021 image (heidoc.net)",
+                "下载官方 Microsoft Office 2021 镜像 (heidoc.net)"),
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(this, 480), 0),
+            Font = ThemePalette.SmallFont,
+            Margin = ThemePalette.ScalePadding(this, 0, 6, 0, 0),
+            LinkBehavior = LinkBehavior.HoverUnderline
+        };
+        var officeCtx = new ContextMenuStrip();
+        officeCtx.Items.Add(L.T("Копировать ссылку", "Copy link", "复制链接"), null, (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText(officeIsoUrl);
+                _notify(L.T("Ссылка скопирована в буфер обмена.", "Link copied to clipboard.", "链接已复制到剪贴板。"));
+            }
+            catch { }
+        });
+        lnkOfficeIso.ContextMenuStrip = officeCtx;
+        var officeTip = new ToolTip();
+        officeTip.SetToolTip(lnkOfficeIso, $"{officeIsoUrl}\n({L.T("ПКМ — скопировать ссылку", "Right-click to copy", "右键复制链接")})");
+        lnkOfficeIso.LinkClicked += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+                StartupManager.LaunchNonElevated(officeIsoUrl);
+        };
+        lnkOfficeIso.Disposed += (_, _) =>
+        {
+            officeCtx.Dispose();
+            officeTip.Dispose();
+        };
+        flow.Controls.Add(lnkOfficeIso);
     }
 
     private void BuildDeckConstructorCard()

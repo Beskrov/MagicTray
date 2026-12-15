@@ -4609,7 +4609,7 @@ internal sealed class TrayCommandPopup : Form
             AutoSize = true,
             Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4)
         };
-        Tip(btnCustomEdit, L.T("Добавить или изменить горячие клавиши для любых функций MagicTray, программ и ссылок (модификаторы Ctrl / Alt / Shift / Win).", "Add or edit global hotkeys for MagicTray actions, apps, or URLs (Ctrl / Alt / Shift / Win modifiers).", "添加或修改 MagicTray 功能、应用与网页的全局快捷键（支持 Ctrl / Alt / Shift / Win）。"));
+        Tip(btnCustomEdit, L.T("Добавить или изменить горячие клавиши для любых функций MagicTray, программ и ссылок (модификаторы Ctrl / Alt / Shift).", "Add or edit global hotkeys for MagicTray actions, apps, or URLs (Ctrl / Alt / Shift modifiers).", "添加或修改 MagicTray 功能、应用与网页的全局快捷键（支持 Ctrl / Alt / Shift）。"));
         btnCustomEdit.Click += (_, _) =>
         {
             RunModalChild(_openHotkeys, hideWhileOpen: true);
@@ -4626,16 +4626,36 @@ internal sealed class TrayCommandPopup : Form
             if (IsDisposed)
                 return;
 
-            void ApplyShortcutStatus(Label label, string comboText, bool conflicted, bool usedFallback, string defaultCombo)
+            string GetConflictBadge(CustomHotkeyManager.HotkeyValidationResult conflict) => conflict.Kind switch
             {
-                if (conflicted)
+                CustomHotkeyManager.HotkeyConflictKind.ReservedSystemOrEditor => L.T("⚠ системное", "⚠ reserved", "⚠ 系统保留"),
+                CustomHotkeyManager.HotkeyConflictKind.UsedByMagicTray => L.T("⚠ конфликт", "⚠ conflict", "⚠ 内部冲突"),
+                _ => L.T("⚠ занято", "⚠ in use", "⚠ 已被占用")
+            };
+
+            string GetConflictTooltip(CustomHotkeyManager.HotkeyValidationResult conflict) => conflict.Kind switch
+            {
+                CustomHotkeyManager.HotkeyConflictKind.ReservedSystemOrEditor => L.T(
+                    $"Зарезервировано системой/редакторами: {conflict.OwnerOrReason}. Нажмите «Изменить…» справа.",
+                    $"Reserved system/editor shortcut: {conflict.OwnerOrReason}. Click Edit... on the right.",
+                    $"系统或编辑器保留快捷键：{conflict.OwnerOrReason}。请点击右侧“修改...”。"),
+                CustomHotkeyManager.HotkeyConflictKind.UsedByMagicTray => L.T(
+                    $"Уже используется в MagicTray: {conflict.OwnerOrReason}. Нажмите «Изменить…» справа.",
+                    $"Already assigned inside MagicTray: {conflict.OwnerOrReason}. Click Edit... on the right.",
+                    $"已被 MagicTray 另一功能占用：{conflict.OwnerOrReason}。请点击右侧“修改...”。"),
+                _ => L.T(
+                    "Это сочетание занято другой программой в Windows. Нажмите «Изменить…» справа.",
+                    "This shortcut is already used by another app in Windows. Click Edit... on the right.",
+                    "此快捷键已被 Windows 中的其他程序占用。请点击右侧“修改...”。")
+            };
+
+            void ApplyShortcutStatus(Label label, string comboText, CustomHotkeyManager.HotkeyValidationResult conflict, bool usedFallback, string defaultCombo)
+            {
+                if (conflict.HasConflict)
                 {
-                    label.Text = $"{comboText}  ⚠ {L.T("занято", "in use", "已被占用")}";
+                    label.Text = $"{comboText}  {GetConflictBadge(conflict)}";
                     label.Tag = "danger";
-                    _tip?.SetToolTip(label, L.T(
-                        "Это сочетание занято другой программой в Windows. Нажмите «Изменить…» справа.",
-                        "This shortcut is already used by another app in Windows. Click Edit... on the right.",
-                        "此快捷键已被 Windows 中的其他程序占用。请点击右侧“修改...”。"));
+                    _tip?.SetToolTip(label, GetConflictTooltip(conflict));
                 }
                 else if (usedFallback)
                 {
@@ -4655,30 +4675,36 @@ internal sealed class TrayCommandPopup : Form
                 ThemePalette.Apply(label);
             }
 
+            var clipConflict = _clipboard.GetCurrentHotkeyConflict();
             ApplyShortcutStatus(
                 lblClipKey,
                 ClipboardHistoryService.FormatHotkeyLabel(),
-                _clipboard.IsHotkeyConflicted,
+                clipConflict,
                 _clipboard.UsedFallbackHotkey,
                 "Ctrl + Alt + V");
+            if (!HardwareSettings.ClipboardHistoryEnabled
+                && HardwareSettings.ClipboardHotkeyKey != 0
+                && !clipConflict.HasConflict)
+            {
+                lblClipKey.Text = $"{ClipboardHistoryService.FormatHotkeyLabel()}  ({L.T("выкл", "off", "已关闭")})";
+                lblClipKey.Tag = "muted";
+                ThemePalette.Apply(lblClipKey);
+            }
             ApplyShortcutStatus(
                 lblCircleKey,
                 CircleToSearchService.FormatHotkeyLabel(),
-                _circleSearch.IsHotkeyConflicted,
+                _circleSearch.GetCurrentHotkeyConflict(),
                 _circleSearch.UsedFallbackHotkey,
                 "Ctrl + Alt + S");
 
-            void ApplyOptionalShortcutStatus(Label label, uint mods, uint key, bool conflicted)
+            void ApplyOptionalShortcutStatus(Label label, uint mods, uint key, CustomHotkeyManager.HotkeyValidationResult conflict)
             {
                 string text = TextLayoutSwitchService.FormatHotkeyLabel(mods, key);
-                if (conflicted)
+                if (conflict.HasConflict)
                 {
-                    label.Text = $"{text}  ⚠ {L.T("занято", "in use", "已被占用")}";
+                    label.Text = $"{text}  {GetConflictBadge(conflict)}";
                     label.Tag = "danger";
-                    _tip?.SetToolTip(label, L.T(
-                        "Это сочетание занято другой программой в Windows. Нажмите «Изменить…» справа.",
-                        "This shortcut is already used by another app in Windows. Click Edit... on the right.",
-                        "此快捷键已被 Windows 中的其他程序占用。请点击右侧“修改...”。"));
+                    _tip?.SetToolTip(label, GetConflictTooltip(conflict));
                 }
                 else if (key == 0 || (mods == 0 && !TextLayoutSwitchService.IsStandaloneKeyAllowed((Keys)key)))
                 {
@@ -4699,14 +4725,14 @@ internal sealed class TrayCommandPopup : Form
                 lblTextLayoutKey,
                 HardwareSettings.TextLayoutHotkeyModifiers,
                 HardwareSettings.TextLayoutHotkeyKey,
-                _textLayout.LayoutHotkeyConflicted);
+                _textLayout.GetHotkeyConflict(isCaseAction: false));
             ApplyOptionalShortcutStatus(
                 lblTextCaseKey,
                 HardwareSettings.TextCaseHotkeyModifiers,
                 HardwareSettings.TextCaseHotkeyKey,
-                _textLayout.CaseHotkeyConflicted);
+                _textLayout.GetHotkeyConflict(isCaseAction: true));
 
-            var custom = CustomHotkeyManager.GetConfiguredSummary();
+            var custom = CustomHotkeyManager.GetConfiguredSummaryDetailed();
             if (custom.Count == 0)
             {
                 lblCustomList.Text = L.T(
@@ -4717,10 +4743,22 @@ internal sealed class TrayCommandPopup : Form
             }
             else
             {
+                string reservedBadge = L.T("⚠ системное", "⚠ reserved", "⚠ 系统保留");
+                string internalBadge = L.T("⚠ конфликт", "⚠ conflict", "⚠ 内部冲突");
                 string busyBadge = L.T("⚠ занято", "⚠ in use", "⚠ 已被占用");
                 lblCustomList.Text = string.Join("\n", custom.Select(c =>
-                    c.Active ? $"• {c.Combo}  —  {c.Action}" : $"• {c.Combo}  —  {c.Action}  ({busyBadge})"));
-                lblCustomList.Tag = null;
+                {
+                    if (c.Active)
+                        return $"• {c.Combo}  —  {c.Action}";
+                    string badge = c.ConflictKind switch
+                    {
+                        CustomHotkeyManager.HotkeyConflictKind.ReservedSystemOrEditor => reservedBadge,
+                        CustomHotkeyManager.HotkeyConflictKind.UsedByMagicTray => internalBadge,
+                        _ => busyBadge
+                    };
+                    return $"• {c.Combo}  —  {c.Action}  ({badge})";
+                }));
+                lblCustomList.Tag = custom.Any(c => !c.Active) ? "danger" : null;
             }
             ThemePalette.Apply(lblCustomList);
 

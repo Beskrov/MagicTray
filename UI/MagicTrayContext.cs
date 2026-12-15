@@ -182,8 +182,15 @@ internal sealed class MagicTrayContext : ApplicationContext
             });
         ThemePalette.ApplyProcessMenuTheme(_window.Handle);
         CustomHotkeyManager.Initialize(_window.Handle, ExecuteCustomHotkeyAction);
+        CustomHotkeyManager.SuspendAllHotkeysForCaptureFactory = AcquireHotkeyCaptureSuspension;
         RegisterMiniMonitorHotkey();
         LiveTelemetryMiniMonitorForm.HotkeyChanged += RegisterMiniMonitorHotkey;
+        if (!HardwareSettings.ClipboardHistoryOrphanHealed)
+        {
+            HardwareSettings.ClipboardHistoryOrphanHealed = true;
+            if (!HardwareSettings.ClipboardHistoryEnabled)
+                HardwareSettings.ClipboardHistoryEnabled = true;
+        }
         _clipboardHistory = new ClipboardHistoryService(_window.Handle);
         _clipboardHistory.SetNotifier(ShowGpuBalloon);
         _circleSearch = new CircleToSearchService(_window.Handle);
@@ -540,6 +547,8 @@ internal sealed class MagicTrayContext : ApplicationContext
         if (disposing && !_disposed)
         {
             _disposed = true;
+            _hotkeySuspendDepth = 0;
+            CustomHotkeyManager.SuspendAllHotkeysForCaptureFactory = null;
             LiveTelemetryMiniMonitorForm.HotkeyChanged -= RegisterMiniMonitorHotkey;
             if (_window.Handle != IntPtr.Zero)
                 _ = UnregisterHotKey(_window.Handle, MiniMonitorHotkeyId);
@@ -806,8 +815,6 @@ internal sealed class MagicTrayContext : ApplicationContext
         _appProfiles.DisableAllProfiles();
         _systemProfiles.DisableScenarios();
         _keepAwake.Stop(silent: true);
-        HardwareSettings.ClipboardHistoryEnabled = false;
-        _clipboardHistory.SyncListeningState();
         if (HardwareSettings.AutoDisableTouchpadOnMouse)
         {
             HardwareSettings.AutoDisableTouchpadOnMouse = false;
@@ -1135,9 +1142,9 @@ internal sealed class MagicTrayContext : ApplicationContext
                         L.T("Пользовательские хоткеи...", "Custom hotkeys...", "自定义快捷键..."),
                         () => CustomHotkeyManager.ShowDialog(),
                         tooltip: L.T(
-                            "Настройка собственных сочетаний клавиш (Ctrl / Alt / Shift / Win) для функций MagicTray, программ и ссылок.",
-                            "Configure custom global keyboard shortcuts (Ctrl / Alt / Shift / Win) for MagicTray actions, apps, and URLs.",
-                            "为 MagicTray 功能、程序和链接配置自定义全局快捷键。"));
+                            "Настройка собственных сочетаний клавиш (Ctrl / Alt / Shift) для функций MagicTray, программ и ссылок.",
+                            "Configure custom global keyboard shortcuts (Ctrl / Alt / Shift) for MagicTray actions, apps, and URLs.",
+                            "为 MagicTray 功能、程序和链接配置自定义全局快捷键（支持 Ctrl / Alt / Shift）。"));
                     var fnSubInKb = kbSub.AddSubMenu(
                         L.T("Клавиши Fn + F10–F12", "Fn + F10–F12 keys", "Fn + F10–F12 快捷键"),
                         L.T("Назначение быстрых действий на фирменные клавиши ноутбука Fn + F10, F11 и F12.", "Assign quick actions to laptop firmware keys Fn + F10, F11, and F12.", "为笔记本功能键 Fn + F10/F11/F12 分配快捷操作。"));
@@ -5161,6 +5168,53 @@ private void HideNativeTooltip()
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+    private int _hotkeySuspendDepth;
+
+    private sealed class NoopSuspension : IDisposable
+    {
+        internal static readonly NoopSuspension Instance = new();
+        public void Dispose() { }
+    }
+
+    private sealed class HotkeyCaptureSuspensionScope(MagicTrayContext owner) : IDisposable
+    {
+        private MagicTrayContext? _owner = owner;
+        public void Dispose()
+            => Interlocked.Exchange(ref _owner, null)?.ReleaseHotkeyCaptureSuspension();
+    }
+
+    private IDisposable AcquireHotkeyCaptureSuspension()
+    {
+        if (_disposed)
+            return NoopSuspension.Instance;
+        if (++_hotkeySuspendDepth == 1)
+        {
+            _clipboardHistory?.SuspendHotkey();
+            _circleSearch?.SuspendHotkey();
+            _textLayout?.SuspendHotkeys();
+            if (_window.Handle != IntPtr.Zero)
+                _ = UnregisterHotKey(_window.Handle, MiniMonitorHotkeyId);
+            CustomHotkeyManager.UnregisterAll();
+            GpuController.SuspendScreenshotHotkey();
+        }
+        return new HotkeyCaptureSuspensionScope(this);
+    }
+
+    private void ReleaseHotkeyCaptureSuspension()
+    {
+        if (_hotkeySuspendDepth <= 0)
+            return;
+        if (--_hotkeySuspendDepth == 0 && !_disposed)
+        {
+            CustomHotkeyManager.ReRegisterAll();
+            RegisterMiniMonitorHotkey();
+            _clipboardHistory?.RegisterHotkey();
+            _circleSearch?.RegisterHotkey();
+            _textLayout?.RegisterHotkeys();
+            GpuController.UpdateScreenshotHotkey();
+        }
+    }
+
     private void RegisterMiniMonitorHotkey()
     {
         if (_disposed || _window.Handle == IntPtr.Zero)
@@ -5168,8 +5222,15 @@ private void HideNativeTooltip()
         _ = UnregisterHotKey(_window.Handle, MiniMonitorHotkeyId);
         uint mods = HardwareSettings.MiniMonitorHotkeyModifiers;
         uint key = HardwareSettings.MiniMonitorHotkeyKey;
-        if (mods != 0 && key != 0)
-            _ = RegisterHotKey(_window.Handle, MiniMonitorHotkeyId, mods | MiniMonitorHotkeyNoRepeat, key);
+        if (mods != 0 && key != 0 && !CustomHotkeyManager.TryGetReservedShortcutReason(mods, key, out _))
+        {
+            LiveTelemetryMiniMonitorForm.IsMiniMonitorHotkeyRegistered =
+                RegisterHotKey(_window.Handle, MiniMonitorHotkeyId, mods | MiniMonitorHotkeyNoRepeat, key);
+        }
+        else
+        {
+            LiveTelemetryMiniMonitorForm.IsMiniMonitorHotkeyRegistered = false;
+        }
     }
 
     private bool HandleMiniMonitorHotkeyMessage(int id)

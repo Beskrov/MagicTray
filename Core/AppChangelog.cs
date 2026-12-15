@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.6.7",
+            "2026-12-15",
+            () => L.T(
+                "• Защита хоткеев и самолечение буфера обмена: добавлена единая проверка зарезервированных системных/редакторских комбинаций (Ctrl+V/C/X/Z/A/S, Alt+F4, Shift+буква и др.), внутренних пересечений внутри MagicTray (включая слот скриншота) и занятости другими программами — прямо в окнах выбора и во вкладке «Хоткеи» (красные метки «⚠ системное» / «⚠ конфликт» / «⚠ занято»). Во время захвата сочетания все собственные хоткеи MagicTray временно приостанавливаются, работают Esc (отмена) и Enter (сохранение); убраны Alt+Shift из автозамен по умолчанию (теперь Ctrl+Alt+Shift+V/S); восстановлена работа истории буфера обмена после отключения фоновых служб.\r\n" +
+                "• Стабильный OSD аудиовыходов: всплывающая подсказка при быстром переключении аудиовыходов теперь заранее замеряет общую максимальную ширину списка (до 320 px, одна строка с «…» без переноса) и больше не дёргается по ширине и высоте.\r\n" +
+                "• Справка, язык, донаты и сборка: в окно «Справка и контакты» добавлен компактный переключатель языка (🌐 Авто / RU / EN / 中文), добавлена веб-ссылка Tribute Web (работает в браузере без клиента Telegram) и переключение QR-кода по языку (CloudTips для RU, Tribute Web для EN/ZH с чёткой попиксельной отрисовкой без мыла); ссылка на образ Office 2021 перенесена в «Экспериментальное» (карточка Office OEM); усилены тесты на 96 DPI (1.0×) для полного паритета с GitHub Actions CI.",
+                "• Unified Hotkey Protection & Clipboard Self-Heal: added central validation for reserved system/editor shortcuts (Ctrl+V/C/X/Z/A/S, Alt+F4, Shift+key, etc.), internal MagicTray conflicts (including Screenshot slot), and external Windows global hotkey probes directly in all picker dialogs and the Hotkeys tab (red reserved/conflict/in-use badges). MagicTray's own global hotkeys are temporarily suspended during capture (with Esc cancel / Enter save), bare Alt+Shift fallback combos were replaced with Ctrl+Alt+Shift+V/S, and Clipboard History activation no longer stays stuck off after Disable All Background Services.\r\n" +
+                "• Steady Audio Output OSD: audio output cycling overlay now pre-measures all list entries at fixed width (up to 320 logical px, single-line ellipsis without wrapping) so the toast never jitters in width or height while cycling.\r\n" +
+                "• Help, Language Switcher, Donations & CI Parity: added a compact language switcher (🌐 Auto / RU / EN / 中文) in Help & Contacts, added Tribute Web browser donation support + language-aware crisp QR code (CloudTips for RU, Tribute Web for EN/ZH with NearestNeighbor scaling), moved the Office 2021 download link to Experimental's Office OEM card, and added 96-DPI (1.0x) CI-parity layout tests.",
+                "• 全局快捷键冲突防护与剪贴板自愈：新增统一快捷键校验（拦截 Ctrl+V/C/X/Z/A/S、Alt+F4、Shift+字母等系统/编辑器保留键，检测 MagicTray 内部功能及截图键冲突，并在配置窗与快捷键页用红字标明原因）；按键录入期间自动暂停自身已注册热键并支持 Esc 取消 / Enter 保存；默认备用快捷键不再使用裸 Alt+Shift（改为 Ctrl+Alt+Shift+V/S）；修复关闭全部后台服务后剪贴板历史无法重新激活的问题。\r\n" +
+                "• 稳定的音频切换屏幕提示：提前按列表最长设备计算固定宽度（上限 320 逻辑像素、单行省略），快速连按切换输出设备时提示框宽高不再抖动。\r\n" +
+                "• 帮助与赞助优化：在“帮助与联系”新增迷你语言切换按钮（🌐 自动 / RU / EN / 中文），支持浏览器版 Tribute Web 赞助链接并按界面语言切换清晰像素级 QR 二维码（RU 为 CloudTips，EN/ZH 为 Tribute Web）；将 Office 2021 镜像链接移至实验性功能页的 Office OEM 卡片，并补全 96 DPI (1.0x) 自动化布局测试。")),
+        new(
             "1.6.6",
             "2026-12-15",
             () => L.T(

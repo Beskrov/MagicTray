@@ -1207,6 +1207,31 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
         return path;
     }
 
+    internal static bool IsMiniMonitorHotkeyRegistered { get; set; }
+
+    internal static CustomHotkeyManager.HotkeyValidationResult GetCurrentHotkeyConflict()
+    {
+        uint mods = HardwareSettings.MiniMonitorHotkeyModifiers;
+        uint key = HardwareSettings.MiniMonitorHotkeyKey;
+        if (mods == 0 || key == 0)
+            return new CustomHotkeyManager.HotkeyValidationResult(CustomHotkeyManager.HotkeyConflictKind.None, null);
+
+        if (CustomHotkeyManager.TryGetReservedShortcutReason(mods, key, out string? reservedReason))
+            return new CustomHotkeyManager.HotkeyValidationResult(CustomHotkeyManager.HotkeyConflictKind.ReservedSystemOrEditor, reservedReason);
+
+        if (CustomHotkeyManager.TryFindInternalMagicTrayOwner(mods, key, "mini_monitor", out string? internalOwner))
+            return new CustomHotkeyManager.HotkeyValidationResult(CustomHotkeyManager.HotkeyConflictKind.UsedByMagicTray, internalOwner);
+
+        if (!IsMiniMonitorHotkeyRegistered)
+        {
+            return new CustomHotkeyManager.HotkeyValidationResult(
+                CustomHotkeyManager.HotkeyConflictKind.OccupiedByOtherApp,
+                L.T("Другая программа в Windows", "Another app in Windows", "Windows 中的其他程序"));
+        }
+
+        return new CustomHotkeyManager.HotkeyValidationResult(CustomHotkeyManager.HotkeyConflictKind.None, null);
+    }
+
     internal static string FormatHotkeyLabel()
     {
         uint mods = HardwareSettings.MiniMonitorHotkeyModifiers;
@@ -1218,6 +1243,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
 
     private static bool ShowMiniMonitorHotkeyPicker(IWin32Window owner)
     {
+        using var captureSuspension = CustomHotkeyManager.SuspendAllHotkeysForCapture();
         using var form = new Form
         {
             Text = L.T("Хоткей мини-монитора", "Mini-Monitor Hotkey", "迷你监控快捷键"),
@@ -1251,6 +1277,13 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
             TextAlign = HorizontalAlignment.Center,
             Font = ThemePalette.TitleFont,
             Text = FormatHotkeyLabel(),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+        };
+        var lblStatus = new Label
+        {
+            AutoSize = true,
+            Font = ThemePalette.SmallFont,
+            MaximumSize = new Size(ThemePalette.Scale(form, 320), 0),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
         };
         var btns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
@@ -1259,33 +1292,87 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
         var btnCancel = new Button { Text = L.T("Отмена", "Cancel", "取消"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3), DialogResult = DialogResult.Cancel };
         btns.Controls.AddRange([btnSave, btnClear, btnCancel]);
 
+        void UpdateStatus()
+        {
+            if (pickedMod == 0 || pickedKey == 0)
+            {
+                lblStatus.Text = L.T("Хоткей будет отключён.", "Hotkey will be disabled.", "快捷键将被禁用。");
+                lblStatus.Tag = "muted";
+                btnSave.Enabled = true;
+            }
+            else
+            {
+                var check = CustomHotkeyManager.ValidateCandidateHotkey(
+                    pickedMod,
+                    pickedKey,
+                    "mini_monitor",
+                    CustomHotkeyManager.TryProbeGlobalHotkeyFree);
+                lblStatus.Text = CustomHotkeyManager.FormatValidationMessage(check);
+                lblStatus.Tag = check.HasConflict ? "danger" : "success";
+                btnSave.Enabled = check.Kind is CustomHotkeyManager.HotkeyConflictKind.None
+                    or CustomHotkeyManager.HotkeyConflictKind.OccupiedByOtherApp;
+            }
+            ThemePalette.Apply(lblStatus);
+            if (form.IsHandleCreated)
+                ThemePalette.EnsureFormFitsContent(form);
+        }
+
         btnClear.Click += (_, _) =>
         {
             pickedMod = 0;
             pickedKey = 0;
             box.Text = L.T("Не назначен", "Not set", "未设置");
+            UpdateStatus();
         };
         form.KeyDown += (_, e) =>
         {
+            if (e.KeyCode == Keys.Escape && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                form.DialogResult = DialogResult.Cancel;
+                form.Close();
+                return;
+            }
+            if (e.KeyCode == Keys.Return && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                if (btnSave.Enabled)
+                {
+                    form.DialogResult = DialogResult.OK;
+                    form.Close();
+                }
+                return;
+            }
+
+            e.SuppressKeyPress = true;
+            e.Handled = true;
             if (e.KeyCode is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin)
                 return;
             uint m = 0;
             if (e.Control) m |= 0x0002;
             if (e.Alt) m |= 0x0001;
             if (e.Shift) m |= 0x0004;
-            if (m == 0) return;
+            if (m == 0)
+            {
+                box.Text = L.T("Нужен Ctrl, Alt или Shift", "Requires Ctrl, Alt or Shift", "需要 Ctrl、Alt 或 Shift");
+                return;
+            }
             pickedMod = m;
             pickedKey = (uint)e.KeyCode;
             box.Text = ClipboardHistoryService.FormatCombo(pickedMod, pickedKey);
-            e.SuppressKeyPress = true;
-            e.Handled = true;
+            UpdateStatus();
         };
-        root.Controls.AddRange([box, btns]);
+        root.Controls.AddRange([box, lblStatus, btns]);
         form.Controls.Add(root);
         form.AcceptButton = btnSave;
         form.CancelButton = btnCancel;
+        UpdateStatus();
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
+        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
         if (ThemePalette.ShowDialogSafe(form, owner) == DialogResult.OK)
         {
             HardwareSettings.MiniMonitorHotkeyModifiers = pickedMod;
@@ -1501,11 +1588,33 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
         var hkRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6) };
         var lblHk = new Label
         {
-            Text = L.T($"Глобальный хоткей: {FormatHotkeyLabel()}", $"Global hotkey: {FormatHotkeyLabel()}", $"全局快捷键：{FormatHotkeyLabel()}"),
             Font = ThemePalette.SmallFont,
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(form, 0, 4, 8, 0)
         };
+        void RefreshHotkeyLabel()
+        {
+            var conflict = GetCurrentHotkeyConflict();
+            string baseText = L.T($"Глобальный хоткей: {FormatHotkeyLabel()}", $"Global hotkey: {FormatHotkeyLabel()}", $"全局快捷键：{FormatHotkeyLabel()}");
+            if (conflict.HasConflict)
+            {
+                string badge = conflict.Kind switch
+                {
+                    CustomHotkeyManager.HotkeyConflictKind.ReservedSystemOrEditor => L.T("⚠ системное", "⚠ reserved", "⚠ 系统保留"),
+                    CustomHotkeyManager.HotkeyConflictKind.UsedByMagicTray => L.T("⚠ конфликт", "⚠ conflict", "⚠ 内部冲突"),
+                    _ => L.T("⚠ занято", "⚠ in use", "⚠ 已被占用")
+                };
+                lblHk.Text = $"{baseText}  ({badge})";
+                lblHk.Tag = "danger";
+            }
+            else
+            {
+                lblHk.Text = baseText;
+                lblHk.Tag = null;
+            }
+            ThemePalette.Apply(lblHk);
+        }
+        RefreshHotkeyLabel();
         var btnHk = new Button
         {
             Text = L.T("Назначить хоткей…", "Set hotkey...", "设置快捷键..."),
@@ -1516,7 +1625,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
         btnHk.Click += (_, _) =>
         {
             if (ShowMiniMonitorHotkeyPicker(form))
-                lblHk.Text = L.T($"Глобальный хоткей: {FormatHotkeyLabel()}", $"Global hotkey: {FormatHotkeyLabel()}", $"全局快捷键：{FormatHotkeyLabel()}");
+                RefreshHotkeyLabel();
         };
         hkRow.Controls.AddRange([lblHk, btnHk]);
         root.Controls.Add(hkRow, 0, 3);

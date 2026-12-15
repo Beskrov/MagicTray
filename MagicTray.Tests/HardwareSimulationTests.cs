@@ -1580,7 +1580,7 @@ public class HardwareSimulationTests
             ClipboardHistoryService.DefaultFallbackCombos,
             (mods, key) => !(mods == 0x0003u && key == (uint)System.Windows.Forms.Keys.V));
         Assert.NotNull(fallback);
-        Assert.Equal((0x0005u, (uint)System.Windows.Forms.Keys.V, true), fallback!.Value);
+        Assert.Equal((0x0007u, (uint)System.Windows.Forms.Keys.V, true), fallback!.Value);
 
         var none = ClipboardHistoryService.PickFirstAvailableHotkey(
             ClipboardHistoryService.DefaultFallbackCombos,

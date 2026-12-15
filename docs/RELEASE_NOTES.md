@@ -1,3 +1,36 @@
+## MagicTray v1.6.7
+
+Reliability & UX polish release: unified hotkey conflict & reserved-shortcut protection across all pickers, Clipboard History orphan-disable self-heal, jitter-free Audio Output OSD, compact manual language switcher + Tribute Web browser donation QR, and 96-DPI CI-parity UI testing.
+
+### Highlights (EN)
+- **Unified Hotkey Protection & Clipboard Self-Heal (`CustomHotkeyManager`, `ClipboardHistoryService`, `CircleToSearchService`, `TextLayoutSwitchService`, `GpuController`, `LiveTelemetryMiniMonitorForm`):**
+  - Blocks and highlights reserved Windows/editor shortcuts (`Ctrl+V/C/X/Z/Y/A/S/F/P/W/T`, `Alt+F4`, `Alt+Tab`, `Shift+key`, etc.), detects internal collisions across all MagicTray slots (including Screenshot), and probes global Windows hotkey conflicts live inside every picker and the **Hotkeys** tab (`⚠ reserved` / `⚠ conflict` / `⚠ in use`).
+  - Temporarily suspends MagicTray's own registered hotkeys while capturing a new shortcut so pressing an active combo won't trigger it over the picker; supports `Esc` (cancel) and `Enter` (save when valid).
+  - Replaces bare `Alt + Shift + V/S` auto-fallbacks with `Ctrl + Alt + Shift + V/S` to avoid triggering Windows 11's `Left Alt + Shift` input language switch tip.
+  - Automatically heals stuck `ClipboardHistoryEnabled=0` state (and removes `ClipboardHistoryEnabled` from *Disable all background services*), ensuring saving any valid hotkey immediately activates Clipboard History.
+- **Steady Audio Output OSD (`ToastPopup`):**
+  - Pre-measures all visible audio devices in single-line `NoWrap` mode (capped at `320` logical px with `EllipsisCharacter`) and locks width across rapid taps so the OSD popup never jitters in width or height.
+- **Help & Contacts, Language Switcher & Tribute Web (`ExtendedTools`, `ExperimentalFeaturesForm`, `Localizer`):**
+  - Added a compact manual language switcher (`🌐 Auto / RU / EN / 中文`) next to Theme in **Help & Contacts**.
+  - Added browser-accessible **Tribute Web** (`https://web.tribute.tg/d/ViY`) donation link and language-switched crisp `NearestNeighbor` QR code (`CloudTips` for RU, `Tribute Web` for EN/ZH).
+  - Moved the Office 2021 `heidoc.net` download link cleanly into **Experimental → Microsoft Office OEM License**.
+  - Fixed `FnTriggersEditor` 96-DPI overflow and CI headless test assumptions, adding `96 DPI (1.0x)` simulation in `UiLayoutGuardTests`.
+
+### Основные изменения (RU)
+- **Защита хоткеев и самолечение буфера обмена (`CustomHotkeyManager`, `ClipboardHistoryService`, `CircleToSearchService`, `TextLayoutSwitchService`, `GpuController`, `LiveTelemetryMiniMonitorForm`):**
+  - Внедрена централизованная защита от перехвата системных и редакторских сочетаний (`Ctrl+V/C/X/Z/Y/A/S/F/P/W/T`, `Alt+F4`, `Alt+Tab`, `Shift+буква` и др.), проверка пересечений внутри всех слотов MagicTray (включая скриншот) и живая проверка занятости в окнах выбора и во вкладке **«Хоткеи»** (`⚠ системное`, `⚠ конфликт`, `⚠ занято`).
+  - На время ввода нового сочетания собственные хоткеи MagicTray приостанавливаются (чтобы активная комбинация не срабатывала поверх окна настройки), а `Esc` и `Enter` корректно отменяют/сохраняют выбор.
+  - Автозамена по умолчанию переведена с `Alt + Shift + V/S` на `Ctrl + Alt + Shift + V/S`, чтобы не провоцировать системное окно переключения языка Windows 11.
+  - Исправлен сброс `ClipboardHistoryEnabled = 0` после кнопки «Отключить всю фоновую активность» и добавлено авто-восстановление при запуске и сохранении хоткея.
+- **Плавный OSD переключения аудиовыходов (`ToastPopup`):**
+  - Замер ширины теперь делается по самому длинному устройству списка в однострочном режиме (без переноса, с усечением `…` до `320` логических пикселей) — всплывашка больше не дёргается при быстром переборе.
+- **«Справка и контакты», смена языка, Tribute Web и тесты CI (`ExtendedTools`, `ExperimentalFeaturesForm`, `Localizer`):**
+  - Добавлен компактный переключатель языка (`🌐 Авто / RU / EN / 中文`), веб-ссылка **Tribute Web** (`https://web.tribute.tg/d/ViY`) и переключение чёткого QR-кода по языку (`CloudTips` для RU, `Tribute Web` для EN/ZH с попиксельной отрисовкой `NearestNeighbor`).
+  - Ссылка на скачивание Office 2021 (`heidoc.net`) перенесена в **Экспериментальное → Лицензия Microsoft Office (OEM)**.
+  - Исправлено переполнение в редакторе `Fn+`-триггеров на `96 DPI` и добавлена симуляция `96 DPI (1.0×)` в `UiLayoutGuardTests`.
+
+---
+
 ## MagicTray v1.6.6
 
 Cross-module reliability & stability release: native Win32 tray icon fixing Windows 11 empty tooltip overlap, uniform rounded Control Deck cards with a soft left accent bar, instant audio output cycling + media hotkeys, awake-only dynamic NVML clock presets, unified CPU % / iGPU telemetry, and 35+ cross-module bug fixes.

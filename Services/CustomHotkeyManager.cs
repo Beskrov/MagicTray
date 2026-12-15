@@ -18,7 +18,237 @@ internal static class CustomHotkeyManager
     private const uint ModShift = 0x0004;
     private const uint ModWin = 0x0008;
     private const uint ModNoRepeat = 0x4000;
+    private const int ProbeHotkeyId = 0x50FE;
     private const int BaseHotkeyId = 0x5100;
+
+    internal enum HotkeyConflictKind
+    {
+        None = 0,
+        ReservedSystemOrEditor = 1,
+        UsedByMagicTray = 2,
+        OccupiedByOtherApp = 3
+    }
+
+    internal readonly record struct HotkeyValidationResult(HotkeyConflictKind Kind, string? OwnerOrReason)
+    {
+        internal bool HasConflict => Kind != HotkeyConflictKind.None;
+    }
+
+    internal static bool TryGetReservedShortcutReason(uint mods, uint key, out string? reason)
+    {
+        reason = null;
+        if (key == 0)
+            return false;
+
+        uint m = mods & 0x000Fu;
+        var vk = (Keys)key;
+
+        if (m == ModControl)
+        {
+            reason = vk switch
+            {
+                Keys.C => L.T("Системное копирование (Ctrl+C)", "System Copy (Ctrl+C)", "系统复制 (Ctrl+C)"),
+                Keys.V => L.T("Системная вставка (Ctrl+V)", "System Paste (Ctrl+V)", "系统粘贴 (Ctrl+V)"),
+                Keys.X => L.T("Системное вырезание (Ctrl+X)", "System Cut (Ctrl+X)", "系统剪切 (Ctrl+X)"),
+                Keys.Z => L.T("Отмена действия (Ctrl+Z)", "Undo shortcut (Ctrl+Z)", "撤销操作 (Ctrl+Z)"),
+                Keys.Y => L.T("Повтор действия (Ctrl+Y)", "Redo shortcut (Ctrl+Y)", "重做操作 (Ctrl+Y)"),
+                Keys.A => L.T("Выделить всё (Ctrl+A)", "Select All (Ctrl+A)", "全选 (Ctrl+A)"),
+                Keys.S => L.T("Сохранить файл (Ctrl+S)", "Save shortcut (Ctrl+S)", "保存文件 (Ctrl+S)"),
+                Keys.F => L.T("Поиск в окнах (Ctrl+F)", "Find shortcut (Ctrl+F)", "查找 (Ctrl+F)"),
+                Keys.H => L.T("Замена / История (Ctrl+H)", "Replace / History (Ctrl+H)", "替换 / 历史 (Ctrl+H)"),
+                Keys.P => L.T("Печать (Ctrl+P)", "Print shortcut (Ctrl+P)", "打印 (Ctrl+P)"),
+                Keys.N => L.T("Новое окно/документ (Ctrl+N)", "New window/file (Ctrl+N)", "新建窗口/文件 (Ctrl+N)"),
+                Keys.O => L.T("Открыть файл (Ctrl+O)", "Open file (Ctrl+O)", "打开文件 (Ctrl+O)"),
+                Keys.W => L.T("Закрыть вкладку (Ctrl+W)", "Close tab (Ctrl+W)", "关闭标签页 (Ctrl+W)"),
+                Keys.T => L.T("Новая вкладка (Ctrl+T)", "New tab (Ctrl+T)", "新建标签页 (Ctrl+T)"),
+                Keys.R => L.T("Обновить (Ctrl+R)", "Refresh shortcut (Ctrl+R)", "刷新 (Ctrl+R)"),
+                Keys.L => L.T("Адресная строка (Ctrl+L)", "Address bar (Ctrl+L)", "地址栏 (Ctrl+L)"),
+                Keys.Escape => L.T("Меню «Пуск» (Ctrl+Esc)", "Start Menu (Ctrl+Esc)", "开始菜单 (Ctrl+Esc)"),
+                Keys.Tab => L.T("Переключение вкладок (Ctrl+Tab)", "Switch tabs (Ctrl+Tab)", "切换标签页 (Ctrl+Tab)"),
+                Keys.Insert => L.T("Системное копирование (Ctrl+Insert)", "System Copy (Ctrl+Insert)", "系统复制 (Ctrl+Insert)"),
+                Keys.Back or Keys.Delete => L.T("Удаление слова (Ctrl+Backspace/Del)", "Delete word (Ctrl+Backspace/Del)", "删除单词 (Ctrl+Backspace/Del)"),
+                _ => null
+            };
+            return reason is not null;
+        }
+
+        if (m == ModAlt)
+        {
+            reason = vk switch
+            {
+                Keys.F4 => L.T("Закрытие окна (Alt+F4)", "Close window (Alt+F4)", "关闭窗口 (Alt+F4)"),
+                Keys.Tab => L.T("Переключение окон (Alt+Tab)", "Switch windows (Alt+Tab)", "切换窗口 (Alt+Tab)"),
+                Keys.Escape => L.T("Переключение окон (Alt+Esc)", "Cycle windows (Alt+Esc)", "切换窗口 (Alt+Esc)"),
+                Keys.Space => L.T("Системное меню окна (Alt+Space)", "Window menu (Alt+Space)", "窗口系统菜单 (Alt+Space)"),
+                Keys.Return => L.T("Свойства / полный экран (Alt+Enter)", "Properties / fullscreen (Alt+Enter)", "属性 / 全屏 (Alt+Enter)"),
+                _ => null
+            };
+            return reason is not null;
+        }
+
+        if (m == ModShift)
+        {
+            bool isTypingChar =
+                (vk >= Keys.A && vk <= Keys.Z)
+                || (vk >= Keys.D0 && vk <= Keys.D9)
+                || vk == Keys.Space
+                || (vk >= Keys.Oem1 && vk <= Keys.OemClear);
+            if (isTypingChar)
+            {
+                reason = L.T("Используется при наборе заглавных букв и символов (Shift+клавиша)", "Used for typing uppercase letters & symbols (Shift+key)", "用于输入大写字母与符号 (Shift+按键)");
+                return true;
+            }
+            if (vk == Keys.Delete)
+            {
+                reason = L.T("Удаление без корзины (Shift+Delete)", "Permanent delete (Shift+Delete)", "永久删除 (Shift+Delete)");
+                return true;
+            }
+            if (vk == Keys.Insert)
+            {
+                reason = L.T("Системная вставка (Shift+Insert)", "System Paste (Shift+Insert)", "系统粘贴 (Shift+Insert)");
+                return true;
+            }
+            return false;
+        }
+
+        if (m == (ModControl | ModShift))
+        {
+            reason = vk switch
+            {
+                Keys.Escape => L.T("Диспетчер задач Windows (Ctrl+Shift+Esc)", "Windows Task Manager (Ctrl+Shift+Esc)", "Windows 任务管理器 (Ctrl+Shift+Esc)"),
+                Keys.T => L.T("Восстановить закрытую вкладку (Ctrl+Shift+T)", "Reopen closed tab (Ctrl+Shift+T)", "恢复关闭的标签页 (Ctrl+Shift+T)"),
+                _ => null
+            };
+            return reason is not null;
+        }
+
+        if (m == (ModControl | ModAlt) && vk == Keys.Delete)
+        {
+            reason = L.T("Экран безопасности Windows (Ctrl+Alt+Del)", "Windows Security screen (Ctrl+Alt+Del)", "Windows 安全选项 (Ctrl+Alt+Del)");
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static bool TryFindInternalMagicTrayOwner(uint mods, uint key, string? excludeOwnerKey, out string? ownerLabel)
+    {
+        ownerLabel = null;
+        if (key == 0)
+            return false;
+
+        uint m = mods & 0x000Fu;
+        static bool Match(uint candidateMod, uint candidateKey, uint m, uint key)
+            => candidateKey == key && (candidateMod & 0x000Fu) == m && candidateKey != 0;
+
+        if (!string.Equals(excludeOwnerKey, "clipboard", StringComparison.OrdinalIgnoreCase)
+            && HardwareSettings.ClipboardHotkeyModifiers != 0
+            && Match(HardwareSettings.ClipboardHotkeyModifiers, HardwareSettings.ClipboardHotkeyKey, m, key))
+        {
+            ownerLabel = L.T("История буфера обмена", "Clipboard History", "剪贴板历史");
+            return true;
+        }
+
+        if (!string.Equals(excludeOwnerKey, "circle", StringComparison.OrdinalIgnoreCase)
+            && HardwareSettings.CircleSearchHotkeyModifiers != 0
+            && Match(HardwareSettings.CircleSearchHotkeyModifiers, HardwareSettings.CircleSearchHotkeyKey, m, key))
+        {
+            ownerLabel = L.T("Обведи и найди (OCR)", "Circle to Search (OCR)", "画圈搜索 (OCR)");
+            return true;
+        }
+
+        if (!string.Equals(excludeOwnerKey, "text_layout", StringComparison.OrdinalIgnoreCase)
+            && Match(HardwareSettings.TextLayoutHotkeyModifiers, HardwareSettings.TextLayoutHotkeyKey, m, key))
+        {
+            ownerLabel = L.T("Перевод раскладки текста (RU ↔ EN)", "Text layout switch (RU ↔ EN)", "文本布局转换 (RU ↔ EN)");
+            return true;
+        }
+
+        if (!string.Equals(excludeOwnerKey, "text_case", StringComparison.OrdinalIgnoreCase)
+            && Match(HardwareSettings.TextCaseHotkeyModifiers, HardwareSettings.TextCaseHotkeyKey, m, key))
+        {
+            ownerLabel = L.T("Смена регистра (CapsLock)", "Letter case toggle (CapsLock)", "大小写切换 (CapsLock)");
+            return true;
+        }
+
+        if (!string.Equals(excludeOwnerKey, "mini_monitor", StringComparison.OrdinalIgnoreCase)
+            && HardwareSettings.MiniMonitorHotkeyModifiers != 0
+            && Match(HardwareSettings.MiniMonitorHotkeyModifiers, HardwareSettings.MiniMonitorHotkeyKey, m, key))
+        {
+            ownerLabel = L.T("Мини-монитор", "Mini-Monitor", "迷你监控");
+            return true;
+        }
+
+        if (!string.Equals(excludeOwnerKey, "screenshot", StringComparison.OrdinalIgnoreCase)
+            && Match(GpuController.ScreenshotHotkeyModifiers, GpuController.ScreenshotHotkeyKey, m, key))
+        {
+            ownerLabel = L.T("Скриншот экрана", "Screenshot", "屏幕截图");
+            return true;
+        }
+
+        if (!string.Equals(excludeOwnerKey, "custom", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var entry in _entries)
+            {
+                if (Match(entry.Modifiers, entry.Key, m, key))
+                {
+                    ownerLabel = L.T($"Пользовательский хоткей ({GetActionLabel(entry)})", $"Custom hotkey ({GetActionLabel(entry)})", $"自定义快捷键 ({GetActionLabel(entry)})");
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool TryProbeGlobalHotkeyFree(uint mods, uint key)
+    {
+        if (_hwnd == IntPtr.Zero || key == 0)
+            return true;
+
+        bool free = RegisterHotKey(_hwnd, ProbeHotkeyId, (mods & 0x000Fu) | ModNoRepeat, key);
+        if (free)
+            _ = UnregisterHotKey(_hwnd, ProbeHotkeyId);
+        return free;
+    }
+
+    internal static HotkeyValidationResult ValidateCandidateHotkey(
+        uint mods,
+        uint key,
+        string? excludeOwnerKey,
+        Func<uint, uint, bool>? externalProbe = null)
+    {
+        if (key == 0)
+            return new HotkeyValidationResult(HotkeyConflictKind.None, null);
+
+        if (TryGetReservedShortcutReason(mods, key, out string? reservedReason))
+            return new HotkeyValidationResult(HotkeyConflictKind.ReservedSystemOrEditor, reservedReason);
+
+        if (TryFindInternalMagicTrayOwner(mods, key, excludeOwnerKey, out string? internalOwner))
+            return new HotkeyValidationResult(HotkeyConflictKind.UsedByMagicTray, internalOwner);
+
+        if (externalProbe is not null && !externalProbe(mods, key))
+            return new HotkeyValidationResult(HotkeyConflictKind.OccupiedByOtherApp, L.T("Другая программа в Windows", "Another app in Windows", "Windows 中的其他程序"));
+
+        return new HotkeyValidationResult(HotkeyConflictKind.None, null);
+    }
+
+    internal static string FormatValidationMessage(HotkeyValidationResult result) => result.Kind switch
+    {
+        HotkeyConflictKind.ReservedSystemOrEditor => L.T(
+            $"⚠ Запрещено: {result.OwnerOrReason}",
+            $"⚠ Reserved: {result.OwnerOrReason}",
+            $"⚠ 系统保留：{result.OwnerOrReason}"),
+        HotkeyConflictKind.UsedByMagicTray => L.T(
+            $"⚠ Уже используется в MagicTray: {result.OwnerOrReason}",
+            $"⚠ Already used in MagicTray: {result.OwnerOrReason}",
+            $"⚠ 已被 MagicTray 占用：{result.OwnerOrReason}"),
+        HotkeyConflictKind.OccupiedByOtherApp => L.T(
+            "⚠ Сочетание занято другой программой в Windows",
+            "⚠ Shortcut is occupied by another app in Windows",
+            "⚠ 此快捷键已被 Windows 中的其他程序占用"),
+        _ => L.T("✓ Сочетание свободно", "✓ Shortcut is available", "✓ 快捷键可用")
+    };
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -119,7 +349,20 @@ internal static class CustomHotkeyManager
 
     internal readonly record struct ActionDef(string Id, string Label);
 
-    internal static readonly ActionDef[] Actions = BuildLocalizedActions();
+    private static (AppLanguage Lang, ActionDef[] Items)? _cachedActions;
+
+    internal static ActionDef[] Actions
+    {
+        get
+        {
+            var cur = L.Current;
+            if (_cachedActions is { } cached && cached.Lang == cur)
+                return cached.Items;
+            var built = BuildLocalizedActions();
+            _cachedActions = (cur, built);
+            return built;
+        }
+    }
 
     internal static ActionDef[] BuildLocalizedActions() =>
     [
@@ -289,17 +532,35 @@ internal static class CustomHotkeyManager
         int id = BaseHotkeyId;
         foreach (var entry in _entries)
         {
+            if (TryGetReservedShortcutReason(entry.Modifiers, entry.Key, out _))
+            {
+                id++;
+                continue;
+            }
             if (RegisterHotKey(_hwnd, id, entry.Modifiers | ModNoRepeat, entry.Key))
                 _registered[id] = entry;
             id++;
         }
     }
 
+    internal static Func<IDisposable>? SuspendAllHotkeysForCaptureFactory { get; set; }
+
+    private sealed class NoopDisposable : IDisposable
+    {
+        internal static readonly NoopDisposable Instance = new();
+        public void Dispose() { }
+    }
+
+    internal static IDisposable SuspendAllHotkeysForCapture()
+        => SuspendAllHotkeysForCaptureFactory?.Invoke() ?? NoopDisposable.Instance;
+
     internal static void ReloadFromDisk()
     {
         Load();
         RegisterAll();
     }
+
+    internal static void ReRegisterAll() => RegisterAll();
 
     private static void Load()
     {
@@ -867,6 +1128,20 @@ internal static class CustomHotkeyManager
         return label;
     }
 
+    internal static IReadOnlyList<(string Combo, string Action, bool Active, HotkeyConflictKind ConflictKind)> GetConfiguredSummaryDetailed()
+        => _entries.Select(e =>
+        {
+            bool active = _registered.Values.Contains(e);
+            HotkeyConflictKind kind = active
+                ? HotkeyConflictKind.None
+                : TryGetReservedShortcutReason(e.Modifiers, e.Key, out _)
+                    ? HotkeyConflictKind.ReservedSystemOrEditor
+                    : TryFindInternalMagicTrayOwner(e.Modifiers, e.Key, "custom", out _)
+                        ? HotkeyConflictKind.UsedByMagicTray
+                        : HotkeyConflictKind.OccupiedByOtherApp;
+            return (FormatHotkey(e.Modifiers, e.Key), GetActionLabel(e), active, kind);
+        }).ToList();
+
     internal static IReadOnlyList<(string Combo, string Action, bool Active)> GetConfiguredSummary()
         => _entries.Select(e => (FormatHotkey(e.Modifiers, e.Key), GetActionLabel(e), _registered.Values.Contains(e))).ToList();
 
@@ -925,9 +1200,18 @@ internal static class CustomHotkeyManager
             foreach (var e in _entries)
             {
                 bool active = _registered.Values.Contains(e);
+                bool reserved = !active && TryGetReservedShortcutReason(e.Modifiers, e.Key, out _);
+                bool internalDup = !active && !reserved && TryFindInternalMagicTrayOwner(e.Modifiers, e.Key, "custom", out _);
                 var item = new ListViewItem(FormatHotkey(e.Modifiers, e.Key)) { UseItemStyleForSubItems = false };
                 item.SubItems.Add(GetActionLabel(e));
-                var stSub = item.SubItems.Add(active ? L.T("● Активен", "● Active", "● 有效") : L.T("● Занят", "● Busy", "● 冲突"));
+                string statusText = active
+                    ? L.T("● Активен", "● Active", "● 有效")
+                    : reserved
+                        ? L.T("● Системное", "● Reserved", "● 系统保留")
+                        : internalDup
+                            ? L.T("● Конфликт", "● Conflict", "● 冲突")
+                            : L.T("● Занят", "● Busy", "● 冲突");
+                var stSub = item.SubItems.Add(statusText);
                 stSub.ForeColor = active ? ThemePalette.SuccessColor : ThemePalette.DangerColor;
                 item.Tag = e;
                 list.Items.Add(item);
@@ -951,32 +1235,33 @@ internal static class CustomHotkeyManager
 
         var lblKey = new Label { Text = L.T("Сочетание (нажмите клавиши):", "Shortcut (press keys):", "组合键（请按下按键）："), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4) };
         var lblAct = new Label { Text = L.T("Действие:", "Action:", "操作："), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 8, 0, 0, 4) };
-        var txtKey = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top, ReadOnly = true, PlaceholderText = L.T("Например: Ctrl + Alt + H", "e.g. Ctrl + Alt + H", "例如：Ctrl + Alt + H"), Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 6) };
+        var keyBoxPanel = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 2,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 6)
+        };
+        keyBoxPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        keyBoxPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var txtKey = new TextBox { Dock = DockStyle.Top, ReadOnly = true, PlaceholderText = L.T("Например: Ctrl + Alt + H", "e.g. Ctrl + Alt + H", "例如：Ctrl + Alt + H"), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4) };
+        var lblKeyStatus = new Label
+        {
+            Text = "",
+            AutoSize = true,
+            Font = ThemePalette.SmallFont,
+            MaximumSize = new Size(ThemePalette.Scale(form, 238), 0),
+            Margin = new Padding(0),
+            Visible = false
+        };
+        keyBoxPanel.Controls.Add(txtKey, 0, 0);
+        keyBoxPanel.Controls.Add(lblKeyStatus, 0, 1);
+
         uint capturedMods = 0;
         uint capturedKey = 0;
-
-        txtKey.KeyDown += (_, e) =>
-        {
-            e.SuppressKeyPress = true;
-            e.Handled = true;
-            if (e.KeyCode is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin)
-                return;
-
-            uint mod = 0;
-            if (e.Control) mod |= ModControl;
-            if (e.Alt) mod |= ModAlt;
-            if (e.Shift) mod |= ModShift;
-            if (mod == 0)
-            {
-                txtKey.Text = L.T("Нужен Ctrl, Alt или Shift", "Requires Ctrl, Alt or Shift", "需要 Ctrl、Alt 或 Shift");
-                capturedMods = 0;
-                capturedKey = 0;
-                return;
-            }
-            capturedMods = mod;
-            capturedKey = (uint)e.KeyCode;
-            txtKey.Text = FormatHotkey(capturedMods, capturedKey);
-        };
 
         var (txtActFilter, cmbAct, getActionId, _) = CreateSearchableActionPicker(form, includeNone: false, initialActionId: null, preferredWidthLogicalPx: 410);
         txtActFilter.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4);
@@ -1060,7 +1345,7 @@ internal static class CustomHotkeyManager
 
         inputGrid.Controls.Add(lblKey, 0, 0);
         inputGrid.Controls.Add(lblAct, 1, 0);
-        inputGrid.Controls.Add(txtKey, 0, 1);
+        inputGrid.Controls.Add(keyBoxPanel, 0, 1);
         inputGrid.Controls.Add(actPickerPanel, 1, 1);
         inputGrid.Controls.Add(exePanel, 0, 2);
         inputGrid.SetColumnSpan(exePanel, 2);
@@ -1083,11 +1368,101 @@ internal static class CustomHotkeyManager
         btnBar.Controls.Add(leftBtns, 0, 0);
         btnBar.Controls.Add(btnClose, 1, 0);
 
+        IDisposable? captureGuard = null;
+
+        bool ProbeCustomCandidate(uint m, uint k)
+        {
+            if (captureGuard is null)
+            {
+                uint normM = m & 0x000Fu;
+                if (_registered.Values.Any(e => (e.Modifiers & 0x000Fu) == normM && e.Key == k))
+                    return true;
+            }
+            return TryProbeGlobalHotkeyFree(m, k);
+        }
+
+        void ReleaseCaptureGuard()
+        {
+            captureGuard?.Dispose();
+            captureGuard = null;
+        }
+
+        void UpdateCapturedKeyStatus()
+        {
+            if (capturedKey == 0 || capturedMods == 0)
+            {
+                lblKeyStatus.Visible = false;
+                btnAdd.Enabled = true;
+                return;
+            }
+
+            var validation = ValidateCandidateHotkey(capturedMods, capturedKey, "custom", ProbeCustomCandidate);
+            lblKeyStatus.Text = FormatValidationMessage(validation);
+            lblKeyStatus.Tag = validation.HasConflict ? "danger" : "success";
+            lblKeyStatus.Visible = true;
+            ThemePalette.Apply(lblKeyStatus);
+            btnAdd.Enabled = validation.Kind is HotkeyConflictKind.None or HotkeyConflictKind.OccupiedByOtherApp;
+            ThemePalette.EnsureFormFitsContent(form);
+        }
+
+        txtKey.Enter += (_, _) =>
+        {
+            captureGuard ??= SuspendAllHotkeysForCapture();
+        };
+        txtKey.Leave += (_, _) => ReleaseCaptureGuard();
+        form.FormClosed += (_, _) => ReleaseCaptureGuard();
+
+        txtKey.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                form.DialogResult = DialogResult.OK;
+                form.Close();
+                return;
+            }
+            if (e.KeyCode == Keys.Return && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                return;
+            }
+
+            e.SuppressKeyPress = true;
+            e.Handled = true;
+            if (e.KeyCode is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin)
+                return;
+
+            uint mod = 0;
+            if (e.Control) mod |= ModControl;
+            if (e.Alt) mod |= ModAlt;
+            if (e.Shift) mod |= ModShift;
+            if (mod == 0)
+            {
+                txtKey.Text = L.T("Нужен Ctrl, Alt или Shift", "Requires Ctrl, Alt or Shift", "需要 Ctrl、Alt 或 Shift");
+                capturedMods = 0;
+                capturedKey = 0;
+                UpdateCapturedKeyStatus();
+                return;
+            }
+            capturedMods = mod;
+            capturedKey = (uint)e.KeyCode;
+            txtKey.Text = FormatHotkey(capturedMods, capturedKey);
+            UpdateCapturedKeyStatus();
+        };
+
         btnAdd.Click += (_, _) =>
         {
             if (capturedKey == 0 || capturedMods == 0)
             {
                 MessageBox.Show(form, L.T("Нажмите сочетание клавиш (с Ctrl, Alt или Shift) в поле слева.", "Press a shortcut (with Ctrl, Alt or Shift) in the left field.", "请在左侧框中按下组合键（含 Ctrl、Alt 或 Shift）。"), L.T("Хоткей", "Hotkey", "快捷键"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var check = ValidateCandidateHotkey(capturedMods, capturedKey, "custom");
+            if (check.Kind is HotkeyConflictKind.ReservedSystemOrEditor or HotkeyConflictKind.UsedByMagicTray)
+            {
+                MessageBox.Show(form, FormatValidationMessage(check), L.T("Хоткей", "Hotkey", "快捷键"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             string? actId = getActionId();
@@ -1104,11 +1479,13 @@ internal static class CustomHotkeyManager
                 MessageBox.Show(form, L.T("Введите адрес веб-сайта (URL).", "Enter a website URL.", "请输入网址 (URL)。"), L.T("Хоткей", "Hotkey", "快捷键"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
+            ReleaseCaptureGuard();
             _entries.RemoveAll(x => x.Modifiers == capturedMods && x.Key == capturedKey);
             _entries.Add(new HotkeyEntry { Modifiers = capturedMods, Key = capturedKey, ActionId = actId, ExePath = exe });
             Save();
             RegisterAll();
             RefreshList();
+            UpdateCapturedKeyStatus();
         };
 
         btnDel.Click += (_, _) =>

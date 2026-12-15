@@ -584,17 +584,6 @@ internal static class ExperimentalFnTriggers
         list.Columns.Add(L.T("Цепочка действий", "Action Chain", "动作链"), ThemePalette.Scale(form, 440));
         root.Controls.Add(list, 0, 1);
 
-        var editorCard = new Panel
-        {
-            Tag = "card",
-            BorderStyle = BorderStyle.FixedSingle,
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = ThemePalette.ScalePadding(form, 10),
-            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
-        };
-
         var edGrid = new TableLayoutPanel
         {
             ColumnCount = 2,
@@ -602,10 +591,13 @@ internal static class ExperimentalFnTriggers
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BorderStyle = BorderStyle.FixedSingle,
+            Padding = ThemePalette.ScalePadding(form, 10),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8),
             Tag = "card"
         };
-        edGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
-        edGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
+        edGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        edGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         edGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         edGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         edGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -616,7 +608,8 @@ internal static class ExperimentalFnTriggers
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
             AutoSize = true,
-            Dock = DockStyle.Fill,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Top,
             Tag = "card",
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
         };
@@ -676,8 +669,7 @@ internal static class ExperimentalFnTriggers
             ColumnCount = 1,
             RowCount = 2,
             Dock = DockStyle.Fill,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = ThemePalette.ScaleSize(form, 0, 116),
             Tag = "card",
             Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 0)
         };
@@ -693,8 +685,7 @@ internal static class ExperimentalFnTriggers
         var lstSteps = new ListBox
         {
             Dock = DockStyle.Fill,
-            IntegralHeight = false,
-            MinimumSize = ThemePalette.ScaleSize(form, 0, 110)
+            IntegralHeight = false
         };
         stepsBoxPanel.Controls.Add(lstSteps, 0, 1);
         edGrid.Controls.Add(stepsBoxPanel, 0, 2);
@@ -706,7 +697,7 @@ internal static class ExperimentalFnTriggers
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Top,
+            Dock = DockStyle.Fill,
             Tag = "card",
             Margin = new Padding(0)
         };
@@ -742,7 +733,16 @@ internal static class ExperimentalFnTriggers
             Padding = ThemePalette.ScalePadding(form, 6, 2, 6, 2),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
         };
-        var exeRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, Tag = "card", Margin = new Padding(0) };
+        var exeRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Visible = false,
+            Tag = "card",
+            Margin = new Padding(0)
+        };
         exeRow.Controls.AddRange([txtExe, btnBrowse]);
 
         cmbActions.SelectedIndexChanged += (_, _) =>
@@ -750,6 +750,7 @@ internal static class ExperimentalFnTriggers
             string? id = getSelectedActionId();
             bool isExe = id == "run_exe";
             bool isUrl = id == "open_url";
+            exeRow.Visible = isExe || isUrl;
             txtExe.Visible = isExe || isUrl;
             btnBrowse.Visible = isExe;
         };
@@ -763,11 +764,19 @@ internal static class ExperimentalFnTriggers
                 txtExe.Text = ofd.FileName;
         };
 
-        var stepBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Tag = "card", Margin = new Padding(0) };
-        var btnAddStep = new Button { Text = L.T("＋ Добавить", "＋ Add step", "＋ 添加"), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 4, 4) };
-        var btnUp = new Button { Text = "▲", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 7, 3, 7, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 4, 4) };
-        var btnDown = new Button { Text = "▼", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 7, 3, 7, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 4, 4) };
-        var btnDelStep = new Button { Text = L.T("✕ Убрать", "✕ Remove", "✕ 移除"), Tag = "danger", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4) };
+        var stepBtns = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Tag = "card",
+            Margin = new Padding(0)
+        };
+        var btnAddStep = new Button { Text = L.T("＋ Добавить", "＋ Add step", "＋ 添加"), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 5, 3, 5, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 3, 2) };
+        var btnUp = new Button { Text = "▲", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 5, 3, 5, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 3, 2) };
+        var btnDown = new Button { Text = "▼", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 5, 3, 5, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 3, 2) };
+        var btnDelStep = new Button { Text = L.T("✕ Убрать", "✕ Remove", "✕ 移除"), Tag = "danger", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 5, 3, 5, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 2) };
         stepBtns.Controls.AddRange([btnAddStep, btnUp, btnDown, btnDelStep]);
 
         addStepPanel.Controls.AddRange([txtActFilter, cmbActions, exeRow, stepBtns]);
@@ -776,8 +785,10 @@ internal static class ExperimentalFnTriggers
         var ruleActionBar = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true,
+            WrapContents = false,
+            Dock = DockStyle.Top,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Tag = "card",
             Margin = ThemePalette.ScalePadding(form, 0, 6, 0, 0)
         };
@@ -788,8 +799,7 @@ internal static class ExperimentalFnTriggers
         edGrid.Controls.Add(ruleActionBar, 0, 3);
         edGrid.SetColumnSpan(ruleActionBar, 2);
 
-        editorCard.Controls.Add(edGrid);
-        root.Controls.Add(editorCard, 0, 2);
+        root.Controls.Add(edGrid, 0, 2);
 
         var footer = new FlowLayoutPanel
         {

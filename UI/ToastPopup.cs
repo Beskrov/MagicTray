@@ -57,6 +57,7 @@ internal sealed class ToastPopup : Form
     private Color? _accentOverride;
     private int _marqueePhase;
     private bool _emphasizeMarkedLine;
+    private int _lockedEmphasizeWidth;
     private readonly List<StyledToastLine> _styledLines = [];
 
     private readonly record struct StyledToastLine(string Text, Rectangle Bounds, bool IsFeatured);
@@ -312,7 +313,7 @@ internal sealed class ToastPopup : Form
         int minH = hasIcon ? ThemePalette.Scale(this, 50) : 0;
         int maxTextLogical = _isProgressMode
             ? 310
-            : (_emphasizeMarkedLine ? 340 : (hasIcon && _text.Contains('\n') ? 296 : (hasIcon ? 244 : 252)));
+            : (_emphasizeMarkedLine ? 320 : (hasIcon && _text.Contains('\n') ? 296 : (hasIcon ? 244 : 252)));
         int maxTextWidth = ThemePalette.Scale(this, maxTextLogical);
         bool showTitle = ShouldShowTitle(_title, _isProgressMode);
         int titleGap = showTitle && !string.IsNullOrEmpty(_text) ? Math.Max(1, ThemePalette.Scale(this, 2)) : 0;
@@ -324,6 +325,11 @@ internal sealed class ToastPopup : Form
         using var measGraphics = Graphics.FromImage(measBmp);
         measGraphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         using var sf = new StringFormat(StringFormatFlags.LineLimit) { HotkeyPrefix = HotkeyPrefix.None };
+        using var lineSf = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            HotkeyPrefix = HotkeyPrefix.None,
+            Trimming = StringTrimming.EllipsisCharacter
+        };
 
         static Size MeasureStringPx(Graphics g, string text, Font font, int maxW, StringFormat fmt)
         {
@@ -346,26 +352,38 @@ internal sealed class ToastPopup : Form
             int pillPadY = ThemePalette.Scale(this, 3);
             int lineGap = Math.Max(1, ThemePalette.Scale(this, 2));
             int totalH = 0;
-            int maxW = 0;
+            int minStableW = Math.Min(maxTextWidth, ThemePalette.Scale(this, 210));
+            int maxPossibleFeaturedW = minStableW;
+            int availFeaturedW = Math.Max(40, maxTextWidth - pillPadX * 2);
+
             foreach (string raw in _text.Split('\n'))
             {
                 string line = raw.TrimEnd('\r');
                 if (line.Length == 0)
                     continue;
+
                 bool isFeatured = line.StartsWith("▸ ", StringComparison.Ordinal);
+                string bareLine = isFeatured ? line[2..].TrimStart() : line.TrimStart();
+                string asFeatured = "▸ " + bareLine;
+                Size featFullSz = MeasureStringPx(measGraphics, asFeatured, featuredFont, int.MaxValue / 2, lineSf);
+                maxPossibleFeaturedW = Math.Max(maxPossibleFeaturedW, Math.Min(maxTextWidth, featFullSz.Width + pillPadX * 2));
+
                 Font f = isFeatured ? featuredFont : mutedFont;
-                int availW = isFeatured ? Math.Max(40, maxTextWidth - pillPadX * 2) : maxTextWidth;
-                Size sz = MeasureStringPx(measGraphics, line, f, availW, sf);
+                int availW = isFeatured ? availFeaturedW : maxTextWidth;
+                Size sz = MeasureStringPx(measGraphics, line, f, availW, lineSf);
                 int boxW = isFeatured ? Math.Min(maxTextWidth, sz.Width + pillPadX * 2) : Math.Min(maxTextWidth, sz.Width);
                 int boxH = isFeatured ? sz.Height + pillPadY * 2 : sz.Height;
                 if (stagedLines.Count > 0)
                     totalH += lineGap;
                 totalH += boxH;
-                maxW = Math.Max(maxW, boxW);
                 stagedLines.Add((line, new Size(boxW, boxH), isFeatured));
             }
             if (stagedLines.Count > 0)
-                textSize = new Size(maxW, totalH);
+            {
+                int stableW = Math.Min(maxTextWidth, Math.Max(_lockedEmphasizeWidth, maxPossibleFeaturedW));
+                _lockedEmphasizeWidth = stableW;
+                textSize = new Size(stableW, totalH);
+            }
         }
         else if (!string.IsNullOrEmpty(_text))
         {
@@ -395,8 +413,7 @@ internal sealed class ToastPopup : Form
             int yCursor = bodyTop;
             foreach (var item in stagedLines)
             {
-                int rowW = item.IsFeatured ? contentW : item.Size.Width;
-                _styledLines.Add(new StyledToastLine(item.Text, new Rectangle(pad.Left, yCursor, rowW, item.Size.Height), item.IsFeatured));
+                _styledLines.Add(new StyledToastLine(item.Text, new Rectangle(pad.Left, yCursor, contentW, item.Size.Height), item.IsFeatured));
                 yCursor += item.Size.Height + lineGap;
             }
         }
@@ -473,6 +490,13 @@ internal sealed class ToastPopup : Form
                 using var pillPen = new Pen(Color.FromArgb(_palette.IsDark ? 92 : 66, accent), 1f);
                 int pillPadX = ThemePalette.Scale(this, 6);
 
+                using var singleLineFmt = new StringFormat(StringFormatFlags.NoWrap)
+                {
+                    HotkeyPrefix = HotkeyPrefix.None,
+                    Trimming = StringTrimming.EllipsisCharacter,
+                    LineAlignment = StringAlignment.Center
+                };
+
                 foreach (var item in _styledLines)
                 {
                     if (item.IsFeatured)
@@ -484,21 +508,16 @@ internal sealed class ToastPopup : Form
                         e.Graphics.FillPath(pillFill, pillPath);
                         e.Graphics.DrawPath(pillPen, pillPath);
 
-                        using var lineFmt = new StringFormat(StringFormatFlags.LineLimit)
-                        {
-                            HotkeyPrefix = HotkeyPrefix.None,
-                            LineAlignment = StringAlignment.Center
-                        };
                         var inner = new Rectangle(
                             item.Bounds.X + pillPadX,
                             item.Bounds.Y,
                             Math.Max(1, item.Bounds.Width - pillPadX * 2),
                             item.Bounds.Height);
-                        e.Graphics.DrawString(item.Text, featuredFont, titleBrush, inner, lineFmt);
+                        e.Graphics.DrawString(item.Text, featuredFont, titleBrush, inner, singleLineFmt);
                     }
                     else
                     {
-                        e.Graphics.DrawString(item.Text, mutedFont, mutedBrush, item.Bounds, sf);
+                        e.Graphics.DrawString(item.Text, mutedFont, mutedBrush, item.Bounds, singleLineFmt);
                     }
                 }
             }
@@ -956,6 +975,8 @@ internal sealed class ToastPopup : Form
         _accentOverride = accentOverride;
         _title = title ?? string.Empty;
         _text = text ?? string.Empty;
+        if (!emphasizeMarkedLine)
+            _lockedEmphasizeWidth = 0;
         _emphasizeMarkedLine = emphasizeMarkedLine;
 
         _closeTimer.Stop();

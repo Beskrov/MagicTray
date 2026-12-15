@@ -252,21 +252,26 @@ internal static class ThemePalette
         };
     }
 
-    internal static int Scale(Control c, int px) => c.LogicalToDeviceUnits(px);
+    internal static float? DpiScaleOverrideForTest { get; set; }
 
-    internal static Size ScaleSize(Control c, int w, int h) => new(c.LogicalToDeviceUnits(w), c.LogicalToDeviceUnits(h));
+    private static int ScalePx(Control c, int px)
+        => DpiScaleOverrideForTest is { } ov ? (int)Math.Round(px * ov) : c.LogicalToDeviceUnits(px);
+
+    internal static int Scale(Control c, int px) => ScalePx(c, px);
+
+    internal static Size ScaleSize(Control c, int w, int h) => new(ScalePx(c, w), ScalePx(c, h));
 
     internal static Padding ScalePadding(Control c, int all)
     {
-        int s = c.LogicalToDeviceUnits(all);
+        int s = ScalePx(c, all);
         return new Padding(s);
     }
 
     internal static Padding ScalePadding(Control c, int left, int top, int right, int bottom) => new(
-        c.LogicalToDeviceUnits(left),
-        c.LogicalToDeviceUnits(top),
-        c.LogicalToDeviceUnits(right),
-        c.LogicalToDeviceUnits(bottom));
+        ScalePx(c, left),
+        ScalePx(c, top),
+        ScalePx(c, right),
+        ScalePx(c, bottom));
 
     internal static int MeasureComboWidth(ComboBox combo, Control dpiHost, int minLogicalWidth = 120)
     {

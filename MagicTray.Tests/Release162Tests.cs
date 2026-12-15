@@ -1568,10 +1568,6 @@ public sealed class Release162Tests
         {
             try
             {
-                using var deck = TrayCommandPopup.CreateForScreenshot(0);
-                _ = deck.Handle;
-                deck.PerformLayout();
-
                 static IEnumerable<Control> Flatten(Control root)
                 {
                     foreach (Control c in root.Controls)
@@ -1582,26 +1578,38 @@ public sealed class Release162Tests
                     }
                 }
 
-                var cards = Flatten(deck)
-                    .Where(c => string.Equals(c.Tag as string, "deck-card", StringComparison.Ordinal))
-                    .ToList();
-                Assert.True(cards.Count >= 2, $"Expected at least 2 deck cards, got {cards.Count}");
-
-                int expectedW = cards[0].Width;
-                Assert.True(expectedW >= 300);
-                foreach (var card in cards)
+                void AssertTabCards(int tabIndex, int minExpectedCards)
                 {
-                    Assert.Equal(expectedW, card.Width);
-                    Assert.True(card.Right <= card.Parent!.ClientSize.Width,
-                        $"Card right {card.Right} exceeds stack width {card.Parent!.ClientSize.Width}");
-                    var cardIssues = ThemePalette.InspectLayoutOverflow(card);
-                    Assert.True(
-                        cardIssues.Count == 0,
-                        "Deck card layout overflow:\n" + string.Join("\n", cardIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    using var deck = TrayCommandPopup.CreateForScreenshot(tabIndex);
+                    _ = deck.Handle;
+                    deck.PerformLayout();
+
+                    var cards = Flatten(deck)
+                        .Where(c => string.Equals(c.Tag as string, "deck-card", StringComparison.Ordinal))
+                        .ToList();
+                    Assert.True(cards.Count >= minExpectedCards, $"Tab {tabIndex}: expected at least {minExpectedCards} deck card(s), got {cards.Count}");
+
+                    int expectedW = cards[0].Width;
+                    Assert.True(expectedW >= 300);
+                    foreach (var card in cards)
+                    {
+                        Assert.Equal(expectedW, card.Width);
+                        Assert.True(card.Right <= card.Parent!.ClientSize.Width,
+                            $"Tab {tabIndex} card right {card.Right} exceeds stack width {card.Parent!.ClientSize.Width}");
+                        var cardIssues = ThemePalette.InspectLayoutOverflow(card);
+                        Assert.True(
+                            cardIssues.Count == 0,
+                            $"Tab {tabIndex} deck card layout overflow:\n" + string.Join("\n", cardIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    using var bmp = new Bitmap(Math.Max(1, cards[0].Width), Math.Max(1, cards[0].Height));
+                    cards[0].DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
                 }
 
-                using var bmp = new Bitmap(Math.Max(1, cards[0].Width), Math.Max(1, cards[0].Height));
-                cards[0].DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                // Вкладка «Обзор» на headless VM без HONOR WMI/батареи может содержать 1 карточку,
+                // а вкладка «Хоткеи» гарантированно содержит 2+ карточки на любой машине.
+                AssertTabCards(0, minExpectedCards: 1);
+                AssertTabCards(4, minExpectedCards: 2);
             }
             catch (Exception ex) { staEx = ex; }
         });
@@ -1733,5 +1741,251 @@ public sealed class Release162Tests
         Assert.True(autoRestorePlan.ShouldEnableDgpu);
         Assert.Equal(165, autoRestorePlan.TargetRefreshHz);
         Assert.Equal(GpuController.IntegratedGpuPowerMode.Balanced, autoRestorePlan.TargetIgpuMode);
+    }
+
+    [Fact]
+    public void CustomHotkeyManager_TryGetReservedShortcutReason_DetectsCtrlVAndStandardShortcuts()
+    {
+        const uint ctrl = 0x0002;
+        const uint alt = 0x0001;
+        const uint shift = 0x0004;
+
+        Assert.True(CustomHotkeyManager.TryGetReservedShortcutReason(ctrl, (uint)Keys.V, out string? vReason));
+        Assert.False(string.IsNullOrWhiteSpace(vReason));
+        Assert.True(CustomHotkeyManager.TryGetReservedShortcutReason(ctrl, (uint)Keys.C, out _));
+        Assert.True(CustomHotkeyManager.TryGetReservedShortcutReason(ctrl, (uint)Keys.X, out _));
+        Assert.True(CustomHotkeyManager.TryGetReservedShortcutReason(ctrl, (uint)Keys.Z, out _));
+        Assert.True(CustomHotkeyManager.TryGetReservedShortcutReason(ctrl, (uint)Keys.A, out _));
+        Assert.True(CustomHotkeyManager.TryGetReservedShortcutReason(ctrl, (uint)Keys.S, out _));
+        Assert.True(CustomHotkeyManager.TryGetReservedShortcutReason(alt, (uint)Keys.F4, out _));
+        Assert.True(CustomHotkeyManager.TryGetReservedShortcutReason(alt, (uint)Keys.Tab, out _));
+        Assert.True(CustomHotkeyManager.TryGetReservedShortcutReason(shift, (uint)Keys.A, out _));
+
+        Assert.False(CustomHotkeyManager.TryGetReservedShortcutReason(ctrl | alt, (uint)Keys.V, out _));
+        Assert.False(CustomHotkeyManager.TryGetReservedShortcutReason(ctrl | shift, (uint)Keys.M, out _));
+        Assert.False(CustomHotkeyManager.TryGetReservedShortcutReason(ctrl | alt | shift, (uint)Keys.V, out _));
+    }
+
+    [Fact]
+    public void CustomHotkeyManager_ValidateCandidateHotkey_DetectsInternalAndExternalConflicts()
+    {
+        const uint ctrl = 0x0002;
+        const uint alt = 0x0001;
+
+        uint prevMod = HardwareSettings.CircleSearchHotkeyModifiers;
+        uint prevKey = HardwareSettings.CircleSearchHotkeyKey;
+        try
+        {
+            HardwareSettings.CircleSearchHotkeyModifiers = ctrl | alt;
+            HardwareSettings.CircleSearchHotkeyKey = (uint)Keys.K;
+
+            var reserved = CustomHotkeyManager.ValidateCandidateHotkey(ctrl, (uint)Keys.V, "clipboard", (_, _) => true);
+            Assert.Equal(CustomHotkeyManager.HotkeyConflictKind.ReservedSystemOrEditor, reserved.Kind);
+
+            var internalDup = CustomHotkeyManager.ValidateCandidateHotkey(ctrl | alt, (uint)Keys.K, "clipboard", (_, _) => true);
+            Assert.Equal(CustomHotkeyManager.HotkeyConflictKind.UsedByMagicTray, internalDup.Kind);
+
+            var sameOwnerOk = CustomHotkeyManager.ValidateCandidateHotkey(ctrl | alt, (uint)Keys.K, "circle", (_, _) => true);
+            Assert.Equal(CustomHotkeyManager.HotkeyConflictKind.None, sameOwnerOk.Kind);
+
+            var externalBusy = CustomHotkeyManager.ValidateCandidateHotkey(ctrl | alt, (uint)Keys.J, "clipboard", (_, _) => false);
+            Assert.Equal(CustomHotkeyManager.HotkeyConflictKind.OccupiedByOtherApp, externalBusy.Kind);
+        }
+        finally
+        {
+            HardwareSettings.CircleSearchHotkeyModifiers = prevMod;
+            HardwareSettings.CircleSearchHotkeyKey = prevKey;
+        }
+    }
+
+    [Fact]
+    public void ClipboardAndCircleFallbacks_DoNotUseBareAltShift()
+    {
+        const uint modAlt = 0x0001;
+        const uint modControl = 0x0002;
+        const uint modShift = 0x0004;
+
+        Assert.All(ClipboardHistoryService.DefaultFallbackCombos, c =>
+            Assert.False((c.Mods & 0x000Fu) == (modAlt | modShift) && (c.Mods & modControl) == 0));
+
+        Assert.All(CircleToSearchService.DefaultFallbackCombos, c =>
+            Assert.False((c.Mods & 0x000Fu) == (modAlt | modShift) && (c.Mods & modControl) == 0));
+    }
+
+    [Fact]
+    public void ClipboardHistoryService_IsHotkeyConflicted_TrueForReservedCtrlVEvenWhenFeatureDisabled()
+    {
+        bool prevEnabled = HardwareSettings.ClipboardHistoryEnabled;
+        uint prevMod = HardwareSettings.ClipboardHotkeyModifiers;
+        uint prevKey = HardwareSettings.ClipboardHotkeyKey;
+        try
+        {
+            HardwareSettings.ClipboardHistoryEnabled = false;
+            HardwareSettings.ClipboardHotkeyModifiers = 0x0002; // Ctrl + V
+            HardwareSettings.ClipboardHotkeyKey = (uint)Keys.V;
+
+            using var svc = new ClipboardHistoryService(IntPtr.Zero);
+            var conflict = svc.GetCurrentHotkeyConflict();
+            Assert.Equal(CustomHotkeyManager.HotkeyConflictKind.ReservedSystemOrEditor, conflict.Kind);
+            Assert.True(svc.IsHotkeyConflicted);
+        }
+        finally
+        {
+            HardwareSettings.ClipboardHistoryEnabled = prevEnabled;
+            HardwareSettings.ClipboardHotkeyModifiers = prevMod;
+            HardwareSettings.ClipboardHotkeyKey = prevKey;
+        }
+    }
+
+    [Fact]
+    public void CustomHotkeyManager_SuspendAllHotkeysForCapture_InvokesFactoryAndScreenshotConflictDetected()
+    {
+        var prevFactory = CustomHotkeyManager.SuspendAllHotkeysForCaptureFactory;
+        uint prevShotMod = GpuController.ScreenshotHotkeyModifiers;
+        uint prevShotKey = GpuController.ScreenshotHotkeyKey;
+        try
+        {
+            bool suspended = false;
+            bool resumed = false;
+            CustomHotkeyManager.SuspendAllHotkeysForCaptureFactory = () =>
+            {
+                suspended = true;
+                return new ActionDisposable(() => resumed = true);
+            };
+
+            using (CustomHotkeyManager.SuspendAllHotkeysForCapture())
+            {
+                Assert.True(suspended);
+                Assert.False(resumed);
+            }
+            Assert.True(resumed);
+
+            // Проверка пересечения со слотом скриншота.
+            GpuController.SetCustomScreenshotHotkey(0x0003u, (uint)Keys.P);
+            var hit = CustomHotkeyManager.ValidateCandidateHotkey(0x0003u, (uint)Keys.P, "clipboard", (_, _) => true);
+            Assert.Equal(CustomHotkeyManager.HotkeyConflictKind.UsedByMagicTray, hit.Kind);
+
+            var sameSlot = CustomHotkeyManager.ValidateCandidateHotkey(0x0003u, (uint)Keys.P, "screenshot", (_, _) => true);
+            Assert.Equal(CustomHotkeyManager.HotkeyConflictKind.None, sameSlot.Kind);
+        }
+        finally
+        {
+            CustomHotkeyManager.SuspendAllHotkeysForCaptureFactory = prevFactory;
+            GpuController.SetCustomScreenshotHotkey(prevShotMod, prevShotKey);
+        }
+    }
+
+    private sealed class ActionDisposable(Action onDispose) : IDisposable
+    {
+        private Action? _onDispose = onDispose;
+        public void Dispose() => Interlocked.Exchange(ref _onDispose, null)?.Invoke();
+    }
+
+    [Fact]
+    public void ExtendedTools_ResolveDonationQrInfo_SwitchesByLanguageAndEmbeddedResourcesExist()
+    {
+        var ru = ExtendedTools.ResolveDonationQrInfo(AppLanguage.Russian);
+        Assert.Equal("cloudtips_qr.png", ru.ResourceFileName);
+        Assert.Contains("cloudtips.ru", ru.Url);
+
+        var en = ExtendedTools.ResolveDonationQrInfo(AppLanguage.English);
+        Assert.Equal("tribute_web_qr.png", en.ResourceFileName);
+        Assert.Equal("https://web.tribute.tg/d/ViY", en.Url);
+
+        var zh = ExtendedTools.ResolveDonationQrInfo(AppLanguage.Chinese);
+        Assert.Equal("tribute_web_qr.png", zh.ResourceFileName);
+        Assert.Equal("https://web.tribute.tg/d/ViY", zh.Url);
+
+        var asm = typeof(ExtendedTools).Assembly;
+        var resNames = asm.GetManifestResourceNames();
+        foreach (string resSuffix in new[] { "cloudtips_qr.png", "tribute_web_qr.png" })
+        {
+            string? fullName = resNames.FirstOrDefault(n => n.EndsWith(resSuffix, StringComparison.OrdinalIgnoreCase));
+            Assert.NotNull(fullName);
+            using var stream = asm.GetManifestResourceStream(fullName!);
+            Assert.NotNull(stream);
+            using var bmp = new Bitmap(stream!);
+            Assert.Equal(bmp.Width, bmp.Height);
+            Assert.True(bmp.Width >= 200);
+
+            // Проверка чисто-белой тихой зоны по углам.
+            Color tl = bmp.GetPixel(0, 0);
+            Color br = bmp.GetPixel(bmp.Width - 1, bmp.Height - 1);
+            Assert.True(tl.R >= 250 && tl.G >= 250 && tl.B >= 250);
+            Assert.True(br.R >= 250 && br.G >= 250 && br.B >= 250);
+        }
+    }
+
+    [Fact]
+    public void Localizer_SetUserLanguage_PersistsAndRespectsTestOverride()
+    {
+        string prev = HardwareSettings.AppLanguageOverride;
+        AppLanguage? prevTestOverride = L.OverrideForTests;
+        try
+        {
+            Assert.Equal(AppLanguage.Russian, L.ParseOverride("ru"));
+            Assert.Equal(AppLanguage.English, L.ParseOverride("en"));
+            Assert.Equal(AppLanguage.Chinese, L.ParseOverride("zh"));
+            Assert.Null(L.ParseOverride("auto"));
+
+            L.OverrideForTests = null;
+            L.SetUserLanguage("en");
+            Assert.Equal(AppLanguage.English, L.Current);
+            Assert.Equal("en", L.GetUserLanguageCode());
+
+            L.SetUserLanguage("zh");
+            Assert.Equal(AppLanguage.Chinese, L.Current);
+            Assert.Equal("zh", L.GetUserLanguageCode());
+
+            L.OverrideForTests = AppLanguage.Russian;
+            Assert.Equal(AppLanguage.Russian, L.Current);
+        }
+        finally
+        {
+            L.OverrideForTests = prevTestOverride;
+            L.SetUserLanguage(prev);
+        }
+    }
+
+    [Fact]
+    public void ToastPopup_EmphasizeMarkedLine_HasIdenticalWidthAndHeightAcrossAllAudioDevices()
+    {
+        Exception? staEx = null;
+        var t = new Thread(() =>
+        {
+            try
+            {
+                var endpoints = new AudioOutputEndpoint[]
+                {
+                    new("id1", "Speakers", AudioEndpointKind.Speakers),
+                    new("id2", "P275MV MAX -2 (3- HD Audio Driver for Display Audio)", AudioEndpointKind.Speakers),
+                    new("id3", "BT", AudioEndpointKind.Headphones),
+                    new("id4", "Virtual Speakers (AudioRelay)", AudioEndpointKind.Speakers)
+                };
+
+                var sizes = new List<Size>(endpoints.Length);
+                for (int i = 0; i < endpoints.Length; i++)
+                {
+                    string body = AudioOutputSwitchService.FormatOsdList(endpoints, i, maxVisible: 5);
+                    using var toast = ToastPopup.CreateForLayoutTest(
+                        "MagicTray",
+                        body,
+                        icon: ToastIconKind.AudioSpeakers,
+                        emphasizeMarkedLine: true);
+                    _ = toast.Handle;
+                    using var bmp = toast.RenderToBitmapForTest();
+                    Assert.True(bmp.Width > 0 && bmp.Height > 0);
+                    sizes.Add(toast.ClientSize);
+                }
+
+                for (int i = 1; i < sizes.Count; i++)
+                    Assert.Equal(sizes[0], sizes[i]);
+            }
+            catch (Exception ex) { staEx = ex; }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        Assert.Null(staEx);
     }
 }

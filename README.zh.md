@@ -73,4 +73,4 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 
 ## 支持与联系
 - **反馈与联系：** Telegram [@beskrov](https://t.me/beskrov)
-- **支持项目发展：** 欢迎在 GitHub 点亮 ★ Star（助力申请 SignPath 免费开源代码签名证书），或通过 [CloudTips](https://pay.cloudtips.ru/p/09ab6461) / [Telegram Tribute](https://t.me/tribute/app?startapp=dViY) 赞助支持。
+- **支持项目发展：** 欢迎在 GitHub 点亮 ★ Star（助力申请 SignPath 免费开源代码签名证书），或通过 [CloudTips](https://pay.cloudtips.ru/p/09ab6461) / [Telegram Tribute](https://t.me/tribute/app?startapp=dViY) / [Tribute Web](https://web.tribute.tg/d/ViY) 赞助支持。

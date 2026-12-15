@@ -270,12 +270,35 @@ internal sealed class CircleToSearchService : IDisposable
     internal static readonly (uint Mods, uint Key)[] DefaultFallbackCombos =
     [
         (ModControl | ModAlt, (uint)Keys.S),
-        (ModAlt | ModShift, (uint)Keys.S),
+        (ModControl | ModAlt | ModShift, (uint)Keys.S),
         (ModControl | ModAlt, (uint)Keys.Q)
     ];
 
     internal bool IsHotkeyActive => _hotkeyRegistered;
-    internal bool IsHotkeyConflicted => !_hotkeyRegistered && HardwareSettings.CircleSearchHotkeyModifiers != 0 && HardwareSettings.CircleSearchHotkeyKey != 0;
+    internal CustomHotkeyManager.HotkeyValidationResult GetCurrentHotkeyConflict()
+    {
+        uint mods = HardwareSettings.CircleSearchHotkeyModifiers;
+        uint key = HardwareSettings.CircleSearchHotkeyKey;
+        if (mods == 0 || key == 0)
+            return new CustomHotkeyManager.HotkeyValidationResult(CustomHotkeyManager.HotkeyConflictKind.None, null);
+
+        if (CustomHotkeyManager.TryGetReservedShortcutReason(mods, key, out string? reservedReason))
+            return new CustomHotkeyManager.HotkeyValidationResult(CustomHotkeyManager.HotkeyConflictKind.ReservedSystemOrEditor, reservedReason);
+
+        if (CustomHotkeyManager.TryFindInternalMagicTrayOwner(mods, key, "circle", out string? internalOwner))
+            return new CustomHotkeyManager.HotkeyValidationResult(CustomHotkeyManager.HotkeyConflictKind.UsedByMagicTray, internalOwner);
+
+        if (!_hotkeyRegistered)
+        {
+            return new CustomHotkeyManager.HotkeyValidationResult(
+                CustomHotkeyManager.HotkeyConflictKind.OccupiedByOtherApp,
+                L.T("Другая программа в Windows", "Another app in Windows", "Windows 中的其他程序"));
+        }
+
+        return new CustomHotkeyManager.HotkeyValidationResult(CustomHotkeyManager.HotkeyConflictKind.None, null);
+    }
+
+    internal bool IsHotkeyConflicted => GetCurrentHotkeyConflict().HasConflict;
     internal bool UsedFallbackHotkey { get; private set; }
 
     internal CircleToSearchService(IntPtr messageWindowHandle)
@@ -285,6 +308,39 @@ internal sealed class CircleToSearchService : IDisposable
     }
 
     internal void SetNotifier(Action<string> notify) => _notify = notify;
+
+    internal void SuspendHotkey()
+    {
+        if (_disposed || _hwnd == IntPtr.Zero)
+            return;
+        if (_hotkeyRegistered)
+        {
+            _ = UnregisterHotKey(_hwnd, CircleHotkeyId);
+            _hotkeyRegistered = false;
+        }
+    }
+
+    private bool ProbeHotkeyAvailability(uint mods, uint key)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || mods == 0 || key == 0)
+            return true;
+
+        bool wasRegistered = _hotkeyRegistered;
+        if (wasRegistered)
+        {
+            _ = UnregisterHotKey(_hwnd, CircleHotkeyId);
+            _hotkeyRegistered = false;
+        }
+
+        bool free = RegisterHotKey(_hwnd, CircleHotkeyId, mods | ModNoRepeat, key);
+        if (free)
+            _ = UnregisterHotKey(_hwnd, CircleHotkeyId);
+
+        if (wasRegistered)
+            _ = RegisterHotkey();
+
+        return free;
+    }
 
     internal bool RegisterHotkey()
     {
@@ -325,6 +381,12 @@ internal sealed class CircleToSearchService : IDisposable
         uint key = HardwareSettings.CircleSearchHotkeyKey;
         if (mods == 0 || key == 0)
             return true;
+
+        if (CustomHotkeyManager.TryGetReservedShortcutReason(mods, key, out string? reserved))
+        {
+            AppLog.Info($"CircleToSearchService: refused reserved shortcut {ClipboardHistoryService.FormatCombo(mods, key)}: {reserved}");
+            return false;
+        }
 
         _hotkeyRegistered = RegisterHotKey(_hwnd, CircleHotkeyId, mods | ModNoRepeat, key);
         if (_hotkeyRegistered)
@@ -1940,9 +2002,19 @@ internal sealed class CircleToSearchService : IDisposable
             _ => "auto"
         };
 
-    internal bool ShowHotkeyPickerDialog(IWin32Window? owner = null)
+    internal Form BuildHotkeyPickerFormForTest()
+        => CreateHotkeyPickerForm(owner: null, out _);
+
+    private Form CreateHotkeyPickerForm(IWin32Window? owner, out Func<(uint Mods, uint Key)> getPickedCombo)
     {
-        using var form = new Form
+        uint pickedMod = !HardwareSettings.HasCustomCircleSearchHotkey && _activeMods != 0 && _activeKey != 0
+            ? _activeMods
+            : HardwareSettings.CircleSearchHotkeyModifiers;
+        uint pickedKey = !HardwareSettings.HasCustomCircleSearchHotkey && _activeMods != 0 && _activeKey != 0
+            ? _activeKey
+            : HardwareSettings.CircleSearchHotkeyKey;
+
+        var form = new Form
         {
             Text = L.T("Хоткей «Обведи и найди»", "Circle to Search hotkey", "画圈搜索快捷键"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -1955,9 +2027,6 @@ internal sealed class CircleToSearchService : IDisposable
             KeyPreview = true
         };
         form.Padding = ThemePalette.ScalePadding(form, 14);
-
-        uint pickedMod = HardwareSettings.CircleSearchHotkeyModifiers;
-        uint pickedKey = HardwareSettings.CircleSearchHotkeyKey;
 
         var root = new TableLayoutPanel
         {
@@ -1979,8 +2048,15 @@ internal sealed class CircleToSearchService : IDisposable
             ReadOnly = true,
             TextAlign = HorizontalAlignment.Center,
             Font = ThemePalette.TitleFont,
-            Text = FormatHotkeyLabel(),
-            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 12)
+            Text = ClipboardHistoryService.FormatCombo(pickedMod, pickedKey),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+        };
+        var lblStatus = new Label
+        {
+            AutoSize = true,
+            Font = ThemePalette.SmallFont,
+            MaximumSize = new Size(ThemePalette.Scale(form, 320), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
         };
 
         var btns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(ThemePalette.Scale(form, 420), 0) };
@@ -1990,6 +2066,32 @@ internal sealed class CircleToSearchService : IDisposable
         var btnCancel = new Button { Text = L.T("Отмена", "Cancel", "取消"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6), DialogResult = DialogResult.Cancel };
         btns.Controls.AddRange([btnSave, btnDisable, btnShortcut, btnCancel]);
 
+        void UpdateStatus()
+        {
+            if (pickedMod == 0 || pickedKey == 0)
+            {
+                lblStatus.Text = L.T("Хоткей будет отключён.", "Hotkey will be disabled.", "快捷键将被禁用。");
+                lblStatus.Tag = "muted";
+                btnSave.Enabled = true;
+            }
+            else
+            {
+                var check = CustomHotkeyManager.ValidateCandidateHotkey(
+                    pickedMod,
+                    pickedKey,
+                    "circle",
+                    (m, k) => (_hotkeyRegistered && (m & 0x000Fu) == (_activeMods & 0x000Fu) && k == _activeKey)
+                        || ProbeHotkeyAvailability(m, k));
+                lblStatus.Text = CustomHotkeyManager.FormatValidationMessage(check);
+                lblStatus.Tag = check.HasConflict ? "danger" : "success";
+                btnSave.Enabled = check.Kind is CustomHotkeyManager.HotkeyConflictKind.None
+                    or CustomHotkeyManager.HotkeyConflictKind.OccupiedByOtherApp;
+            }
+            ThemePalette.Apply(lblStatus);
+            if (form.IsHandleCreated)
+                ThemePalette.EnsureFormFitsContent(form);
+        }
+
         btnShortcut.Click += (_, _) => CircleSearchShortcutService.CreateAndRevealShortcut(_notify);
 
         btnDisable.Click += (_, _) =>
@@ -1997,10 +2099,31 @@ internal sealed class CircleToSearchService : IDisposable
             pickedMod = 0;
             pickedKey = 0;
             box.Text = L.T("Выкл", "Off", "关闭");
+            UpdateStatus();
         };
 
         form.KeyDown += (_, e) =>
         {
+            if (e.KeyCode == Keys.Escape && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                form.DialogResult = DialogResult.Cancel;
+                form.Close();
+                return;
+            }
+            if (e.KeyCode == Keys.Return && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                if (btnSave.Enabled)
+                {
+                    form.DialogResult = DialogResult.OK;
+                    form.Close();
+                }
+                return;
+            }
+
             e.SuppressKeyPress = true;
             e.Handled = true;
             if (e.KeyCode is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin)
@@ -2018,24 +2141,34 @@ internal sealed class CircleToSearchService : IDisposable
 
             pickedMod = mod;
             pickedKey = (uint)e.KeyCode;
-            var parts = new List<string>(4);
-            if (e.Control) parts.Add("Ctrl");
-            if (e.Alt) parts.Add("Alt");
-            if (e.Shift) parts.Add("Shift");
-            parts.Add(CustomHotkeyManager.FormatKeyName(e.KeyCode));
-            box.Text = string.Join(" + ", parts);
+            box.Text = ClipboardHistoryService.FormatCombo(pickedMod, pickedKey);
+            UpdateStatus();
         };
 
         root.Controls.Add(box);
+        root.Controls.Add(lblStatus);
         root.Controls.Add(btns);
         form.Controls.Add(root);
         form.AcceptButton = btnSave;
         form.CancelButton = btnCancel;
+        UpdateStatus();
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
+        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+
+        getPickedCombo = () => (pickedMod, pickedKey);
+        return form;
+    }
+
+    internal bool ShowHotkeyPickerDialog(IWin32Window? owner = null)
+    {
+        using var captureSuspension = CustomHotkeyManager.SuspendAllHotkeysForCapture();
+        using var form = CreateHotkeyPickerForm(owner, out var getPickedCombo);
 
         if (ThemePalette.ShowDialogSafe(form, owner) == DialogResult.OK)
         {
+            var (pickedMod, pickedKey) = getPickedCombo();
             HardwareSettings.CircleSearchHotkeyModifiers = pickedMod;
             HardwareSettings.CircleSearchHotkeyKey = pickedKey;
             bool ok = RegisterHotkey();

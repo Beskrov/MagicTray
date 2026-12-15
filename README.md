@@ -73,4 +73,4 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 
 ## Support & Contacts
 - **Feedback & contacts:** Telegram [@beskrov](https://t.me/beskrov)
-- **Support the project:** ★ Star on GitHub (helps qualify for a free SignPath open-source code signing certificate), [CloudTips (RU)](https://pay.cloudtips.ru/p/09ab6461), or [Telegram Tribute](https://t.me/tribute/app?startapp=dViY).
+- **Support the project:** ★ Star on GitHub (helps qualify for a free SignPath open-source code signing certificate), [CloudTips (RU)](https://pay.cloudtips.ru/p/09ab6461), [Telegram Tribute](https://t.me/tribute/app?startapp=dViY), or [Tribute Web](https://web.tribute.tg/d/ViY).
