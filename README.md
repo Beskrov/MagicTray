@@ -72,5 +72,5 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 - Licensed under [GPL-3.0](LICENSE). Independent open-source project, not affiliated with HONOR.
 
 ## Support & Contacts
-- **Feedback & contacts:** Telegram [@beskrov](https://t.me/beskrov)
+- **Feedback & contacts:** Telegram [@beskrov](https://t.me/beskrov) · Email: [frozencorehc24@gmail.com](mailto:frozencorehc24@gmail.com)
 - **Support the project:** ★ Star on GitHub (helps qualify for a free SignPath open-source code signing certificate), [CloudTips (RU)](https://pay.cloudtips.ru/p/09ab6461), [Telegram Tribute](https://t.me/tribute/app?startapp=dViY), or [Tribute Web](https://web.tribute.tg/d/ViY).
