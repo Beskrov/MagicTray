@@ -1,3 +1,5 @@
+// Copyright (c) MagicTray Contributors. Licensed under GPL-3.0.
+
 using System.Buffers;
 using System.IO.Compression;
 using System.Globalization;
@@ -110,9 +112,7 @@ internal sealed partial class DriverUpdateService
             || MatchesHostOrSubdomain(trimmed, "dbankcdn.ru");
     }
 
-    // Сначала пробуем системный HTTP-прокси (корпоративная сеть / активный VPN),
-    // а при сетевой ошибке автоматически откатываемся на прямое соединение (UseProxy = false),
-    // чтобы «зависший» прокси 127.0.0.1 от закрытого VPN-клиента не ломал проверку и загрузку.
+    // Основной клиент с системным прокси и запасной прямой клиент.
     private static readonly HttpClient Http = CreateHttpClient(useProxy: true);
     private static readonly HttpClient DirectHttp = CreateHttpClient(useProxy: false);
 
@@ -121,9 +121,6 @@ internal sealed partial class DriverUpdateService
         UseProxy = useProxy,
         ConnectTimeout = TimeSpan.FromSeconds(15),
         PooledConnectionIdleTimeout = TimeSpan.FromSeconds(15),
-        // Каталоги HONOR отдают объёмный JSON, а между запросами проходят
-        // секунды: сжатие и переиспользование соединений заметно сокращают
-        // время проверки.
         AutomaticDecompression = DecompressionMethods.All,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2)
     })
@@ -211,9 +208,7 @@ internal sealed partial class DriverUpdateService
                 (string?)null)
             : await CheckSupportSiteAsync(machine, serverRequestComponents, cancellationToken);
         var availableSiteUpdates = await FilterAvailableDownloadsAsync(siteUpdates, cancellationToken);
-        // When several packages map to the same component, prefer one whose version
-        // can be compared with the installed driver at all (and prefer "(Service)"
-        // releases for BIOS so factory/retail demo images cannot outrank production BIOS).
+        // Select the best package per component.
         var updates = availableApiUpdates.Concat(availableSiteUpdates)
             .GroupBy(update => update.Component.Id)
             .Select(SelectBestPackageForComponent)
@@ -225,9 +220,7 @@ internal sealed partial class DriverUpdateService
                 || CompareVersions(item.Value, version) > 0)
                 availableVersions[item.Key] = item.Value;
         }
-        // Для камеры (ID 76) в каталоге одной модели могут быть пакеты разных веток
-        // (например 1.5.5279.389 от ArcSoft и 1.0.0.38 от multipinmft) — показываем
-        // пользователю именно ту ветку, которую выбрал SelectBestPackageForComponent.
+        // Keep the selected camera branch version aligned with SelectBestPackageForComponent.
         foreach (var update in updates.Where(u => u.Component.Id == 76 && !string.IsNullOrWhiteSpace(u.Version)))
             availableVersions[76] = update.Version;
         var components = FilterVisibleComponents(requestComponents, siteComponents, updates, availableVersions);
@@ -740,9 +733,6 @@ internal sealed partial class DriverUpdateService
 
     private static List<DriverComponent> ReadInstalledComponents()
     {
-        // Win32_PnPSignedDriver - самый медленный запрос всей проверки.
-        // Однопроходное перечисление отдаёт объекты по мере готовности
-        // и не держит весь результат в памяти.
         using var searcher = new ManagementObjectSearcher(
             "SELECT DeviceName, DeviceID, DeviceClass, DriverVersion, DriverProviderName "
             + "FROM Win32_PnPSignedDriver")
@@ -800,9 +790,7 @@ internal sealed partial class DriverUpdateService
             Options = ForwardOnly()
         };
         using var missingResults = missingSearcher.Get();
-        // Однонаправленная выборка освобождает строку при переходе к следующей,
-        // поэтому значения копируются во время обхода, а сортируются копии:
-        // OrderBy по живой выборке читал уже освобождённые объекты.
+        // Copy values during forward-only iteration before sorting.
         var missingDevices = new List<(string? Name, string? DeviceId, string? PnpClass)>();
         foreach (var item in missingResults)
         {
@@ -847,10 +835,7 @@ internal sealed partial class DriverUpdateService
             d => Has(d, "amd pci") && !IsGenericProvider(d)
         ]);
         Add(components, drivers, 2, "ME", "Intel Management Engine", d => Has(d, "management engine interface"));
-        // Display adapters are matched by hardware vendor and device class instead
-        // of by name: Windows localises adapter names and they differ between Arc,
-        // Iris, UHD and Radeon parts.  The integrated GPU is preferred because that
-        // is the one HONOR ships a package for.
+        // Match display adapters by vendor ID and prefer integrated graphics.
         Add(components, drivers, 3, "Graphics", "Graphics",
         [
             d => IsDisplayAdapter(d, "VEN_8086"),
@@ -903,14 +888,8 @@ internal sealed partial class DriverUpdateService
         Add(components, drivers, 52, "NFC", "NFC", d => Has(d, "nfc") || IdHas(d, "NTAG"));
         Add(components, drivers, 55, "PPM", "Intel PPM", d => !Has(d, "amd") && Has(d, "ppm provisioning"));
         Add(components, drivers, 56, "TXT", "Intel TXT", d => Has(d, "txt authenticated"));
-        // Windows localises most Smart Sound endpoint names, so match the part of
-        // the product name that stays in English and let the shared package version
-        // of the matched devices win.
         Add(components, drivers, 65, "ISST", "Intel Smart Sound", d => Has(d, "smart sound"));
         Add(components, drivers, 73, "iPMT", "Intel PMT", d => Has(d, "platform monitoring technology"));
-        // The Gaussian & Neural Accelerator of pre-Meteor Lake platforms shares the
-        // ComputeAccelerator class with the NPU but is versioned separately, so
-        // reporting it as the NPU would invent an update on every such machine.
         var npuDisplayName = cpuVendor == CpuVendor.Amd ? "NPU" : "Intel NPU";
         Add(components, drivers, 74, "NPU", npuDisplayName, d =>
             !Has(d, "gaussian") && !Has(d, "gna")
@@ -1203,9 +1182,7 @@ internal sealed partial class DriverUpdateService
         bool preferHighestVersion = false)
         => Add(components, drivers, id, name, displayName, [predicate], packageType, appName, preferHighestVersion);
 
-    // Records the installed version of one HONOR component.  The predicates are
-    // tried in order and the first one matching any device wins, so a precise rule
-    // can be stated ahead of a broader fallback.
+    // Evaluates predicates in priority order and records the first matched component.
     private static void Add(
         ICollection<DriverComponent> components,
         IEnumerable<PnpDriver> drivers,
@@ -1229,13 +1206,7 @@ internal sealed partial class DriverUpdateService
         }
     }
 
-    // Picks the device whose driver version stands for the installed package.  A
-    // HONOR package installs the same version on every device it covers, so the
-    // version shared by most of the matched devices is the reliable answer; taking
-    // the highest one instead used to pick an unrelated device that merely shared a
-    // keyword, which made the component look out of date.
-    // For Windows Studio Effects (MEP), inbox stub subcomponents share 1.0.41.0 and
-    // can outnumber a newer 3.0.6.0 MEP update, so preferHighestVersion overrides count.
+    // Selects the representative driver version among matched PnP devices.
     private static PnpDriver? SelectRepresentative(IReadOnlyCollection<PnpDriver> matches, bool preferHighestVersion = false)
     {
         if (matches.Count == 0)
@@ -1347,16 +1318,7 @@ internal sealed partial class DriverUpdateService
         return ([], [], new Dictionary<int, string>(), !hadFailure, false, null, hadFailure ? lastFailureDetail : null);
     }
 
-    // A verified model to offering shortcut for the machine this project is
-    // developed on: HONOR MagicBook Pro 14 2026 Ultra X7-358H (ZQC-P / ZhuqueC),
-    // which the support catalog knows only by its offering code.
-    //
-    // The match names the model and its processor, and deliberately ignores the
-    // CVersion platform code: C233 covers ZhuqueC, XuanwuC and JiguangC alike, so
-    // keying on it handed a MagicBook 16 2026 (JGC-N, offering OFFE00421315) the
-    // Pro 14 catalog - an Audio package from another codec that never raised the
-    // installed version, and a BIOS 1.10 that belongs to a different board.
-    // Every other machine resolves its own offering from the product tree.
+    // Direct model-specific offering mapping when automatic tree lookup is ambiguous.
     private static IReadOnlyList<string> KnownSupportOfferings(MachineIdentity machine)
     {
         var identifiers = machine.Identifiers
@@ -2093,9 +2055,6 @@ internal sealed partial class DriverUpdateService
 
     internal static string NormalizeSupportVersion(string value)
     {
-        // A title can carry more than one dotted number ("Chipset 10.1.56.27 for
-        // Win11 23.2"), so take the most detailed one instead of the last one, which
-        // is usually an operating system or revision suffix.
         var dotted = DottedVersionPattern().Matches(value)
             .Select(match => match.Value)
             .OrderByDescending(match => match.Count(character => character == '.'))
@@ -2297,10 +2256,7 @@ internal sealed partial class DriverUpdateService
                 "安装程序由未知发布者签名。"));
     }
 
-    // Matches a device name.  Short keywords are matched as whole words, because as
-    // a plain substring they hit unrelated devices: "npu" occurs inside "Microsoft
-    // Input Configuration Device", which used to be reported as the installed
-    // neural processor and made every NPU package look like an update.
+    // Matches short tokens as whole words to avoid false substring hits.
     private static bool Has(PnpDriver driver, string value)
         => value.Length <= 4 && value.All(char.IsLetterOrDigit)
             ? HasWord(driver.DeviceName, value)
@@ -2358,11 +2314,7 @@ internal sealed partial class DriverUpdateService
             : string.Compare(left, right, StringComparison.OrdinalIgnoreCase);
     }
 
-    // Reports an update only when the offered version can honestly be compared with
-    // what Windows reports for the installed driver.  Anything else - an undetected
-    // component, a build date against a driver version, two unrelated numbering
-    // schemes - is left alone rather than announced as an update that then refuses
-    // to install.
+    // Compares only compatible version schemes.
     internal static bool IsNewerVersion(string available, string installed)
         => IsComparableVersion(available, installed) && CompareVersions(available, installed) > 0;
 
@@ -2372,9 +2324,6 @@ internal sealed partial class DriverUpdateService
             || installed == "0")
             return false;
 
-        // The support site often exposes a package build date (for example
-        // 20260619), while Windows reports the actual driver version
-        // (for example 10.18.26100.3). These values are not comparable.
         if (IsDateCode(available) != IsDateCode(installed))
             return false;
 
@@ -2383,8 +2332,6 @@ internal sealed partial class DriverUpdateService
         if (availableParts.Length == 0 || installedParts.Length == 0)
             return false;
 
-        // A package numbered "2.5" says nothing about a driver numbered
-        // "10.1.19627.8492"; comparing those digit by digit only invents updates.
         return Math.Abs(availableParts.Length - installedParts.Length) <= 1;
     }
 

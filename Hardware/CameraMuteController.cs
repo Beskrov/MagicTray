@@ -1,3 +1,5 @@
+// Copyright (c) MagicTray Contributors. Licensed under GPL-3.0.
+
 using System.Diagnostics;
 using System.Management;
 using System.Runtime.InteropServices;
@@ -9,24 +11,7 @@ using Microsoft.Win32;
 
 namespace MagicTray;
 
-/// <summary>
-/// Выключатель камеры (клавиша F8).
-///
-/// Камера остаётся включённым устройством: кадры гасит Device MFT в драйвере
-/// камеры. Он читает `HKLM\SOFTWARE\HONOR\ASvidDMFT\Settings\CameraStatus`
-/// прямо в обработке кадра (`ControlPrivacy` в SonixDeviceMFT.dll), поэтому
-/// запись значения меняет картинку сразу и на живом потоке - ни переподключения
-/// устройства, ни перезапуска приложений не требуется. 1 - камера видит,
-/// 0 - приложения получают чёрный кадр.
-///
-/// Тем же значением пользуется Honor PC Manager: снято зондом с работающего
-/// MagicBook Pro 14 - по нажатию F8 (событие OemWMIEvent 0x288) он переключает
-/// именно CameraStatus, не трогая ни выключатели приватности Windows,
-/// ни состояние самого устройства.
-///
-/// Ветка принадлежит администраторам, поэтому право записи выдаётся текущему
-/// пользователю один раз - привилегированной задачей, как и для ACPI-WMI.
-/// </summary>
+/// <summary>Управление отключением камеры (мягкий режим и PnP).</summary>
 internal static class CameraMuteController
 {
     private const string HonorSettingsPath = @"SOFTWARE\HONOR\ASvidDMFT\Settings";
@@ -564,12 +549,7 @@ internal static class CameraMuteController
         return entries;
     }
 
-    /// <summary>
-    /// Проверяет, активен ли multipinmft.dll / honorcamera.dll на всех интерфейсах камеры в DeviceClasses
-    /// (KSCATEGORY_VIDEO_CAMERA, KSCATEGORY_CAPTURE, KSCATEGORY_VIDEO).
-    /// Учитывает правило Windows FrameServer: непустой список CameraDeviceMftCLSIDChain
-    /// полностью перекрывает одиночный параметр CameraDeviceMftClsid.
-    /// </summary>
+    /// <summary>Проверяет цепочку фильтров MFT на интерфейсах камеры.</summary>
     internal static MultipinChainDiagnostics ProbeMultipinChainDiagnostics(bool forceRefresh = false)
     {
         if (!forceRefresh
@@ -1080,10 +1060,7 @@ internal static class CameraMuteController
     private static bool HasAnyKnownMftDll()
         => HasSonixCameraMftDriver() || HasMultipinCameraMftDriver() || HasAsvidCameraMftDriver();
 
-    /// <summary>
-    /// Пассивно проверяет наличие компонента Windows Studio Effects (MEP / hvcam://) в реестре устройств.
-    /// На Windows 11 со Studio Effects старые DMFT-драйверы камеры часто не могут закрасить MJPG-кадры.
-    /// </summary>
+    /// <summary>Пассивно проверяет наличие Windows Studio Effects.</summary>
     internal static bool HasWindowsStudioEffectsActive()
     {
         try
@@ -1129,9 +1106,7 @@ internal static class CameraMuteController
         bool hasWindowsStudioEffects,
         bool hasCameraPnpDevice)
     {
-        // По умолчанию жёсткое PnP-отключение выключено на всех моделях, чтобы нажатие Fn+F8
-        // не приводило к зависанию или вылету программ, уже использующих камеру.
-        // Пользователь может включить его вручную галочкой во вкладке «Хоткеи».
+        // Жёсткое PnP-отключение по умолчанию выключено; включается пользователем во вкладке «Хоткеи».
         _ = hasSonixMft;
         _ = hasMultipinMft;
         _ = hasWindowsStudioEffects;
@@ -1267,11 +1242,7 @@ internal static class CameraMuteController
             HasAnyKnownMftDll(),
             IsDriverMftSoftMuteActive());
 
-    /// <summary>
-    /// Проверяет, действительно ли установлен драйвер HONOR / HUAWEI Camera MFT
-    /// (SonixDeviceMFT / multipinmft / ASvidDMFT) либо ветка ASvidDMFT бренда.
-    /// На всех прочих ноутбуках автоматически используется системная приватность Windows (ConsentStore) или PnP.
-    /// </summary>
+    /// <summary>Проверяет наличие драйвера камеры с мягким отключением.</summary>
     internal static bool HasHonorCameraMftDriver()
         => ResolveActiveAsVidSettingsPaths().Count > 0;
 
@@ -1796,11 +1767,7 @@ internal static class CameraMuteController
         }
     }
 
-    /// <summary>
-    /// Прямая запись из текущего процесса: в жёстком PnP-режиме требует прав администратора (иначе уходит
-    /// в фоновую задачу); на ноутбуках с работающим HONOR/HUAWEI MFT пишет CameraStatus (и при включённой опции — временное имя модели BIOS);
-    /// на остальных ноутбуках и моделях, пропускаемых драйвером multipinmft, переключает системный тумблер приватности камеры Windows (HKCU ConsentStore).
-    /// </summary>
+    /// <summary>Прямое переключение камеры из текущего процесса.</summary>
     internal static bool TrySetCameraOff(bool off)
     {
         bool recoveryPnpEnable = !off && TryGetCameraPnpDisabledState() == true;
@@ -1991,9 +1958,7 @@ internal static class CameraMuteController
     {
         try
         {
-            // Права выданы точечно, на два действия со значениями: открытие
-            // ветки целиком на запись просило бы ещё и создание подразделов
-            // и упиралось бы в отказ.
+            // Открываем только на чтение и запись значений.
             return Registry.LocalMachine.OpenSubKey(
                 settingsPath,
                 RegistryKeyPermissionCheck.ReadWriteSubTree,
@@ -2001,16 +1966,10 @@ internal static class CameraMuteController
         }
         catch (Exception)
         {
-            // Отказ в доступе здесь штатный: ветка открыта на запись только
-            // администраторам, пока право не выдано.
             return null;
         }
     }
 
-    // Выполняется в привилегированном экземпляре приложения:
-    // при активном жёстком PnP-режиме отключает устройство камеры (и синхронизирует CameraStatus);
-    // при мягком режиме меняет HONOR/HUAWEI CameraStatus (и при включённой опции — временное имя модели BIOS)
-    // либо переключает системную приватность Windows на обычных ноутбуках.
     internal static void SetCameraOff(bool off)
     {
         bool hardPnp = ShouldUseHardPnpDisable();
@@ -2102,20 +2061,16 @@ internal static class CameraMuteController
 
         foreach (string settingsPath in paths)
         {
-            // Ветку заводит установщик драйвера камеры, но на свежей системе её
-            // может ещё не быть: сначала создаём, потом выдаём права.
+            // Создаём ветку при отсутствии перед выдачей прав.
             Registry.LocalMachine.CreateSubKey(settingsPath, true)?.Dispose();
 
-            // Смена списка доступа требует отдельного права, в обычное открытие
-            // на запись оно не входит.
             using var key = Registry.LocalMachine.OpenSubKey(
                 settingsPath,
                 RegistryKeyPermissionCheck.ReadWriteSubTree,
                 RegistryRights.ReadPermissions | RegistryRights.ChangePermissions)
                 ?? throw new InvalidOperationException(L.T("Не удалось открыть ветку выключателя камеры.", "Could not open the camera switch registry key.", "无法打开摄像头开关注册表项。"));
 
-            // Права выдаются точечно - на чтение и запись значений этой ветки:
-            // остальное её содержимое настраивает драйвер камеры.
+            // Выдаём точечное право только на чтение и запись значений.
             var security = key.GetAccessControl(AccessControlSections.Access);
             security.AddAccessRule(new RegistryAccessRule(
                 sid,

@@ -1,3 +1,5 @@
+// Copyright (c) MagicTray Contributors. Licensed under GPL-3.0.
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -725,8 +727,6 @@ internal static class GpuController
 
     internal static DgpuPowerState ParseCmPowerData(byte[] pwrBuf, uint pwrReq)
     {
-        // CM_POWER_DATA: size = 56 bytes; offset 0 = PD_Size, offset 4 = PD_MostRecentPowerState
-        // DEVICE_POWER_STATE: 0=Unspecified, 1=D0 (Active), 2=D1, 3=D2, 4=D3 (Sleep/D3cold)
         if (pwrReq < 56 || pwrBuf.Length < 56)
             return DgpuPowerState.Unknown;
 
@@ -743,10 +743,7 @@ internal static class GpuController
         };
     }
 
-    /// <summary>
-    /// Пассивно определяет состояние dGPU через ядро PnP (SetupAPI + CfgMgr32) без WMI,
-    /// NVAPI и nvidia-smi — не будит RTX из D3cold. При неопределённости работает fail-safe.
-    /// </summary>
+    /// <summary>Пассивно определяет состояние питания dGPU без пробуждения карты.</summary>
     internal static DgpuPowerState GetDgpuPowerState(bool bypassCache = false)
     {
         if (!HasDiscreteGpu())
@@ -842,10 +839,7 @@ internal static class GpuController
         _ => L.T($"Код {problemCode} — ошибка PnP в Диспетчере устройств", $"Code {problemCode} — PnP error in Device Manager", $"代码 {problemCode} — 设备管理器错误")
     };
 
-    /// <summary>
-    /// Пассивно проверяет PnP-код ошибки дискретной видеокарты (Code 43/10/22 и др.) через CfgMgr32,
-    /// не пробуждая спящую dGPU из D3cold.
-    /// </summary>
+    /// <summary>Пассивно считывает код ошибки устройства dGPU без пробуждения карты.</summary>
     internal static bool TryGetDiscreteGpuProblemCode(out uint problemCode)
     {
         const uint DigcfPresent = 0x00000002;
@@ -895,10 +889,7 @@ internal static class GpuController
         }
     }
 
-    /// <summary>
-    /// Fail-safe проверка сна dGPU: возвращает true, если карта спит, отключена,
-    /// отсутствует или её состояние питания не подтверждено как D0 (Active).
-    /// </summary>
+    /// <summary>Возвращает true, если dGPU спит, отключена или неактивна.</summary>
     public static bool IsDgpuSleeping(bool bypassCache = false)
         => GetDgpuPowerState(bypassCache) != DgpuPowerState.Active;
 
@@ -1333,7 +1324,6 @@ internal static class GpuController
                 ControlNvidiaServiceScm(start: false);
             }
 
-            // Байты little-endian: [0x06, 0x29, 0xAA, op] через OemWMIMethod.OemWMIfun (HWMI_0)
             ulong cmd = enable ? 0x01AA2906UL : 0x00AA2906UL;
             HonorWmi.Call(cmd);
             InvalidateDgpuStateCache();
@@ -1628,8 +1618,7 @@ internal static class GpuController
                     case 5:
                         _ = System.Threading.Tasks.Task.Run(async () =>
                         {
-                            // Даём пользователю полностью отпустить клавишу Fn+F11, чтобы key-up не разбудил экран сразу обратно,
-                            // и отправляем команду в ShellWindow вместо HWND_BROADCAST (без мигания всех окон).
+                            // Выдерживаем паузу после нажатия перед отключением экрана.
                             await System.Threading.Tasks.Task.Delay(900);
                             IntPtr target = GetShellWindow();
                             if (target == IntPtr.Zero)
@@ -1865,13 +1854,13 @@ internal static class GpuController
 
     internal enum CpuTurboMode
     {
-        /// <summary>Стандартный буст (от сети Агрессивный; от батареи — Выкл при Авторежиме).</summary>
+        /// <summary>Стандартный буст.</summary>
         Enabled = 0,
-        /// <summary>Игровой лимит без фризов: Efficient Enabled (3) + адаптивный потолок частоты под CPU (≤3.0–4.4 ГГц).</summary>
+        /// <summary>Игровой лимит частоты.</summary>
         GamingCap = 1,
-        /// <summary>Мягкий буст: Efficient Enabled (3) без жёсткого потолка частоты.</summary>
+        /// <summary>Эффективный режим буста.</summary>
         Efficient = 2,
-        /// <summary>Полностью отключён (PERFBOOSTMODE = 0): макс. тишина/батарея, возможны фризы в играх.</summary>
+        /// <summary>Буст отключён.</summary>
         Disabled = 3
     }
 
@@ -1944,19 +1933,19 @@ internal static class GpuController
     private static readonly Guid SubPciExpressGuid = new("501a4d13-42af-4429-9fd1-a8218c268e20");
     private static readonly Guid PcieAspmGuid = new("ee12f906-d277-404b-b6da-e5fa1a576df5");
 
-    // Intel Graphics Power Plan (0=Max Battery, 1=Balanced, 2=Max Performance)
+    // Параметры встроенной графики Intel
     private static readonly Guid SubIntelGraphicsGuid = new("44f3beca-a7c0-460e-9df2-bb8b99e0cba6");
     private static readonly Guid IntelGraphicsPlanGuid = new("3619c3f2-afb2-4afc-b0e9-e7fef372de36");
 
-    // Switchable Dynamic Graphics / AMD iGPU (0=Force Power-Saving, 1=Optimize Power Savings, 2=Optimize Perf, 3=Maximize Perf)
+    // Параметры встроенной графики AMD
     private static readonly Guid SubSwitchableGraphicsGuid = new("e276e160-7cb0-43c6-b20b-73f5dce39954");
     private static readonly Guid SwitchableGraphicsSettingGuid = new("a1662ab2-9d34-4e53-ba8b-2639b9e20857");
 
-    // Windows Adaptive Brightness (SUB_VIDEO / ADAPTBRIGHT)
+    // Адаптивная яркость Windows
     private static readonly Guid SubVideoGuid = new("7516b95f-f776-4464-8c53-06167f40cc99");
     private static readonly Guid AdaptBrightGuid = new("fbd9aa66-9553-4097-ba44-ed6e9d65eab8");
 
-    // Windows 11 Power Mode Overlay GUIDs (активируют AMD PMF и Intel Thread Director/EPP)
+    // Режимы питания Windows 11
     internal static readonly Guid OverlayBestPowerEfficiencyGuid = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
     internal static readonly Guid OverlayBalancedGuid = Guid.Empty;
     internal static readonly Guid OverlayBestPerformanceGuid = new("ded574b5-45a0-4f42-8737-46345c09c238");
@@ -2313,7 +2302,7 @@ internal static class GpuController
                 bool freqOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.AcMaxFreqMhz) == 0
                     && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.DcMaxFreqMhz) == 0;
 
-                // PROCFREQMAX1/2 относятся к гибридным ядрам (Class 1/2) и могут отсутствовать на однородных CPU (AMD Ryzen), поэтому best-effort.
+                // Дополнительные классы гибридных ядер применяются best-effort.
                 WriteSubProcessorAcDcBestEffort(scheme, HybridExtraFreqMaxGuids, values.AcMaxFreqMhz, values.DcMaxFreqMhz);
 
                 bool ok = ShouldCommitCpuPowerPlan(boostOk, freqOk);
@@ -2455,7 +2444,7 @@ internal static class GpuController
             offset, offset, offset, 0.00f, 1.00f
         ];
 
-        // Комбинируем матрицы в порядке vector * shadow * comfort: сначала подъём теней, затем цветовой баланс.
+        // Последовательное применение матриц: тени, затем цветовой баланс.
         var combined = new float[25];
         for (int row = 0; row < 5; row++)
         {
@@ -2536,10 +2525,7 @@ internal static class GpuController
         _ => OverlayBalancedGuid
     };
 
-    /// <summary>
-    /// Переключает системный слайдер режима питания Windows 11 (Overlay Power Mode),
-    /// что напрямую управляет AMD PMF (PPT/STAPM/CPPC на Ryzen 7 7840HS) и Intel Core Ultra без сторонних драйверов.
-    /// </summary>
+    /// <summary>Переключает системный профиль режима питания Windows.</summary>
     internal static bool TrySetPowerOverlayMode(IntegratedGpuPowerMode mode)
     {
         try
@@ -2553,10 +2539,7 @@ internal static class GpuController
         }
     }
 
-    /// <summary>
-    /// Применяет режим питания встроенной графики (Intel Graphics Power Plan + AMD Switchable Graphics + Windows Overlay)
-    /// через нативный powrprof.dll. При persist=false применяется временно без записи в реестр MagicTray.
-    /// </summary>
+    /// <summary>Применяет режим питания встроенной графики.</summary>
     internal static bool ApplyIntegratedGpuPowerMode(IntegratedGpuPowerMode mode, bool persist = true)
     {
         if (persist)
@@ -2728,10 +2711,7 @@ internal static class GpuController
     private static readonly Dictionary<IntegratedGpuVendor, (IgpuControlAppInfo? App, long Tick)> _cachedIgpuControlApp = [];
     private static readonly Lock _igpuProbeLock = new();
 
-    /// <summary>
-    /// Пассивно получает реальный пул памяти встроенной графики (фиксированный резерв + динамическая WDDM-память из ОЗУ).
-    /// Обращается ТОЛЬКО к активному Intel/AMD дисплею через D3DKMT и НИКОГДА не открывает и не будит дискретную NVIDIA (D3cold).
-    /// </summary>
+    /// <summary>Пассивно считывает объём видеопамяти встроенной графики.</summary>
     internal static IgpuMemoryInfo GetIntegratedGpuMemoryInfo()
     {
         if (_cachedIgpuMemInfo is { } cached)
@@ -2968,10 +2948,7 @@ internal static class GpuController
         }
     }
 
-    /// <summary>
-    /// Временно применяет расширенный профиль процессора (Turbo Boost, потолок МГц, EPP и макс. % нагрузки)
-    /// без перезаписи пользовательского дефолта в реестре MagicTray.
-    /// </summary>
+    /// <summary>Временно применяет расширенный профиль процессора без сохранения в настройки.</summary>
     internal static bool ApplyTemporaryCpuProfile(
         CpuTurboMode boostMode,
         uint maxFreqMhz = 0,
@@ -3002,8 +2979,7 @@ internal static class GpuController
                 bool freqOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, acFreq) == 0
                     && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, dcFreq) == 0;
 
-                // PROCFREQMAX1/2, PERFEPP/1/2, PROCTHROTTLEMAX/1/2 и SYSCOOLPOL (0 = пассивное охлаждение, 1 = активное)
-                // применяем best-effort ко всем классам гибридных ядер Intel (P / E / LP-E), т.к. Class 1/2 отсутствуют на однородных CPU.
+                // Дополнительные классы гибридных ядер и охлаждение применяются best-effort.
                 WriteSubProcessorAcDcBestEffort(scheme, HybridExtraFreqMaxGuids, acFreq, dcFreq);
                 WriteSubProcessorAcDcBestEffort(scheme, AllPerfEppGuids, clampedEpp, clampedEpp);
                 WriteSubProcessorAcDcBestEffort(scheme, AllProcThrottleMaxGuids, clampedThrottle, clampedThrottle);
@@ -3036,10 +3012,7 @@ internal static class GpuController
         }
     }
 
-    /// <summary>
-    /// Сбрасывает временные ограничения профиля ЦП на сбалансированные значения Windows
-    /// для всех классов гибридных ядер: PROCTHROTTLEMAX/1/2 = 100%, PERFEPP/1/2 = 50%, SYSCOOLPOL = 1.
-    /// </summary>
+    /// <summary>Сбрасывает временные ограничения профиля ЦП на сбалансированные значения.</summary>
     internal static bool ResetBaselineProcessorPowerSettings()
     {
         try

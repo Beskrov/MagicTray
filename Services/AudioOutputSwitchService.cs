@@ -1,3 +1,5 @@
+// Copyright (c) MagicTray Contributors. Licensed under GPL-3.0.
+
 using System.Runtime.InteropServices;
 
 namespace MagicTray;
@@ -27,10 +29,7 @@ internal sealed record AudioSwitchResult(
     int ActiveIndex,
     string? ErrorMessage = null);
 
-/// <summary>
-/// Быстрое циклическое переключение активного аудиовыхода Windows через штатный Core Audio (IPolicyConfig)
-/// без сторонних утилит и без пробуждения dGPU.
-/// </summary>
+/// <summary>Быстрое циклическое переключение активного аудиовыхода Windows.</summary>
 internal static class AudioOutputSwitchService
 {
     private const long SessionWindowMs = 2500;
@@ -230,10 +229,7 @@ internal static class AudioOutputSwitchService
         }
     }
 
-    /// <summary>
-    /// Мгновенное переключение при серии быстрых нажатий: список и активный индекс сдвигаются в памяти за 0 мс,
-    /// а системный IPolicyConfig.SetDefaultEndpoint применяется с коротким дебаунсом в фоне для финального выбора.
-    /// </summary>
+    /// <summary>Быстрое переключение при серии нажатий с отложенным применением системной роли.</summary>
     internal static AudioSwitchResult CycleDefaultOutputFast(Action<string>? onError = null)
     {
         AudioOutputEndpoint? pendingTarget = null;

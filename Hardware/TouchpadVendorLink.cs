@@ -1,31 +1,12 @@
+// Copyright (c) MagicTray Contributors. Licensed under GPL-3.0.
+
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace MagicTray;
 
-/// <summary>
-/// Канал управления прошивкой тачпада Honor (Goodix force pad).
-///
-/// Все настройки уходят обычным output report длиной 9 байт на vendor-коллекцию
-/// COL07 (UsagePage 0xFF00, Usage 0x01, In=9 / Out=9):
-///
-///     0E &lt;подкоманда&gt; &lt;значение&gt; 00 00 00 00 00 00
-///
-/// где 0x0E - Report ID. Известные подкоманды сняты перехватом WriteFile
-/// в MBAMessageCenter.exe (хост MagicTouchPadPlugin.dll) при переключении
-/// настроек в MagicTouchPadSettingUI.exe:
-///
-/// | 0x02 | интенсивность вибрации         | 0 низкая / 1 умеренная / 2 высокая |
-/// | 0x03 | событие жеста края (input)     | 1 / 2 - направление                |
-/// | 0x07 | жест яркости, левый край       | 0 / 1                              |
-/// | 0x08 | жест громкости, правый край    | 0 / 1                              |
-/// | 0x09 | Центр управления, правый край  | 0 / 1                              |
-/// | 0x0A | закрыть/свернуть окно          | 0 / 1                              |
-///
-/// PC Manager дублирует состояние в HKCU\SOFTWARE\PCManager\TouchPadSetting,
-/// но реестр там - только хранилище: реально настройку применяет этот репорт.
-/// </summary>
+/// <summary>HID vendor link for supported touchpads.</summary>
 internal static class TouchpadVendorLink
 {
     internal const byte ReportId = 0x0E;
@@ -53,10 +34,7 @@ internal static class TouchpadVendorLink
         (0x35CC, 0x0104)
     ];
 
-    // Перечисление HID-устройств открывает хендл к каждому устройству системы и
-    // стоит десятки миллисекунд, а спрашивают о тачпаде на каждом открытии меню
-    // трея и на каждой записи настройки. Найденное устройство кэшируется до
-    // следующего WM_DEVICECHANGE или до первой неудачной записи.
+    // Кэшируем найденное устройство до WM_DEVICECHANGE или ошибки записи.
     private static readonly Lock CacheGate = new();
     private static HidDeviceInfo? _cachedDevice;
     private static bool _cacheValid;
@@ -79,9 +57,7 @@ internal static class TouchpadVendorLink
     /// </summary>
     internal static void Send(byte command, byte value)
     {
-        // Первая попытка идёт по кэшированному пути; если устройство успели
-        // переподключить, путь мёртв - кэш сбрасывается и попытка повторяется
-        // с новым перечислением.
+        // При устаревшем кэшированном пути сбрасываем кэш и повторяем поиск.
         for (var attempt = 0; ; attempt++)
         {
             var device = FindDevice()
@@ -111,8 +87,7 @@ internal static class TouchpadVendorLink
             return false;
         }
 
-        // Длина буфера должна совпадать с OutputReportByteLength устройства,
-        // иначе HID-стек отклоняет запись с ERROR_INVALID_PARAMETER.
+        // Размер буфера репорта должен соответствовать дескриптору устройства.
         var length = device.OutputReportLength > 0 ? device.OutputReportLength : DefaultReportLength;
         var report = new byte[length];
         report[0] = ReportId;

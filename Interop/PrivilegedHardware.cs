@@ -1,3 +1,5 @@
+// Copyright (c) MagicTray Contributors. Licensed under GPL-3.0.
+
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -39,19 +41,14 @@ internal static class PrivilegedHardware
     private const char CommandSeparator = '\u001F';
     private const string BacklightStateArgument = "--apply-keyboard-backlight-state";
     private const int PickupTimeoutMilliseconds = 10_000;
-    // Задача ограничена минутой; самая долгая команда - отключение
-    // ограничения заряда с секундной паузой - укладывается с запасом.
+    // Задача ограничена по времени; длинные команды с паузой укладываются с запасом.
     private const int ResultTimeoutMilliseconds = 30_000;
     private static readonly object RunLock = new();
 
-    // Человек закрыл запрос UAC. Фоновые действия больше не спрашивают
-    // до конца сеанса; действия из меню спрашивают по-прежнему.
+    // После отклонения UAC фоновые действия не повторяют запрос в текущем сеансе.
     private static volatile bool _elevationDeclined;
 
-    // Проверка задачи создаёт COM-объект планировщика и стоит десятки
-    // миллисекунд, а команда уходит на каждое изменение настройки и на каждый
-    // опрос датчиков. Результат кэшируется и сбрасывается, как только запуск
-    // задачи не удался, - тогда следующая попытка проверит регистрацию заново.
+    // Кэшируем проверку регистрации задачи и сбрасываем при сбое запуска.
     private static volatile bool _tasksVerified;
 
     internal static void EnsureRegistered()
@@ -273,19 +270,11 @@ internal static class PrivilegedHardware
     internal static Task<bool> TryReadSensorsInteractiveAsync()
         => Task.Run(() => TryReadSensorsTask(Elevation.Interactive));
 
-    /// <summary>
-    /// Восстановление настроек после пробуждения человек не инициировал,
-    /// поэтому окно UAC там недопустимо: без установленной фоновой задачи
-    /// команда просто не выполняется.
-    /// </summary>
+    /// <summary>Тихое восстановление батареи без показа UAC.</summary>
     internal static Task<bool> TryRunBatteryTaskSilentlyAsync(BatteryProtectionMode mode)
         => Task.Run(() => TryRunTask(Elevation.Never, "--apply-battery-mode", mode.ToString()));
 
-    /// <summary>
-    /// Уровень и таймаут подсветки одной командой: после пробуждения их
-    /// переприменяют несколько раз подряд, и каждая отдельная команда стоила бы
-    /// ещё одного запуска привилегированного экземпляра.
-    /// </summary>
+    /// <summary>Применение уровня и таймаута подсветки одной командой.</summary>
     internal static Task<bool> TryRunBacklightStateTaskSilentlyAsync(KeyboardBacklightLevel level, ushort seconds)
         => TryRunBacklightStateTaskAsync(level, seconds, Elevation.Never);
 
@@ -316,11 +305,7 @@ internal static class PrivilegedHardware
         SafeWaitHandle hEvent,
         bool fAsynchronous);
 
-    /// <summary>
-    /// Ждёт результата привилегированного экземпляра по событию изменения ключа
-    /// реестра (<c>RegNotifyChangeKeyValue</c>) без постоянного опроса в цикле.
-    /// При недоступности ключа падает обратно на короткий backoff-опрос.
-    /// </summary>
+    /// <summary>Ожидает завершения фоновой команды по событию изменения реестра или короткому таймауту.</summary>
     private static bool WaitFor(Func<bool> completed, int timeoutMilliseconds)
     {
         if (completed())
@@ -370,11 +355,7 @@ internal static class PrivilegedHardware
         }
     }
 
-    /// <summary>
-    /// Точка входа фоновой задачи. Команда лежит в реестре вместе с номером
-    /// запроса, и по этому же номеру вызывающий находит итог: иначе отказ BIOS
-    /// выглядел бы для меню как успех - оно видело бы только, что команду забрали.
-    /// </summary>
+    /// <summary>Точка входа фоновой задачи для выполнения отложенной команды.</summary>
     internal static int RunPendingCommand()
     {
         var command = HardwareSettings.PendingHardwareCommand;
@@ -585,12 +566,7 @@ internal static class PrivilegedHardware
             && ushort.TryParse(value.AsSpan(separator + 1), out seconds);
     }
 
-    /// <summary>
-    /// Отдаёт команду фоновой задаче и ждёт её итога. true - команда выполнена;
-    /// false - задача недоступна или не ответила. Если привилегированный
-    /// экземпляр команду выполнил, а оборудование её отклонило, бросает
-    /// <see cref="PrivilegedCommandException"/>: повторять её через UAC незачем.
-    /// </summary>
+    /// <summary>Отправляет команду фоновой задаче и ожидает результата.</summary>
     private static bool TryRunTask(Elevation elevation, string argument, string value)
     {
         lock (RunLock)
