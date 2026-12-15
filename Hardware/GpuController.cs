@@ -424,6 +424,11 @@ internal static class GpuController
             }
             else
             {
+                if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA && UiInvoke is { } uiInvoke)
+                {
+                    uiInvoke(TakeScreenshot);
+                    return;
+                }
                 var bounds = SystemInformation.VirtualScreen;
                 using var bmp = new Bitmap(bounds.Width, bounds.Height);
                 using var g = Graphics.FromImage(bmp);
@@ -1211,24 +1216,6 @@ internal static class GpuController
     {
         InvalidateDgpuStateCache();
         if (enable && IsDgpuEnabled(bypassCache: true)) return true;
-        if (!enable && HardwareSettings.HunterModeActive)
-        {
-            AppLog.Info("SetDgpuStateDirect(false): switching HUNTER -> Performance before disabling dGPU.");
-            bool isFiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
-            if (isFiveMode)
-            {
-                byte perfCode = BiosPowerModeController.ToRawCode(HonorBiosPowerMode.Performance, true);
-                BiosPowerModeController.TrySetRawMode(perfCode);
-            }
-            else
-            {
-                try { new PowerUnlockController().SetEnabled(true); }
-                catch (Exception ex) { AppLog.Error("SetDgpuStateDirect HUNTER->Performance failed", ex); }
-                HardwareSettings.HunterModeActive = false;
-                HardwareSettings.PowerUnlock = true;
-                HardwareSettings.PerformanceModeActive = true;
-            }
-        }
         if (!enable && HasMonitorOnNvidia())
         {
             AppLog.Info("SetDgpuStateDirect(false): skipped (active monitor connected to NVIDIA)");
@@ -1239,6 +1226,24 @@ internal static class GpuController
             if (UiInvoke != null) UiInvoke(() => NotifyCallback?.Invoke(msg));
             else NotifyCallback?.Invoke(msg);
             return false;
+        }
+        if (!enable && HardwareSettings.HunterModeActive)
+        {
+            AppLog.Info("SetDgpuStateDirect(false): stepping down HUNTER before disabling dGPU.");
+            bool isFiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
+            if (isFiveMode)
+            {
+                byte smartCode = BiosPowerModeController.ToRawCode(HonorBiosPowerMode.Smart, true);
+                BiosPowerModeController.TrySetRawMode(smartCode);
+            }
+            else
+            {
+                var stepDownMode = PerformanceModePolicy.CanEnable(out _)
+                    ? HonorBiosPowerMode.Performance
+                    : HonorBiosPowerMode.Smart;
+                byte stepCode = BiosPowerModeController.ToRawCode(stepDownMode, false);
+                BiosPowerModeController.TrySetRawMode(stepCode);
+            }
         }
 
         try
@@ -1537,6 +1542,7 @@ internal static class GpuController
                             g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size);
                             Clipboard.SetImage(bmp);
                         }
+                        ToastPopup.Show("MagicTray", L.T("Скриншот скопирован в буфер обмена.", "Screenshot copied to clipboard.", "截图已复制到剪贴板。"), ToastIconKind.Screenshot, durationMs: 1500);
                         break;
                     case 3:
                         Process.Start(new ProcessStartInfo("calc.exe") { UseShellExecute = true });
@@ -2039,7 +2045,10 @@ internal static class GpuController
         _activeSessionCpuMaxFreqMhz = null;
         var values = ResolveTurboBoostValues(TurboBoostMode, EffectiveAutoTurboEnabled);
         if (TryApplyTurboBoostViaPowrProf(values))
+        {
+            ResetBaselineProcessorPowerSettings();
             return;
+        }
 
         try
         {
@@ -2059,6 +2068,7 @@ internal static class GpuController
                 RunPowerCfg($"/setacvalueindex SCHEME_CURRENT {subGroup} {freqGuid} {values.AcMaxFreqMhz}");
                 RunPowerCfg($"/setdcvalueindex SCHEME_CURRENT {subGroup} {freqGuid} {values.DcMaxFreqMhz}");
             }
+            ResetBaselineProcessorPowerSettings();
             RunPowerCfg("/setactive SCHEME_CURRENT");
         }
         catch { }
@@ -2287,13 +2297,8 @@ internal static class GpuController
     {
         try
         {
-            if (!_magInitialized)
-                _magInitialized = MagInitialize();
-
-            if (!_magInitialized) return;
-
             _comfortMode = (_comfortMode + 1) % 3;
-            ApplyComfortMatrix(_comfortMode);
+            ApplyCombinedMagnificationMatrix();
 
             string msg = _comfortMode switch
             {
@@ -2310,37 +2315,8 @@ internal static class GpuController
     {
         try
         {
-            if (level <= 0)
-            {
-                _magShadowLiftLevel = 0;
-                if (!_magInitialized)
-                    return true;
-                ApplyComfortMatrix(_comfortMode);
-                if (_comfortMode == 0)
-                {
-                    MagUninitialize();
-                    _magInitialized = false;
-                }
-                return true;
-            }
-
-            if (!_magInitialized)
-                _magInitialized = MagInitialize();
-            if (!_magInitialized)
-                return false;
-
-            _magShadowLiftLevel = level;
-            (float scale, float offset) = level >= 2 ? (0.84f, 0.14f) : (0.90f, 0.08f);
-            float[] m =
-            [
-                scale, 0.00f, 0.00f, 0.00f, 0.00f,
-                0.00f, scale, 0.00f, 0.00f, 0.00f,
-                0.00f, 0.00f, scale, 0.00f, 0.00f,
-                0.00f, 0.00f, 0.00f, 1.00f, 0.00f,
-                offset, offset, offset, 0.00f, 1.00f
-            ];
-            var effect = new MAGCOLOREFFECT { transform = m };
-            return MagSetFullscreenColorEffect(ref effect);
+            _magShadowLiftLevel = Math.Clamp(level, 0, 2);
+            return ApplyCombinedMagnificationMatrix();
         }
         catch
         {
@@ -2353,50 +2329,94 @@ internal static class GpuController
         if (!_magInitialized) return;
         try
         {
-            if (_comfortMode != 0 || _magShadowLiftLevel != 0)
-            {
-                _comfortMode = 0;
-                _magShadowLiftLevel = 0;
-                ApplyComfortMatrix(0);
-            }
-            MagUninitialize();
+            _comfortMode = 0;
+            _magShadowLiftLevel = 0;
+            ApplyCombinedMagnificationMatrix();
         }
         catch { }
         _magInitialized = false;
     }
 
-    private static void ApplyComfortMatrix(int mode)
+    internal static float[] BuildCombinedMagnificationMatrix(int comfortMode, int shadowLiftLevel)
     {
-        float[] m = mode switch
+        float[] comfort = comfortMode switch
         {
-            1 => new float[]
-            {
+            1 =>
+            [
                 1.00f, 0.00f, 0.00f, 0.00f, 0.00f,
                 0.00f, 0.90f, 0.00f, 0.00f, 0.00f,
                 0.00f, 0.00f, 0.72f, 0.00f, 0.00f,
                 0.00f, 0.00f, 0.00f, 1.00f, 0.00f,
                 0.00f, 0.00f, 0.00f, 0.00f, 1.00f
-            },
-            2 => new float[]
-            {
+            ],
+            2 =>
+            [
                 0.299f, 0.281f, 0.251f, 0.00f, 0.00f,
                 0.587f, 0.552f, 0.493f, 0.00f, 0.00f,
                 0.114f, 0.107f, 0.096f, 0.00f, 0.00f,
                 0.000f, 0.000f, 0.000f, 1.00f, 0.00f,
                 0.000f, 0.000f, 0.000f, 0.00f, 1.00f
-            },
-            _ => new float[]
-            {
+            ],
+            _ =>
+            [
                 1.00f, 0.00f, 0.00f, 0.00f, 0.00f,
                 0.00f, 1.00f, 0.00f, 0.00f, 0.00f,
                 0.00f, 0.00f, 1.00f, 0.00f, 0.00f,
                 0.00f, 0.00f, 0.00f, 1.00f, 0.00f,
                 0.00f, 0.00f, 0.00f, 0.00f, 1.00f
-            }
+            ]
         };
 
-        var effect = new MAGCOLOREFFECT { transform = m };
-        MagSetFullscreenColorEffect(ref effect);
+        if (shadowLiftLevel <= 0)
+            return comfort;
+
+        (float scale, float offset) = shadowLiftLevel >= 2 ? (0.84f, 0.14f) : (0.90f, 0.08f);
+        float[] shadow =
+        [
+            scale,  0.00f,  0.00f,  0.00f, 0.00f,
+            0.00f,  scale,  0.00f,  0.00f, 0.00f,
+            0.00f,  0.00f,  scale,  0.00f, 0.00f,
+            0.00f,  0.00f,  0.00f,  1.00f, 0.00f,
+            offset, offset, offset, 0.00f, 1.00f
+        ];
+
+        // Комбинируем матрицы в порядке vector * shadow * comfort: сначала подъём теней, затем цветовой баланс.
+        var combined = new float[25];
+        for (int row = 0; row < 5; row++)
+        {
+            for (int col = 0; col < 5; col++)
+            {
+                float sum = 0f;
+                for (int k = 0; k < 5; k++)
+                    sum += shadow[row * 5 + k] * comfort[k * 5 + col];
+                combined[row * 5 + col] = sum;
+            }
+        }
+        return combined;
+    }
+
+    private static bool ApplyCombinedMagnificationMatrix()
+    {
+        bool needActive = _comfortMode != 0 || _magShadowLiftLevel != 0;
+        if (!needActive)
+        {
+            if (!_magInitialized)
+                return true;
+            var identity = BuildCombinedMagnificationMatrix(0, 0);
+            var eff = new MAGCOLOREFFECT { transform = identity };
+            bool ok = MagSetFullscreenColorEffect(ref eff);
+            MagUninitialize();
+            _magInitialized = false;
+            return ok;
+        }
+
+        if (!_magInitialized)
+            _magInitialized = MagInitialize();
+        if (!_magInitialized)
+            return false;
+
+        var effect = new MAGCOLOREFFECT { transform = BuildCombinedMagnificationMatrix(_comfortMode, _magShadowLiftLevel) };
+        return MagSetFullscreenColorEffect(ref effect);
     }
 
     internal static IntegratedGpuPowerMode IgpuPowerMode
@@ -2884,7 +2904,7 @@ internal static class GpuController
         uint maxThrottlePercent = 100,
         bool? passiveCooling = null)
     {
-        var baseVals = ResolveTurboBoostValues(boostMode, EffectiveAutoTurboEnabled);
+        var baseVals = ResolveTurboBoostValues(boostMode, autoPowerModeEnabled: false);
         uint acFreq = maxFreqMhz > 0 ? maxFreqMhz : baseVals.AcMaxFreqMhz;
         uint dcFreq = maxFreqMhz > 0 ? maxFreqMhz : baseVals.DcMaxFreqMhz;
         uint clampedEpp = Math.Min(100u, eppPercent);

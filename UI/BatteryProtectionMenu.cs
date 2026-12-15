@@ -74,9 +74,16 @@ internal static class BatteryProtectionMenu
                     $"已取消单次充满，已恢复模式：{ModeName(restore)}。")));
         }
 
-        var returnMode = currentMode is BatteryProtectionMode.Home or BatteryProtectionMode.Office
-            ? currentMode
-            : HardwareSettings.PreferredBatteryProtection ?? BatteryProtectionMode.Home;
+        if (currentMode is BatteryProtectionMode.Disabled or BatteryProtectionMode.Travel)
+        {
+            notify?.Invoke(L.T(
+                "Сейчас уже включена зарядка до 100% (разовая калибровка нужна только в режимах «Дом» или «Офис»).",
+                "Charging to 100% is already enabled (one-time 100% charge applies to Home or Office limit modes).",
+                "当前已允许充至 100%（单次充满仅在居家或办公限制模式下使用）。"));
+            return Task.CompletedTask;
+        }
+
+        var returnMode = currentMode;
 
         return HardwareCommand.ApplyAsync(
             () => PrivilegedHardware.TryRunBatteryTaskAsync(BatteryProtectionMode.Disabled),

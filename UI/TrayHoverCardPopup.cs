@@ -195,7 +195,10 @@ internal sealed class TrayHoverCardPopup : Form
             Fan1Rpm: 1620,
             Fan2Rpm: 1380,
             Fan1TargetRpm: 1600,
-            Fan2TargetRpm: 1400));
+            Fan2TargetRpm: 1400,
+            DgpuClockMhz: 1650,
+            DgpuLoadPercent: 42,
+            CpuLoadPercent: 18));
         return popup;
     }
 
@@ -215,8 +218,10 @@ internal sealed class TrayHoverCardPopup : Form
                 : snap.ActiveProfileFull;
             _lblHeader.Text = $"{snap.BiosModeFull}  ·  {profileLabel}";
 
-            var cpuParts = new List<string>(2);
+            // Единый порядок для всех датчиков: Температура → % нагрузки → Мощность → доп.
+            var cpuParts = new List<string>(3);
             if (snap.CpuTempC.HasValue) cpuParts.Add($"{snap.CpuTempC.Value}°C");
+            if (snap.CpuLoadPercent.HasValue) cpuParts.Add($"{snap.CpuLoadPercent.Value}%");
             if (snap.CpuWatts.HasValue) cpuParts.Add($"{snap.CpuWatts.Value:0.0} {L.T("Вт", "W", "W")}");
             _lblCpuVal.Text = cpuParts.Count > 0 ? string.Join(" · ", cpuParts) : "—";
 
@@ -226,7 +231,7 @@ internal sealed class TrayHoverCardPopup : Form
                 var igpuParts = new List<string>(3);
                 if (snap.IgpuTempC.HasValue) igpuParts.Add($"{snap.IgpuTempC.Value}°C");
                 if (snap.IgpuLoadPercent.HasValue) igpuParts.Add($"{snap.IgpuLoadPercent.Value}%");
-                if (snap.IgpuWatts is >= 0.2) igpuParts.Add($"{snap.IgpuWatts.Value:0.0} {L.T("Вт", "W", "W")}");
+                if (snap.IgpuWatts is >= 0.05) igpuParts.Add($"{snap.IgpuWatts.Value:0.0} {L.T("Вт", "W", "W")}");
                 _lblGpuVal.Text = igpuParts.Count > 0
                     ? string.Join(" · ", igpuParts)
                     : snap.IgpuLabel;
@@ -236,8 +241,9 @@ internal sealed class TrayHoverCardPopup : Form
                 _lblGpuKey.Text = "dGPU:";
                 if (snap.DgpuState == GpuController.DgpuPowerState.Active)
                 {
-                    var gpuParts = new List<string>(2);
+                    var gpuParts = new List<string>(3);
                     if (snap.DgpuTempC.HasValue) gpuParts.Add($"{snap.DgpuTempC.Value}°C");
+                    if (snap.DgpuLoadPercent.HasValue) gpuParts.Add($"{snap.DgpuLoadPercent.Value}%");
                     if (snap.DgpuWatts.HasValue) gpuParts.Add($"{snap.DgpuWatts.Value:0.0} {L.T("Вт", "W", "W")}");
                     _lblGpuVal.Text = gpuParts.Count > 0
                         ? string.Join(" · ", gpuParts)
@@ -255,7 +261,9 @@ internal sealed class TrayHoverCardPopup : Form
                 }
             }
 
-            var batParts = new List<string>(3) { snap.BatteryProtectionText };
+            var batParts = new List<string>(3);
+            if (snap.BatteryTempC.HasValue)
+                batParts.Add($"{snap.BatteryTempC.Value}°C");
             if (snap.BatteryWatts.HasValue)
             {
                 string wStr = Math.Abs(snap.BatteryWatts.Value) < 0.05
@@ -263,8 +271,7 @@ internal sealed class TrayHoverCardPopup : Form
                     : $"{(snap.BatteryWatts.Value > 0 ? "+" : "")}{snap.BatteryWatts.Value:0.0} {L.T("Вт", "W", "W")}";
                 batParts.Add(wStr);
             }
-            if (snap.BatteryTempC.HasValue)
-                batParts.Add($"{snap.BatteryTempC.Value}°C");
+            batParts.Add(snap.BatteryProtectionText);
             _lblBatVal.Text = string.Join(" · ", batParts);
 
             bool hasFans = snap.Fan1Rpm.HasValue || snap.Fan2Rpm.HasValue;

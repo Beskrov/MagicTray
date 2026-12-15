@@ -128,7 +128,19 @@ internal sealed class ClipboardHistoryService : IDisposable
     private struct INPUT
     {
         [FieldOffset(0)] public uint type;
+        [FieldOffset(8)] public MOUSEINPUT mi;
         [FieldOffset(8)] public KEYBDINPUT ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -140,6 +152,8 @@ internal sealed class ClipboardHistoryService : IDisposable
         public uint time;
         public IntPtr dwExtraInfo;
     }
+
+    internal static int GetInputStructSize() => Marshal.SizeOf<INPUT>();
 
     private enum FilterMode { All = 0, Text = 1, Images = 2 }
 
@@ -209,7 +223,10 @@ internal sealed class ClipboardHistoryService : IDisposable
     ];
 
     internal bool IsHotkeyActive => _hotkeyRegistered;
-    internal bool IsHotkeyConflicted => !_hotkeyRegistered && HardwareSettings.ClipboardHotkeyModifiers != 0 && HardwareSettings.ClipboardHotkeyKey != 0;
+    internal bool IsHotkeyConflicted => HardwareSettings.ClipboardHistoryEnabled
+        && !_hotkeyRegistered
+        && HardwareSettings.ClipboardHotkeyModifiers != 0
+        && HardwareSettings.ClipboardHotkeyKey != 0;
     internal bool UsedFallbackHotkey { get; private set; }
 
     internal static (uint Mods, uint Key, bool UsedFallback)? PickFirstAvailableHotkey(
@@ -250,6 +267,28 @@ internal sealed class ClipboardHistoryService : IDisposable
 
     internal void OnClipboardUpdate() { }
 
+    private bool ProbeHotkeyAvailability(uint mods, uint key)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || mods == 0 || key == 0)
+            return true;
+
+        bool wasRegistered = _hotkeyRegistered;
+        if (wasRegistered)
+        {
+            _ = UnregisterHotKey(_hwnd, ClipboardHotkeyId);
+            _hotkeyRegistered = false;
+        }
+
+        bool free = RegisterHotKey(_hwnd, ClipboardHotkeyId, mods | ModNoRepeat, key);
+        if (free)
+            _ = UnregisterHotKey(_hwnd, ClipboardHotkeyId);
+
+        if (wasRegistered)
+            _ = RegisterHotkey();
+
+        return free;
+    }
+
     internal bool RegisterHotkey()
     {
         if (_disposed || _hwnd == IntPtr.Zero)
@@ -264,6 +303,9 @@ internal sealed class ClipboardHistoryService : IDisposable
         UsedFallbackHotkey = false;
         _activeMods = 0;
         _activeKey = 0;
+
+        if (!HardwareSettings.ClipboardHistoryEnabled)
+            return false;
 
         if (!HardwareSettings.HasCustomClipboardHotkey)
         {
@@ -1304,6 +1346,8 @@ internal sealed class ClipboardHistoryService : IDisposable
         {
             if (WindowsClipboardHistoryBridge.TryClearHistory())
             {
+                DisposeImages();
+                expandedIds.Clear();
                 allEntries.Clear();
                 RenderCards();
             }
@@ -1473,13 +1517,50 @@ internal sealed class ClipboardHistoryService : IDisposable
         {
             HardwareSettings.ClipboardHotkeyModifiers = pickedMod;
             HardwareSettings.ClipboardHotkeyKey = pickedKey;
+            if (pickedMod == 0 || pickedKey == 0)
+            {
+                _ = RegisterHotkey();
+                _notify?.Invoke(L.T(
+                    "Хоткей истории буфера обмена отключён.",
+                    "Clipboard history hotkey disabled.",
+                    "剪贴板历史快捷键已禁用。"));
+                return true;
+            }
+
+            if (!HardwareSettings.ClipboardHistoryEnabled)
+            {
+                _ = RegisterHotkey();
+                if (!ProbeHotkeyAvailability(pickedMod, pickedKey))
+                {
+                    _notify?.Invoke(L.T(
+                        "Сочетание клавиш занято другой программой.",
+                        "Shortcut is already in use by another app.",
+                        "此快捷键已被其他程序占用。"));
+                }
+                else
+                {
+                    _notify?.Invoke(L.T(
+                        $"Сочетание сохранено ({FormatHotkeyLabel()}). Включите «Историю буфера обмена», чтобы использовать.",
+                        $"Shortcut saved ({FormatHotkeyLabel()}). Enable Clipboard History to activate it.",
+                        $"快捷键已保存（{FormatHotkeyLabel()}）。启用剪贴板历史后生效。"));
+                }
+                return true;
+            }
+
             bool ok = RegisterHotkey();
-            if (!ok && pickedMod != 0 && pickedKey != 0)
+            if (!ok)
             {
                 _notify?.Invoke(L.T(
                     "Сочетание клавиш занято другой программой.",
                     "Shortcut is already in use by another app.",
                     "此快捷键已被其他程序占用。"));
+            }
+            else
+            {
+                _notify?.Invoke(L.T(
+                    $"Хоткей истории буфера обмена: {FormatHotkeyLabel()}.",
+                    $"Clipboard history hotkey: {FormatHotkeyLabel()}.",
+                    $"剪贴板历史快捷键：{FormatHotkeyLabel()}。"));
             }
             return true;
         }

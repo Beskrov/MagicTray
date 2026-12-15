@@ -115,8 +115,14 @@ public class HardwareSimulationTests
             Assert.True(quiet.CpuMaxThrottlePercent <= gaming.CpuMaxThrottlePercent);
             Assert.True(gaming.CpuMaxThrottlePercent <= workMax.CpuMaxThrottlePercent);
             Assert.Equal(GpuController.CpuTurboMode.Efficient, quiet.CpuTurboMode);
-            Assert.Equal(2600, quiet.CpuMaxFreqMhz);
+            Assert.Equal(SystemProfileService.ComputeQuietProfileMaxMhz(), quiet.CpuMaxFreqMhz);
+            Assert.InRange(quiet.CpuMaxFreqMhz, 2400, 3200);
+            Assert.All(profiles, p => Assert.Equal(ProfileTrigger.None, p.Triggers));
             Assert.Equal(100, quiet.CpuMaxThrottlePercent);
+            if (hw.IgpuVendor != IntegratedGpuVendor.Unknown)
+                Assert.Equal(GpuController.IntegratedGpuPowerMode.MaxPerformance, workMax.IgpuMode);
+            else
+                Assert.Null(workMax.IgpuMode);
 
             int expectedDgpuCap = (int)GpuController.CurrentGamingCapAcMhz;
             int expectedIgpuCap = Math.Max(2800, expectedDgpuCap - 200);
@@ -177,6 +183,9 @@ public class HardwareSimulationTests
     {
         var hw = HardwareCapabilities.Classify(HardwareCapabilities.KnownModelArchetypes[0].Probe);
         var profiles = SystemProfileService.CreateHardwareDefaults(hw);
+        Assert.All(profiles, p => Assert.Equal(ProfileTrigger.None, p.Triggers));
+        profiles[0].Triggers = ProfileTrigger.OnBattery;
+        profiles[3].Triggers = ProfileTrigger.OnAcConnected;
         profiles[2].Triggers = ProfileTrigger.OnLowBattery;
         profiles[2].LowBatteryThresholdPercent = 25;
 
@@ -297,6 +306,12 @@ public class HardwareSimulationTests
         var hw = HardwareCapabilities.Classify(HardwareCapabilities.KnownModelArchetypes[0].Probe);
         var presets = SystemProfileService.CreateHardwareDefaults(hw);
 
+        Assert.False(SystemProfileService.HasActiveTrigger(presets, ProfileTrigger.OnBattery));
+        Assert.False(SystemProfileService.HasActiveTrigger(presets, ProfileTrigger.OnAcConnected));
+
+        presets[0].Triggers = ProfileTrigger.OnBattery;
+        presets[3].Triggers = ProfileTrigger.OnAcConnected;
+
         Assert.True(SystemProfileService.HasActiveTrigger(presets, ProfileTrigger.OnBattery));
         Assert.True(SystemProfileService.HasActiveTrigger(presets, ProfileTrigger.OnAcConnected));
         Assert.False(SystemProfileService.HasActiveTrigger(presets, ProfileTrigger.OnLowBattery));
@@ -356,7 +371,11 @@ public class HardwareSimulationTests
         string amdBatteryDesc = SystemProfileService.DescribeProfileShort(amdPresets[0], amdHw);
         Assert.Contains(L.T("Турбобуст: Выкл.", "Turbo Boost: Off", "睿频：关闭"), amdBatteryDesc);
         Assert.Contains(L.T("Встройка (iGPU)", "iGPU", "核显"), amdBatteryDesc);
-        Assert.Contains(L.T("Авто:", "Auto:", "自动触发"), amdBatteryDesc);
+        Assert.DoesNotContain(L.T("Авто:", "Auto:", "自动触发"), amdBatteryDesc);
+        amdPresets[0].Triggers = ProfileTrigger.OnBattery;
+        Assert.Contains(
+            L.T("Авто:", "Auto:", "自动触发"),
+            SystemProfileService.DescribeProfileShort(amdPresets[0], amdHw));
         Assert.DoesNotContain("CPU: Выкл.", amdBatteryDesc);
         Assert.DoesNotContain("dGPU", amdBatteryDesc);
         Assert.DoesNotContain(L.T("Разгон GPU", "GPU OC", "显卡超频"), amdBatteryDesc);

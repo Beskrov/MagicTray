@@ -36,9 +36,10 @@ internal static class PowerUnlockMenu
                 "无法切换性能模式。"),
             () =>
             {
-                HardwareSettings.HunterModeActive = false;
-                HardwareSettings.PowerUnlock = target;
-                HardwareSettings.PerformanceModeActive = target;
+                bool isFiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
+                var appliedMode = target ? HonorBiosPowerMode.Performance : HonorBiosPowerMode.Smart;
+                byte rawCode = target ? BiosPowerModeController.ToRawCode(appliedMode, isFiveMode) : (byte)0;
+                BiosPowerModeController.SyncStateFromRawCode(rawCode, isFiveMode);
                 modeChanged();
             });
     }

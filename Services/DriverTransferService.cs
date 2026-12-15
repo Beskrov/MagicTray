@@ -40,8 +40,15 @@ internal static class DriverTransferService
 
     private const int RebootRequiredExitCode = 3010;
     private static int _exportBusy;
+    private static int _importBusy;
 
     internal static bool IsExportBusy => Volatile.Read(ref _exportBusy) != 0;
+
+    internal static void TryDeleteDirectoryBestEffort(string? path)
+    {
+        if (!string.IsNullOrWhiteSpace(path))
+            TryDeleteDirectory(path);
+    }
 
     internal static Task<DriverTransferResult> ExportAsync(
         string archivePath,
@@ -92,6 +99,7 @@ internal static class DriverTransferService
         CancellationToken cancellationToken)
     {
         var workDir = CreateStagingDirectory("DriverBackup");
+        bool pnputilStillRunning = false;
         try
         {
             var pnputilPath = Path.Combine(Environment.SystemDirectory, "pnputil.exe");
@@ -162,6 +170,7 @@ internal static class DriverTransferService
                     if (cancellationToken.IsCancellationRequested)
                     {
                         try { proc.Kill(entireProcessTree: true); } catch { }
+                        try { pnputilStillRunning = !proc.HasExited; } catch { pnputilStillRunning = true; }
                         if (showToastProgress)
                         {
                             ToastPopup.CompleteProgress(
@@ -300,6 +309,7 @@ internal static class DriverTransferService
         }
         catch (Exception ex)
         {
+            TryDelete(archivePath);
             AppLog.Error("Driver export failed", ex);
             if (showToastProgress)
             {
@@ -315,7 +325,8 @@ internal static class DriverTransferService
         finally
         {
             Interlocked.Exchange(ref _exportBusy, 0);
-            TryDeleteDirectory(workDir);
+            if (!pnputilStillRunning)
+                TryDeleteDirectory(workDir);
         }
     }
 
@@ -415,10 +426,29 @@ internal static class DriverTransferService
         }
     }
 
-    internal static Task<DriverTransferResult> ImportAsync(
+    internal static async Task<DriverTransferResult> ImportAsync(
         string sourcePath,
         CancellationToken cancellationToken = default)
-        => RunElevatedAsync(ImportArgument, sourcePath, cancellationToken);
+    {
+        if (Interlocked.CompareExchange(ref _importBusy, 1, 0) != 0)
+        {
+            return new DriverTransferResult(
+                Succeeded: false,
+                PackageCount: 0,
+                RebootRequired: false,
+                Error: L.T("Импорт драйверов уже выполняется.", "Driver import is already in progress.", "正在执行驱动导入。"),
+                Cancelled: true);
+        }
+
+        try
+        {
+            return await RunElevatedAsync(ImportArgument, sourcePath, cancellationToken);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _importBusy, 0);
+        }
+    }
 
     private static async Task<DriverTransferResult> RunElevatedAsync(
         string argument,

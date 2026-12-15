@@ -169,7 +169,7 @@ internal static class AmbientLightSensor
                 _lastReadActivityTick = Environment.TickCount64;
                 EnsureSubscribedLocked();
             }
-            else if (_subSensor is not null && Environment.TickCount64 - _lastReadActivityTick >= IdleSubscriptionReleaseMs)
+            else if (_subSensor is not null)
             {
                 DetachSubscriptionLocked(out relSensor, out relMgr);
             }

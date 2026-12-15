@@ -58,6 +58,20 @@ internal static class AppPaths
 
     internal static string GetDataFile(string fileName) => Path.Combine(DataDir, fileName);
 
+    internal static string AppendPortableArg(string? args)
+    {
+        string baseArgs = args?.Trim() ?? string.Empty;
+        if (!IsPortable)
+            return baseArgs;
+
+        if (baseArgs.Contains(PortableArg, StringComparison.OrdinalIgnoreCase))
+            return baseArgs;
+
+        return string.IsNullOrEmpty(baseArgs)
+            ? PortableArg
+            : $"{baseArgs} {PortableArg}";
+    }
+
     private static void EnsureInitialized()
     {
         if (_resolvedDataDir is null)

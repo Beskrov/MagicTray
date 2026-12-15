@@ -52,7 +52,7 @@
 | **Display & Color** | Refresh rate toggle, auto-refresh (Intel `ControlLib` / Windows DRR), built-in `.icc`/`.icm` presets + `InstallColorProfileW` persistence, Eye Care / eBook, Shadow Boost, external `DDC/CI` brightness, and blackout curtain. |
 | **Input & Camera** | Goodix Force Pad haptics/edges, **F7** mic & **F8** camera privacy (`multipinmft`/`honorcamera` soft mute + Windows Privacy fallback), customizable `Fn+F10–F12`, curated **Win32 hotkeys**, and hotkey-only `RU ↔ EN` layout/case fixer. |
 | **Tools & Constructors** | **Live Mini-Monitor** (per-pixel alpha, ETW `FPS / 1% Low`, SSD °C/%, game overlay), **Power & Noise 2.0** + Telemetry Hygiene + Quick Health Check, **Circle to Search** (offline OCR), Clipboard History, **Tray & Deck Constructors**, and **Disable all background activity** mode in *Tools*. |
-| **Safety & Styling** | Atomic `.bak` config storage, `Shift`-held Safe Startup, **8** UI style presets, **12** dynamic tray icon styles, **Styled Compact Tray Menu** enabled by default (or Classic Win32 in *Tools → Appearance & Tray*), and event-driven **Window Layout Protection** (*Experimental*). |
+| **Safety & Styling** | Atomic `.bak` config storage, `Shift`-held Safe Startup, **8** UI style presets, **4** curated dynamic tray icons, **Styled Compact Tray Menu** enabled by default (or Classic Win32 in *Tools → Appearance & Tray*), and event-driven **Window Layout Protection** (*Experimental*). |
 
 ## Requirements & Quick Start
 1. **Windows 10 / 11 (x64)** — HONOR/HUAWEI laptops get full ACPI-WMI BIOS control (neither *HONOR PC Manager* nor *HONOR OSD* is required; auto-yields when present). Universal display, battery, hotkey, OCR, clipboard, and monitoring tools work on any Windows laptop.
@@ -70,3 +70,7 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 - **SmartScreen notice:** Until open-source code signing is obtained — **your ★ Stars on GitHub help qualify for a free SignPath Foundation certificate to remove the SmartScreen warning!** — click **More info → Run anyway** after verifying `SHA256SUMS.txt`. See [SECURITY.md](SECURITY.md) & [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md).
 - Inspired by [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) *(deep architectural rework with an independent Control Deck, diagnostics, GPU/iGPU tooling, and multi-platform utilities)*.
 - Licensed under [GPL-3.0](LICENSE). Independent open-source project, not affiliated with HONOR.
+
+## Support & Contacts
+- **Feedback & contacts:** Telegram [@beskrov](https://t.me/beskrov)
+- **Support the project:** ★ Star on GitHub (helps qualify for a free SignPath open-source code signing certificate), [CloudTips (RU)](https://pay.cloudtips.ru/p/09ab6461), or [Telegram Tribute](https://t.me/tribute/app?startapp=dViY).

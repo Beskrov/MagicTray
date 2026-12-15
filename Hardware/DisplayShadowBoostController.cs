@@ -99,7 +99,7 @@ internal static class DisplayShadowBoostController
 
                 if (_savedBaselineRamp is not null)
                 {
-                    string? restoreDev = _savedDeviceName ?? ExtendedTools.DisplayColorManager.TryGetBuiltInDisplayGdiName();
+                    string? restoreDev = ExtendedTools.DisplayColorManager.TryGetBuiltInDisplayGdiName() ?? _savedDeviceName;
                     if (!string.IsNullOrWhiteSpace(restoreDev))
                     {
                         if (!TrySetGammaRampOnDevice(restoreDev, _savedBaselineRamp))
@@ -201,16 +201,24 @@ internal static class DisplayShadowBoostController
 
         try
         {
+            ushort[]? capturedBaseline = null;
             if (_savedBaselineRamp is null)
             {
                 var baseline = new ushort[768];
-                _savedBaselineRamp = GetDeviceGammaRamp(hdc, baseline)
+                capturedBaseline = GetDeviceGammaRamp(hdc, baseline)
                     ? baseline
                     : BuildRamp(ShadowBoostLevel.Off);
-                _savedDeviceName = deviceName;
             }
 
-            return SetDeviceGammaRamp(hdc, ramp);
+            if (!SetDeviceGammaRamp(hdc, ramp))
+                return false;
+
+            if (_savedBaselineRamp is null && capturedBaseline is not null)
+            {
+                _savedBaselineRamp = capturedBaseline;
+                _savedDeviceName = deviceName;
+            }
+            return true;
         }
         catch
         {

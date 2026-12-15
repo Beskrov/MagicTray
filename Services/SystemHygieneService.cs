@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -294,23 +295,38 @@ internal static class SystemHygieneService
 
     internal static bool ApplyDisableDirect(IEnumerable<string> ids)
     {
+        const int ErrorServiceDoesNotExist = 1060;
         var state = LoadRollbackState();
         bool changed = false;
+        bool allOk = true;
         IntPtr scm = OpenSCManagerW(null, null, ScManagerConnect);
         try
         {
             foreach (string rawId in ids)
             {
-                if (IsServiceSafeToManage(rawId) && scm != IntPtr.Zero)
+                if (IsServiceSafeToManage(rawId))
                 {
-                    IntPtr hs = OpenServiceW(scm, rawId, ServiceQueryConfig | ServiceChangeConfig | ServiceQueryStatus | ServiceStopRight);
-                    if (hs != IntPtr.Zero)
+                    if (scm == IntPtr.Zero)
                     {
-                        try
+                        allOk = false;
+                        continue;
+                    }
+                    IntPtr hs = OpenServiceW(scm, rawId, ServiceQueryConfig | ServiceChangeConfig | ServiceQueryStatus | ServiceStopRight);
+                    if (hs == IntPtr.Zero)
+                    {
+                        if (Marshal.GetLastWin32Error() != ErrorServiceDoesNotExist)
+                            allOk = false;
+                        continue;
+                    }
+                    try
+                    {
+                        uint? curStart = QueryStartType(hs);
+                        if (curStart.HasValue && curStart.Value != ServiceDisabledStartType)
                         {
-                            uint? curStart = QueryStartType(hs);
-                            if (curStart.HasValue && curStart.Value != ServiceDisabledStartType)
+                            if (ChangeServiceConfigW(hs, ServiceNoChange, ServiceDisabledStartType, ServiceNoChange, null, null, IntPtr.Zero, null, null, null, null))
                             {
+                                var st = new ServiceStatusWin32();
+                                ControlService(hs, ServiceControlStop, ref st);
                                 if (!state.Entries.Any(e => e.Kind == "service" && e.Id.Equals(rawId, StringComparison.OrdinalIgnoreCase)))
                                 {
                                     state.Entries.Add(new RollbackEntry
@@ -320,32 +336,37 @@ internal static class SystemHygieneService
                                         PreviousStartType = curStart.Value
                                     });
                                 }
-                                if (ChangeServiceConfigW(hs, ServiceNoChange, ServiceDisabledStartType, ServiceNoChange, null, null, IntPtr.Zero, null, null, null, null))
-                                {
-                                    var st = new ServiceStatusWin32();
-                                    ControlService(hs, ServiceControlStop, ref st);
-                                    changed = true;
-                                }
+                                changed = true;
+                            }
+                            else
+                            {
+                                allOk = false;
                             }
                         }
-                        finally { CloseServiceHandle(hs); }
                     }
+                    finally { CloseServiceHandle(hs); }
                 }
                 else if (IsTaskSafeToManage(rawId))
                 {
                     if (TryReadScheduledTaskEnabled(rawId, out bool prevEnabled) && prevEnabled)
                     {
-                        if (!state.Entries.Any(e => e.Kind == "task" && e.Id.Equals(rawId, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            state.Entries.Add(new RollbackEntry
-                            {
-                                Kind = "task",
-                                Id = rawId,
-                                PreviousTaskEnabled = true
-                            });
-                        }
                         if (TrySetScheduledTaskEnabled(rawId, enabled: false))
+                        {
+                            if (!state.Entries.Any(e => e.Kind == "task" && e.Id.Equals(rawId, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                state.Entries.Add(new RollbackEntry
+                                {
+                                    Kind = "task",
+                                    Id = rawId,
+                                    PreviousTaskEnabled = true
+                                });
+                            }
                             changed = true;
+                        }
+                        else
+                        {
+                            allOk = false;
+                        }
                     }
                 }
             }
@@ -357,44 +378,65 @@ internal static class SystemHygieneService
 
         if (changed)
             SaveRollbackState(state);
-        return true;
+        return allOk;
     }
 
     internal static bool ApplyEnableDirect(IEnumerable<string> ids)
     {
+        const int ErrorServiceDoesNotExist = 1060;
         var state = LoadRollbackState();
         bool stateModified = false;
+        bool allOk = true;
         IntPtr scm = OpenSCManagerW(null, null, ScManagerConnect);
         try
         {
             foreach (string rawId in ids)
             {
-                if (IsServiceSafeToManage(rawId) && scm != IntPtr.Zero)
+                if (IsServiceSafeToManage(rawId))
                 {
-                    IntPtr hs = OpenServiceW(scm, rawId, ServiceChangeConfig | ServiceStartRight);
-                    if (hs != IntPtr.Zero)
+                    if (scm == IntPtr.Zero)
                     {
-                        try
-                        {
-                            var entry = state.Entries.FirstOrDefault(e => e.Kind == "service" && e.Id.Equals(rawId, StringComparison.OrdinalIgnoreCase));
-                            uint target = entry is { PreviousStartType: 2 or 3 } ? entry.PreviousStartType : 3u;
-                            if (ChangeServiceConfigW(hs, ServiceNoChange, target, ServiceNoChange, null, null, IntPtr.Zero, null, null, null, null))
-                            {
-                                if (target == 2)
-                                    StartServiceW(hs, 0, IntPtr.Zero);
-                                if (entry is not null && state.Entries.Remove(entry))
-                                    stateModified = true;
-                            }
-                        }
-                        finally { CloseServiceHandle(hs); }
+                        allOk = false;
+                        continue;
                     }
+                    IntPtr hs = OpenServiceW(scm, rawId, ServiceChangeConfig | ServiceStartRight);
+                    if (hs == IntPtr.Zero)
+                    {
+                        if (Marshal.GetLastWin32Error() != ErrorServiceDoesNotExist)
+                            allOk = false;
+                        continue;
+                    }
+                    try
+                    {
+                        var entry = state.Entries.FirstOrDefault(e => e.Kind == "service" && e.Id.Equals(rawId, StringComparison.OrdinalIgnoreCase));
+                        uint target = entry is { PreviousStartType: 2 or 3 } ? entry.PreviousStartType : 3u;
+                        if (ChangeServiceConfigW(hs, ServiceNoChange, target, ServiceNoChange, null, null, IntPtr.Zero, null, null, null, null))
+                        {
+                            if (target == 2)
+                                StartServiceW(hs, 0, IntPtr.Zero);
+                            if (entry is not null && state.Entries.Remove(entry))
+                                stateModified = true;
+                        }
+                        else
+                        {
+                            allOk = false;
+                        }
+                    }
+                    finally { CloseServiceHandle(hs); }
                 }
                 else if (IsTaskSafeToManage(rawId))
                 {
                     var entry = state.Entries.FirstOrDefault(e => e.Kind == "task" && e.Id.Equals(rawId, StringComparison.OrdinalIgnoreCase));
                     bool target = entry?.PreviousTaskEnabled ?? true;
-                    if (TrySetScheduledTaskEnabled(rawId, target) && entry is not null && state.Entries.Remove(entry))
-                        stateModified = true;
+                    if (TrySetScheduledTaskEnabled(rawId, target))
+                    {
+                        if (entry is not null && state.Entries.Remove(entry))
+                            stateModified = true;
+                    }
+                    else
+                    {
+                        allOk = false;
+                    }
                 }
             }
         }
@@ -405,11 +447,12 @@ internal static class SystemHygieneService
 
         if (stateModified)
             SaveRollbackState(state);
-        return true;
+        return allOk;
     }
 
     internal static bool RollbackAllDirect()
     {
+        const int ErrorServiceDoesNotExist = 1060;
         var state = LoadRollbackState();
         if (state.Entries.Count == 0)
             return true;
@@ -421,19 +464,30 @@ internal static class SystemHygieneService
             foreach (var entry in state.Entries)
             {
                 bool ok = true;
-                if (entry.Kind == "service" && IsServiceSafeToManage(entry.Id) && scm != IntPtr.Zero)
+                if (entry.Kind == "service" && IsServiceSafeToManage(entry.Id))
                 {
-                    IntPtr hs = OpenServiceW(scm, entry.Id, ServiceChangeConfig | ServiceStartRight);
-                    if (hs != IntPtr.Zero)
+                    if (scm == IntPtr.Zero)
                     {
-                        try
+                        ok = false;
+                    }
+                    else
+                    {
+                        IntPtr hs = OpenServiceW(scm, entry.Id, ServiceChangeConfig | ServiceStartRight);
+                        if (hs != IntPtr.Zero)
                         {
-                            uint target = entry.PreviousStartType is 2 or 3 ? entry.PreviousStartType : 3u;
-                            ok = ChangeServiceConfigW(hs, ServiceNoChange, target, ServiceNoChange, null, null, IntPtr.Zero, null, null, null, null);
-                            if (ok && target == 2)
-                                StartServiceW(hs, 0, IntPtr.Zero);
+                            try
+                            {
+                                uint target = entry.PreviousStartType is 2 or 3 ? entry.PreviousStartType : 3u;
+                                ok = ChangeServiceConfigW(hs, ServiceNoChange, target, ServiceNoChange, null, null, IntPtr.Zero, null, null, null, null);
+                                if (ok && target == 2)
+                                    StartServiceW(hs, 0, IntPtr.Zero);
+                            }
+                            finally { CloseServiceHandle(hs); }
                         }
-                        finally { CloseServiceHandle(hs); }
+                        else if (Marshal.GetLastWin32Error() != ErrorServiceDoesNotExist)
+                        {
+                            ok = false;
+                        }
                     }
                 }
                 else if (entry.Kind == "task" && IsTaskSafeToManage(entry.Id))
@@ -706,11 +760,30 @@ internal static class SystemHygieneService
             btnDisable.Enabled = false;
             btnDisableAllActive.Enabled = false;
             btnEnable.Enabled = false;
-            bool ok = await ApplySelectedDisableAsync(ids);
-            RenderList();
-            notify?.Invoke(ok
-                ? L.T("Выбранная телеметрия отключена навсегда (доступен откат).", "Selected telemetry permanently disabled (rollback saved).", "所选遥测已永久禁用（支持一键还原）。")
-                : L.T("Не удалось применить изменения (нужны права администратора).", "Could not apply changes (admin rights required).", "未能应用更改（需要管理员权限）。"));
+            btnRollback.Enabled = false;
+            try
+            {
+                bool ok = await ApplySelectedDisableAsync(ids);
+                if (form.IsDisposed) return;
+                RenderList();
+                notify?.Invoke(ok
+                    ? L.T("Выбранная телеметрия отключена навсегда (доступен откат).", "Selected telemetry permanently disabled (rollback saved).", "所选遥测已永久禁用（支持一键还原）。")
+                    : L.T("Не удалось применить изменения (нужны права администратора).", "Could not apply changes (admin rights required).", "未能应用更改（需要管理员权限）。"));
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                notify?.Invoke(L.T("Запрос прав администратора отменён.", "Administrator prompt cancelled.", "已取消管理员授权。"));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("SystemHygiene disable failed", ex);
+                notify?.Invoke(ex.Message);
+            }
+            finally
+            {
+                if (!form.IsDisposed)
+                    SyncActionButtons();
+            }
         }
 
         btnDisable.Click += async (_, _) =>
@@ -732,21 +805,61 @@ internal static class SystemHygieneService
             btnDisable.Enabled = false;
             btnDisableAllActive.Enabled = false;
             btnEnable.Enabled = false;
-            bool ok = await ApplySelectedEnableAsync(ids);
-            RenderList();
-            notify?.Invoke(ok
-                ? L.T("Выбранные службы/задачи включены.", "Selected services/tasks re-enabled.", "所选服务与计划任务已重新启用。")
-                : L.T("Не удалось включить выбранное (нужны права администратора).", "Could not enable selected items (admin rights required).", "未能启用所选项（需要管理员权限）。"));
+            btnRollback.Enabled = false;
+            try
+            {
+                bool ok = await ApplySelectedEnableAsync(ids);
+                if (form.IsDisposed) return;
+                RenderList();
+                notify?.Invoke(ok
+                    ? L.T("Выбранные службы/задачи включены.", "Selected services/tasks re-enabled.", "所选服务与计划任务已重新启用。")
+                    : L.T("Не удалось включить выбранное (нужны права администратора).", "Could not enable selected items (admin rights required).", "未能启用所选项（需要管理员权限）。"));
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                notify?.Invoke(L.T("Запрос прав администратора отменён.", "Administrator prompt cancelled.", "已取消管理员授权。"));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("SystemHygiene enable failed", ex);
+                notify?.Invoke(ex.Message);
+            }
+            finally
+            {
+                if (!form.IsDisposed)
+                    SyncActionButtons();
+            }
         };
 
         btnRollback.Click += async (_, _) =>
         {
             btnRollback.Enabled = false;
-            bool ok = await RollbackAllAsync();
-            RenderList();
-            notify?.Invoke(ok
-                ? L.T("Настройки служб и задач восстановлены.", "Service & task settings restored.", "服务与计划任务设置已还原。")
-                : L.T("Не удалось выполнить полный откат (нужны права администратора).", "Could not rollback all entries (admin rights required).", "未能完全还原（需要管理员权限）。"));
+            btnDisable.Enabled = false;
+            btnDisableAllActive.Enabled = false;
+            btnEnable.Enabled = false;
+            try
+            {
+                bool ok = await RollbackAllAsync();
+                if (form.IsDisposed) return;
+                RenderList();
+                notify?.Invoke(ok
+                    ? L.T("Настройки служб и задач восстановлены.", "Service & task settings restored.", "服务与计划任务设置已还原。")
+                    : L.T("Не удалось выполнить полный откат (нужны права администратора).", "Could not rollback all entries (admin rights required).", "未能完全还原（需要管理员权限）。"));
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                notify?.Invoke(L.T("Запрос прав администратора отменён.", "Administrator prompt cancelled.", "已取消管理员授权。"));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("SystemHygiene rollback failed", ex);
+                notify?.Invoke(ex.Message);
+            }
+            finally
+            {
+                if (!form.IsDisposed)
+                    SyncActionButtons();
+            }
         };
 
         RenderList();

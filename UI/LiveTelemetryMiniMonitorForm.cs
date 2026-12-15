@@ -1575,7 +1575,8 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
                 {
                     PersistDialogSettings(forceFpsOn: true);
                     string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
-                    Process.Start(new ProcessStartInfo(exePath, $"--restart-after {Environment.ProcessId} --open-mini-monitor")
+                    string restartArgs = AppPaths.AppendPortableArg($"--restart-after {Environment.ProcessId} --open-mini-monitor");
+                    Process.Start(new ProcessStartInfo(exePath, restartArgs)
                     {
                         UseShellExecute = true,
                         Verb = "runas"
@@ -1630,8 +1631,15 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
 
             if (_instance is { IsDisposed: false })
             {
+                bool overlayChanged = _instance._overlayMode != overlay;
                 _instance.ApplySettings(sanitized, topMost, overlay, nextOpacity, nextBackdrop, nextColor, nextGraph);
-                _instance.RefreshTelemetry();
+                if (overlayChanged)
+                {
+                    ReopenPreserveLocation();
+                    if (overlay)
+                        ShowOverlayExitHintToast();
+                }
+                _instance?.RefreshTelemetry();
             }
             onApplied?.Invoke();
             form.DialogResult = DialogResult.OK;
@@ -1664,7 +1672,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
     {
         _tickCount++;
         if (_tickCount % 5 == 1)
-            _ = PrivilegedHardware.TryReadSensorsTaskAsync();
+            _ = PrivilegedHardware.TryReadSensorsSilentlyAsync();
 
         var snap = DiagnosticsService.CaptureHoverTelemetrySnapshot();
         var rawCache = HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var parsed)

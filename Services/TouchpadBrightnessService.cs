@@ -211,7 +211,10 @@ internal sealed class TouchpadBrightnessService : IDisposable
                         return;
                     _lastGesture = (report[1], report[2], now);
                 }
-                GpuController.TakeScreenshot();
+                if (GpuController.UiInvoke is { } uiInvoke)
+                    uiInvoke(GpuController.TakeScreenshot);
+                else
+                    GpuController.TakeScreenshot();
                 return;
 
             case TouchpadGestureAction.CornerTap:

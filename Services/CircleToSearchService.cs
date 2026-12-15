@@ -569,11 +569,16 @@ internal sealed class CircleToSearchService : IDisposable
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
             foreach (var (_, bmp) in captures)
                 bmp.Dispose();
-            throw;
+            AppLog.Error("CircleToSearch screen capture failed", ex);
+            notifier?.Invoke(L.T(
+                "Не удалось сделать снимок экрана (возможно, экран заблокирован или открыт запрос UAC).",
+                "Could not capture screen (desktop may be locked or showing UAC).",
+                "无法截取屏幕（桌面可能处于锁屏或 UAC 状态）。"));
+            return;
         }
 
         var sessions = new List<MonitorOverlaySession>(captures.Count);
@@ -1520,8 +1525,10 @@ internal sealed class CircleToSearchService : IDisposable
             if (translatedBoxes.Count == 0)
                 return;
             string joined = string.Join(Environment.NewLine, translatedBoxes.Select(b => b.TranslatedText));
-            Clipboard.SetText(joined);
-            notifier?.Invoke(L.T("Перевод экрана скопирован в буфер обмена.", "Screen translation copied to clipboard.", "屏幕译文已复制到剪贴板。"));
+            if (TrySetClipboardTextSafe(joined))
+                notifier?.Invoke(L.T("Перевод экрана скопирован в буфер обмена.", "Screen translation copied to clipboard.", "屏幕译文已复制到剪贴板。"));
+            else
+                notifier?.Invoke(L.T("Не удалось скопировать текст: буфер обмена занят.", "Clipboard is busy — could not copy.", "剪贴板被占用，无法复制。"));
         };
 
         btnTranslateInPlace.Click += (_, _) =>
@@ -1544,7 +1551,11 @@ internal sealed class CircleToSearchService : IDisposable
         {
             string q = GetUsableQueryText();
             if (q.Length == 0) return;
-            Clipboard.SetText(q);
+            if (!TrySetClipboardTextSafe(q))
+            {
+                notifier?.Invoke(L.T("Не удалось скопировать текст: буфер обмена занят.", "Clipboard is busy — could not copy.", "剪贴板被占用，无法复制。"));
+                return;
+            }
             if (searchDrawer.Visible)
             {
                 actionBar.Visible = false;
@@ -1584,7 +1595,11 @@ internal sealed class CircleToSearchService : IDisposable
         btnSearchImage.Click += (_, _) =>
         {
             if (croppedBitmap is null) return;
-            Clipboard.SetImage(croppedBitmap);
+            if (!TrySetClipboardImageSafe(croppedBitmap))
+            {
+                notifier?.Invoke(L.T("Не удалось скопировать фрагмент: буфер обмена занят.", "Clipboard is busy — could not copy image.", "剪贴板被占用，无法复制截图。"));
+                return;
+            }
             string eng = ResolveEffectiveSearchEngine();
             actionBar.Visible = false;
             _ = OpenInSearchDrawerAsync(
@@ -1597,10 +1612,15 @@ internal sealed class CircleToSearchService : IDisposable
         btnCopyImage.Click += (_, _) =>
         {
             if (croppedBitmap is null) return;
-            Clipboard.SetImage(croppedBitmap);
+            bool copiedImg = TrySetClipboardImageSafe(croppedBitmap);
             string? savedPath = HardwareSettings.CircleSearchSaveImageToScreenshots
                 ? TrySaveBitmapToScreenshots(croppedBitmap)
                 : null;
+            if (!copiedImg && savedPath is null)
+            {
+                notifier?.Invoke(L.T("Не удалось скопировать изображение: буфер обмена занят.", "Clipboard is busy — could not copy image.", "剪贴板被占用，无法复制图片。"));
+                return;
+            }
             if (searchDrawer.Visible)
             {
                 actionBar.Visible = false;
@@ -2027,6 +2047,42 @@ internal sealed class CircleToSearchService : IDisposable
                     "此快捷键已被其他程序占用。"));
             }
             return true;
+        }
+        return false;
+    }
+
+    private static bool TrySetClipboardTextSafe(string text)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                Clipboard.SetText(text);
+                return true;
+            }
+            catch
+            {
+                if (attempt < 2)
+                    Thread.Sleep(25);
+            }
+        }
+        return false;
+    }
+
+    private static bool TrySetClipboardImageSafe(Image image)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                Clipboard.SetImage(image);
+                return true;
+            }
+            catch
+            {
+                if (attempt < 2)
+                    Thread.Sleep(25);
+            }
         }
         return false;
     }

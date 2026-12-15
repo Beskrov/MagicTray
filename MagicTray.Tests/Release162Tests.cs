@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MagicTray;
 using Xunit;
 
@@ -277,7 +278,8 @@ public sealed class Release162Tests
     [InlineData(500, 900)]
     [InlineData(900, 900)]
     [InlineData(1800, 1800)]
-    [InlineData(3500, 2700)]
+    [InlineData(3500, 3500)]
+    [InlineData(4200, 3600)]
     public void GpuOverclockController_ClampGpuClockLimitMhz_ClampsToSafeBounds(int inputMhz, int expectedMhz)
     {
         Assert.Equal(expectedMhz, GpuOverclockController.ClampGpuClockLimitMhz(inputMhz));
@@ -371,10 +373,23 @@ public sealed class Release162Tests
     }
 
     [Fact]
-    public void TrayIconFactory_All12Styles_AndNativePopupMenuCheckmark_RenderCleanly()
+    public void TrayIconFactory_All5Styles_AndNativePopupMenuCheckmark_RenderCleanly()
     {
         var styles = Enum.GetValues<TrayIconStyle>();
-        Assert.Equal(12, styles.Length);
+        Assert.Equal(5, styles.Length);
+
+        var lockedList = TrayIconFactory.GetAvailableIconStyles(includeSecretUnlocked: false);
+        Assert.Equal(4, lockedList.Length);
+        Assert.DoesNotContain(TrayIconStyle.AscendedM, lockedList);
+
+        var unlockedList = TrayIconFactory.GetAvailableIconStyles(includeSecretUnlocked: true);
+        Assert.Equal(5, unlockedList.Length);
+        Assert.Contains(TrayIconStyle.AscendedM, unlockedList);
+
+        Assert.Equal(TrayIconStyle.ClassicM, TrayIconFactory.ResolveEffectiveIconStyle(TrayIconStyle.AscendedM, secretUnlocked: false));
+        Assert.Equal(TrayIconStyle.AscendedM, TrayIconFactory.ResolveEffectiveIconStyle(TrayIconStyle.AscendedM, secretUnlocked: true));
+        Assert.Equal(TrayIconStyle.ClassicM, TrayIconFactory.ResolveEffectiveIconStyle((TrayIconStyle)99, secretUnlocked: true));
+
         foreach (var style in styles)
         {
             string label = TrayIconFactory.GetIconStyleLabel(style);
@@ -388,13 +403,19 @@ public sealed class Release162Tests
             Assert.Equal(32, bmpPerf.Height);
 
             bool hasVisiblePixels = false;
-            for (int y = 0; y < 32 && !hasVisiblePixels; y++)
-            for (int x = 0; x < 32 && !hasVisiblePixels; x++)
+            bool differsInPerfMode = false;
+            for (int y = 0; y < 32 && (!hasVisiblePixels || !differsInPerfMode); y++)
+            for (int x = 0; x < 32 && (!hasVisiblePixels || !differsInPerfMode); x++)
             {
-                if (bmpNormal.GetPixel(x, y).A > 20)
+                var pxN = bmpNormal.GetPixel(x, y);
+                var pxP = bmpPerf.GetPixel(x, y);
+                if (pxN.A > 20)
                     hasVisiblePixels = true;
+                if (pxN.ToArgb() != pxP.ToArgb())
+                    differsInPerfMode = true;
             }
             Assert.True(hasVisiblePixels, $"Style {style} preview rendered blank bitmap.");
+            Assert.True(differsInPerfMode, $"Style {style} must visually react to Performance/HUNTER mode.");
         }
 
         using var menu = new NativePopupMenu();
@@ -1209,5 +1230,508 @@ public sealed class Release162Tests
         Assert.Equal(3, svc.DeferredAutoTriggerSlotForTest);
         Assert.Equal(3, svc.ConsumeDeferredAutoTriggerSlot());
         Assert.Equal(-1, svc.DeferredAutoTriggerSlotForTest);
+    }
+
+    [Fact]
+    public void ClipboardHistoryService_InputStructSize_Is40BytesOnX64()
+    {
+        if (IntPtr.Size == 8)
+            Assert.Equal(40, ClipboardHistoryService.GetInputStructSize());
+    }
+
+    [Fact]
+    public void GpuOverclockController_BuildClockLimitPresetsMhz_AdaptsToMeasuredMaxClock()
+    {
+        Assert.Equal(GpuOverclockController.ClockLimitPresetsMhz, GpuOverclockController.BuildClockLimitPresetsMhz(0));
+        Assert.Equal(GpuOverclockController.ClockLimitPresetsMhz, GpuOverclockController.BuildClockLimitPresetsMhz(4500));
+
+        int[] low2100 = GpuOverclockController.BuildClockLimitPresetsMhz(2100);
+        Assert.Equal(0, low2100[0]);
+        Assert.Equal(2100, low2100[^1]);
+        Assert.Contains(1950, low2100);
+        Assert.DoesNotContain(2400, low2100);
+
+        int[] mid2580 = GpuOverclockController.BuildClockLimitPresetsMhz(2580);
+        Assert.Contains(2550, mid2580);
+        Assert.DoesNotContain(2580, mid2580); // diff < 45
+
+        int[] high3000 = GpuOverclockController.BuildClockLimitPresetsMhz(3000);
+        Assert.Equal(3000, high3000[^1]);
+        Assert.Contains(2250, high3000);
+    }
+
+    [Fact]
+    public void GpuController_BuildCombinedMagnificationMatrix_CombinesEyeCareAndShadowBoost()
+    {
+        float[] id = GpuController.BuildCombinedMagnificationMatrix(0, 0);
+        Assert.Equal(25, id.Length);
+        Assert.Equal(1f, id[0], 4);
+        Assert.Equal(1f, id[6], 4);
+        Assert.Equal(1f, id[12], 4);
+        Assert.Equal(0f, id[20], 4);
+
+        float[] warm = GpuController.BuildCombinedMagnificationMatrix(1, 0);
+        Assert.True(warm[12] < 1f && warm[12] > 0.5f);
+
+        float[] shadow = GpuController.BuildCombinedMagnificationMatrix(0, 1);
+        Assert.Equal(0.08f, shadow[20], 4);
+        Assert.Equal(0.90f, shadow[0], 4);
+
+        float[] combined = GpuController.BuildCombinedMagnificationMatrix(1, 1);
+        Assert.All(combined, v => Assert.False(float.IsNaN(v) || float.IsInfinity(v)));
+        Assert.True(combined[12] < combined[0]);
+        Assert.True(combined[20] > 0f);
+    }
+
+    [Fact]
+    public void InternalDisplayController_DecideAction_DoesNotKeepStaleExternalOnlyWhenBuiltInActive()
+    {
+        // Встроенная матрица активна при 2 экранах, даже если cachedExternalOnly устарел ->
+        // переходим на ExternalOnly, а не залипаем в RestoreExtend.
+        Assert.Equal(
+            InternalDisplayController.DisplayToggleAction.SwitchToExternalOnly,
+            InternalDisplayController.DecideAction(
+                hasAnyBuiltInPanel: true,
+                builtInPanelActive: true,
+                activeScreenCount: 2,
+                cachedExternalOnly: true));
+
+        // Когда встроенная матрица уже отключена — всегда возвращаем Extend.
+        Assert.Equal(
+            InternalDisplayController.DisplayToggleAction.RestoreExtend,
+            InternalDisplayController.DecideAction(
+                hasAnyBuiltInPanel: true,
+                builtInPanelActive: false,
+                activeScreenCount: 1,
+                cachedExternalOnly: false));
+    }
+
+    [Fact]
+    public void SystemProfileService_HasActiveTriggerWithContext_RespectsConditions()
+    {
+        using var svc = new SystemProfileService(_ => { }, () => { });
+        var hw = HardwareCapabilities.Classify(HardwareCapabilities.KnownModelArchetypes[0].Probe);
+        svc.UseMemoryDefaultsForScreenshot(hw);
+        Assert.False(svc.HasActiveTrigger(ProfileTrigger.OnBattery, onAc: false, screenCount: 1));
+
+        var presets = SystemProfileService.CreateHardwareDefaults(hw);
+        presets[0].Triggers = ProfileTrigger.OnBattery;
+        presets[0].Conditions = ProfileCondition.RequireBattery;
+        presets[3].Triggers = ProfileTrigger.OnAcConnected;
+        presets[3].Conditions = ProfileCondition.RequireAc | ProfileCondition.RequireExternalMonitor;
+
+        Assert.NotNull(SystemProfileService.FindTriggeredProfile(presets, ProfileTrigger.OnBattery, onAc: false, screenCount: 1));
+        Assert.Null(SystemProfileService.FindTriggeredProfile(presets, ProfileTrigger.OnBattery, onAc: true, screenCount: 1));
+
+        Assert.Null(SystemProfileService.FindTriggeredProfile(presets, ProfileTrigger.OnAcConnected, onAc: true, screenCount: 1));
+        Assert.NotNull(SystemProfileService.FindTriggeredProfile(presets, ProfileTrigger.OnAcConnected, onAc: true, screenCount: 2));
+    }
+
+    [Fact]
+    public void AudioOutputSwitchService_SelectNextEndpoint_CyclesDeterministicallyAndFormatsOsd()
+    {
+        Assert.Equal(AudioEndpointKind.Bluetooth, AudioOutputSwitchService.InferEndpointKind("Sony WH-1000XM5 (Bluetooth)"));
+        Assert.Equal(AudioEndpointKind.Headphones, AudioOutputSwitchService.InferEndpointKind("Наушники (HyperX Cloud II)"));
+        Assert.Equal(AudioEndpointKind.Monitor, AudioOutputSwitchService.InferEndpointKind("LG UltraGear (NVIDIA High Definition Audio)"));
+        Assert.Equal(AudioEndpointKind.Speakers, AudioOutputSwitchService.InferEndpointKind("Динамики (Realtek Audio)"));
+
+        var endpoints = new AudioOutputEndpoint[]
+        {
+            new("id-3", "Speakers (Realtek)", AudioEndpointKind.Speakers),
+            new("id-1", "AirPods Pro (Bluetooth)", AudioEndpointKind.Bluetooth),
+            new("id-2", "HyperX Headphones", AudioEndpointKind.Headphones)
+        };
+
+        var (sorted, firstNext) = AudioOutputSwitchService.SelectNextEndpoint(endpoints, "id-1");
+        Assert.Equal(["id-1", "id-2", "id-3"], sorted.Select(e => e.Id).ToArray());
+        Assert.Equal(1, firstNext);
+
+        var (_, wrapIdx) = AudioOutputSwitchService.SelectNextEndpoint(endpoints, "id-3");
+        Assert.Equal(0, wrapIdx);
+
+        var (_, unknownIdx) = AudioOutputSwitchService.SelectNextEndpoint(endpoints, "missing-id");
+        Assert.Equal(0, unknownIdx);
+
+        string osd = AudioOutputSwitchService.FormatOsdList(sorted, 1);
+        Assert.Contains("   AirPods Pro (Bluetooth)", osd);
+        Assert.Contains("▸ HyperX Headphones", osd);
+        Assert.Contains("   Speakers (Realtek)", osd);
+
+        var many = Enumerable.Range(1, 7)
+            .Select(i => new AudioOutputEndpoint($"id-{i}", $"Device {i:D2}", AudioEndpointKind.Speakers))
+            .ToArray();
+        string windowed = AudioOutputSwitchService.FormatOsdList(many, 5, maxVisible: 5);
+        Assert.Equal(5, windowed.Split(Environment.NewLine).Length);
+        Assert.Contains("▸ Device 06", windowed);
+    }
+
+    [Fact]
+    public void CustomHotkeyManager_IncludesAudioAndMediaActions_AndMediaInputIs40BytesOnX64()
+    {
+        var actions = CustomHotkeyManager.GetHotkeyPickerActions();
+        Assert.Contains(actions, a => a.Id == "audio_output_cycle");
+        Assert.Contains(actions, a => a.Id == "media_play_pause");
+        Assert.Contains(actions, a => a.Id == "media_next_track");
+        Assert.Contains(actions, a => a.Id == "media_prev_track");
+
+        Assert.Equal("←", CustomHotkeyManager.FormatKeyName(Keys.Left));
+        Assert.Equal("→", CustomHotkeyManager.FormatKeyName(Keys.Right));
+        Assert.Equal("↑", CustomHotkeyManager.FormatKeyName(Keys.Up));
+        Assert.Equal("↓", CustomHotkeyManager.FormatKeyName(Keys.Down));
+
+        if (IntPtr.Size == 8)
+            Assert.Equal(40, CustomHotkeyManager.GetMediaInputStructSize());
+    }
+
+    [Fact]
+    public void ShellTrayIcon_NotifyIconDataSize_IsValidV4Struct()
+    {
+        int size = ShellTrayIcon.GetNotifyIconDataSize();
+        if (IntPtr.Size == 8)
+            Assert.Equal(976, size);
+        else
+            Assert.True(size >= 900);
+    }
+
+    [Fact]
+    public void ToastPopup_PaintToastIcon_RendersAudioAndMediaGlyphsWithoutThrowing()
+    {
+        var kinds = new[]
+        {
+            ToastIconKind.AudioSpeakers,
+            ToastIconKind.AudioHeadphones,
+            ToastIconKind.MediaPlayPause,
+            ToastIconKind.MediaNext,
+            ToastIconKind.MediaPrev
+        };
+
+        using var bmp = new Bitmap(64, 64);
+        using var g = Graphics.FromImage(bmp);
+        var rect = new Rectangle(8, 8, 48, 48);
+        foreach (var kind in kinds)
+        {
+            g.Clear(Color.FromArgb(30, 32, 38));
+            ToastPopup.PaintToastIcon(g, rect, kind, Color.DeepSkyBlue, isDark: true);
+        }
+
+        using var profilesBmp = new Bitmap(32, 32);
+        using var ctorBmp = new Bitmap(32, 32);
+        using (var gp = Graphics.FromImage(profilesBmp))
+            TrayIconFactory.DrawQuickActionGlyph(gp, new RectangleF(4, 4, 24, 24), "profiles", Color.White, Color.DeepSkyBlue, false);
+        using (var gc = Graphics.FromImage(ctorBmp))
+            TrayIconFactory.DrawFooterActionGlyph(gc, new RectangleF(4, 4, 24, 24), "tray_constructor", Color.White, Color.DeepSkyBlue, false);
+
+        bool differs = false;
+        for (int y = 0; y < 32 && !differs; y++)
+        {
+            for (int x = 0; x < 32; x++)
+            {
+                if (profilesBmp.GetPixel(x, y).ToArgb() != ctorBmp.GetPixel(x, y).ToArgb())
+                {
+                    differs = true;
+                    break;
+                }
+            }
+        }
+        Assert.True(differs, "tray_constructor glyph must be visually distinct from profiles glyph");
+    }
+
+    [Fact]
+    public void DiagnosticsService_SelectEnergyMeterCounters_MatchesIntelAndAmdIgpuRails()
+    {
+        var intel = DiagnosticsService.SelectEnergyMeterCounters(
+        [
+            @"\Energy Meter(RAPL_Package0_PKG)\Power",
+            @"\Energy Meter(RAPL_Package0_PP1)\Power"
+        ]);
+        Assert.Equal(@"\Energy Meter(RAPL_Package0_PKG)\Power", intel.PkgCounterPath);
+        Assert.Equal(@"\Energy Meter(RAPL_Package0_PP1)\Power", intel.IgpuCounterPath);
+
+        var amd = DiagnosticsService.SelectEnergyMeterCounters(
+        [
+            @"\Energy Meter(RAPL_Package0_PKG)\Power",
+            @"\Energy Meter(AMD_APU_GFX)\Power",
+            @"\Energy Meter(NVIDIA_RTX_GPU)\Power"
+        ]);
+        Assert.Equal(@"\Energy Meter(RAPL_Package0_PKG)\Power", amd.PkgCounterPath);
+        Assert.Equal(@"\Energy Meter(AMD_APU_GFX)\Power", amd.IgpuCounterPath);
+    }
+
+    [Fact]
+    public void TrayHoverCardPopup_UnifiedMetricOrder_PutsTempFirstAndIncludesCpuLoad()
+    {
+        Exception? staEx = null;
+        var t = new Thread(() =>
+        {
+            try
+            {
+                using var popup = TrayHoverCardPopup.CreateForLayoutTest();
+                popup.ApplySnapshot(new TrayTelemetrySnapshot(
+                    BiosModeShort: "Умный",
+                    BiosModeFull: "Умный",
+                    ActiveProfileShort: "Тихий",
+                    ActiveProfileFull: "Тихий",
+                    CpuTempC: 54,
+                    CpuWatts: 18.2,
+                    HasDiscreteGpu: false,
+                    DgpuState: GpuController.DgpuPowerState.NotPresent,
+                    DgpuTempC: null,
+                    DgpuWatts: null,
+                    IgpuLabel: "AMD Radeon",
+                    IgpuWatts: 3.4,
+                    BatteryProtectionText: "70–90%",
+                    BatteryWatts: -9.5,
+                    BatteryTempC: 31,
+                    SystemWatts: 9.5,
+                    SystemPowerKind: SystemPowerKind.BatteryTotal,
+                    Fan1Rpm: 1600,
+                    Fan2Rpm: 1400,
+                    Fan1TargetRpm: null,
+                    Fan2TargetRpm: null,
+                    IgpuTempC: 48,
+                    IgpuLoadPercent: 12,
+                    CpuLoadPercent: 25));
+
+                static IEnumerable<Label> AllLabels(Control root)
+                {
+                    foreach (Control c in root.Controls)
+                    {
+                        if (c is Label lbl) yield return lbl;
+                        foreach (var sub in AllLabels(c)) yield return sub;
+                    }
+                }
+
+                var texts = AllLabels(popup).Select(l => l.Text).ToArray();
+                Assert.Contains(texts, s => s.Contains("54°C") && s.Contains("25%") && s.IndexOf("54°C", StringComparison.Ordinal) < s.IndexOf("25%", StringComparison.Ordinal));
+                Assert.Contains(texts, s => s.Contains("48°C") && s.Contains("12%") && s.Contains("3.4") || s.Contains("3,4"));
+                Assert.Contains(texts, s => s.StartsWith("31°C", StringComparison.Ordinal) && s.EndsWith("70–90%", StringComparison.Ordinal));
+            }
+            catch (Exception ex) { staEx = ex; }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        Assert.Null(staEx);
+    }
+
+    [Fact]
+    public void ToastPopup_EmphasizeMarkedLine_RendersLargerActiveLineWithoutClipping()
+    {
+        foreach (var pal in new[] { ThemePalette.LightPaletteForTests, ThemePalette.DarkPaletteForTests })
+        {
+            using var normal = ToastPopup.CreateForLayoutTest(
+                "Аудиовыход (2/3)",
+                "   Speakers\n▸ AirPods Pro\n   Monitor HDMI",
+                icon: ToastIconKind.AudioHeadphones,
+                paletteOverride: pal,
+                emphasizeMarkedLine: false);
+            using var featured = ToastPopup.CreateForLayoutTest(
+                "Аудиовыход (2/3)",
+                "   Speakers\n▸ AirPods Pro\n   Monitor HDMI",
+                icon: ToastIconKind.AudioHeadphones,
+                paletteOverride: pal,
+                emphasizeMarkedLine: true);
+
+            using var bmpNormal = normal.RenderToBitmapForTest();
+            using var bmpFeatured = featured.RenderToBitmapForTest();
+            Assert.True(bmpFeatured.Height > bmpNormal.Height, $"[Dark={pal.IsDark}] Expected taller OSD when active line is emphasized ({bmpFeatured.Height} vs {bmpNormal.Height})");
+        }
+    }
+
+    [Fact]
+    public void ClipboardHistoryService_IsHotkeyConflicted_FalseWhenFeatureDisabled()
+    {
+        bool prevEnabled = HardwareSettings.ClipboardHistoryEnabled;
+        uint prevMod = HardwareSettings.ClipboardHotkeyModifiers;
+        uint prevKey = HardwareSettings.ClipboardHotkeyKey;
+        try
+        {
+            HardwareSettings.ClipboardHistoryEnabled = false;
+            HardwareSettings.ClipboardHotkeyModifiers = 0x0003;
+            HardwareSettings.ClipboardHotkeyKey = 0x56;
+            using var svc = new ClipboardHistoryService(IntPtr.Zero);
+            Assert.False(svc.IsHotkeyConflicted);
+        }
+        finally
+        {
+            HardwareSettings.ClipboardHistoryEnabled = prevEnabled;
+            HardwareSettings.ClipboardHotkeyModifiers = prevMod;
+            HardwareSettings.ClipboardHotkeyKey = prevKey;
+        }
+    }
+
+    [Fact]
+    public void TrayCommandPopup_AllDeckCards_HaveUniformWidthAndRenderCleanly()
+    {
+        Exception? staEx = null;
+        var t = new Thread(() =>
+        {
+            try
+            {
+                using var deck = TrayCommandPopup.CreateForScreenshot(0);
+                _ = deck.Handle;
+                deck.PerformLayout();
+
+                static IEnumerable<Control> Flatten(Control root)
+                {
+                    foreach (Control c in root.Controls)
+                    {
+                        yield return c;
+                        foreach (var sub in Flatten(c))
+                            yield return sub;
+                    }
+                }
+
+                var cards = Flatten(deck)
+                    .Where(c => string.Equals(c.Tag as string, "deck-card", StringComparison.Ordinal))
+                    .ToList();
+                Assert.True(cards.Count >= 2, $"Expected at least 2 deck cards, got {cards.Count}");
+
+                int expectedW = cards[0].Width;
+                Assert.True(expectedW >= 300);
+                foreach (var card in cards)
+                {
+                    Assert.Equal(expectedW, card.Width);
+                    Assert.True(card.Right <= card.Parent!.ClientSize.Width,
+                        $"Card right {card.Right} exceeds stack width {card.Parent!.ClientSize.Width}");
+                    var cardIssues = ThemePalette.InspectLayoutOverflow(card);
+                    Assert.True(
+                        cardIssues.Count == 0,
+                        "Deck card layout overflow:\n" + string.Join("\n", cardIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                }
+
+                using var bmp = new Bitmap(Math.Max(1, cards[0].Width), Math.Max(1, cards[0].Height));
+                cards[0].DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+            }
+            catch (Exception ex) { staEx = ex; }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        Assert.Null(staEx);
+    }
+
+    [Fact]
+    public void PreRelease_AllControlDeckTabsAndDialogBuilders_OpenCleanlyAndPaintFast()
+    {
+        Exception? staEx = null;
+        long warmDeckMs = -1;
+        var t = new Thread(() =>
+        {
+            try
+            {
+                // Прогрев + точный замер времени создания и отрисовки Пульта с 6 вкладками.
+                using (var warmup = TrayCommandPopup.CreateForScreenshot(0))
+                {
+                    _ = warmup.Handle;
+                    warmup.PerformLayout();
+                }
+
+                var sw = Stopwatch.StartNew();
+                using (var measured = TrayCommandPopup.CreateForScreenshot(0))
+                {
+                    _ = measured.Handle;
+                    measured.PerformLayout();
+                    using var bmp = new Bitmap(Math.Max(1, measured.Width), Math.Max(1, measured.Height));
+                    measured.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                }
+                sw.Stop();
+                warmDeckMs = sw.ElapsedMilliseconds;
+                Assert.True(warmDeckMs < 2500, $"Control Deck build + paint took too long: {warmDeckMs} ms");
+
+                for (int tab = 0; tab < 6; tab++)
+                {
+                    using var tabPopup = TrayCommandPopup.CreateForScreenshot(tab);
+                    _ = tabPopup.Handle;
+                    tabPopup.PerformLayout();
+                }
+
+                using var profSvc = new SystemProfileService(_ => { }, () => { });
+                profSvc.SetAppProfileOpener(() => { });
+                using var apSvc = new AppProfileService(_ => { }, () => { }, profSvc);
+                using var profDlg = profSvc.BuildManagerFormForTest(HardwareCapabilities.Current);
+                using var apMgr = apSvc.BuildManagerFormForTest();
+                using var apEdit = AppProfileService.BuildProfileEditorFormForTest();
+                using var hkDlg = CustomHotkeyManager.BuildHotkeysDialogForTest();
+                using var drvDlg = new DriverManagerForm();
+                using var appDlg = AppearanceSettingsDialog.BuildDialogForTest();
+                using var helpDlg = ExtendedTools.BuildInfoAndHelpFormForTest();
+                using var kbDlg = HubDialogs.BuildKeyboardHubFormForTest();
+                using var miniDlg = LiveTelemetryMiniMonitorForm.BuildSettingsDialogForTest();
+                using var hygDlg = SystemHygieneService.BuildDialogForTest();
+                using var healthDlg = HardwareHealthCheckService.BuildDialogForTest();
+                using var backupDlg = SettingsBackupService.BuildUnifiedBackupFormForTest();
+                using var extOcDlg = ExperimentalFeaturesForm.BuildExtendedOcConfirmFormForTest();
+                using var fnTrigDlg = ExperimentalFnTriggers.BuildEditorFormForTest();
+
+                foreach (Form dlg in new Form[]
+                {
+                    profDlg, apMgr, apEdit, hkDlg, drvDlg, appDlg, helpDlg,
+                    kbDlg, miniDlg, hygDlg, healthDlg, backupDlg, extOcDlg, fnTrigDlg
+                })
+                {
+                    _ = dlg.Handle;
+                    dlg.PerformLayout();
+                    Assert.True(dlg.Width > 100 && dlg.Height > 80, $"Dialog {dlg.Text} collapsed");
+                }
+            }
+            catch (Exception ex) { staEx = ex; }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        Assert.Null(staEx);
+    }
+
+    [Fact]
+    public void PreRelease_ProfilesAppProfilesAndAutoPower_CoordinateWithoutConflict()
+    {
+        var hw = HardwareCapabilities.Classify(HardwareCapabilities.KnownModelArchetypes[0].Probe);
+        using var profSvc = new SystemProfileService(_ => { }, () => { });
+        var presets = SystemProfileService.CreateHardwareDefaults(hw);
+        Assert.All(presets, p => Assert.Equal(ProfileTrigger.None, p.Triggers));
+
+        presets[0].Triggers = ProfileTrigger.OnBattery;
+        presets[0].Conditions = ProfileCondition.RequireBattery;
+        presets[3].Triggers = ProfileTrigger.OnAcConnected;
+        presets[3].Conditions = ProfileCondition.RequireAc | ProfileCondition.RequireExternalMonitor;
+
+        // Условия корректно фильтруют ложные срабатывания при смене питания / монитора.
+        Assert.Null(SystemProfileService.FindTriggeredProfile(presets, ProfileTrigger.OnAcConnected, onAc: true, screenCount: 1));
+        Assert.NotNull(SystemProfileService.FindTriggeredProfile(presets, ProfileTrigger.OnAcConnected, onAc: true, screenCount: 2));
+
+        // Пока активен игровой автопрофиль, фоновые триггеры откладываются и применяются при выходе.
+        profSvc.UseMemoryDefaultsForScreenshot(hw);
+        bool gameActive = true;
+        profSvc.IsAppProfileOverrideActive = () => gameActive;
+        profSvc.ApplyProfileSlot(0, "Battery", isUnattendedAutoTrigger: true);
+        Assert.Equal(0, profSvc.DeferredAutoTriggerSlotForTest);
+        gameActive = false;
+        Assert.Equal(0, profSvc.ConsumeDeferredAutoTriggerSlot());
+        Assert.Equal(-1, profSvc.DeferredAutoTriggerSlotForTest);
+
+        // Автовозврат при подключении сети уважает ручное отключение dGPU.
+        var manualOffPlan = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: true,
+            hasDiscreteGpu: true,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 165,
+            currentRefreshHz: 60,
+            manualDgpuDisabled: true);
+        Assert.False(manualOffPlan.ShouldEnableDgpu);
+        Assert.Equal(165, manualOffPlan.TargetRefreshHz);
+
+        var autoRestorePlan = MagicTrayContext.BuildAutoAcRestorePlan(
+            autoDisabledDgpuOnBattery: true,
+            hasDiscreteGpu: true,
+            isDgpuCurrentlyEnabled: false,
+            previousRefreshHz: 165,
+            currentRefreshHz: 60,
+            previousIgpuMode: GpuController.IntegratedGpuPowerMode.Balanced,
+            currentIgpuMode: GpuController.IntegratedGpuPowerMode.MaxBattery,
+            manualDgpuDisabled: false);
+        Assert.True(autoRestorePlan.ShouldEnableDgpu);
+        Assert.Equal(165, autoRestorePlan.TargetRefreshHz);
+        Assert.Equal(GpuController.IntegratedGpuPowerMode.Balanced, autoRestorePlan.TargetIgpuMode);
     }
 }

@@ -28,15 +28,31 @@ internal static class InternalDisplayController
     }
 
     private static bool _externalOnlyActive;
+    internal static Action? BeforeDisplayTopologyChange;
+
+    internal static void InvalidateCache()
+    {
+        var (hasBuiltIn, builtInActive) = ExtendedTools.DisplayColorManager.GetBuiltInPanelPresence();
+        if (!hasBuiltIn || builtInActive)
+            _externalOnlyActive = false;
+    }
 
     internal static bool IsExternalOnlyActive
     {
         get
         {
-            if (_externalOnlyActive)
-                return true;
             var (hasBuiltIn, builtInActive) = ExtendedTools.DisplayColorManager.GetBuiltInPanelPresence();
-            return hasBuiltIn && !builtInActive;
+            if (builtInActive)
+            {
+                _externalOnlyActive = false;
+                return false;
+            }
+            if (!hasBuiltIn)
+            {
+                _externalOnlyActive = false;
+                return false;
+            }
+            return true;
         }
     }
 
@@ -47,9 +63,12 @@ internal static class InternalDisplayController
         bool cachedExternalOnly)
     {
         // Если встроенная матрица ноутбука существует, но сейчас отключена
-        // (после перезапуска MagicTray, переключения через Win+P или из кэша),
+        // (после перезапуска MagicTray или переключения через Win+P),
         // всегда возвращаем расширенный рабочий стол вместо чёрной шторки на внешнем мониторе.
-        if ((hasAnyBuiltInPanel && !builtInPanelActive) || cachedExternalOnly)
+        if (hasAnyBuiltInPanel && !builtInPanelActive)
+            return DisplayToggleAction.RestoreExtend;
+
+        if (!hasAnyBuiltInPanel && cachedExternalOnly)
             return DisplayToggleAction.RestoreExtend;
 
         if (activeScreenCount >= 2)
@@ -67,6 +86,7 @@ internal static class InternalDisplayController
 
             if (action == DisplayToggleAction.RestoreExtend)
             {
+                BeforeDisplayTopologyChange?.Invoke();
                 int res;
                 using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
                     res = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcTopologyExtend | SdcApply);
@@ -91,6 +111,7 @@ internal static class InternalDisplayController
 
             if (action == DisplayToggleAction.SwitchToExternalOnly)
             {
+                BeforeDisplayTopologyChange?.Invoke();
                 int res;
                 using (TrayCommandPopup.SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
                     res = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcTopologyExternal | SdcApply);

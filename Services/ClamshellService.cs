@@ -40,6 +40,13 @@ internal static class ClamshellService
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr hMem);
 
+    internal static Func<bool>? IsRemoteWorkActive;
+
+    internal static bool IsCurrentlyActive => ShouldActivateClamshell(
+        HardwareSettings.ExperimentalClamshellAcEnabled,
+        SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online,
+        Screen.AllScreens.Length);
+
     internal static bool ShouldActivateClamshell(bool featureEnabled, bool onAc, int screenCount)
         => featureEnabled && !SafeModeService.IsSafeMode && onAc && screenCount >= 2;
 
@@ -47,10 +54,7 @@ internal static class ClamshellService
     {
         try
         {
-            bool wantActive = ShouldActivateClamshell(
-                HardwareSettings.ExperimentalClamshellAcEnabled,
-                SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online,
-                Screen.AllScreens.Length);
+            bool wantActive = IsCurrentlyActive;
 
             IntPtr ptr = IntPtr.Zero;
             if (PowerGetActiveScheme(IntPtr.Zero, out ptr) != 0 || ptr == IntPtr.Zero)
@@ -80,10 +84,13 @@ internal static class ClamshellService
                     uint? prev = ReadPreviousAcAction();
                     if (prev.HasValue)
                     {
-                        if (PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref lid, prev.Value) == 0)
+                        if (IsRemoteWorkActive?.Invoke() != true)
                         {
-                            PowerSetActiveScheme(IntPtr.Zero, ref scheme);
-                            AppLog.Info($"Clamshell: AC LIDACTION restored -> {prev.Value}");
+                            if (PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref lid, prev.Value) == 0)
+                            {
+                                PowerSetActiveScheme(IntPtr.Zero, ref scheme);
+                                AppLog.Info($"Clamshell: AC LIDACTION restored -> {prev.Value}");
+                            }
                         }
                         ClearPreviousAcAction();
                     }

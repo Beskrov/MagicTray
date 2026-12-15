@@ -36,8 +36,17 @@ internal static class Program
         var filteredArgs = args
             .Where(a => !string.Equals(a, AppPaths.PortableArg, StringComparison.OrdinalIgnoreCase))
             .ToArray();
-        var value = filteredArgs.Length > 1 ? filteredArgs[1] : null;
-        return filteredArgs[0] switch
+        bool hasSafeModeArg = filteredArgs.Any(a => string.Equals(a, SafeModeService.SafeModeArg, StringComparison.OrdinalIgnoreCase));
+        if (hasSafeModeArg)
+            SafeModeService.IsSafeMode = true;
+        var cliArgs = filteredArgs
+            .Where(a => !string.Equals(a, SafeModeService.SafeModeArg, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (cliArgs.Length == 0)
+            return RunTray(args);
+
+        var value = cliArgs.Length > 1 ? cliArgs[1] : null;
+        return cliArgs[0] switch
         {
             "--set-battery-mode" => Interactive(AlsoRegister(SetBatteryMode), value),
             "--set-power-unlock" => Interactive(AlsoRegister(SetPowerUnlock), value),
@@ -119,10 +128,10 @@ internal static class Program
             "--install-privileged-tasks" => Interactive(InstallPrivilegedTasks, value),
             "--uninstall-privileged-tasks" => Interactive(UninstallPrivilegedTasks, value),
             "--run-pending-hardware-command" => PrivilegedHardware.RunPendingCommand(),
-            "--replace-app" when args.Length >= 5 => ApplicationUpdateService.RunReplaceCli(args[1], args[2], args[3], args[4]),
+            "--replace-app" when cliArgs.Length >= 5 => ApplicationUpdateService.RunReplaceCli(cliArgs[1], cliArgs[2], cliArgs[3], cliArgs[4]),
             "--restart-after" => RunTrayAfter(value, args),
-            "--circle-search" => RunCircleSearchCommand(),
-            "--self-check" => SelfCheckService.RunCli(args.Length > 1 ? args[1..] : []),
+            "--circle-search" => RunCircleSearchCommand(args),
+            "--self-check" => SelfCheckService.RunCli(cliArgs.Length > 1 ? cliArgs[1..] : []),
             "--collect-admin-diagnostics" => SettingsBackupService.RunAdminDiagnosticsCli(value),
 
             _ => RunTray(args)
@@ -209,7 +218,7 @@ internal static class Program
         return null;
     }
 
-    private static int RunTray(string[]? args = null)
+    private static int RunTray(string[]? args = null, bool launchCircleSearchOnStart = false)
     {
         Mutex? mutex = new Mutex(false, SingleInstanceMutexName, out var createdNew);
         bool ownSession = false;
@@ -236,7 +245,10 @@ internal static class Program
 
                 if (!createdNew)
                 {
-                    NativeMethods.BroadcastActivateRunningInstance();
+                    if (launchCircleSearchOnStart)
+                        NativeMethods.BroadcastLaunchCircleSearch();
+                    else
+                        NativeMethods.BroadcastActivateRunningInstance();
                     return 0;
                 }
             }
@@ -246,7 +258,9 @@ internal static class Program
             ApplicationConfiguration.Initialize();
             SafeModeService.InitializeForTrayStartup(args ?? []);
             bool openMiniMonitor = args?.Any(a => string.Equals(a, "--open-mini-monitor", StringComparison.OrdinalIgnoreCase)) == true;
-            Application.Run(new MagicTrayContext(openMiniMonitorOnStart: openMiniMonitor));
+            Application.Run(new MagicTrayContext(
+                launchCircleSearchOnStart: launchCircleSearchOnStart,
+                openMiniMonitorOnStart: openMiniMonitor));
             SafeModeService.MarkCleanShutdown();
             return 0;
         }
@@ -258,18 +272,18 @@ internal static class Program
         }
     }
 
-    private static int RunCircleSearchCommand()
+    private static int RunCircleSearchCommand(string[] args)
     {
-        using var mutex = new Mutex(false, SingleInstanceMutexName, out var createdNew);
-        if (!createdNew)
+        using (var probe = new Mutex(false, SingleInstanceMutexName, out var createdNew))
         {
-            NativeMethods.BroadcastLaunchCircleSearch();
-            return 0;
+            if (!createdNew)
+            {
+                NativeMethods.BroadcastLaunchCircleSearch();
+                return 0;
+            }
         }
 
-        ApplicationConfiguration.Initialize();
-        Application.Run(new MagicTrayContext(launchCircleSearchOnStart: true));
-        return 0;
+        return RunTray(args, launchCircleSearchOnStart: true);
     }
 
     /// <summary>

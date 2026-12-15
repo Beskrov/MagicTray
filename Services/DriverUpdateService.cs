@@ -456,20 +456,27 @@ internal sealed partial class DriverUpdateService
         IProgress<int>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        var (fileToSave, _) = await DownloadAndVerifyFileAsync(update, progress, cancellationToken);
-        var destinationPath = Path.ChangeExtension(chosenFilePath, Path.GetExtension(fileToSave));
-        if (!destinationPath.Equals(chosenFilePath, StringComparison.OrdinalIgnoreCase)
-            && File.Exists(destinationPath)
-            && MessageBox.Show(
-                L.T($"Файл {Path.GetFileName(destinationPath)} уже существует. Заменить его?",
-                    $"The file {Path.GetFileName(destinationPath)} already exists. Replace it?",
-                    $"文件 {Path.GetFileName(destinationPath)} 已存在。是否替换？"),
-                L.T("Сохранить драйвер", "Save driver", "保存驱动程序"),
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-            throw new OperationCanceledException(cancellationToken);
-        File.Copy(fileToSave, destinationPath, overwrite: true);
-        AppLog.Info($"Saved verified driver package to {destinationPath}");
-        return destinationPath;
+        var (fileToSave, _, tempDir) = await DownloadAndVerifyFileAsync(update, progress, cancellationToken);
+        try
+        {
+            var destinationPath = Path.ChangeExtension(chosenFilePath, Path.GetExtension(fileToSave));
+            if (!destinationPath.Equals(chosenFilePath, StringComparison.OrdinalIgnoreCase)
+                && File.Exists(destinationPath)
+                && MessageBox.Show(
+                    L.T($"Файл {Path.GetFileName(destinationPath)} уже существует. Заменить его?",
+                        $"The file {Path.GetFileName(destinationPath)} already exists. Replace it?",
+                        $"文件 {Path.GetFileName(destinationPath)} 已存在。是否替换？"),
+                    L.T("Сохранить драйвер", "Save driver", "保存驱动程序"),
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                throw new OperationCanceledException(cancellationToken);
+            File.Copy(fileToSave, destinationPath, overwrite: true);
+            AppLog.Info($"Saved verified driver package to {destinationPath}");
+            return destinationPath;
+        }
+        finally
+        {
+            DriverTransferService.TryDeleteDirectoryBestEffort(tempDir);
+        }
     }
 
     internal async Task<string> DownloadToFolderAsync(
@@ -478,18 +485,25 @@ internal sealed partial class DriverUpdateService
         IProgress<int>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        var (fileToSave, originalPackageName) = await DownloadAndVerifyFileAsync(update, progress, cancellationToken);
-        Directory.CreateDirectory(destinationFolder);
-        var ext = Path.GetExtension(fileToSave);
-        var baseName = Path.GetFileNameWithoutExtension(originalPackageName);
-        var fileName = SafeFileName($"{update.Component.Name}_{update.Version}_{baseName}") + ext;
-        var destinationPath = Path.Combine(destinationFolder, fileName);
-        File.Copy(fileToSave, destinationPath, overwrite: true);
-        AppLog.Info($"Saved verified driver package to {destinationPath}");
-        return destinationPath;
+        var (fileToSave, originalPackageName, tempDir) = await DownloadAndVerifyFileAsync(update, progress, cancellationToken);
+        try
+        {
+            Directory.CreateDirectory(destinationFolder);
+            var ext = Path.GetExtension(fileToSave);
+            var baseName = Path.GetFileNameWithoutExtension(originalPackageName);
+            var fileName = SafeFileName($"{update.Component.Name}_{update.Version}_{baseName}") + ext;
+            var destinationPath = Path.Combine(destinationFolder, fileName);
+            File.Copy(fileToSave, destinationPath, overwrite: true);
+            AppLog.Info($"Saved verified driver package to {destinationPath}");
+            return destinationPath;
+        }
+        finally
+        {
+            DriverTransferService.TryDeleteDirectoryBestEffort(tempDir);
+        }
     }
 
-    private async Task<(string VerifiedFilePath, string OriginalPackageName)> DownloadAndVerifyFileAsync(
+    private async Task<(string VerifiedFilePath, string OriginalPackageName, string TempPackageDirectory)> DownloadAndVerifyFileAsync(
         DriverUpdate update,
         IProgress<int>? progress,
         CancellationToken cancellationToken)
@@ -497,7 +511,7 @@ internal sealed partial class DriverUpdateService
         var safeVersion = SafeFileName(update.Version);
         var packageDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MagicTray", "DriverUpdates", $"{update.Component.Id}_{safeVersion}");
+            "MagicTray", "DriverUpdates", $"{update.Component.Id}_{safeVersion}_{Guid.NewGuid():N}");
 
         var downloadUrl = GetDownloadUrl(update.DownloadBaseUrl);
         var originalPackageName = GetOriginalPackageName(downloadUrl)
@@ -507,47 +521,55 @@ internal sealed partial class DriverUpdateService
             extension = ".download";
 
         Directory.CreateDirectory(packageDirectory);
-        var packagePath = Path.Combine(packageDirectory, "package" + extension);
-        var extractDirectory = Path.Combine(packageDirectory, "package");
-        if (Directory.Exists(extractDirectory))
-            Directory.Delete(extractDirectory, recursive: true);
-
-        AppLog.Info($"Downloading driver {update.Component.Name} {update.Version} from {downloadUrl.Host}");
-        await DownloadFileWithRetryAsync(downloadUrl, packagePath, progress, cancellationToken);
-
-        if (!string.IsNullOrWhiteSpace(update.Sha256))
+        try
         {
-            await using var package = File.OpenRead(packagePath);
-            var actualHash = Convert.ToHexString(await SHA256.HashDataAsync(package, cancellationToken));
-            if (!actualHash.Equals(update.Sha256, StringComparison.OrdinalIgnoreCase))
+            var packagePath = Path.Combine(packageDirectory, "package" + extension);
+            var extractDirectory = Path.Combine(packageDirectory, "package");
+            if (Directory.Exists(extractDirectory))
+                Directory.Delete(extractDirectory, recursive: true);
+
+            AppLog.Info($"Downloading driver {update.Component.Name} {update.Version} from {downloadUrl.Host}");
+            await DownloadFileWithRetryAsync(downloadUrl, packagePath, progress, cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(update.Sha256))
+            {
+                await using var package = File.OpenRead(packagePath);
+                var actualHash = Convert.ToHexString(await SHA256.HashDataAsync(package, cancellationToken));
+                if (!actualHash.Equals(update.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException(L.T(
+                        "Контрольная сумма пакета драйвера не совпадает.",
+                        "The driver package checksum does not match.",
+                        "驱动程序包校验和不匹配。"));
+            }
+
+            var fileToSave = packagePath;
+            if (IsZipPackage(packagePath))
+            {
+                Directory.CreateDirectory(extractDirectory);
+                ExtractSafely(packagePath, extractDirectory);
+                ExtractNestedArchivesSafely(extractDirectory);
+                var installer = Directory.GetFiles(extractDirectory, "*.exe", SearchOption.AllDirectories)
+                    .OrderByDescending(path => new FileInfo(path).Length)
+                    .FirstOrDefault();
+                if (installer is not null)
+                    fileToSave = installer;
+            }
+            var fromOfficialSupport = IsOfficialDownloadHost(downloadUrl.Host);
+            if (Path.GetExtension(fileToSave).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+                VerifyInstallerSignature(fileToSave, requireHonorPublisher: !fromOfficialSupport);
+            else if (!fromOfficialSupport && string.IsNullOrWhiteSpace(update.Sha256))
                 throw new InvalidDataException(L.T(
-                    "Контрольная сумма пакета драйвера не совпадает.",
-                    "The driver package checksum does not match.",
-                    "驱动程序包校验和不匹配。"));
-        }
+                    "Не удалось проверить целостность пакета драйвера.",
+                    "The driver package integrity could not be verified.",
+                    "无法验证驱动程序包的完整性。"));
 
-        var fileToSave = packagePath;
-        if (IsZipPackage(packagePath))
+            return (fileToSave, originalPackageName, packageDirectory);
+        }
+        catch
         {
-            Directory.CreateDirectory(extractDirectory);
-            ExtractSafely(packagePath, extractDirectory);
-            ExtractNestedArchivesSafely(extractDirectory);
-            var installer = Directory.GetFiles(extractDirectory, "*.exe", SearchOption.AllDirectories)
-                .OrderByDescending(path => new FileInfo(path).Length)
-                .FirstOrDefault();
-            if (installer is not null)
-                fileToSave = installer;
+            DriverTransferService.TryDeleteDirectoryBestEffort(packageDirectory);
+            throw;
         }
-        var fromOfficialSupport = IsOfficialDownloadHost(downloadUrl.Host);
-        if (Path.GetExtension(fileToSave).Equals(".exe", StringComparison.OrdinalIgnoreCase))
-            VerifyInstallerSignature(fileToSave, requireHonorPublisher: !fromOfficialSupport);
-        else if (!fromOfficialSupport && string.IsNullOrWhiteSpace(update.Sha256))
-            throw new InvalidDataException(L.T(
-                "Не удалось проверить целостность пакета драйвера.",
-                "The driver package integrity could not be verified.",
-                "无法验证驱动程序包的完整性。"));
-
-        return (fileToSave, originalPackageName);
     }
 
     internal static async Task DownloadFileWithRetryAsync(
@@ -835,12 +857,14 @@ internal sealed partial class DriverUpdateService
             d => IsDisplayAdapter(d, "VEN_1002"),
             d => IsDisplayAdapter(d, "VEN_10DE")
         ]);
-        if (components.Any(c => c.Id == 3 && !c.DeviceName!.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
-            && drivers.Any(d => IsDisplayAdapter(d, "VEN_10DE")))
+        bool mainGraphicsIsNvidia = components.Any(c =>
+            c.Id == 3 && !string.IsNullOrWhiteSpace(c.DeviceName)
+            && c.DeviceName.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase));
+        if (components.Any(c => c.Id == 3) && !mainGraphicsIsNvidia && drivers.Any(d => IsDisplayAdapter(d, "VEN_10DE")))
         {
             Add(components, drivers, 301, "NvGraphics", "NVIDIA Graphics", d => IsDisplayAdapter(d, "VEN_10DE"));
         }
-        if (!components.Any(c => c.Id == 301) && TryReadNvidiaDisplayDriverFromRegistry() is { } nvReg)
+        if (!mainGraphicsIsNvidia && !components.Any(c => c.Id == 301) && TryReadNvidiaDisplayDriverFromRegistry() is { } nvReg)
         {
             components.Add(nvReg);
         }

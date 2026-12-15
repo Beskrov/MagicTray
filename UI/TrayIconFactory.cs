@@ -8,17 +8,10 @@ namespace MagicTray;
 internal enum TrayIconStyle
 {
     ClassicM = 0,
-    PrismDiamond = 1,
-    ArcGauge = 2,
-    PixelHeart = 3,
-    PortalCore = 4,
-    RpgCrystal = 5,
-    MatrixDrop = 6,
-    SpaceSatellite = 7,
-    ArcReactor = 8,
-    JadeLantern = 9,
-    SakuraBlossom = 10,
-    RetroOscilloscope = 11
+    Matryoshka = 1,
+    Panda = 2,
+    LibertyTorch = 3,
+    AscendedM = 4
 }
 
 internal static class TrayIconFactory
@@ -35,19 +28,26 @@ internal static class TrayIconFactory
     internal static string GetIconStyleLabel(TrayIconStyle style) => style switch
     {
         TrayIconStyle.ClassicM => L.T("Классика «M»", "Classic \"M\"", "经典 M"),
-        TrayIconStyle.PrismDiamond => L.T("Призма-кристалл", "Prism Diamond", "棱镜菱形"),
-        TrayIconStyle.ArcGauge => L.T("Дуга-спидометр", "Speedometer Arc", "极速仪表弧"),
-        TrayIconStyle.PixelHeart => L.T("8-бит Сердце", "8-bit Heart", "8-bit 像素红心"),
-        TrayIconStyle.PortalCore => L.T("Двойной вихрь", "Dual Vortex", "双弧能量环"),
-        TrayIconStyle.RpgCrystal => L.T("Гранёный самоцвет", "Faceted Gem", "棱面宝石"),
-        TrayIconStyle.MatrixDrop => L.T("Поток кода", "Code Stream", "数字脉冲流"),
-        TrayIconStyle.SpaceSatellite => L.T("Планета с кольцом", "Ringed Planet", "星环行星"),
-        TrayIconStyle.ArcReactor => L.T("Энергокольцо", "Energy Ring", "聚能环"),
-        TrayIconStyle.JadeLantern => L.T("Нефритовый фонарь", "Jade Lantern", "翡翠灯笼"),
-        TrayIconStyle.SakuraBlossom => L.T("Цветок сакуры", "Spring Blossom", "五瓣樱花"),
-        TrayIconStyle.RetroOscilloscope => L.T("Ретро-осциллограф", "Oscilloscope Wave", "示波器脉冲"),
+        TrayIconStyle.Matryoshka => L.T("Матрёшка", "Matryoshka", "俄罗斯套娃"),
+        TrayIconStyle.Panda => L.T("Панда", "Giant Panda", "大熊猫"),
+        TrayIconStyle.LibertyTorch => L.T("Факел Свободы", "Liberty Torch", "自由火炬"),
+        TrayIconStyle.AscendedM => L.T("★ Прокачанная «M»", "★ Ascended \"M\"", "★ 进阶版 M"),
         _ => "MagicTray"
     };
+
+    internal static TrayIconStyle[] GetAvailableIconStyles(bool includeSecretUnlocked)
+        => includeSecretUnlocked
+            ? [TrayIconStyle.ClassicM, TrayIconStyle.Matryoshka, TrayIconStyle.Panda, TrayIconStyle.LibertyTorch, TrayIconStyle.AscendedM]
+            : [TrayIconStyle.ClassicM, TrayIconStyle.Matryoshka, TrayIconStyle.Panda, TrayIconStyle.LibertyTorch];
+
+    internal static TrayIconStyle ResolveEffectiveIconStyle(TrayIconStyle stored, bool secretUnlocked)
+    {
+        if (!Enum.IsDefined(typeof(TrayIconStyle), stored))
+            return TrayIconStyle.ClassicM;
+        if (stored == TrayIconStyle.AscendedM && !secretUnlocked)
+            return TrayIconStyle.ClassicM;
+        return stored;
+    }
 
     /// <summary>
     /// Рисует чёткую синюю галочку в цвет акцента текущей темы для активных пунктов контекстного меню трея.
@@ -182,7 +182,10 @@ internal static class TrayIconFactory
         const int smCxSmallIcon = 49;
         var size = Math.Max(16, NativeMethods.GetSystemMetrics(smCxSmallIcon));
         var dark = IsDarkTheme;
-        var style = styleOverride ?? (SafeModeService.IsSafeMode ? TrayIconStyle.ClassicM : HardwareSettings.ExperimentalTrayIconStyle);
+        var rawStyle = styleOverride ?? (SafeModeService.IsSafeMode ? TrayIconStyle.ClassicM : HardwareSettings.ExperimentalTrayIconStyle);
+        var style = styleOverride.HasValue
+            ? rawStyle
+            : ResolveEffectiveIconStyle(rawStyle, EasterEggForm.IsUnlockedForCurrentPuzzle());
         lock (Gate)
         {
             if (Cache.TryGetValue((size, dark, performanceMode, updateAvailable, style), out var cached))
@@ -579,14 +582,18 @@ internal static class TrayIconFactory
         switch (footerId)
         {
             case "tray_constructor":
-                // Строки меню + маркеры настроек (Конструктор меню трея)
-                g.DrawLine(pen, x + w * 0.16f, y + h * 0.24f, x + w * 0.84f, y + h * 0.24f);
-                g.DrawLine(pen, x + w * 0.16f, y + h * 0.50f, x + w * 0.84f, y + h * 0.50f);
-                g.DrawLine(pen, x + w * 0.16f, y + h * 0.76f, x + w * 0.84f, y + h * 0.76f);
-                g.FillEllipse(accentFill, x + w * 0.22f, y + h * 0.15f, w * 0.18f, h * 0.18f);
-                g.FillEllipse(accentFill, x + w * 0.60f, y + h * 0.41f, w * 0.18f, h * 0.18f);
-                g.FillEllipse(accentFill, x + w * 0.34f, y + h * 0.67f, w * 0.18f, h * 0.18f);
+            {
+                // Карточка списка с галочками (Конструктор меню трея, визуально отлична от слайдеров профилей)
+                using var frame = CreateRoundedRectPath(new RectangleF(x + w * 0.14f, y + h * 0.12f, w * 0.72f, h * 0.76f), Math.Max(2f, w * 0.12f));
+                g.DrawPath(pen, frame);
+                using var accentPen = new Pen(accent, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(accentPen, x + w * 0.28f, y + h * 0.30f, x + w * 0.72f, y + h * 0.30f);
+                g.FillEllipse(accentFill, x + w * 0.25f, y + h * 0.45f, w * 0.13f, h * 0.13f);
+                g.DrawLine(pen, x + w * 0.46f, y + h * 0.515f, x + w * 0.73f, y + h * 0.515f);
+                g.FillEllipse(accentFill, x + w * 0.25f, y + h * 0.64f, w * 0.13f, h * 0.13f);
+                g.DrawLine(pen, x + w * 0.46f, y + h * 0.705f, x + w * 0.73f, y + h * 0.705f);
                 break;
+            }
             case "help_contacts":
             {
                 // Круг с буквой "i" (Справка, батарея и контакты)
@@ -616,196 +623,279 @@ internal static class TrayIconFactory
 
         switch (style)
         {
-            case TrayIconStyle.PrismDiamond:
+            case TrayIconStyle.Matryoshka:
             {
-                var pts = new[]
+                using var dollPath = new GraphicsPath();
+                dollPath.AddClosedCurve(
+                [
+                    new PointF(w * 0.50f, w * 0.06f),
+                    new PointF(w * 0.72f, w * 0.24f),
+                    new PointF(w * 0.69f, w * 0.42f),
+                    new PointF(w * 0.85f, w * 0.66f),
+                    new PointF(w * 0.76f, w * 0.92f),
+                    new PointF(w * 0.24f, w * 0.92f),
+                    new PointF(w * 0.15f, w * 0.66f),
+                    new PointF(w * 0.31f, w * 0.42f),
+                    new PointF(w * 0.28f, w * 0.24f)
+                ], 0.35f);
+
+                using var bodyBr = new LinearGradientBrush(
+                    rect,
+                    perf ? Color.FromArgb(255, 220, 38, 38) : Color.FromArgb(255, 29, 78, 216),
+                    perf ? Color.FromArgb(255, 153, 27, 27) : Color.FromArgb(255, 2, 132, 199),
+                    75f);
+                g.FillPath(bodyBr, dollPath);
+
+                using var rimPen = new Pen(
+                    perf ? Color.FromArgb(255, 245, 158, 11) : outlineCol,
+                    Math.Max(1.0f, w * (perf ? 0.075f : 0.055f)));
+                g.DrawPath(rimPen, dollPath);
+
+                var apronRect = new RectangleF(w * 0.28f, w * 0.48f, w * 0.44f, w * 0.38f);
+                using var apronBr = new LinearGradientBrush(
+                    apronRect,
+                    perf ? Color.FromArgb(255, 254, 240, 138) : Color.White,
+                    perf ? Color.FromArgb(255, 245, 158, 11) : Color.FromArgb(255, 224, 242, 254),
+                    90f);
+                g.FillEllipse(apronBr, apronRect);
+
+                using var flowerBr = new SolidBrush(perf ? Color.FromArgb(255, 220, 38, 38) : Color.FromArgb(255, 29, 78, 216));
+                float fl = Math.Max(2.4f, w * 0.15f);
+                g.FillEllipse(flowerBr, w * 0.50f - fl * 0.5f, w * 0.67f - fl * 0.5f, fl, fl);
+
+                var faceRect = new RectangleF(w * 0.34f, w * 0.16f, w * 0.32f, w * 0.25f);
+                using var faceBr = new SolidBrush(Color.FromArgb(255, 254, 243, 199));
+                g.FillEllipse(faceBr, faceRect);
+                using var scarfPen = new Pen(
+                    perf ? Color.FromArgb(255, 253, 224, 71) : Color.FromArgb(255, 56, 189, 248),
+                    Math.Max(1.0f, w * 0.06f))
+                { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawArc(scarfPen, faceRect, 15f, 150f);
+
+                using var eyeBr = new SolidBrush(Color.FromArgb(255, 30, 41, 59));
+                float eye = Math.Max(1.4f, w * 0.07f);
+                g.FillEllipse(eyeBr, w * 0.41f, w * 0.26f, eye, eye);
+                g.FillEllipse(eyeBr, w * 0.59f - eye, w * 0.26f, eye, eye);
+                break;
+            }
+
+            case TrayIconStyle.Panda:
+            {
+                Color darkPatch = Color.FromArgb(255, 24, 28, 36);
+                using var earBr = new SolidBrush(darkPatch);
+                float earSz = w * 0.28f;
+                g.FillEllipse(earBr, w * 0.10f, w * 0.10f, earSz, earSz);
+                g.FillEllipse(earBr, w * 0.90f - earSz, w * 0.10f, earSz, earSz);
+                if (perf)
                 {
-                    new PointF(w * 0.50f, pad),
-                    new PointF(w - pad, w * 0.50f),
-                    new PointF(w * 0.50f, w - pad),
-                    new PointF(pad, w * 0.50f)
+                    using var goldEar = new Pen(Color.FromArgb(255, 245, 158, 11), Math.Max(1.0f, w * 0.055f));
+                    g.DrawEllipse(goldEar, w * 0.10f, w * 0.10f, earSz, earSz);
+                    g.DrawEllipse(goldEar, w * 0.90f - earSz, w * 0.10f, earSz, earSz);
+                }
+
+                var headRect = new RectangleF(w * 0.12f, w * 0.19f, w * 0.76f, w * 0.72f);
+                using var headBr = new LinearGradientBrush(
+                    headRect,
+                    Color.White,
+                    Color.FromArgb(255, 226, 232, 240),
+                    90f);
+                g.FillEllipse(headBr, headRect);
+                using var headPen = new Pen(darkPatch, Math.Max(1.0f, w * 0.06f));
+                g.DrawEllipse(headPen, headRect);
+
+                // Характерные наклонённые пятна вокруг глаз
+                var st = g.Save();
+                g.TranslateTransform(w * 0.34f, w * 0.51f);
+                g.RotateTransform(-22f);
+                g.FillEllipse(earBr, -w * 0.12f, -w * 0.09f, w * 0.24f, w * 0.18f);
+                g.Restore(st);
+
+                st = g.Save();
+                g.TranslateTransform(w * 0.66f, w * 0.51f);
+                g.RotateTransform(22f);
+                g.FillEllipse(earBr, -w * 0.12f, -w * 0.09f, w * 0.24f, w * 0.18f);
+                g.Restore(st);
+
+                using var pupilBr = new SolidBrush(perf ? Color.FromArgb(255, 251, 146, 60) : Color.White);
+                float pSz = Math.Max(1.8f, w * 0.095f);
+                g.FillEllipse(pupilBr, w * 0.35f - pSz * 0.5f, w * 0.50f - pSz * 0.5f, pSz, pSz);
+                g.FillEllipse(pupilBr, w * 0.65f - pSz * 0.5f, w * 0.50f - pSz * 0.5f, pSz, pSz);
+
+                // Нос и лист бамбука
+                g.FillEllipse(earBr, w * 0.43f, w * 0.63f, w * 0.14f, w * 0.09f);
+                using var bambooBr = new SolidBrush(perf ? Color.FromArgb(255, 245, 158, 11) : Color.FromArgb(255, 16, 185, 129));
+                var leaf = new[]
+                {
+                    new PointF(w * 0.67f, w * 0.86f),
+                    new PointF(w * 0.88f, w * 0.72f),
+                    new PointF(w * 0.92f, w * 0.90f)
                 };
-                var c1 = perf ? Color.FromArgb(255, 239, 68, 68) : Color.FromArgb(255, 37, 99, 235);
-                var c2 = perf ? Color.FromArgb(255, 251, 146, 60) : Color.FromArgb(255, 6, 182, 212);
-                using var br = new LinearGradientBrush(rect, c1, c2, 45f);
-                g.FillPolygon(br, pts);
-                using var edge = new Pen(outlineCol, edgeStroke);
-                g.DrawPolygon(edge, pts);
-                using var facet = new SolidBrush(Color.FromArgb(175, Color.White));
-                g.FillPolygon(facet, [new PointF(w * 0.50f, w * 0.22f), new PointF(w * 0.72f, w * 0.50f), new PointF(w * 0.50f, w * 0.50f)]);
+                g.FillPolygon(bambooBr, leaf);
                 break;
             }
 
-            case TrayIconStyle.ArcGauge:
+            case TrayIconStyle.LibertyTorch:
             {
-                var arcRect = RectangleF.Inflate(rect, -w * 0.08f, -w * 0.08f);
-                using var trackPen = new Pen(dark ? Color.FromArgb(115, 255, 255, 255) : Color.FromArgb(110, 30, 41, 59), Math.Max(2.0f, w * 0.14f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawArc(trackPen, arcRect, 135f, 270f);
-                using var actPen = new Pen(perf ? Color.FromArgb(255, 249, 115, 22) : Color.FromArgb(255, 14, 165, 233), Math.Max(2.2f, w * 0.15f))
-                { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawArc(actPen, arcRect, 135f, perf ? 245f : 165f);
-                using var hub = new SolidBrush(dark ? Color.White : Color.FromArgb(255, 30, 41, 59));
-                g.FillEllipse(hub, w * 0.40f, w * 0.42f, w * 0.20f, w * 0.20f);
-                using var needle = new Pen(perf ? Color.FromArgb(255, 239, 68, 68) : (dark ? Color.White : Color.FromArgb(255, 15, 23, 42)), Math.Max(1.6f, w * 0.10f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawLine(needle, w * 0.50f, w * 0.52f, perf ? w * 0.80f : w * 0.62f, perf ? w * 0.30f : w * 0.20f);
-                break;
-            }
+                using var copperBr = new LinearGradientBrush(
+                    rect,
+                    Color.FromArgb(255, 45, 212, 191),
+                    Color.FromArgb(255, 15, 118, 110),
+                    45f);
+                using var copperEdge = new Pen(outlineCol, Math.Max(0.95f, w * 0.055f)) { LineJoin = LineJoin.Round };
 
-            case TrayIconStyle.PixelHeart:
-            {
-                float u = w * 0.125f;
-                float ox = w * 0.06f, oy = w * 0.13f;
-                using var heartBr = new SolidBrush(perf ? Color.FromArgb(255, 251, 146, 60) : Color.FromArgb(255, 239, 68, 68));
-                using var shadeBr = new SolidBrush(perf ? Color.FromArgb(255, 220, 38, 38) : Color.FromArgb(255, 185, 28, 28));
-                foreach (var (cx, cy, cw, ch) in new[]
+                if (!perf)
                 {
-                    (1, 0, 2, 1), (4, 0, 2, 1),
-                    (0, 1, 7, 2),
-                    (1, 3, 5, 1),
-                    (2, 4, 3, 1),
-                    (3, 5, 1, 1)
-                })
-                {
-                    g.FillRectangle(heartBr, ox + cx * u, oy + cy * u, cw * u + 0.5f, ch * u + 0.5f);
+                    // Обычный режим: спокойный незажжённый бирюзовый факел с тёмным фитилём
+                    var handlePts = new[]
+                    {
+                        new PointF(w * 0.39f, w * 0.44f),
+                        new PointF(w * 0.61f, w * 0.44f),
+                        new PointF(w * 0.55f, w * 0.93f),
+                        new PointF(w * 0.45f, w * 0.93f)
+                    };
+                    var cupPts = new[]
+                    {
+                        new PointF(w * 0.23f, w * 0.29f),
+                        new PointF(w * 0.77f, w * 0.29f),
+                        new PointF(w * 0.64f, w * 0.45f),
+                        new PointF(w * 0.36f, w * 0.45f)
+                    };
+                    g.FillPolygon(copperBr, handlePts);
+                    g.DrawPolygon(copperEdge, handlePts);
+                    g.FillPolygon(copperBr, cupPts);
+                    g.DrawPolygon(copperEdge, cupPts);
+
+                    using var unlitRim = new SolidBrush(Color.FromArgb(255, 20, 184, 166));
+                    g.FillRectangle(unlitRim, w * 0.21f, w * 0.26f, w * 0.58f, Math.Max(1.6f, w * 0.075f));
+
+                    using var wickBr = new SolidBrush(Color.FromArgb(255, 71, 85, 105));
+                    g.FillEllipse(wickBr, w * 0.43f, w * 0.17f, w * 0.14f, w * 0.11f);
                 }
-                g.FillRectangle(shadeBr, ox + 3 * u, oy + 5 * u, u + 0.5f, u + 0.5f);
-                using var gleam = new SolidBrush(Color.FromArgb(220, Color.White));
-                g.FillRectangle(gleam, ox + u * 1.2f, oy + u * 1.1f, u * 0.9f, u * 0.9f);
-                break;
-            }
-
-            case TrayIconStyle.PortalCore:
-            {
-                var ring = RectangleF.Inflate(rect, -w * 0.10f, -w * 0.10f);
-                using var pLeft = new Pen(perf ? Color.FromArgb(255, 249, 115, 22) : Color.FromArgb(255, 14, 165, 233), Math.Max(2.2f, w * 0.16f))
-                { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                using var pRight = new Pen(perf ? Color.FromArgb(255, 225, 29, 72) : Color.FromArgb(255, 245, 158, 11), Math.Max(2.2f, w * 0.16f))
-                { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawArc(pLeft, ring, 115f, 150f);
-                g.DrawArc(pRight, ring, 295f, 150f);
-                using var iris = new SolidBrush(perf ? Color.FromArgb(255, 253, 224, 71) : (dark ? Color.White : Color.FromArgb(255, 30, 41, 59)));
-                g.FillEllipse(iris, w * 0.36f, w * 0.36f, w * 0.28f, w * 0.28f);
-                break;
-            }
-
-            case TrayIconStyle.RpgCrystal:
-            {
-                var gem = new[]
+                else
                 {
-                    new PointF(w * 0.50f, pad),
-                    new PointF(w * 0.86f, w * 0.38f),
-                    new PointF(w * 0.72f, w - pad),
-                    new PointF(w * 0.28f, w - pad),
-                    new PointF(w * 0.14f, w * 0.38f)
+                    // Производительный / HUNTER режим: факел ярко зажигается с ореолом и высоким ало-золотым пламенем
+                    var handlePts = new[]
+                    {
+                        new PointF(w * 0.41f, w * 0.54f),
+                        new PointF(w * 0.59f, w * 0.54f),
+                        new PointF(w * 0.54f, w * 0.93f),
+                        new PointF(w * 0.46f, w * 0.93f)
+                    };
+                    var cupPts = new[]
+                    {
+                        new PointF(w * 0.26f, w * 0.43f),
+                        new PointF(w * 0.74f, w * 0.43f),
+                        new PointF(w * 0.62f, w * 0.55f),
+                        new PointF(w * 0.38f, w * 0.55f)
+                    };
+                    g.FillPolygon(copperBr, handlePts);
+                    g.DrawPolygon(copperEdge, handlePts);
+                    g.FillPolygon(copperBr, cupPts);
+                    g.DrawPolygon(copperEdge, cupPts);
+
+                    using var rimGold = new SolidBrush(Color.FromArgb(255, 245, 158, 11));
+                    g.FillRectangle(rimGold, w * 0.24f, w * 0.40f, w * 0.52f, Math.Max(1.6f, w * 0.07f));
+
+                    using var glowHalo = new SolidBrush(Color.FromArgb(90, 249, 115, 22));
+                    g.FillEllipse(glowHalo, w * 0.20f, w * 0.01f, w * 0.60f, w * 0.46f);
+
+                    using var flamePath = new GraphicsPath();
+                    flamePath.AddClosedCurve(
+                    [
+                        new PointF(w * 0.50f, w * 0.03f),
+                        new PointF(w * 0.72f, w * 0.24f),
+                        new PointF(w * 0.64f, w * 0.40f),
+                        new PointF(w * 0.36f, w * 0.40f),
+                        new PointF(w * 0.28f, w * 0.24f)
+                    ], 0.42f);
+                    var flameRect = new RectangleF(w * 0.26f, w * 0.03f, w * 0.48f, w * 0.40f);
+                    using var flameBr = new LinearGradientBrush(
+                        flameRect,
+                        Color.FromArgb(255, 254, 240, 138),
+                        Color.FromArgb(255, 220, 38, 38),
+                        90f);
+                    g.FillPath(flameBr, flamePath);
+
+                    using var innerCore = new SolidBrush(Color.FromArgb(245, 255, 255, 235));
+                    g.FillEllipse(innerCore, w * 0.42f, w * 0.20f, w * 0.16f, w * 0.17f);
+                }
+                break;
+            }
+
+            case TrayIconStyle.AscendedM:
+            {
+                // Престижный восьмигранный щит с золотой короной и сияющей «M» (награда за пасхалку)
+                float topOff = w * 0.16f;
+                float cut = w * 0.18f;
+                var shield = new[]
+                {
+                    new PointF(pad + cut, topOff),
+                    new PointF(w - pad - cut, topOff),
+                    new PointF(w - pad, topOff + cut),
+                    new PointF(w - pad, w - pad - cut),
+                    new PointF(w - pad - cut, w - pad),
+                    new PointF(pad + cut, w - pad),
+                    new PointF(pad, w - pad - cut),
+                    new PointF(pad, topOff + cut)
                 };
-                using var gemBr = new LinearGradientBrush(rect,
-                    perf ? Color.FromArgb(255, 245, 158, 11) : Color.FromArgb(255, 56, 189, 248),
-                    perf ? Color.FromArgb(255, 225, 29, 72) : Color.FromArgb(255, 124, 58, 237), 60f);
-                g.FillPolygon(gemBr, gem);
-                using var edge = new Pen(outlineCol, edgeStroke);
-                g.DrawPolygon(edge, gem);
-                using var facet = new Pen(Color.FromArgb(210, Color.White), Math.Max(1.1f, w * 0.065f));
-                g.DrawLine(facet, w * 0.15f, w * 0.38f, w * 0.85f, w * 0.38f);
-                g.DrawLine(facet, w * 0.50f, pad, w * 0.50f, w - pad);
-                break;
-            }
+                var shieldRect = new RectangleF(pad, topOff, w - pad * 2f, w - pad - topOff);
+                using var shieldBr = new LinearGradientBrush(
+                    shieldRect,
+                    perf ? Color.FromArgb(255, 69, 10, 26) : Color.FromArgb(255, 15, 23, 42),
+                    perf ? Color.FromArgb(255, 153, 27, 27) : Color.FromArgb(255, 30, 64, 175),
+                    45f);
+                g.FillPolygon(shieldBr, shield);
 
-            case TrayIconStyle.MatrixDrop:
-            {
-                using var bgPath = CreateRoundedRectPath(rect, w * 0.20f);
-                using var bg = new SolidBrush(perf ? Color.FromArgb(255, 36, 18, 10) : Color.FromArgb(255, 10, 26, 16));
-                g.FillPath(bg, bgPath);
-                Color colMain = perf ? Color.FromArgb(255, 249, 115, 22) : Color.FromArgb(255, 34, 197, 94);
-                Color colBright = perf ? Color.FromArgb(255, 254, 240, 138) : Color.FromArgb(255, 187, 247, 208);
-                using var pen = new Pen(colMain, Math.Max(1.6f, w * 0.12f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                using var tipBr = new SolidBrush(colBright);
-                foreach (var (x, y1, y2) in new[] { (0.27f, 0.18f, 0.62f), (0.50f, 0.14f, 0.82f), (0.73f, 0.26f, 0.58f) })
+                Color goldMain = Color.FromArgb(255, 245, 158, 11);
+                Color goldBright = Color.FromArgb(255, 254, 240, 138);
+                using var goldPen = new Pen(goldMain, Math.Max(1.2f, w * 0.08f)) { LineJoin = LineJoin.Round };
+                g.DrawPolygon(goldPen, shield);
+
+                // Корона из 3 зубцов на вершине щита
+                var crown = new[]
                 {
-                    g.DrawLine(pen, w * x, w * y1, w * x, w * y2);
-                    g.FillEllipse(tipBr, w * x - w * 0.075f, w * y2 - w * 0.055f, w * 0.15f, w * 0.15f);
-                }
-                break;
-            }
+                    new PointF(w * 0.31f, topOff + w * 0.02f),
+                    new PointF(w * 0.28f, w * 0.05f),
+                    new PointF(w * 0.41f, w * 0.11f),
+                    new PointF(w * 0.50f, w * 0.02f),
+                    new PointF(w * 0.59f, w * 0.11f),
+                    new PointF(w * 0.72f, w * 0.05f),
+                    new PointF(w * 0.69f, topOff + w * 0.02f)
+                };
+                using var crownBr = new SolidBrush(goldBright);
+                g.FillPolygon(crownBr, crown);
 
-            case TrayIconStyle.SpaceSatellite:
-            {
-                using var planet = new LinearGradientBrush(rect,
-                    perf ? Color.FromArgb(255, 239, 68, 68) : Color.FromArgb(255, 37, 99, 235),
-                    perf ? Color.FromArgb(255, 245, 158, 11) : Color.FromArgb(255, 99, 102, 241), 45f);
-                g.FillEllipse(planet, w * 0.24f, w * 0.24f, w * 0.52f, w * 0.52f);
-                using var orbit = new Pen(perf ? Color.FromArgb(255, 253, 224, 71) : Color.FromArgb(255, 34, 211, 238), Math.Max(1.6f, w * 0.10f));
-                g.DrawEllipse(orbit, pad, w * 0.34f, w - pad * 2f, w * 0.32f);
-                using var moon = new SolidBrush(dark ? Color.White : Color.FromArgb(255, 15, 23, 42));
-                g.FillEllipse(moon, w * 0.74f, w * 0.18f, w * 0.16f, w * 0.16f);
-                break;
-            }
-
-            case TrayIconStyle.ArcReactor:
-            {
-                Color ringCol = perf ? Color.FromArgb(255, 249, 115, 22) : Color.FromArgb(255, 14, 165, 233);
-                using var halo = new SolidBrush(Color.FromArgb(dark ? 45 : 35, ringCol));
-                g.FillEllipse(halo, rect);
-                using var outerPen = new Pen(ringCol, Math.Max(2.2f, w * 0.16f));
-                g.DrawEllipse(outerPen, RectangleF.Inflate(rect, -w * 0.08f, -w * 0.08f));
-                using var coreBr = new SolidBrush(perf ? Color.FromArgb(255, 253, 224, 71) : Color.FromArgb(255, 224, 242, 254));
-                g.FillEllipse(coreBr, w * 0.34f, w * 0.34f, w * 0.32f, w * 0.32f);
-                using var edge = new Pen(outlineCol, Math.Max(1.0f, w * 0.05f));
-                g.DrawEllipse(edge, w * 0.34f, w * 0.34f, w * 0.32f, w * 0.32f);
-                break;
-            }
-
-            case TrayIconStyle.JadeLantern:
-            {
-                using var bodyBr = new LinearGradientBrush(rect,
-                    perf ? Color.FromArgb(255, 220, 38, 38) : Color.FromArgb(255, 16, 185, 129),
-                    perf ? Color.FromArgb(255, 249, 115, 22) : Color.FromArgb(255, 5, 150, 105), 90f);
-                g.FillEllipse(bodyBr, w * 0.14f, w * 0.18f, w * 0.72f, w * 0.64f);
-                using var edge = new Pen(outlineCol, edgeStroke);
-                g.DrawEllipse(edge, w * 0.14f, w * 0.18f, w * 0.72f, w * 0.64f);
-                using var gold = new SolidBrush(Color.FromArgb(255, 245, 158, 11));
-                g.FillRectangle(gold, w * 0.32f, w * 0.08f, w * 0.36f, w * 0.12f);
-                g.FillRectangle(gold, w * 0.32f, w * 0.80f, w * 0.36f, w * 0.12f);
-                using var core = new Pen(Color.FromArgb(230, 254, 240, 138), Math.Max(1.1f, w * 0.08f));
-                g.DrawLine(core, w * 0.50f, w * 0.22f, w * 0.50f, w * 0.78f);
-                break;
-            }
-
-            case TrayIconStyle.SakuraBlossom:
-            {
-                using var petalBr = new SolidBrush(perf ? Color.FromArgb(255, 244, 63, 94) : Color.FromArgb(255, 244, 114, 182));
-                using var edge = new Pen(outlineCol, Math.Max(0.9f, w * 0.045f));
-                double cx = w * 0.50, cy = w * 0.52, r = w * 0.26, pr = w * 0.18;
-                for (int i = 0; i < 5; i++)
+                var mPts = new[]
                 {
-                    double ang = -Math.PI / 2.0 + i * (2.0 * Math.PI / 5.0);
-                    float px = (float)(cx + Math.Cos(ang) * r - pr);
-                    float py = (float)(cy + Math.Sin(ang) * r - pr);
-                    g.FillEllipse(petalBr, px, py, (float)(pr * 2), (float)(pr * 2));
-                    g.DrawEllipse(edge, px, py, (float)(pr * 2), (float)(pr * 2));
-                }
-                using var centerBr = new SolidBrush(Color.FromArgb(255, 250, 204, 21));
-                g.FillEllipse(centerBr, w * 0.38f, w * 0.40f, w * 0.24f, w * 0.24f);
-                break;
-            }
-
-            case TrayIconStyle.RetroOscilloscope:
-            {
-                using var bgPath = CreateRoundedRectPath(rect, w * 0.20f);
-                using var bg = new SolidBrush(Color.FromArgb(255, 26, 22, 14));
-                g.FillPath(bg, bgPath);
-                using var border = new Pen(Color.FromArgb(255, 160, 120, 62), Math.Max(1.1f, w * 0.065f));
-                g.DrawPath(border, bgPath);
-                using var wavePen = new Pen(perf ? Color.FromArgb(255, 251, 146, 60) : Color.FromArgb(255, 245, 158, 11), Math.Max(1.6f, w * 0.12f))
+                    new PointF(w * 0.25f, w * 0.77f),
+                    new PointF(w * 0.25f, w * 0.36f),
+                    new PointF(w * 0.50f, w * 0.62f),
+                    new PointF(w * 0.75f, w * 0.36f),
+                    new PointF(w * 0.75f, w * 0.77f)
+                };
+                using var glowPen = new Pen(Color.FromArgb(115, perf ? Color.FromArgb(255, 249, 115, 22) : Color.FromArgb(255, 56, 189, 248)), Math.Max(2.4f, w * 0.20f))
                 { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-                g.DrawLines(wavePen, new[]
+                g.DrawLines(glowPen, mPts);
+
+                using var mGrad = new LinearGradientBrush(
+                    shieldRect,
+                    perf ? goldBright : Color.FromArgb(255, 125, 211, 252),
+                    perf ? Color.FromArgb(255, 249, 115, 22) : goldBright,
+                    90f);
+                using var mPen = new Pen(mGrad, Math.Max(1.5f, w * 0.115f))
+                { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                g.DrawLines(mPen, mPts);
+
+                // Искра-кристалл в центре V-выреза
+                float sp = w * 0.075f;
+                var spark = new[]
                 {
-                    new PointF(w * 0.14f, w * 0.52f),
-                    new PointF(w * 0.28f, w * 0.52f),
-                    new PointF(w * 0.40f, perf ? w * 0.18f : w * 0.28f),
-                    new PointF(w * 0.54f, perf ? w * 0.82f : w * 0.72f),
-                    new PointF(w * 0.68f, perf ? w * 0.28f : w * 0.40f),
-                    new PointF(w * 0.86f, w * 0.52f)
-                });
+                    new PointF(w * 0.50f, w * 0.35f - sp),
+                    new PointF(w * 0.50f + sp, w * 0.35f),
+                    new PointF(w * 0.50f, w * 0.35f + sp),
+                    new PointF(w * 0.50f - sp, w * 0.35f)
+                };
+                g.FillPolygon(crownBr, spark);
                 break;
             }
 

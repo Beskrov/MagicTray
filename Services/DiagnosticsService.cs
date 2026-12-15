@@ -37,7 +37,8 @@ internal sealed record TrayTelemetrySnapshot(
     int? DgpuLoadPercent = null,
     int? IgpuTempC = null,
     int? IgpuLoadPercent = null,
-    double? IgpuUsedVramGb = null);
+    double? IgpuUsedVramGb = null,
+    int? CpuLoadPercent = null);
 
 internal static class DiagnosticsService
 {
@@ -76,11 +77,42 @@ internal static class DiagnosticsService
         public double DoubleValue;
     }
 
+    private static readonly Lock CpuLoadGate = new();
+    private static bool _hasCpuLoadBaseline;
+    private static ulong _prevCpuIdle;
+    private static ulong _prevCpuKernel;
+    private static ulong _prevCpuUser;
+    private static int? _cachedCpuLoadPercent;
+    private static long _cachedCpuLoadTick;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILETIME_NATIVE
+    {
+        public uint DwLowDateTime;
+        public uint DwHighDateTime;
+        public ulong ToUInt64() => ((ulong)DwHighDateTime << 32) | DwLowDateTime;
+    }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSystemTimes(
+        out FILETIME_NATIVE lpIdleTime,
+        out FILETIME_NATIVE lpKernelTime,
+        out FILETIME_NATIVE lpUserTime);
+
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
     private static extern uint PdhOpenQueryW(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);
 
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
     private static extern uint PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhExpandWildCardPathW(
+        string? szDataSource,
+        string szWildCardPath,
+        IntPtr mszExpandedPathList,
+        ref uint pcchPathListLength,
+        uint dwFlags);
 
     [DllImport("pdh.dll")]
     private static extern uint PdhCollectQueryData(IntPtr hQuery);
@@ -159,6 +191,7 @@ internal static class DiagnosticsService
             };
 
         var (cpuWatts, igpuWatts) = ReadPassiveCpuAndIgpuWatts();
+        int? cpuLoadPercent = ReadCpuLoadPercent();
         double? batWatts = ReadBatteryPowerWatts();
         bool hasDgpu = HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
         var dgpuState = hasDgpu ? GpuController.GetDgpuPowerState() : GpuController.DgpuPowerState.NotPresent;
@@ -238,7 +271,8 @@ internal static class DiagnosticsService
             DgpuLoadPercent: dgpuLive?.LoadPercent,
             IgpuTempC: igpuSample.TempC,
             IgpuLoadPercent: igpuSample.LoadPercent,
-            IgpuUsedVramGb: igpuSample.UsedVramGb);
+            IgpuUsedVramGb: igpuSample.UsedVramGb,
+            CpuLoadPercent: cpuLoadPercent);
     }
 
     internal static string BuildCompactToolTip()
@@ -262,22 +296,23 @@ internal static class DiagnosticsService
         // 3. Третья строка: dGPU или iGPU (без частот и %)
         AppendGpuLine(text, snap);
 
-        // 4. Четвёртая строка: явно Батарея (лимит, мощность, температура)
+        // 4. Четвёртая строка: единый порядок — температура, мощность, лимит
         int batStart = text.Length;
-        text.Append('\n').Append(L.T("Бат: ", "Bat: ", "电池：")).Append(snap.BatteryProtectionText);
+        text.Append('\n').Append(L.T("Бат:", "Bat:", "电池："));
+        if (snap.BatteryTempC.HasValue)
+        {
+            text.Append(' ');
+            AppendTemperature(text, snap.BatteryTempC);
+        }
         if (snap.BatteryWatts.HasValue)
         {
             text.Append(' ');
             AppendPower(text, snap.BatteryWatts.Value);
         }
-        if (snap.BatteryTempC.HasValue)
-        {
-            int beforeBatTemp = text.Length;
-            text.Append(' ');
-            AppendTemperature(text, snap.BatteryTempC);
-            if (text.Length > MaxTooltipLength)
-                text.Length = beforeBatTemp;
-        }
+        int beforeBatLimit = text.Length;
+        text.Append(' ').Append(snap.BatteryProtectionText);
+        if (text.Length > MaxTooltipLength)
+            text.Length = beforeBatLimit;
 
         // 5. Пятая строка: вентиляторы
         if (snap.Fan1Rpm.HasValue || snap.Fan2Rpm.HasValue)
@@ -299,6 +334,11 @@ internal static class DiagnosticsService
             text.Append(' ').Append(snap.CpuTempC.Value).Append("°C");
             hasAny = true;
         }
+        if (snap.CpuLoadPercent.HasValue)
+        {
+            text.Append(' ').Append(snap.CpuLoadPercent.Value).Append('%');
+            hasAny = true;
+        }
         if (snap.CpuWatts.HasValue)
         {
             text.Append(' ').Append(snap.CpuWatts.Value.ToString("0.0")).Append(L.T("Вт", "W", "W"));
@@ -313,9 +353,25 @@ internal static class DiagnosticsService
         text.Append('\n');
         if (!snap.HasDiscreteGpu)
         {
-            text.Append("iGPU: ").Append(snap.IgpuLabel);
-            if (snap.IgpuWatts is >= 0.2)
+            text.Append("iGPU:");
+            bool anyIgpu = false;
+            if (snap.IgpuTempC.HasValue)
+            {
+                text.Append(' ').Append(snap.IgpuTempC.Value).Append("°C");
+                anyIgpu = true;
+            }
+            if (snap.IgpuLoadPercent.HasValue)
+            {
+                text.Append(' ').Append(snap.IgpuLoadPercent.Value).Append('%');
+                anyIgpu = true;
+            }
+            if (snap.IgpuWatts is >= 0.05)
+            {
                 text.Append(' ').Append(snap.IgpuWatts.Value.ToString("0.0")).Append(L.T("Вт", "W", "W"));
+                anyIgpu = true;
+            }
+            if (!anyIgpu)
+                text.Append(' ').Append(snap.IgpuLabel);
             return;
         }
 
@@ -344,6 +400,106 @@ internal static class DiagnosticsService
             text.Append(' ').Append(snap.DgpuWatts.Value.ToString("0.0")).Append(L.T("Вт", "W", "W"));
     }
 
+    internal static void WarmCpuLoadBaseline() => _ = ReadCpuLoadPercent();
+
+    private static int? ReadCpuLoadPercent()
+    {
+        lock (CpuLoadGate)
+        {
+            long now = Environment.TickCount64;
+            if (_hasCpuLoadBaseline && now - _cachedCpuLoadTick < 400)
+                return _cachedCpuLoadPercent;
+
+            if (!GetSystemTimes(out var idleFt, out var kernelFt, out var userFt))
+                return _cachedCpuLoadPercent;
+
+            ulong idle = idleFt.ToUInt64();
+            ulong kernel = kernelFt.ToUInt64();
+            ulong user = userFt.ToUInt64();
+
+            if (!_hasCpuLoadBaseline)
+            {
+                _prevCpuIdle = idle;
+                _prevCpuKernel = kernel;
+                _prevCpuUser = user;
+                _hasCpuLoadBaseline = true;
+                _cachedCpuLoadTick = now;
+                return null;
+            }
+
+            ulong totalDelta = (kernel - _prevCpuKernel) + (user - _prevCpuUser);
+            ulong idleDelta = idle - _prevCpuIdle;
+            _prevCpuIdle = idle;
+            _prevCpuKernel = kernel;
+            _prevCpuUser = user;
+            _cachedCpuLoadTick = now;
+
+            if (totalDelta > 0)
+            {
+                double busy = (totalDelta - Math.Min(totalDelta, idleDelta)) * 100.0 / totalDelta;
+                _cachedCpuLoadPercent = Math.Clamp((int)Math.Round(busy), 0, 100);
+            }
+            return _cachedCpuLoadPercent;
+        }
+    }
+
+    internal static (string PkgCounterPath, string? IgpuCounterPath) SelectEnergyMeterCounters(IReadOnlyList<string> expandedPaths)
+    {
+        string? pkg = null;
+        string? igpu = null;
+        if (expandedPaths.Count > 0)
+        {
+            pkg = expandedPaths.FirstOrDefault(p => p.Contains("_PKG", StringComparison.OrdinalIgnoreCase))
+                ?? expandedPaths.FirstOrDefault(p =>
+                    p.Contains("PACKAGE", StringComparison.OrdinalIgnoreCase)
+                    || p.Contains("APU", StringComparison.OrdinalIgnoreCase)
+                    || p.Contains("CORE", StringComparison.OrdinalIgnoreCase));
+
+            static bool IsExcludedGpuRail(string p, string? pkgPath)
+                => string.Equals(p, pkgPath, StringComparison.OrdinalIgnoreCase)
+                   || p.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+                   || p.Contains("RTX", StringComparison.OrdinalIgnoreCase)
+                   || p.Contains("DGPU", StringComparison.OrdinalIgnoreCase);
+
+            igpu = expandedPaths.FirstOrDefault(p => !IsExcludedGpuRail(p, pkg) && p.Contains("_PP1", StringComparison.OrdinalIgnoreCase))
+                ?? expandedPaths.FirstOrDefault(p => !IsExcludedGpuRail(p, pkg) && p.Contains("_GFX", StringComparison.OrdinalIgnoreCase))
+                ?? expandedPaths.FirstOrDefault(p => !IsExcludedGpuRail(p, pkg) && p.Contains("_IGPU", StringComparison.OrdinalIgnoreCase))
+                ?? expandedPaths.FirstOrDefault(p => !IsExcludedGpuRail(p, pkg) && p.Contains("_GPU", StringComparison.OrdinalIgnoreCase))
+                ?? expandedPaths.FirstOrDefault(p => !IsExcludedGpuRail(p, pkg) && p.Contains("_GT", StringComparison.OrdinalIgnoreCase));
+        }
+
+        pkg ??= @"\Energy Meter(RAPL_Package0_PKG)\Power";
+        igpu ??= @"\Energy Meter(RAPL_Package0_PP1)\Power";
+        return (pkg, igpu);
+    }
+
+    private static IReadOnlyList<string> ExpandEnergyMeterWildcardPaths()
+    {
+        const uint pdhMoreData = 0x800007D2;
+        uint len = 0;
+        uint status = PdhExpandWildCardPathW(null, @"\Energy Meter(*)\Power", IntPtr.Zero, ref len, 0);
+        if ((status != pdhMoreData && status != 0) || len <= 1 || len > 65536)
+            return [];
+
+        IntPtr buf = Marshal.AllocHGlobal((int)len * sizeof(char));
+        try
+        {
+            if (PdhExpandWildCardPathW(null, @"\Energy Meter(*)\Power", buf, ref len, 0) != 0 || len <= 1)
+                return [];
+
+            string multi = Marshal.PtrToStringUni(buf, (int)len) ?? string.Empty;
+            return multi.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        }
+        catch
+        {
+            return [];
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
     private static (double? CpuWatts, double? IgpuWatts) ReadPassiveCpuAndIgpuWatts()
     {
         var cached = Volatile.Read(ref _packagePower);
@@ -363,9 +519,11 @@ internal static class DiagnosticsService
                     if (PdhOpenQueryW(null, IntPtr.Zero, out IntPtr q) == 0 && q != IntPtr.Zero)
                     {
                         _pdhQuery = q;
-                        if (PdhAddEnglishCounterW(q, @"\Energy Meter(RAPL_Package0_PKG)\Power", IntPtr.Zero, out IntPtr pkg) == 0)
+                        var (pkgPath, igpuPath) = SelectEnergyMeterCounters(ExpandEnergyMeterWildcardPaths());
+                        if (PdhAddEnglishCounterW(q, pkgPath, IntPtr.Zero, out IntPtr pkg) == 0)
                             _pdhPkgCounter = pkg;
-                        if (PdhAddEnglishCounterW(q, @"\Energy Meter(RAPL_Package0_PP1)\Power", IntPtr.Zero, out IntPtr pp1) == 0)
+                        if (!string.IsNullOrEmpty(igpuPath)
+                            && PdhAddEnglishCounterW(q, igpuPath, IntPtr.Zero, out IntPtr pp1) == 0)
                             _pdhPp1Counter = pp1;
                     }
                 }

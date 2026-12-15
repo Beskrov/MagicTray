@@ -128,7 +128,7 @@ internal static class StartupManager
                     if (!string.IsNullOrWhiteSpace(exe) && !IsTemporaryOrDownloadsPath(exe))
                     {
                         using var key = Registry.CurrentUser.CreateSubKey(RegistryPath, true);
-                        key?.SetValue(ValueName, $"\"{exe}\"");
+                        key?.SetValue(ValueName, AppPaths.IsPortable ? $"\"{exe}\" {AppPaths.PortableArg}" : $"\"{exe}\"");
                     }
                 }
                 return true;
@@ -155,6 +155,7 @@ internal static class StartupManager
 
             action = definition.Actions.Create(0);
             action.Path = executable;
+            action.Arguments = AppPaths.IsPortable ? AppPaths.PortableArg : string.Empty;
 
             folder.RegisterTaskDefinition(ElevatedStartupTaskName, definition, 6, null, null, 3, null);
             HardwareSettings.ElevatedStartupTaskEnabled = true;
@@ -199,39 +200,36 @@ internal static class StartupManager
                 var shellWindowsType = Type.GetTypeFromProgID("Shell.Application");
                 if (shellWindowsType is not null)
                 {
-                    dynamic? shell = null;
-                    try
+                    // Через explorer/ShellWindows: ShellExecute выполняется в контексте оболочки рабочего стола.
+                    var windowsType = Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"));
+                    if (windowsType is not null)
                     {
-                        // Через explorer/ShellWindows: ShellExecute выполняется в контексте оболочки рабочего стола.
-                        var windowsType = Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"));
-                        if (windowsType is not null)
+                        dynamic? shellWindows = null;
+                        dynamic? desktopWindow = null;
+                        dynamic? doc = null;
+                        dynamic? app = null;
+                        try
                         {
-                            dynamic? shellWindows = Activator.CreateInstance(windowsType);
-                            try
+                            shellWindows = Activator.CreateInstance(windowsType);
+                            desktopWindow = shellWindows?.FindWindowSW(0, Type.Missing, 8 /* SWC_DESKTOP */, out int _, 1 /* SWFO_NEEDDISPATCH */);
+                            if (desktopWindow is not null)
                             {
-                                dynamic? desktopWindow = shellWindows?.FindWindowSW(0, Type.Missing, 8 /* SWC_DESKTOP */, out int _, 1 /* SWFO_NEEDDISPATCH */);
-                                if (desktopWindow is not null)
+                                doc = desktopWindow.Document;
+                                app = doc?.Application;
+                                if (app is not null)
                                 {
-                                    dynamic? doc = desktopWindow.Document;
-                                    dynamic? app = doc?.Application;
-                                    if (app is not null)
-                                    {
-                                        app.ShellExecute(target, arguments ?? string.Empty, string.Empty, "open", 1);
-                                        return;
-                                    }
+                                    app.ShellExecute(target, arguments ?? string.Empty, string.Empty, "open", 1);
+                                    return;
                                 }
                             }
-                            finally
-                            {
-                                if (shellWindows is not null && Marshal.IsComObject(shellWindows))
-                                    Marshal.FinalReleaseComObject(shellWindows);
-                            }
                         }
-                    }
-                    finally
-                    {
-                        if (shell is not null && Marshal.IsComObject(shell))
-                            Marshal.FinalReleaseComObject(shell);
+                        finally
+                        {
+                            if (app is not null && Marshal.IsComObject(app)) Marshal.FinalReleaseComObject(app);
+                            if (doc is not null && Marshal.IsComObject(doc)) Marshal.FinalReleaseComObject(doc);
+                            if (desktopWindow is not null && Marshal.IsComObject(desktopWindow)) Marshal.FinalReleaseComObject(desktopWindow);
+                            if (shellWindows is not null && Marshal.IsComObject(shellWindows)) Marshal.FinalReleaseComObject(shellWindows);
+                        }
                     }
                 }
             }
@@ -299,11 +297,53 @@ internal static class StartupManager
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RegistryPath);
-            return ExtractExecutablePath(key?.GetValue(ValueName) as string);
+            string? runPath = ExtractExecutablePath(key?.GetValue(ValueName) as string);
+            if (!string.IsNullOrWhiteSpace(runPath))
+                return runPath;
+
+            if (IsElevatedStartupTaskInstalled())
+                return GetElevatedStartupTaskExecutablePath();
+            return null;
         }
         catch
         {
             return null;
+        }
+    }
+
+    private static string? GetElevatedStartupTaskExecutablePath()
+    {
+        dynamic? service = null;
+        dynamic? folder = null;
+        dynamic? task = null;
+        dynamic? definition = null;
+        dynamic? action = null;
+        try
+        {
+            var serviceType = Type.GetTypeFromProgID("Schedule.Service");
+            if (serviceType is null)
+                return null;
+            service = Activator.CreateInstance(serviceType)!;
+            service.Connect();
+            folder = service.GetFolder("\\");
+            task = folder.GetTask(ElevatedStartupTaskName);
+            definition = task.Definition;
+            if (definition.Actions.Count < 1)
+                return null;
+            action = definition.Actions.Item(1);
+            return ExtractExecutablePath(Convert.ToString(action.Path));
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (action is not null && Marshal.IsComObject(action)) Marshal.FinalReleaseComObject(action);
+            if (definition is not null && Marshal.IsComObject(definition)) Marshal.FinalReleaseComObject(definition);
+            if (task is not null && Marshal.IsComObject(task)) Marshal.FinalReleaseComObject(task);
+            if (folder is not null && Marshal.IsComObject(folder)) Marshal.FinalReleaseComObject(folder);
+            if (service is not null && Marshal.IsComObject(service)) Marshal.FinalReleaseComObject(service);
         }
     }
 
@@ -371,7 +411,16 @@ internal static class StartupManager
                 ?? throw new InvalidOperationException(L.T("Не удалось определить путь приложения.", "Could not determine application path.", "无法获取应用程序路径。"));
             if (IsTemporaryOrDownloadsPath(executable))
                 AppLog.Info($"StartupManager WARNING: registering transient path in HKCU Run: {executable}");
-            key.SetValue(ValueName, $"\"{executable}\"");
+            if (IsElevatedStartupTaskInstalled())
+            {
+                if (SetElevatedStartupTask(true, restoreNormalRun: false))
+                {
+                    key.DeleteValue(ValueName, false);
+                    return;
+                }
+            }
+            string runCmd = AppPaths.IsPortable ? $"\"{executable}\" {AppPaths.PortableArg}" : $"\"{executable}\"";
+            key.SetValue(ValueName, runCmd);
         }
         else
         {
@@ -555,7 +604,7 @@ internal static class StartupManager
         {
             try
             {
-                using var _ = Process.Start(new ProcessStartInfo(registeredPath, $"{ApplicationUpdateService.RestartArgument} {Environment.ProcessId}")
+                using var _ = Process.Start(new ProcessStartInfo(registeredPath, AppPaths.AppendPortableArg($"{ApplicationUpdateService.RestartArgument} {Environment.ProcessId}"))
                 {
                     UseShellExecute = true,
                     WorkingDirectory = Path.GetDirectoryName(registeredPath) ?? ""

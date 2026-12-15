@@ -397,6 +397,9 @@ internal static class ExtendedTools
             }
         }
 
+        public static Func<bool>? IsKeepAwakeActive { get; set; }
+        public static Func<bool>? IsClamshellActive { get; set; }
+
         public static void Toggle()
         {
             if (IsEnabled) Disable();
@@ -420,9 +423,13 @@ internal static class ExtendedTools
 
         public static void Disable()
         {
-            SetThreadExecutionState(ES_CONTINUOUS);
-            uint restore = SavedAcLidAction ?? 1; // 1 = Сон
-            SetAcLidAction(restore);
+            if (IsKeepAwakeActive?.Invoke() != true)
+                SetThreadExecutionState(ES_CONTINUOUS);
+            if (IsClamshellActive?.Invoke() != true)
+            {
+                uint restore = SavedAcLidAction ?? 1; // 1 = Сон
+                SetAcLidAction(restore);
+            }
             SavedAcLidAction = null;
             IsEnabled = false;
             Notify(L.T(
@@ -2685,6 +2692,11 @@ internal static class ExtendedTools
         {
             if (latchBusy) return;
             EasterEggForm.ClearUnlock();
+            if (HardwareSettings.ExperimentalTrayIconStyle == TrayIconStyle.AscendedM)
+            {
+                HardwareSettings.ExperimentalTrayIconStyle = TrayIconStyle.ClassicM;
+                ExperimentalFeaturesForm.NotifyAppearanceOrBehaviorChanged();
+            }
             puzzleUnlocked = false;
             currentStage = 0;
             stage1Value = 0;
@@ -2750,6 +2762,14 @@ internal static class ExtendedTools
                     EasterEggForm.MarkUnlockedForCurrentPuzzle();
                     latchBtn.Stage = 3;
                     UpdateConsoleHints();
+                    ToastPopup.Show(
+                        "MagicTray",
+                        L.T(
+                            "Открыт секретный значок трея «★ Прокачанная M»! Выбрать можно в «Сервис → Оформление и трей».",
+                            "Secret tray icon \"★ Ascended M\" unlocked! Select it in Tools → Appearance & Tray.",
+                            "已解锁隐藏托盘图标「★ 进阶版 M」！可在「工具 → 外观与托盘」中启用。"),
+                        ToastIconKind.None,
+                        durationMs: 4200);
                     await Task.Delay(240);
                     latchBusy = false;
                     if (latchBtn.IsDisposed) return;

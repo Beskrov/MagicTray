@@ -380,7 +380,11 @@ internal sealed class ExperimentalFeaturesForm : Form
         _ = ExperimentalController.ConfigureKvmWakeScheduleTask(false, HardwareSettings.KvmWakeScheduleTime);
         HardwareSettings.FanCurveExperimentalEnabled = false;
         HardwareSettings.FanFullSpeedEnabled = false;
+        bool hadTouchpadAutoDisable = HardwareSettings.AutoDisableTouchpadOnMouse;
         HardwareSettings.AutoDisableTouchpadOnMouse = false;
+        if (hadTouchpadAutoDisable)
+            _ = PrivilegedHardware.TryRunTouchpadEnabledTaskAsync(true, Elevation.Never);
+        HardwareSettings.ExperimentalWindowLayoutProtectionEnabled = false;
         HardwareSettings.UiEcoQoSOptOut = true;
         HardwareSettings.WmiWorkerEcoQoSOptOut = true;
         HardwareSettings.ExperimentalLegacyBacklightWmi = false;
@@ -417,6 +421,7 @@ internal sealed class ExperimentalFeaturesForm : Form
         RenderCurrentGroup();
         ThemePalette.Apply(_rightHost);
         _onChanged?.Invoke();
+        AppearanceOrBehaviorChanged?.Invoke();
         _notify(L.T(
             "Все экспериментальные настройки сброшены к безопасным значениям.",
             "All experimental settings reset to safe defaults.",

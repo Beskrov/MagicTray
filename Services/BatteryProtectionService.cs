@@ -16,13 +16,15 @@ internal sealed class BatteryProtectionService : IDisposable
     private readonly SemaphoreSlim _restoreLock = new(1, 1);
     private readonly System.Threading.Timer _chargeOnceTimer;
     private Action<string>? _notify;
+    private BatteryProtectionMode? _thermalPausedPreviousMode;
+    private bool _calibrationReminderShown;
     private bool _disposed;
 
     internal BatteryProtectionService()
     {
-        // Лёгкая проверка раз в минуту: при неактивной разовой зарядке сразу выходит без обращений к железу.
+        // Лёгкая проверка раз в минуту: при неактивных опциях сразу выходит без обращений к железу.
         _chargeOnceTimer = new System.Threading.Timer(
-            _ => _ = CheckChargeOnceAsync(),
+            _ => _ = RunPeriodicChecksAsync(),
             null,
             TimeSpan.FromSeconds(45),
             TimeSpan.FromSeconds(60));
@@ -112,6 +114,123 @@ internal sealed class BatteryProtectionService : IDisposable
         return seenAc ? ChargeOnceDecision.Wait : ChargeOnceDecision.MarkSeenAc;
     }
 
+    internal async Task RunPeriodicChecksAsync()
+    {
+        if (_disposed)
+            return;
+
+        await CheckChargeOnceAsync();
+        if (_disposed)
+            return;
+
+        await CheckOverheatGuardAndCalibrationAsync();
+    }
+
+    private async Task CheckOverheatGuardAndCalibrationAsync()
+    {
+        if (_disposed || SafeModeService.IsSafeMode || !HardwareCapabilities.Current.HasHonorWmi)
+            return;
+
+        if (!_calibrationReminderShown
+            && HardwareSettings.ExperimentalBatteryCalibrationReminderDays > 0
+            && !HardwareSettings.ChargeOnceReturnMode.HasValue
+            && IsCalibrationReminderDue(
+                HardwareSettings.LastBatteryFullCalibrationUtc,
+                DateTime.UtcNow,
+                HardwareSettings.ExperimentalBatteryCalibrationReminderDays))
+        {
+            _calibrationReminderShown = true;
+            int days = HardwareSettings.ExperimentalBatteryCalibrationReminderDays;
+            _notify?.Invoke(L.T(
+                $"Напоминание о калибровке батареи (раз в {days} дн.): при желании выберите «Зарядить до 100% один раз» в разделе Батарея.",
+                $"Battery calibration reminder (every {days} days): consider running 'Charge to 100% once' in the Battery menu.",
+                $"电池校准提醒（每 {days} 天）：建议在电池菜单中使用一次“单次充满至 100%”。"));
+        }
+
+        bool guardEnabled = HardwareSettings.ExperimentalBatteryOverheatGuardEnabled;
+        if (!guardEnabled && !_thermalPausedPreviousMode.HasValue)
+            return;
+
+        if (HardwareSettings.ChargeOnceReturnMode.HasValue)
+            return;
+
+        bool onAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+        int? batTemp = null;
+        if (guardEnabled && onAc)
+        {
+            if (HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var snap) && snap.IsFresh)
+                batTemp = snap.BatteryTemperature;
+            else if (await PrivilegedHardware.TryReadSensorsSilentlyAsync()
+                && HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var refreshed))
+                batTemp = refreshed.BatteryTemperature;
+        }
+
+        var decision = EvaluateOverheatGuard(batTemp, onAc, guardEnabled, _thermalPausedPreviousMode.HasValue);
+        if (decision == OverheatGuardDecision.None)
+            return;
+
+        if (!await _restoreLock.WaitAsync(0))
+            return;
+
+        try
+        {
+            if (_disposed || HardwareSettings.ChargeOnceReturnMode.HasValue)
+                return;
+
+            if (decision == OverheatGuardDecision.TriggerThermalPause)
+            {
+                var currentMode = HardwareSettings.PreferredBatteryProtection
+                    ?? HardwareSettings.BatteryProtection
+                    ?? BatteryProtectionMode.Office;
+                if (currentMode == BatteryProtectionMode.Home)
+                {
+                    _thermalPausedPreviousMode = BatteryProtectionMode.Home;
+                    return;
+                }
+
+                if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(BatteryProtectionMode.Home))
+                {
+                    _thermalPausedPreviousMode = currentMode;
+                    HardwareSettings.BatteryProtection = BatteryProtectionMode.Home;
+                    BatteryProtectionMenu.NotifyProtectionStateChanged();
+                    AppLog.Info($"Battery overheat guard triggered at {batTemp}°C: temporarily lowered limit {currentMode} -> Home (40-70%).");
+                    _notify?.Invoke(L.T(
+                        $"Защита от перегрева батареи ({batTemp}°C): зарядка временно ограничена до 70% («Дом»).",
+                        $"Battery overheat guard ({batTemp}°C): charging temporarily capped at 70% (Home mode).",
+                        $"电池过热保护 ({batTemp}°C)：已临时将充电上限降至 70%（居家模式）。"));
+                }
+            }
+            else if (decision == OverheatGuardDecision.ReleaseThermalPause && _thermalPausedPreviousMode is { } restoreMode)
+            {
+                if (restoreMode == BatteryProtectionMode.Home)
+                {
+                    _thermalPausedPreviousMode = null;
+                    return;
+                }
+
+                if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(restoreMode))
+                {
+                    _thermalPausedPreviousMode = null;
+                    HardwareSettings.BatteryProtection = restoreMode;
+                    BatteryProtectionMenu.NotifyProtectionStateChanged();
+                    AppLog.Info($"Battery overheat guard released (temp={batTemp?.ToString() ?? "?"}, onAc={onAc}): restored {restoreMode}.");
+                    _notify?.Invoke(L.T(
+                        $"Температура батареи в норме — возвращён лимит: {BatteryProtectionMenu.ModeName(restoreMode)}.",
+                        $"Battery temperature normal — restored limit: {BatteryProtectionMenu.ModeName(restoreMode)}.",
+                        $"电池温度已恢复正常 — 已还原限制：{BatteryProtectionMenu.ModeName(restoreMode)}。"));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Battery overheat guard action failed", ex);
+        }
+        finally
+        {
+            try { _restoreLock.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
     internal async Task CheckChargeOnceAsync()
     {
         if (_disposed || HardwareSettings.ChargeOnceReturnMode is not { } returnMode)
@@ -188,7 +307,7 @@ internal sealed class BatteryProtectionService : IDisposable
 
     internal async Task RestoreAfterResumeAsync()
     {
-        if (_disposed || HardwareSettings.PreferredBatteryProtection is not { } preferred)
+        if (_disposed || HardwareSettings.PreferredBatteryProtection is null || HardwareSettings.ChargeOnceReturnMode.HasValue)
             return;
 
         // Восстановление идёт само по себе, без участия человека, поэтому оно
@@ -199,22 +318,28 @@ internal sealed class BatteryProtectionService : IDisposable
 
         try
         {
-            var expected = BatteryProtectionController.Thresholds(preferred);
             for (var attempt = 0; attempt < CheckCount && !_disposed; attempt++)
             {
                 await Task.Delay(CheckDelayMilliseconds);
-                if (_disposed)
+                if (_disposed || HardwareSettings.ChargeOnceReturnMode.HasValue)
                     return;
+
+                if (HardwareSettings.PreferredBatteryProtection is not { } currentPreferred)
+                    return;
+                var expected = BatteryProtectionController.Thresholds(currentPreferred);
 
                 try
                 {
                     if (await ReadThresholdsAsync() == expected)
                         continue;
 
-                    AppLog.Info($"Charge thresholds were lost after resume, restoring {preferred}");
-                    if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(preferred))
+                    if (HardwareSettings.PreferredBatteryProtection != currentPreferred || HardwareSettings.ChargeOnceReturnMode.HasValue)
+                        return;
+
+                    AppLog.Info($"Charge thresholds were lost after resume, restoring {currentPreferred}");
+                    if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(currentPreferred))
                     {
-                        HardwareSettings.BatteryProtection = preferred;
+                        HardwareSettings.BatteryProtection = currentPreferred;
                         BatteryProtectionMenu.NotifyProtectionStateChanged();
                     }
                 }

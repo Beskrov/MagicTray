@@ -211,11 +211,11 @@ internal sealed class PowerModeEventService : IDisposable
 
         var code = Convert.ToUInt32(value) & 0xFFFF;
         RawWmiCodeObserved?.Invoke(code);
-        bool suppressWakeBacklightTrigger = code is 0x2B1 or 0x2B2 or 0x2B3 && _shouldIgnoreBacklightEvent?.Invoke() == true;
-        if (!suppressWakeBacklightTrigger)
-            ExperimentalFnTriggers.TryHandleWmiCode(code);
+        bool suppressWakeBacklightTrigger = code is 0x2B1 or 0x2B2 or 0x2B3 or 0x2B4 && _shouldIgnoreBacklightEvent?.Invoke() == true;
         if (IsYieldableActionEvent(code) && _shouldYieldFirmwareHotkeys?.Invoke() == true)
             return;
+        if (!suppressWakeBacklightTrigger)
+            ExperimentalFnTriggers.TryHandleWmiCode(code);
         // Официальный автономный драйвер HONOR OSD (osdservice / OSD_Daemon) сам переключает
         // микрофон (F7), камеру (F8), Wi-Fi (F9) и WinLock даже без PC Manager.
         // Повторное переключение со стороны MagicTray даёт двойной клик (!(!x) == x) и ломает клавиши.
@@ -384,8 +384,10 @@ internal sealed class PowerModeEventService : IDisposable
             // HUNTER на игровых моделях (issue #7). Событие сообщает итоговый
             // режим, а не нажатие, поэтому повтор безвреден и порог не нужен.
             _currentState = false;
-            HardwareSettings.HunterModeActive = true;
-            HardwareSettings.PerformanceModeActive = false;
+            bool isFiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
+            BiosPowerModeController.SyncStateFromRawCode(
+                BiosPowerModeController.ToRawCode(isFiveMode ? HonorBiosPowerMode.UltimateHunter : HonorBiosPowerMode.Hunter, isFiveMode),
+                isFiveMode);
             _onModeChanged(false);
             return;
         }
@@ -404,8 +406,10 @@ internal sealed class PowerModeEventService : IDisposable
             0x2A1 => true,
             _ => !_currentState
         };
-        HardwareSettings.HunterModeActive = false;
-        HardwareSettings.PerformanceModeActive = _currentState;
+        bool fiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
+        BiosPowerModeController.SyncStateFromRawCode(
+            _currentState ? BiosPowerModeController.ToRawCode(HonorBiosPowerMode.Performance, fiveMode) : (byte)0,
+            fiveMode);
         _onModeChanged(_currentState);
     }
 

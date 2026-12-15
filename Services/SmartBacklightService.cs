@@ -308,8 +308,16 @@ internal sealed class SmartBacklightService : IDisposable
         else if (e.Reason == SessionSwitchReason.SessionUnlock && _turnedOffByLock)
         {
             _turnedOffByLock = false;
-            if (ShouldAllowAutoWake(_isLidClosed, _manualOffPaused, false, lowBattery: false, IsTooBrightForWake()))
+            var ps = SystemInformation.PowerStatus;
+            bool lowBat = ShouldTurnOffForLowBattery(
+                ps.PowerLineStatus == PowerLineStatus.Online,
+                (int)Math.Round(ps.BatteryLifePercent * 100f),
+                HardwareSettings.SmartBacklightOffLowBattery);
+            if (!HardwareSettings.BacklightScheduleEnabled
+                && ShouldAllowAutoWake(_isLidClosed, _manualOffPaused, false, lowBattery: lowBat, IsTooBrightForWake()))
+            {
                 _ = ApplyLevelSilentlyAsync(PreferredActiveLevel());
+            }
         }
     }
 
@@ -329,6 +337,9 @@ internal sealed class SmartBacklightService : IDisposable
         }
 
         long now = Environment.TickCount64;
+
+        if (HardwareSettings.BacklightScheduleEnabled)
+            return;
 
         if (HardwareSettings.SmartBacklightMouseWake && !_manualOffPaused)
         {
@@ -355,9 +366,11 @@ internal sealed class SmartBacklightService : IDisposable
                 int timeoutSec = HardwareSettings.SmartBacklightIdleSeconds;
                 if (timeoutSec > 0 && !_turnedOffByIdle && now - _lastActivityTick >= timeoutSec * 1000L)
                 {
-                    _turnedOffByIdle = true;
                     if (HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off)
+                    {
+                        _turnedOffByIdle = true;
                         _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
+                    }
                 }
             }
         }
@@ -368,7 +381,7 @@ internal sealed class SmartBacklightService : IDisposable
 
     private void EvaluateAlsAndApplyIfNeeded(long now, bool bypassInterval)
     {
-        if (!HardwareSettings.SmartBacklightAlsEnabled || _disposed || _isLidClosed)
+        if (!HardwareSettings.SmartBacklightAlsEnabled || HardwareSettings.BacklightScheduleEnabled || _disposed || _isLidClosed)
             return;
         if (!bypassInterval && _lastAlsCheckTick != 0 && now - _lastAlsCheckTick < 5_000L)
             return;

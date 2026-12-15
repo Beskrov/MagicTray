@@ -1844,8 +1844,13 @@ internal static class CameraMuteController
             foreach (var key in keys)
                 key.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
 
-            if (!off && IsWindowsPrivacyCameraDenied())
-                _ = TrySetWindowsPrivacyCameraDenied(false);
+            if (!off)
+            {
+                if (!string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel))
+                    _ = TryRestoreSavedCameraBiosModel();
+                if (IsWindowsPrivacyCameraDenied())
+                    _ = TrySetWindowsPrivacyCameraDenied(false);
+            }
 
             return true;
         }
@@ -2029,7 +2034,9 @@ internal static class CameraMuteController
 
         if (paths.Count > 0)
         {
-            if (!hardPnp && ShouldUseCameraBiosSpoof())
+            if (!off && !string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel))
+                _ = TryRestoreSavedCameraBiosModel();
+            else if (!hardPnp && ShouldUseCameraBiosSpoof())
                 _ = TryPrepareOrRestoreBiosSpoof(off, allowDirectWrite: true);
 
             bool anyWritten = false;
@@ -2049,7 +2056,7 @@ internal static class CameraMuteController
                 }
             }
 
-            if (!hardPnp && !off && IsWindowsPrivacyCameraDenied())
+            if (!off && IsWindowsPrivacyCameraDenied())
                 _ = TrySetWindowsPrivacyCameraDenied(false);
 
             if (!anyWritten && !pnpOk && lastEx is not null)
@@ -2057,6 +2064,8 @@ internal static class CameraMuteController
         }
         else if (!hardPnp && TrySetWindowsPrivacyCameraDenied(off))
         {
+            if (!off && !string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel))
+                _ = TryRestoreSavedCameraBiosModel();
             return;
         }
         else if (!pnpOk)
@@ -2065,6 +2074,13 @@ internal static class CameraMuteController
                 "Не удалось переключить устройство камеры.",
                 "Could not toggle the camera device.",
                 "无法切换摄像头设备。"));
+        }
+        else if (!off)
+        {
+            if (!string.IsNullOrWhiteSpace(HardwareSettings.ExperimentalCameraBiosSavedModel))
+                _ = TryRestoreSavedCameraBiosModel();
+            if (IsWindowsPrivacyCameraDenied())
+                _ = TrySetWindowsPrivacyCameraDenied(false);
         }
     }
 

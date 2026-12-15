@@ -4,13 +4,15 @@ internal sealed class BacklightScheduleService : IDisposable
 {
     private readonly SemaphoreSlim _applyLock = new(1, 1);
     private readonly System.Threading.Timer _timer;
+    private readonly Action<int>? _suppressFirmwareBacklightFeedback;
     private DateTime? _manualOverrideUntil;
     private volatile bool _isLidClosed;
     private int _resumeRestoreInFlight;
     private bool _disposed;
 
-    internal BacklightScheduleService()
+    internal BacklightScheduleService(Action<int>? suppressFirmwareBacklightFeedback = null)
     {
+        _suppressFirmwareBacklightFeedback = suppressFirmwareBacklightFeedback;
         _timer = new System.Threading.Timer(OnTimer, null, Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -51,11 +53,32 @@ internal sealed class BacklightScheduleService : IDisposable
                     return;
 
                 level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed);
+                if (!HardwareSettings.BacklightScheduleEnabled && level != KeyboardBacklightLevel.Off)
+                {
+                    var ps = SystemInformation.PowerStatus;
+                    bool lowBat = SmartBacklightService.ShouldTurnOffForLowBattery(
+                        ps.PowerLineStatus == PowerLineStatus.Online,
+                        (int)Math.Round(ps.BatteryLifePercent * 100f),
+                        HardwareSettings.SmartBacklightOffLowBattery);
+                    if (lowBat)
+                    {
+                        level = KeyboardBacklightLevel.Off;
+                    }
+                    else if (HardwareSettings.SmartBacklightAlsEnabled)
+                    {
+                        var reading = AmbientLightSensor.TryReadLux();
+                        var (_, offAbove) = SmartBacklightService.GetAlsHysteresisThresholds(HardwareSettings.SmartBacklightAlsThresholdLux);
+                        if (reading.HasReading && reading.Lux > offAbove)
+                            level = KeyboardBacklightLevel.Off;
+                    }
+                }
+
                 try
                 {
                     ushort hwTimeout = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
                         HardwareSettings.KeyboardBacklightTimeout,
                         HardwareSettings.SmartBacklightMouseWake);
+                    _suppressFirmwareBacklightFeedback?.Invoke(2500);
                     bool ok = await PrivilegedHardware.TryRunBacklightStateTaskSilentlyAsync(level, hwTimeout);
                     restored |= ok;
                     if (!ok)
@@ -153,6 +176,7 @@ internal sealed class BacklightScheduleService : IDisposable
                 bool applied = false;
                 if (force || HardwareSettings.KeyboardBacklight != level)
                 {
+                    _suppressFirmwareBacklightFeedback?.Invoke(2500);
                     if (level == KeyboardBacklightLevel.Off)
                     {
                         applied = await PrivilegedHardware.TryRunBacklightTaskAsync(level, elevation);

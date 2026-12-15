@@ -1,3 +1,31 @@
+## MagicTray v1.6.6
+
+Cross-module reliability & stability release: native Win32 tray icon fixing Windows 11 empty tooltip overlap, uniform rounded Control Deck cards with a soft left accent bar, instant audio output cycling + media hotkeys, awake-only dynamic NVML clock presets, unified CPU % / iGPU telemetry, and 35+ cross-module bug fixes.
+
+### Highlights (EN)
+- **Audio Output Cycling & Media Hotkeys (`AudioOutputSwitchService`, `CustomHotkeyManager`, `ToastPopup`):**
+  - Added `audio_output_cycle` to Custom Hotkeys and `Fn+F10/F11/F12`: rapidly switching outputs cycles in memory in 0 ms while committing the final choice via `IPolicyConfig` in the background (130 ms debounce, without waking sleeping `D3cold` dGPU), displaying an emphasized OSD list with a large active item.
+  - Added `media_play_pause`, `media_next_track`, and `media_prev_track` actions (`SendInput` x64-safe 40-byte `INPUT`) with readable `←/→/↑/↓` key labels, plus toast notifications for all 4 previously silent hotkeys (`lid_wake_toggle`, `kb_backlight_cycle`, `win_clear_clipboard`, `win_screenshot_clip`).
+- **Native Win32 `ShellTrayIcon`, Telemetry Order & Control Deck Polish:**
+  - Replaced `WinForms.NotifyIcon` with `Shell_NotifyIconW` (`NOTIFYICON_VERSION_4`), omitting `NIF_SHOWTIP` whenever the custom hover telemetry card is enabled so Windows 11 no longer shows an empty micro-tooltip over the card.
+  - Added passive `CPU %` load (`GetSystemTimes`), Intel/AMD `Energy Meter` iGPU power discovery (`PdhExpandWildCardPathW`), unified `°C → % → W` metric order across all rows, `650 ms` hover tooltip dwell delay, a distinct tray constructor footer icon, **4** curated dynamic vector tray icons (`Classic "M"`, `Matryoshka`, `Giant Panda`, `Liberty Torch`), and uniform-width rounded Control Deck cards with a soft left accent stripe.
+- **Profiles, NVML Clock Cap & Cross-Module Stability:**
+  - Raised NVML GPU core clock cap ceiling to `3600 MHz` with awake-only `nvmlDeviceGetMaxClockInfo` preset discovery; updated `"Recommended for my laptop"` presets (`ProfileTrigger.None` by default, `MaxPerformance` iGPU in Max/Gaming, adaptive Quiet CPU cap, confirmation prompt, and direct App Auto-Profiles shortcut).
+  - Resolved cross-module races in `MagicTrayContext`, `SystemProfileService`, `AppProfileService`, `BatteryProtectionService`, `SmartBacklightService`, `ClipboardHistoryService` (40-byte `INPUT` + false hotkey conflict fix), `FanNoiseDiagnosticsService` (COM Task Scheduler + async capture), `SystemHygieneService`, `DriverUpdateService`, `InternalDisplayController`, and combined Eye Care + Shadow Boost matrices.
+
+### Основные изменения (RU)
+- **Циклическое переключение аудиовыходов и медиа-хоткеи (`AudioOutputSwitchService`, `CustomHotkeyManager`, `ToastPopup`):**
+  - В пользовательские горячие клавиши и `Fn+F10/F11/F12` добавлено действие `audio_output_cycle`: мгновенный перебор активных выходов при серии нажатий (`0 мс` в памяти + фоновый `IPolicyConfig`), не пробуждающий спящую dGPU, и экранная подсказка с крупным выделением выбранного устройства.
+  - Добавлены команды `Воспроизведение / Пауза`, `Следующий трек`, `Предыдущий трек` (`←/→/↑/↓`), а также всплывающие уведомления для оставшихся тихих хоткеев (`lid_wake_toggle`, `kb_backlight_cycle`, `win_clear_clipboard`, `win_screenshot_clip`).
+- **Новый `ShellTrayIcon`, телеметрия и оформление Пульта:**
+  - Переход на нативный Win32 `Shell_NotifyIconW` (`NOTIFYICON_VERSION_4`) с отключением флага `NIF_SHOWTIP` убрал пустое системное микро-окошко Windows 11 поверх кастомной карточки трея.
+  - В карточку наведения добавлены `%` загрузки CPU, автопоиск счётчиков потребления встройки Intel/AMD (`Energy Meter`) и единый порядок показателей (`°C → % → Вт`), увеличена задержка подсказок (`650 мс`), отделён значок конструктора трея, подготовлены **4** проработанных динамических значка (`Классика «M»`, `Матрёшка`, `Панда`, `Факел Свободы`), а все карточки Пульта выровнены по единой ширине со скруглением и приглушённой полосой акцента слева.
+- **Профили, разгон dGPU и исправления взаимодействий:**
+  - Потолок частоты ядра dGPU расширен до `3600` МГц с автоподстройкой под карту без пробуждения из `D3cold`; обновлена кнопка «Подобрать под мой ноутбук» (без автотриггеров по умолчанию, `MaxPerformance` для iGPU в Максимум/Игровом, адаптивный тихий лимит CPU, подтверждение сброса и ссылка на автопрофили игр).
+  - Устранены межмодульные гонки и ошибки в профилях, автопрофилях игр, защите батареи, умной подсветке, буфере обмена (фикс размера `INPUT` и ложного «сочетание занято»), диагностике шума (`Schedule.Service` через COM), гигиене, драйверах и совместной матрице `Защита глаз + Тени`.
+
+---
+
 ## MagicTray v1.6.5
 
 App Auto-Profiles 2.0: link per-app overrides cleanly with System Profiles, support integrated GPU / BIOS modes / refresh rate / FPS cap / Shadow Boost, hide unsupported hardware options, and eliminate conflicts with System Profile triggers.

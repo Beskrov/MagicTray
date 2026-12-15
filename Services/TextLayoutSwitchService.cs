@@ -21,8 +21,8 @@ internal enum TargetKeyboardLayout
 /// </summary>
 internal sealed class TextLayoutSwitchService : IDisposable
 {
-    private const int LayoutHotkeyId = 0x509B;
-    private const int CaseHotkeyId = 0x509C;
+    internal const int LayoutHotkeyId = 0x509B;
+    internal const int CaseHotkeyId = 0x509C;
 
     private const uint ModAlt = 0x0001;
     private const uint ModControl = 0x0002;
@@ -413,12 +413,12 @@ internal sealed class TextLayoutSwitchService : IDisposable
         if (_disposed)
             return false;
 
-        if (id == LayoutHotkeyId)
+        if (id == LayoutHotkeyId && _layoutRegistered)
         {
             TriggerLayoutConvert();
             return true;
         }
-        if (id == CaseHotkeyId)
+        if (id == CaseHotkeyId && _caseRegistered)
         {
             TriggerCaseCycle();
             return true;
@@ -436,6 +436,7 @@ internal sealed class TextLayoutSwitchService : IDisposable
             return;
 
         ClipboardSnapshot? savedClipboard = null;
+        bool clipboardModified = false;
         try
         {
             if (IsForegroundWindowHigherIntegrity())
@@ -457,6 +458,8 @@ internal sealed class TextLayoutSwitchService : IDisposable
             SendKeyChord(VkControl, VkC);
 
             bool copied = await WaitClipboardSequenceChangeAsync(seq0, 280);
+            if (GetClipboardSequenceNumber() != seq0)
+                clipboardModified = true;
             if (!copied && HardwareSettings.TextLayoutLastWordFallback)
             {
                 SendCtrlShiftLeft();
@@ -464,6 +467,8 @@ internal sealed class TextLayoutSwitchService : IDisposable
                 uint seq1 = GetClipboardSequenceNumber();
                 SendKeyChord(VkControl, VkC);
                 copied = await WaitClipboardSequenceChangeAsync(seq1, 280);
+                if (GetClipboardSequenceNumber() != seq1)
+                    clipboardModified = true;
             }
 
             if (!copied || !Clipboard.ContainsText())
@@ -485,6 +490,7 @@ internal sealed class TextLayoutSwitchService : IDisposable
                 return;
             }
 
+            clipboardModified = true;
             SetClipboardTextNoHistory(converted);
             await Task.Delay(30);
             SendKeyChord(VkControl, VkV);
@@ -501,7 +507,8 @@ internal sealed class TextLayoutSwitchService : IDisposable
         {
             if (savedClipboard is not null)
             {
-                RestoreClipboardSnapshot(savedClipboard);
+                if (clipboardModified && !savedClipboard.CaptureFailed)
+                    RestoreClipboardSnapshot(savedClipboard);
                 savedClipboard.Dispose();
             }
             Interlocked.Exchange(ref _busy, 0);
@@ -685,6 +692,8 @@ internal sealed class TextLayoutSwitchService : IDisposable
         public string? Text { get; init; }
         public Bitmap? Image { get; init; }
         public StringCollection? FileDropList { get; init; }
+        public bool WasEmpty { get; init; }
+        public bool CaptureFailed { get; init; }
 
         public void Dispose() => Image?.Dispose();
     }
@@ -703,11 +712,19 @@ internal sealed class TextLayoutSwitchService : IDisposable
             }
             if (Clipboard.ContainsFileDropList())
                 return new ClipboardSnapshot { FileDropList = Clipboard.GetFileDropList() };
+
+            var dataObj = Clipboard.GetDataObject();
+            bool hasOtherFormats = dataObj is not null && dataObj.GetFormats(autoConvert: false).Length > 0;
+            return new ClipboardSnapshot
+            {
+                WasEmpty = !hasOtherFormats,
+                CaptureFailed = hasOtherFormats
+            };
         }
         catch
         {
+            return new ClipboardSnapshot { CaptureFailed = true };
         }
-        return new ClipboardSnapshot();
     }
 
     private static void SetClipboardTextNoHistory(string text)
@@ -755,7 +772,8 @@ internal sealed class TextLayoutSwitchService : IDisposable
                 Clipboard.SetDataObject(data, copy: true);
                 return;
             }
-            Clipboard.Clear();
+            if (snapshot.WasEmpty)
+                Clipboard.Clear();
         }
         catch
         {

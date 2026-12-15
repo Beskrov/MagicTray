@@ -164,6 +164,8 @@ internal sealed class TrayCommandPopup : Form
     private readonly Action _openFnKeys;
     private readonly Action<ApplicationUpdate> _installUpdate;
     private readonly Action? _onToggleBackgroundMode;
+    private readonly Action<bool>? _onDgpuManualToggled;
+    private readonly Action? _onAutoPowerDisabled;
 
     internal const int TabCount = 6;
     internal const int HotkeysTabIndex = 4;
@@ -565,6 +567,8 @@ internal sealed class TrayCommandPopup : Form
         _openFnKeys = static () => { };
         _installUpdate = static _ => { };
         _onToggleBackgroundMode = null;
+        _onDgpuManualToggled = null;
+        _onAutoPowerDisabled = null;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
@@ -647,7 +651,9 @@ internal sealed class TrayCommandPopup : Form
         Action openFnKeys,
         Action<ApplicationUpdate> installUpdate,
         bool initialPinned = false,
-        Action? onToggleBackgroundMode = null)
+        Action? onToggleBackgroundMode = null,
+        Action<bool>? onDgpuManualToggled = null,
+        Action? onAutoPowerDisabled = null)
     {
         _activeTab = Math.Clamp(initialTab, 0, TabCount - 1);
         _pinned = initialPinned;
@@ -670,6 +676,8 @@ internal sealed class TrayCommandPopup : Form
         _openFnKeys = openFnKeys;
         _installUpdate = installUpdate;
         _onToggleBackgroundMode = onToggleBackgroundMode;
+        _onDgpuManualToggled = onDgpuManualToggled;
+        _onAutoPowerDisabled = onAutoPowerDisabled;
 
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
@@ -826,7 +834,9 @@ internal sealed class TrayCommandPopup : Form
         Action openAppProfiles,
         Action openFnKeys,
         Action<ApplicationUpdate> installUpdate,
-        Action? onToggleBackgroundMode = null)
+        Action? onToggleBackgroundMode = null,
+        Action<bool>? onDgpuManualToggled = null,
+        Action? onAutoPowerDisabled = null)
     {
         if (_instance is { IsDisposed: false, Disposing: false, _closePending: false } existing)
         {
@@ -852,7 +862,8 @@ internal sealed class TrayCommandPopup : Form
         var popup = new TrayCommandPopup(
             initialTab, profiles, smartBacklight, schedule, batteryProtection, keepAwake, clipboard, circleSearch, textLayout,
             updateTrayIcon, notify, openDrivers, openConstructor, openHelp, openHotkeys, openAppProfiles, openFnKeys,
-            installUpdate, initialPinned: false, onToggleBackgroundMode: onToggleBackgroundMode);
+            installUpdate, initialPinned: false, onToggleBackgroundMode: onToggleBackgroundMode,
+            onDgpuManualToggled: onDgpuManualToggled, onAutoPowerDisabled: onAutoPowerDisabled);
         _instance = popup;
         popup.ExtendAutoCloseSuppression(350);
         try
@@ -870,7 +881,8 @@ internal sealed class TrayCommandPopup : Form
         }
     }
 
-    internal static string BuildRestartElevatedArgs(int currentPid) => $"--restart-after {currentPid}";
+    internal static string BuildRestartElevatedArgs(int currentPid)
+        => AppPaths.AppendPortableArg($"--restart-after {currentPid}");
 
     internal static PopupTabPosition NextTabPosition(PopupTabPosition current) => current switch
     {
@@ -1265,7 +1277,7 @@ internal sealed class TrayCommandPopup : Form
 
     private int GetCardInnerWidth() => Math.Max(
         ThemePalette.Scale(this, 260),
-        GetCardWidth() - ThemePalette.Scale(this, 20));
+        GetCardWidth() - ThemePalette.Scale(this, 24));
 
     private void SyncUpdateBadge()
     {
@@ -1293,15 +1305,17 @@ internal sealed class TrayCommandPopup : Form
     private Panel MakeCard(string title, params Control[] controls)
     {
         int cardW = GetCardWidth();
-        var card = new Panel
+        var card = new DeckCardPanel
         {
-            Tag = "card",
+            Tag = "deck-card",
             BorderStyle = BorderStyle.None,
             Width = cardW,
+            MinimumSize = new Size(cardW, 0),
+            MaximumSize = new Size(cardW, 0),
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = ThemePalette.ScalePadding(this, 10, 6, 10, 6),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
+            Padding = ThemePalette.ScalePadding(this, 13, 8, 11, 8),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 7)
         };
         int innerW = Math.Max(ThemePalette.Scale(this, 240), cardW - card.Padding.Horizontal);
         var flow = new FlowLayoutPanel
@@ -1455,7 +1469,7 @@ internal sealed class TrayCommandPopup : Form
         SuspendLayout();
         try
         {
-        _tip = new ToolTip { AutoPopDelay = 16000, InitialDelay = 250, ReshowDelay = 100, ShowAlways = true };
+        _tip = new ToolTip { AutoPopDelay = 16000, InitialDelay = 650, ReshowDelay = 250, ShowAlways = true };
         var hw = HardwareCapabilities.Current;
         _hw = hw;
 
@@ -2336,6 +2350,24 @@ internal sealed class TrayCommandPopup : Form
                     RunModalChild(() => ShowOwnedMessageBox(L.T("Нельзя отключить NVIDIA: к видеокарте подключён активный монитор.", "Cannot disable NVIDIA: active monitor connected.", "无法关闭 NVIDIA：有外接显示器正连接。"), "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Warning));
                     return;
                 }
+                if (!target)
+                {
+                    var activeApps = await Task.Run(GpuController.GetActiveGpuProcessInfos);
+                    if (IsDisposed || Disposing || _closePending || tglDgpu.IsDisposed) return;
+                    if (activeApps.Count > 0)
+                    {
+                        bool proceed = false;
+                        RunModalChild(() => proceed = GpuController.ConfirmAndTerminateActive3DApps(activeApps));
+                        if (IsDisposed || Disposing || _closePending || tglDgpu.IsDisposed) return;
+                        if (!proceed)
+                        {
+                            tglDgpu.Checked = true;
+                            SyncDgpuLabel(true);
+                            tglDgpu.Enabled = true;
+                            return;
+                        }
+                    }
+                }
                 if (IsDisposed || Disposing || _closePending) return;
 
                 bool ok = false;
@@ -2345,12 +2377,18 @@ internal sealed class TrayCommandPopup : Form
                     {
                         ok = true;
                         HardwareSettings.ManualDgpuDisabled = !target;
-                        if (!target && HardwareSettings.HunterModeActive)
+                        if (!target)
                         {
-                            HardwareSettings.HunterModeActive = false;
-                            HardwareSettings.PowerUnlock = true;
-                            HardwareSettings.PerformanceModeActive = true;
+                            GpuOverclockController.ClearCachedOffsets();
+                            if (HardwareSettings.HunterModeActive)
+                            {
+                                bool isFiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
+                                BiosPowerModeController.SyncStateFromRawCode(
+                                    isFiveMode ? (byte)0 : (byte)(PerformanceModePolicy.CanEnable(out _) ? 1 : 0),
+                                    isFiveMode);
+                            }
                         }
+                        _onDgpuManualToggled?.Invoke(target);
                         GpuController.PrimeDgpuStateCache(target);
                         _notify(target ? L.T("dGPU включена", "dGPU enabled", "独立显卡已开启") : L.T("dGPU отключена", "dGPU disabled", "独立显卡已关闭"));
                     });
@@ -2983,19 +3021,21 @@ internal sealed class TrayCommandPopup : Form
             bool fpsTouched = false;
             cmbFps.SelectedIndexChanged += (_, _) => fpsTouched = true;
 
+            int[] clockLimitPresets = GpuOverclockController.GetEffectiveClockLimitPresetsMhz(
+                GpuOverclockController.LastKnownClockLimitMhz > 0 ? GpuOverclockController.LastKnownClockLimitMhz : null);
             var cmbClockCap = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Enabled = dgpuOn, Margin = ThemePalette.ScalePadding(this, 0, 1, 6, 2) };
             int clockIdx = 0;
-            for (int i = 0; i < GpuOverclockController.ClockLimitPresetsMhz.Length; i++)
+            for (int i = 0; i < clockLimitPresets.Length; i++)
             {
-                int mhz = GpuOverclockController.ClockLimitPresetsMhz[i];
+                int mhz = clockLimitPresets[i];
                 cmbClockCap.Items.Add(mhz == 0 ? L.T("Авто (без лимита)", "Auto (unlimited)", "自动（无上限）") : $"≤ {mhz} {L.T("МГц", "MHz", "MHz")}");
                 if (mhz == GpuOverclockController.LastKnownClockLimitMhz) clockIdx = i;
             }
             cmbClockCap.Width = ThemePalette.MeasureComboWidth(cmbClockCap, this, 132);
             cmbClockCap.SelectedIndex = clockIdx;
             bool clockCapTouched = false;
-            int SelectedClockCapMhz() => cmbClockCap.SelectedIndex > 0 && cmbClockCap.SelectedIndex < GpuOverclockController.ClockLimitPresetsMhz.Length
-                ? GpuOverclockController.ClockLimitPresetsMhz[cmbClockCap.SelectedIndex]
+            int SelectedClockCapMhz() => cmbClockCap.SelectedIndex > 0 && cmbClockCap.SelectedIndex < clockLimitPresets.Length
+                ? clockLimitPresets[cmbClockCap.SelectedIndex]
                 : 0;
 
             var ocBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
@@ -3094,7 +3134,7 @@ internal sealed class TrayCommandPopup : Form
                     clockCapTouched = false;
                 }
                 int targetClockIdx = on
-                    ? Math.Max(0, Array.IndexOf(GpuOverclockController.ClockLimitPresetsMhz, GpuOverclockController.LastKnownClockLimitMhz))
+                    ? Math.Max(0, Array.IndexOf(clockLimitPresets, GpuOverclockController.LastKnownClockLimitMhz))
                     : 0;
                 int targetCoreStep = (on && targetClockIdx == 0) ? Math.Clamp(GpuOverclockController.LastKnownCoreMhz / coreStep, minCoreSteps, maxCoreSteps) : 0;
                 int targetMemStep = on ? Math.Clamp(GpuOverclockController.LastKnownMemMhz / memStep, minMemSteps, maxMemSteps) : 0;
@@ -3483,6 +3523,8 @@ internal sealed class TrayCommandPopup : Form
             using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
             {
                 GpuController.AutoPowerModeEnabled = cbAutoPower.Checked;
+                if (!cbAutoPower.Checked)
+                    _onAutoPowerDisabled?.Invoke();
                 GpuController.ApplyTurboBoostPolicy();
             }
         };
@@ -3826,7 +3868,10 @@ internal sealed class TrayCommandPopup : Form
             colorFlow.SuspendLayout();
             try
             {
+                var oldColorControls = colorFlow.Controls.Cast<Control>().ToArray();
                 colorFlow.Controls.Clear();
+                foreach (var oldCtrl in oldColorControls)
+                    oldCtrl.Dispose();
                 colorBtns.Clear();
 
                 var curPreset = ExtendedTools.DisplayColorManager.CurrentPreset;
@@ -5192,6 +5237,68 @@ internal sealed class TrayCommandPopup : Form
                     BackColor,
                     scale);
             }
+        }
+    }
+
+    private sealed class DeckCardPanel : Panel
+    {
+        internal DeckCardPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint
+                | ControlStyles.ResizeRedraw,
+                true);
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width < 12 || Height < 12)
+                return;
+
+            var g = e.Graphics;
+            var pal = ThemePalette.Current;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.Clear(pal.Background);
+
+            float dpiScale = Math.Max(1f, DeviceDpi / 96f);
+            float radius = 8f * dpiScale;
+            float accentBarW = Math.Max(3f, 3f * dpiScale);
+
+            var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            float d = Math.Min(Math.Min(rect.Width, rect.Height), Math.Max(2f, radius * 2f));
+            using var path = new System.Drawing.Drawing2D.GraphicsPath();
+            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+
+            using (var fillBr = new SolidBrush(pal.Surface))
+                g.FillPath(fillBr, path);
+
+            var saved = g.Save();
+            try
+            {
+                g.SetClip(path, System.Drawing.Drawing2D.CombineMode.Intersect);
+                using var barBr = new SolidBrush(Color.FromArgb(pal.IsDark ? 155 : 135, pal.Accent));
+                g.FillRectangle(barBr, 0f, 0f, accentBarW + 0.5f, Height);
+            }
+            finally
+            {
+                g.Restore(saved);
+            }
+
+            using var borderPen = new Pen(Color.FromArgb(pal.IsDark ? 120 : 155, pal.Border), 1f);
+            g.DrawPath(borderPen, path);
         }
     }
 }

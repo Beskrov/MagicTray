@@ -30,6 +30,11 @@ internal enum ToastIconKind
     FnLockOff,
     Screenshot,
     Display,
+    AudioSpeakers,
+    AudioHeadphones,
+    MediaPlayPause,
+    MediaNext,
+    MediaPrev,
     Warning
 }
 
@@ -51,6 +56,10 @@ internal sealed class ToastPopup : Form
     private int? _progressPercent;
     private Color? _accentOverride;
     private int _marqueePhase;
+    private bool _emphasizeMarkedLine;
+    private readonly List<StyledToastLine> _styledLines = [];
+
+    private readonly record struct StyledToastLine(string Text, Rectangle Bounds, bool IsFeatured);
 
     internal const int DefaultQuickDurationMs = 1700;
 
@@ -205,7 +214,8 @@ internal sealed class ToastPopup : Form
         int? progressPercent = null,
         Color? accentOverride = null,
         ToastIconKind icon = ToastIconKind.None,
-        ThemeColors? paletteOverride = null)
+        ThemeColors? paletteOverride = null,
+        bool emphasizeMarkedLine = false)
     {
         _palette = paletteOverride ?? ThemePalette.Current;
         _isDarkTheme = _palette.IsDark;
@@ -215,6 +225,7 @@ internal sealed class ToastPopup : Form
         _icon = isProgressMode ? ToastIconKind.None : icon;
         _progressPercent = progressPercent;
         _accentOverride = accentOverride;
+        _emphasizeMarkedLine = emphasizeMarkedLine;
         var colors = ResolveColors(_palette);
         AutoScaleMode = AutoScaleMode.Dpi;
         DoubleBuffered = true;
@@ -299,11 +310,16 @@ internal sealed class ToastPopup : Form
                 ? ThemePalette.ScalePadding(this, 56, 8, 12, 8)
                 : ThemePalette.ScalePadding(this, 12, 7, 12, 7);
         int minH = hasIcon ? ThemePalette.Scale(this, 50) : 0;
-        int maxTextWidth = ThemePalette.Scale(this, _isProgressMode ? 310 : (hasIcon ? 244 : 252));
+        int maxTextLogical = _isProgressMode
+            ? 310
+            : (_emphasizeMarkedLine ? 340 : (hasIcon && _text.Contains('\n') ? 296 : (hasIcon ? 244 : 252)));
+        int maxTextWidth = ThemePalette.Scale(this, maxTextLogical);
         bool showTitle = ShouldShowTitle(_title, _isProgressMode);
         int titleGap = showTitle && !string.IsNullOrEmpty(_text) ? Math.Max(1, ThemePalette.Scale(this, 2)) : 0;
 
         using var fonts = CreateDisposableFonts();
+        using var featuredFont = CreateScaledPixelFont(11.8f, FontStyle.Bold);
+        using var mutedFont = CreateScaledPixelFont(7.6f, FontStyle.Regular);
         using var measBmp = new Bitmap(1, 1);
         using var measGraphics = Graphics.FromImage(measBmp);
         measGraphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
@@ -320,9 +336,41 @@ internal sealed class ToastPopup : Form
         Size titleSize = showTitle && !string.IsNullOrWhiteSpace(_title)
             ? MeasureStringPx(measGraphics, _title, fonts.TitleFont, maxTextWidth, sf)
             : Size.Empty;
-        Size textSize = !string.IsNullOrEmpty(_text)
-            ? MeasureStringPx(measGraphics, _text, fonts.BodyFont, maxTextWidth, sf)
-            : Size.Empty;
+
+        _styledLines.Clear();
+        Size textSize = Size.Empty;
+        var stagedLines = new List<(string Text, Size Size, bool IsFeatured)>();
+        if (_emphasizeMarkedLine && !string.IsNullOrEmpty(_text))
+        {
+            int pillPadX = ThemePalette.Scale(this, 6);
+            int pillPadY = ThemePalette.Scale(this, 3);
+            int lineGap = Math.Max(1, ThemePalette.Scale(this, 2));
+            int totalH = 0;
+            int maxW = 0;
+            foreach (string raw in _text.Split('\n'))
+            {
+                string line = raw.TrimEnd('\r');
+                if (line.Length == 0)
+                    continue;
+                bool isFeatured = line.StartsWith("▸ ", StringComparison.Ordinal);
+                Font f = isFeatured ? featuredFont : mutedFont;
+                int availW = isFeatured ? Math.Max(40, maxTextWidth - pillPadX * 2) : maxTextWidth;
+                Size sz = MeasureStringPx(measGraphics, line, f, availW, sf);
+                int boxW = isFeatured ? Math.Min(maxTextWidth, sz.Width + pillPadX * 2) : Math.Min(maxTextWidth, sz.Width);
+                int boxH = isFeatured ? sz.Height + pillPadY * 2 : sz.Height;
+                if (stagedLines.Count > 0)
+                    totalH += lineGap;
+                totalH += boxH;
+                maxW = Math.Max(maxW, boxW);
+                stagedLines.Add((line, new Size(boxW, boxH), isFeatured));
+            }
+            if (stagedLines.Count > 0)
+                textSize = new Size(maxW, totalH);
+        }
+        else if (!string.IsNullOrEmpty(_text))
+        {
+            textSize = MeasureStringPx(measGraphics, _text, fonts.BodyFont, maxTextWidth, sf);
+        }
 
         int contentW = Math.Max(1, Math.Min(maxTextWidth, Math.Max(titleSize.Width, textSize.Width)));
         int contentH = Math.Max(1, titleSize.Height + titleGap + textSize.Height);
@@ -341,8 +389,27 @@ internal sealed class ToastPopup : Form
             : Rectangle.Empty;
         _textPanelBounds = new Rectangle(pad.Left, textTop, contentW, contentH);
 
+        if (stagedLines.Count > 0)
+        {
+            int lineGap = Math.Max(1, ThemePalette.Scale(this, 2));
+            int yCursor = bodyTop;
+            foreach (var item in stagedLines)
+            {
+                int rowW = item.IsFeatured ? contentW : item.Size.Width;
+                _styledLines.Add(new StyledToastLine(item.Text, new Rectangle(pad.Left, yCursor, rowW, item.Size.Height), item.IsFeatured));
+                yCursor += item.Size.Height + lineGap;
+            }
+        }
+
         if (ClientSize.Width != clientW || ClientSize.Height != clientH)
             ClientSize = new Size(clientW, clientH);
+    }
+
+    private Font CreateScaledPixelFont(float logicalPointSize, FontStyle style)
+    {
+        float dpiScale = Math.Max(1f, DeviceDpi / 96f);
+        float px = logicalPointSize * (96f / 72f) * dpiScale;
+        return new Font("Segoe UI", px, style, GraphicsUnit.Pixel);
     }
 
     private sealed class DisposableFontPair(Font titleFont, Font bodyFont) : IDisposable
@@ -396,7 +463,46 @@ internal sealed class ToastPopup : Form
                 e.Graphics.DrawString(_title, fonts.TitleFont, titleBrush, _titleBounds, sf);
             }
 
-            if (!string.IsNullOrEmpty(_text) && _textBounds.Width > 0 && _textBounds.Height > 0)
+            if (_emphasizeMarkedLine && _styledLines.Count > 0)
+            {
+                using var featuredFont = CreateScaledPixelFont(11.8f, FontStyle.Bold);
+                using var mutedFont = CreateScaledPixelFont(7.6f, FontStyle.Regular);
+                using var titleBrush = new SolidBrush(colors.Title);
+                using var mutedBrush = new SolidBrush(_palette.MutedForeground);
+                using var pillFill = new SolidBrush(Color.FromArgb(_palette.IsDark ? 42 : 24, accent));
+                using var pillPen = new Pen(Color.FromArgb(_palette.IsDark ? 92 : 66, accent), 1f);
+                int pillPadX = ThemePalette.Scale(this, 6);
+
+                foreach (var item in _styledLines)
+                {
+                    if (item.IsFeatured)
+                    {
+                        using var pillPath = CreateRoundedRectPath(
+                            item.Bounds.X, item.Bounds.Y,
+                            Math.Max(4, item.Bounds.Width - 1), Math.Max(4, item.Bounds.Height - 1),
+                            ThemePalette.Scale(this, 5));
+                        e.Graphics.FillPath(pillFill, pillPath);
+                        e.Graphics.DrawPath(pillPen, pillPath);
+
+                        using var lineFmt = new StringFormat(StringFormatFlags.LineLimit)
+                        {
+                            HotkeyPrefix = HotkeyPrefix.None,
+                            LineAlignment = StringAlignment.Center
+                        };
+                        var inner = new Rectangle(
+                            item.Bounds.X + pillPadX,
+                            item.Bounds.Y,
+                            Math.Max(1, item.Bounds.Width - pillPadX * 2),
+                            item.Bounds.Height);
+                        e.Graphics.DrawString(item.Text, featuredFont, titleBrush, inner, lineFmt);
+                    }
+                    else
+                    {
+                        e.Graphics.DrawString(item.Text, mutedFont, mutedBrush, item.Bounds, sf);
+                    }
+                }
+            }
+            else if (!string.IsNullOrEmpty(_text) && _textBounds.Width > 0 && _textBounds.Height > 0)
             {
                 using var textBrush = new SolidBrush(showTitle ? colors.Body : colors.Title);
                 e.Graphics.DrawString(_text, fonts.BodyFont, textBrush, _textBounds, sf);
@@ -705,6 +811,72 @@ internal sealed class ToastPopup : Form
                     g.DrawLine(pen, cx - w * 0.16f, y + h * 0.77f, cx + w * 0.16f, y + h * 0.77f);
                     break;
                 }
+                case ToastIconKind.AudioSpeakers:
+                {
+                    PointF[] cone =
+                    [
+                        new(x + w * 0.20f, y + h * 0.41f),
+                        new(x + w * 0.34f, y + h * 0.41f),
+                        new(x + w * 0.50f, y + h * 0.24f),
+                        new(x + w * 0.50f, y + h * 0.76f),
+                        new(x + w * 0.34f, y + h * 0.59f),
+                        new(x + w * 0.20f, y + h * 0.59f)
+                    ];
+                    g.FillPolygon(softFillBrush, cone);
+                    g.DrawPolygon(pen, cone);
+                    float arcX = x + w * 0.48f;
+                    g.DrawArc(pen, arcX - w * 0.11f, cy - h * 0.16f, w * 0.24f, h * 0.32f, -55f, 110f);
+                    g.DrawArc(pen, arcX - w * 0.16f, cy - h * 0.28f, w * 0.40f, h * 0.56f, -55f, 110f);
+                    break;
+                }
+                case ToastIconKind.AudioHeadphones:
+                {
+                    g.DrawArc(pen, x + w * 0.22f, y + h * 0.22f, w * 0.56f, h * 0.56f, 180f, 180f);
+                    using var leftCup = CreateRoundedRectPath(x + w * 0.20f, y + h * 0.48f, w * 0.17f, h * 0.28f, w * 0.06f);
+                    using var rightCup = CreateRoundedRectPath(x + w * 0.63f, y + h * 0.48f, w * 0.17f, h * 0.28f, w * 0.06f);
+                    g.FillPath(softFillBrush, leftCup);
+                    g.FillPath(softFillBrush, rightCup);
+                    g.DrawPath(pen, leftCup);
+                    g.DrawPath(pen, rightCup);
+                    break;
+                }
+                case ToastIconKind.MediaPlayPause:
+                {
+                    PointF[] tri =
+                    [
+                        new(x + w * 0.21f, y + h * 0.28f),
+                        new(x + w * 0.49f, cy),
+                        new(x + w * 0.21f, y + h * 0.72f)
+                    ];
+                    g.FillPolygon(fillBrush, tri);
+                    g.DrawLine(pen, x + w * 0.61f, y + h * 0.30f, x + w * 0.61f, y + h * 0.70f);
+                    g.DrawLine(pen, x + w * 0.76f, y + h * 0.30f, x + w * 0.76f, y + h * 0.70f);
+                    break;
+                }
+                case ToastIconKind.MediaNext:
+                {
+                    PointF[] tri =
+                    [
+                        new(x + w * 0.25f, y + h * 0.27f),
+                        new(x + w * 0.59f, cy),
+                        new(x + w * 0.25f, y + h * 0.73f)
+                    ];
+                    g.FillPolygon(fillBrush, tri);
+                    g.DrawLine(pen, x + w * 0.71f, y + h * 0.28f, x + w * 0.71f, y + h * 0.72f);
+                    break;
+                }
+                case ToastIconKind.MediaPrev:
+                {
+                    g.DrawLine(pen, x + w * 0.29f, y + h * 0.28f, x + w * 0.29f, y + h * 0.72f);
+                    PointF[] tri =
+                    [
+                        new(x + w * 0.75f, y + h * 0.27f),
+                        new(x + w * 0.41f, cy),
+                        new(x + w * 0.75f, y + h * 0.73f)
+                    ];
+                    g.FillPolygon(fillBrush, tri);
+                    break;
+                }
                 case ToastIconKind.PowerWarning:
                 case ToastIconKind.Warning:
                 default:
@@ -769,7 +941,13 @@ internal sealed class ToastPopup : Form
         Location = ComputeCornerLocation(wa, Size, margin, deck);
     }
 
-    private void UpdateQuickContent(string title, string text, ToastIconKind icon, Color? accentOverride, int durationMs)
+    private void UpdateQuickContent(
+        string title,
+        string text,
+        ToastIconKind icon,
+        Color? accentOverride,
+        int durationMs,
+        bool emphasizeMarkedLine = false)
     {
         if (IsDisposed)
             return;
@@ -778,6 +956,7 @@ internal sealed class ToastPopup : Form
         _accentOverride = accentOverride;
         _title = title ?? string.Empty;
         _text = text ?? string.Empty;
+        _emphasizeMarkedLine = emphasizeMarkedLine;
 
         _closeTimer.Stop();
         _closeTimer.Interval = Math.Max(800, durationMs);
@@ -896,7 +1075,8 @@ internal sealed class ToastPopup : Form
         string text,
         ToastIconKind icon,
         Color? accentOverride = null,
-        int durationMs = DefaultQuickDurationMs)
+        int durationMs = DefaultQuickDurationMs,
+        bool emphasizeMarkedLine = false)
     {
         if (string.IsNullOrWhiteSpace(text) && !ShouldShowTitle(title, isProgressMode: false))
             return;
@@ -910,12 +1090,12 @@ internal sealed class ToastPopup : Form
                 if (_current is { IsDisposed: false } existing
                     && existing._isDarkTheme == ThemePalette.Current.IsDark)
                 {
-                    existing.UpdateQuickContent(title, text, icon, accentOverride, durationMs);
+                    existing.UpdateQuickContent(title, text, icon, accentOverride, durationMs, emphasizeMarkedLine);
                     return;
                 }
 
                 _current?.Close();
-                _current = new ToastPopup(title, text, durationMs, isProgressMode: false, progressPercent: null, accentOverride: accentOverride, icon: icon);
+                _current = new ToastPopup(title, text, durationMs, isProgressMode: false, progressPercent: null, accentOverride: accentOverride, icon: icon, emphasizeMarkedLine: emphasizeMarkedLine);
                 _current.ShowNoActivate();
             }
             catch { }
@@ -923,9 +1103,12 @@ internal sealed class ToastPopup : Form
 
         if (GpuController.UiInvoke is not null)
             GpuController.UiInvoke(showAction);
-        else
+        else if (CanShowDirectlyOnCurrentThread())
             showAction();
     }
+
+    private static bool CanShowDirectlyOnCurrentThread()
+        => Thread.CurrentThread.GetApartmentState() == ApartmentState.STA && Application.MessageLoop;
 
     internal static void ShowProgress(string title, string text, int? progressPercent = null)
     {
@@ -948,7 +1131,7 @@ internal sealed class ToastPopup : Form
 
         if (GpuController.UiInvoke is not null)
             GpuController.UiInvoke(updateAction);
-        else
+        else if (CanShowDirectlyOnCurrentThread())
             updateAction();
     }
 
@@ -979,7 +1162,7 @@ internal sealed class ToastPopup : Form
 
         if (GpuController.UiInvoke is not null)
             GpuController.UiInvoke(completeAction);
-        else
+        else if (CanShowDirectlyOnCurrentThread())
             completeAction();
     }
 
@@ -1004,6 +1187,7 @@ internal sealed class ToastPopup : Form
         bool isProgressMode = false,
         int? progressPercent = null,
         ToastIconKind icon = ToastIconKind.None,
-        ThemeColors? paletteOverride = null)
-        => new(title, text, DefaultQuickDurationMs, isProgressMode, progressPercent, accentOverride: null, icon: icon, paletteOverride: paletteOverride);
+        ThemeColors? paletteOverride = null,
+        bool emphasizeMarkedLine = false)
+        => new(title, text, DefaultQuickDurationMs, isProgressMode, progressPercent, accentOverride: null, icon: icon, paletteOverride: paletteOverride, emphasizeMarkedLine: emphasizeMarkedLine);
 }

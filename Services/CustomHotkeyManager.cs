@@ -47,6 +47,68 @@ internal static class CustomHotkeyManager
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern uint SHEmptyRecycleBinW(IntPtr hwnd, string? pszRootPath, uint dwFlags);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, MediaInput[] pInputs, int cbSize);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MediaInput
+    {
+        public uint Type;
+        public MediaInputUnion Union;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    internal struct MediaInputUnion
+    {
+        [FieldOffset(0)] public MediaMouseInput Mouse;
+        [FieldOffset(0)] public MediaKeybdInput Keyboard;
+        [FieldOffset(0)] public MediaHardwareInput Hardware;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MediaMouseInput
+    {
+        public int Dx;
+        public int Dy;
+        public uint MouseData;
+        public uint DwFlags;
+        public uint Time;
+        public UIntPtr DwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MediaKeybdInput
+    {
+        public ushort WVk;
+        public ushort WScan;
+        public uint DwFlags;
+        public uint Time;
+        public UIntPtr DwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MediaHardwareInput
+    {
+        public uint UMsg;
+        public ushort WParamL;
+        public ushort WParamH;
+    }
+
+    internal static int GetMediaInputStructSize() => Marshal.SizeOf<MediaInput>();
+
+    private static bool SendMediaVirtualKey(ushort vk)
+    {
+        const uint InputKeyboard = 1;
+        const uint KeyEventFExtendedKey = 0x0001;
+        const uint KeyEventFKeyUp = 0x0002;
+        var inputs = new MediaInput[]
+        {
+            new() { Type = InputKeyboard, Union = new MediaInputUnion { Keyboard = new MediaKeybdInput { WVk = vk, DwFlags = KeyEventFExtendedKey } } },
+            new() { Type = InputKeyboard, Union = new MediaInputUnion { Keyboard = new MediaKeybdInput { WVk = vk, DwFlags = KeyEventFExtendedKey | KeyEventFKeyUp } } }
+        };
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<MediaInput>()) > 0;
+    }
+
     internal sealed class HotkeyEntry
     {
         public uint Modifiers { get; set; }
@@ -96,6 +158,10 @@ internal static class CustomHotkeyManager
         new("camera_mute_toggle", L.T("Камера: Шторка приватности (вкл/выкл F8)", "Camera: Privacy shutter toggle (F8)", "摄像头：隐私开关切换 (F8)")),
         new("wifi_toggle", L.T("Сеть: Wi-Fi (вкл/выкл)", "Network: Wi-Fi (toggle)", "网络：Wi-Fi（开/关）")),
         new("spatial_audio_toggle", L.T("Звук: Пространственный звук Honor (вкл/выкл)", "Audio: Honor Spatial Audio (toggle)", "音频：荣耀空间音频（开关）")),
+        new("audio_output_cycle", L.T("Звук: Переключить устройство вывода (цикл + OSD)", "Audio: Switch output device (cycle + OSD)", "音频：循环切换输出设备（含屏幕提示）")),
+        new("media_play_pause", L.T("Медиа: Воспроизведение / Пауза", "Media: Play / Pause", "媒体：播放 / 暂停")),
+        new("media_next_track", L.T("Медиа: Следующий трек", "Media: Next track", "媒体：下一曲")),
+        new("media_prev_track", L.T("Медиа: Предыдущий трек", "Media: Previous track", "媒体：上一曲")),
         new("refresh_rate_cycle", L.T("Экран: Переключить частоту (60 Гц ↔ макс. Гц)", "Display: Toggle refresh rate (60 Hz ↔ max Hz)", "屏幕：切换刷新率（60 Hz ↔ 最高）")),
         new("color_cycle", L.T("Цветовой профиль (Native → sRGB → DCI-P3)", "Color profile (Native → sRGB → DCI-P3)", "色彩配置（Native → sRGB → DCI-P3）")),
         new("comfort_display_cycle", L.T("Экран: Защита глаз / Электронная книга (цикл)", "Display: Eye care / E-book (cycle)", "屏幕：护眼 / 电子书模式（循环）")),
@@ -301,6 +367,7 @@ internal static class CustomHotkeyManager
         "charge_once_100", "charge_limit_cycle", "charge_turbo_toggle",
         "kb_backlight_cycle", "kb_als_toggle", "fn_lock_toggle",
         "touchpad_haptics_cycle", "mic_mute_toggle", "camera_mute_toggle", "spatial_audio_toggle",
+        "audio_output_cycle", "media_play_pause", "media_next_track", "media_prev_track",
         "refresh_rate_cycle", "color_cycle", "comfort_display_cycle", "shadow_boost_cycle",
         "toggle_builtin_display", "screen_off", "display_als_brightness_toggle", "display_drr_toggle",
         "open_dashboard", "keep_awake_toggle", "remote_work_toggle",
@@ -679,6 +746,7 @@ internal static class CustomHotkeyManager
                     return true;
                 case "win_clear_clipboard":
                     Clipboard.Clear();
+                    ToastPopup.Show("MagicTray", L.T("Буфер обмена очищен.", "Clipboard cleared.", "剪贴板已清空。"), ToastIconKind.None, durationMs: 1400);
                     return true;
                 case "win_snip":
                     StartupManager.LaunchNonElevated("ms-screenclip:");
@@ -691,6 +759,7 @@ internal static class CustomHotkeyManager
                         g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size);
                         Clipboard.SetImage(bmp);
                     }
+                    ToastPopup.Show("MagicTray", L.T("Скриншот скопирован в буфер обмена.", "Screenshot copied to clipboard.", "截图已复制到剪贴板。"), ToastIconKind.Screenshot, durationMs: 1500);
                     return true;
                 case "win_calc":
                     StartupManager.LaunchNonElevated("calc.exe");
@@ -727,6 +796,18 @@ internal static class CustomHotkeyManager
                     if (!string.IsNullOrWhiteSpace(entry.ExePath) && File.Exists(entry.ExePath))
                         StartupManager.LaunchNonElevated(entry.ExePath);
                     return true;
+                case "media_play_pause":
+                    if (SendMediaVirtualKey(0xB3))
+                        ToastPopup.Show("MagicTray", L.T("Воспроизведение / Пауза", "Play / Pause", "播放 / 暂停"), ToastIconKind.MediaPlayPause, durationMs: 1100);
+                    return true;
+                case "media_next_track":
+                    if (SendMediaVirtualKey(0xB0))
+                        ToastPopup.Show("MagicTray", L.T("Следующий трек", "Next track", "下一曲"), ToastIconKind.MediaNext, durationMs: 1100);
+                    return true;
+                case "media_prev_track":
+                    if (SendMediaVirtualKey(0xB1))
+                        ToastPopup.Show("MagicTray", L.T("Предыдущий трек", "Previous track", "上一曲"), ToastIconKind.MediaPrev, durationMs: 1100);
+                    return true;
                 default:
                     return false;
             }
@@ -756,6 +837,10 @@ internal static class CustomHotkeyManager
         Keys.Oemcomma => ",",
         Keys.OemPeriod => ".",
         Keys.OemQuestion => "/",
+        Keys.Left => "←",
+        Keys.Right => "→",
+        Keys.Up => "↑",
+        Keys.Down => "↓",
         >= Keys.D0 and <= Keys.D9 => ((char)('0' + (key - Keys.D0))).ToString(),
         >= Keys.NumPad0 and <= Keys.NumPad9 => $"Num {(int)(key - Keys.NumPad0)}",
         _ => key.ToString()

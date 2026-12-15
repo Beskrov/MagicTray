@@ -141,6 +141,7 @@ internal static class SafeModeService
             string args = safeMode
                 ? $"--restart-after {Environment.ProcessId} {SafeModeArg}"
                 : $"--restart-after {Environment.ProcessId}";
+            args = AppPaths.AppendPortableArg(args);
             Process.Start(new ProcessStartInfo(exe, args)
             {
                 UseShellExecute = false

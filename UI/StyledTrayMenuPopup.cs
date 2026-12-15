@@ -216,8 +216,8 @@ internal sealed class StyledTrayMenuPopup : Form
         _tip = new ToolTip
         {
             AutoPopDelay = 8000,
-            InitialDelay = 250,
-            ReshowDelay = 100,
+            InitialDelay = 650,
+            ReshowDelay = 250,
             ShowAlways = true
         };
 
@@ -1038,6 +1038,9 @@ internal sealed class StyledTrayMenuPopup : Form
         private float _scrollPx;
         private int _pauseTicks = 35;
         private bool _hovered;
+        private string? _cachedMeasureText;
+        private int _cachedMeasureDpi;
+        private float _cachedMeasureWidth;
 
         internal LiveTickerBar(IReadOnlyList<TickerItem> items, Action<TickerItem> onClick)
         {
@@ -1058,10 +1061,17 @@ internal sealed class StyledTrayMenuPopup : Form
 
         private float MeasureCurrentTextWidth(string text)
         {
+            int dpi = DeviceDpi;
+            if (dpi == _cachedMeasureDpi && string.Equals(text, _cachedMeasureText, StringComparison.Ordinal))
+                return _cachedMeasureWidth;
+
             using var g = CreateGraphics();
-            float scale = Math.Max(1f, DeviceDpi / 96f);
+            float scale = Math.Max(1f, dpi / 96f);
             using var f = new Font("Segoe UI", 11.2f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
-            return g.MeasureString(text, f).Width;
+            _cachedMeasureText = text;
+            _cachedMeasureDpi = dpi;
+            _cachedMeasureWidth = g.MeasureString(text, f).Width;
+            return _cachedMeasureWidth;
         }
 
         private void OnTick()
@@ -1147,7 +1157,7 @@ internal sealed class StyledTrayMenuPopup : Form
 
             float padX = 7f * scale;
             var clipRect = new RectangleF(padX, 0f, Math.Max(10f, Width - padX * 2f), Height);
-            var oldClip = g.Clip;
+            var gState = g.Save();
             g.SetClip(clipRect);
 
             using var f = new Font("Segoe UI", 11.2f * scale, item.IsWarning ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
@@ -1157,7 +1167,7 @@ internal sealed class StyledTrayMenuPopup : Form
             float y = Math.Max(0f, (Height - txtH) * 0.5f);
             g.DrawString(item.Text, f, txtBr, padX - _scrollPx, y);
 
-            g.Clip = oldClip;
+            g.Restore(gState);
         }
     }
 

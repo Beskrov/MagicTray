@@ -2568,7 +2568,7 @@ public class Wave2Tests
 
         Assert.False(DeckLayoutSettings.IsExperimentalAction("camera_mute_toggle"));
         Assert.False(DeckLayoutSettings.IsExperimentalAction("win_devmgmt"));
-        Assert.Equal(93, CustomHotkeyManager.BuildLocalizedActions().Length);
+        Assert.Equal(97, CustomHotkeyManager.BuildLocalizedActions().Length);
 
         var bareSupport = new DeckLayoutSettings.DeckSupportSnapshot(
             HasHonorWmi: false,

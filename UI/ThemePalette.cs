@@ -912,6 +912,13 @@ internal static class ThemePalette
                     }
                     break;
             case Panel or FlowLayoutPanel or TableLayoutPanel:
+                if (string.Equals(c.Tag as string, "deck-card", StringComparison.Ordinal))
+                {
+                    c.BackColor = palette.Background;
+                    c.ForeColor = palette.Foreground;
+                    c.Invalidate();
+                    break;
+                }
                 if (string.Equals(c.Tag as string, "card", StringComparison.Ordinal) || IsInsideCard(c))
                     c.BackColor = palette.Surface;
                 else

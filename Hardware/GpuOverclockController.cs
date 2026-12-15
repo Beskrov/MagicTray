@@ -109,19 +109,106 @@ internal static class GpuOverclockController
     internal static string LastKnownGpuName { get; private set; } = "";
     internal static int LastKnownCoreMhz { get; private set; }
     internal static int LastKnownMemMhz { get; private set; }
+    internal static int LastKnownMaxGraphicsClockMhz { get; private set; }
     internal static int LastKnownClockLimitMhz { get; private set; }
     internal static uint LastKnownFpsCap { get; private set; }
 
     internal static readonly int[] ClockLimitPresetsMhz = [0, 1200, 1500, 1800, 1950, 2100, 2250, 2400, 2550];
 
+    internal static int[] BuildClockLimitPresetsMhz(int maxGraphicsClockMhz)
+    {
+        if (maxGraphicsClockMhz is < 1200 or > 3600)
+            return [.. ClockLimitPresetsMhz];
+
+        var result = new SortedSet<int> { 0 };
+        foreach (int anchor in new[] { 1200, 1500, 1800 })
+        {
+            if (anchor < maxGraphicsClockMhz - 120)
+                result.Add(anchor);
+        }
+
+        int topStep = (int)Math.Floor(maxGraphicsClockMhz / 150.0) * 150;
+        for (int mhz = Math.Max(1950, topStep - 750); mhz <= topStep; mhz += 150)
+        {
+            if (mhz <= maxGraphicsClockMhz)
+                result.Add(mhz);
+        }
+
+        if (maxGraphicsClockMhz > topStep && maxGraphicsClockMhz - topStep >= 45)
+            result.Add(maxGraphicsClockMhz);
+
+        return [.. result];
+    }
+
+    internal static int[] GetEffectiveClockLimitPresetsMhz(int? includeExtraMhz = null)
+    {
+        if (LastKnownMaxGraphicsClockMhz <= 0)
+            TryProbeMaxGraphicsClockIfAwake();
+
+        int[] baseList = BuildClockLimitPresetsMhz(LastKnownMaxGraphicsClockMhz);
+        if (includeExtraMhz is int extra && extra > 0 && Array.IndexOf(baseList, extra) < 0)
+        {
+            var set = new SortedSet<int>(baseList) { ClampGpuClockLimitMhz(extra) };
+            return [.. set];
+        }
+        return baseList;
+    }
+
+    internal static bool TryProbeMaxGraphicsClockIfAwake()
+    {
+        if (!GpuController.HasDiscreteGpu()
+            || !GpuController.IsDgpuEnabled()
+            || GpuController.IsDgpuCurrentlySleeping())
+        {
+            return LastKnownMaxGraphicsClockMhz > 0;
+        }
+
+        bool initialized = false;
+        try
+        {
+            if (NvmlInit() != 0)
+                return false;
+            initialized = true;
+
+            if (NvmlDeviceGetHandleByIndex(0, out IntPtr dev) != 0 || dev == IntPtr.Zero)
+                return false;
+
+            if (NvmlDeviceGetMaxClockInfo(dev, 0u /* NVML_CLOCK_GRAPHICS */, out uint maxClock) == 0
+                && maxClock is >= 1200 and <= 3600)
+            {
+                LastKnownMaxGraphicsClockMhz = (int)maxClock;
+                return true;
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (initialized)
+            {
+                try { _ = NvmlShutdown(); } catch { }
+            }
+        }
+        return LastKnownMaxGraphicsClockMhz > 0;
+    }
+
     internal static int ClampGpuClockLimitMhz(int mhz)
-        => mhz <= 0 ? 0 : Math.Clamp(mhz, 900, 2700);
+        => mhz <= 0 ? 0 : Math.Clamp(mhz, 900, 3600);
 
     internal static void ClearCachedOffsets()
     {
         LastKnownCoreMhz = 0;
         LastKnownMemMhz = 0;
         LastKnownClockLimitMhz = 0;
+    }
+
+    internal static void UpdateCachedClockLimit(int maxClockMhz)
+    {
+        int clamped = ClampGpuClockLimitMhz(maxClockMhz);
+        LastKnownClockLimitMhz = clamped;
+        if (clamped > 0)
+            PendingClockLimitResetOnWake = false;
     }
 
     internal static void PrimeOffsetsForTest(int coreMhz, int memMhz)
@@ -160,6 +247,9 @@ internal static class GpuOverclockController
 
     [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceResetGpuLockedClocks")]
     private static extern int NvmlDeviceResetGpuLockedClocks(IntPtr device);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetMaxClockInfo")]
+    private static extern int NvmlDeviceGetMaxClockInfo(IntPtr device, uint clockType, out uint clockMHz);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvAPI_Initialize();
@@ -721,33 +811,55 @@ internal static class GpuOverclockController
         }
     }
     internal static bool PendingOcResetOnWake { get; private set; }
+    internal static bool PendingClockLimitResetOnWake { get; private set; }
 
     internal static void MarkPendingOcResetOnWake() => PendingOcResetOnWake = true;
 
     internal static void ClearPendingOcResetOnWake() => PendingOcResetOnWake = false;
 
+    internal static void MarkPendingClockLimitResetOnWake() => PendingClockLimitResetOnWake = true;
+
+    internal static void ClearPendingClockLimitResetOnWake() => PendingClockLimitResetOnWake = false;
+
     internal static bool FlushPendingOcResetIfAwake()
     {
-        if (!PendingOcResetOnWake)
+        if (!PendingOcResetOnWake && !PendingClockLimitResetOnWake)
             return false;
         if (!GpuController.HasDiscreteGpu() || !GpuController.IsDgpuEnabled() || GpuController.IsDgpuCurrentlySleeping())
             return false;
 
-        bool ok = PrivilegedHardware.TryRunGpuOcTaskSync(0, 0, Elevation.Never)
-            || (IsAdministrator() && TrySetOffsetsDirect(0, 0, out _));
-        if (ok)
+        bool anyOk = false;
+        if (PendingOcResetOnWake)
         {
-            PendingOcResetOnWake = false;
-            UpdateCachedOffsets(0, 0);
+            bool ocOk = PrivilegedHardware.TryRunGpuOcTaskSync(0, 0, Elevation.Never)
+                || (IsAdministrator() && TrySetOffsetsDirect(0, 0, out _));
+            if (ocOk)
+            {
+                PendingOcResetOnWake = false;
+                UpdateCachedOffsets(0, 0);
+                anyOk = true;
+            }
         }
-        return ok;
+
+        if (PendingClockLimitResetOnWake)
+        {
+            bool limOk = PrivilegedHardware.TryRunGpuClockLimitTaskSync(0, Elevation.Never)
+                || (IsAdministrator() && TrySetGpuClockLimitDirect(0, out _));
+            if (limOk)
+            {
+                PendingClockLimitResetOnWake = false;
+                UpdateCachedClockLimit(0);
+                anyOk = true;
+            }
+        }
+        return anyOk;
     }
 
     internal static void UpdateCachedOffsets(int coreMhz, int memMhz)
     {
-        LastKnownCoreMhz = Math.Max(0, coreMhz);
-        LastKnownMemMhz = Math.Max(0, memMhz);
-        if (coreMhz > 0 || memMhz > 0)
+        LastKnownCoreMhz = coreMhz;
+        LastKnownMemMhz = memMhz;
+        if (coreMhz != 0 || memMhz != 0)
             PendingOcResetOnWake = false;
     }
 
@@ -803,10 +915,13 @@ internal static class GpuOverclockController
             if (string.IsNullOrWhiteSpace(exePath))
                 return false;
 
+            string extraFlags = SafeModeService.IsSafeMode
+                ? $" {SafeModeService.SafeModeArg}"
+                : string.Empty;
             var psi = new ProcessStartInfo
             {
                 FileName = exePath,
-                Arguments = $"--set-gpu-oc {coreMhz},{memMhz}",
+                Arguments = AppPaths.AppendPortableArg($"--set-gpu-oc {coreMhz},{memMhz}{extraFlags}"),
                 UseShellExecute = true,
                 Verb = "runas",
                 WindowStyle = ProcessWindowStyle.Hidden
@@ -819,10 +934,7 @@ internal static class GpuOverclockController
             proc.WaitForExit(15000);
             status = proc.ExitCode;
             if (status == 0)
-            {
-                LastKnownCoreMhz = Math.Max(0, coreMhz);
-                LastKnownMemMhz = Math.Max(0, memMhz);
-            }
+                UpdateCachedOffsets(coreMhz, memMhz);
             return status == 0;
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -870,7 +982,7 @@ internal static class GpuOverclockController
 
             if (status == 0)
             {
-                LastKnownClockLimitMhz = clamped;
+                UpdateCachedClockLimit(clamped);
                 AppLog.Info(clamped == 0
                     ? "NVML ResetGpuLockedClocks: OK"
                     : $"NVML SetGpuLockedClocks(0, {clamped} MHz): OK");
@@ -902,7 +1014,7 @@ internal static class GpuOverclockController
 
         if (PrivilegedHardware.TryRunGpuClockLimitTaskSync(clamped, Elevation.Never))
         {
-            LastKnownClockLimitMhz = clamped;
+            UpdateCachedClockLimit(clamped);
             status = 0;
             return true;
         }
@@ -914,10 +1026,13 @@ internal static class GpuOverclockController
             if (string.IsNullOrWhiteSpace(exePath))
                 return false;
 
+            string extraFlags = SafeModeService.IsSafeMode
+                ? $" {SafeModeService.SafeModeArg}"
+                : string.Empty;
             var psi = new ProcessStartInfo
             {
                 FileName = exePath,
-                Arguments = $"--set-gpu-clock-limit {clamped}",
+                Arguments = AppPaths.AppendPortableArg($"--set-gpu-clock-limit {clamped}{extraFlags}"),
                 UseShellExecute = true,
                 Verb = "runas",
                 WindowStyle = ProcessWindowStyle.Hidden
@@ -930,7 +1045,7 @@ internal static class GpuOverclockController
             proc.WaitForExit(15000);
             status = proc.ExitCode;
             if (status == 0)
-                LastKnownClockLimitMhz = clamped;
+                UpdateCachedClockLimit(clamped);
             return status == 0;
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -1243,15 +1358,16 @@ internal static class GpuOverclockController
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(form, 0, 5, 8, 0)
         };
+        var clockLimitPresets = GetEffectiveClockLimitPresetsMhz(LastKnownClockLimitMhz > 0 ? LastKnownClockLimitMhz : null);
         var cmbClockLimit = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList
         };
         int curClockCap = LastKnownClockLimitMhz;
         int selectedClockIdx = 0;
-        for (int i = 0; i < ClockLimitPresetsMhz.Length; i++)
+        for (int i = 0; i < clockLimitPresets.Length; i++)
         {
-            int val = ClockLimitPresetsMhz[i];
+            int val = clockLimitPresets[i];
             cmbClockLimit.Items.Add(val == 0
                 ? L.T("Авто (без потолка)", "Auto (unlimited)", "自动（无上限）")
                 : $"≤ {val} {L.T("МГц", "MHz", "MHz")}");
@@ -1269,7 +1385,7 @@ internal static class GpuOverclockController
             trkCore.Enabled = caps.CoreEditable && !capActive;
             if (capActive)
             {
-                int capVal = cmbClockLimit.SelectedIndex < ClockLimitPresetsMhz.Length ? ClockLimitPresetsMhz[cmbClockLimit.SelectedIndex] : 0;
+                int capVal = cmbClockLimit.SelectedIndex < clockLimitPresets.Length ? clockLimitPresets[cmbClockLimit.SelectedIndex] : 0;
                 lblCoreVal.ForeColor = ThemePalette.Current.MutedForeground;
                 lblCoreVal.Font = ThemePalette.BaseFont;
                 lblCoreWarn.ForeColor = ThemePalette.Current.MutedForeground;
@@ -1296,8 +1412,8 @@ internal static class GpuOverclockController
         };
         btnClockLimitApply.Click += (_, _) =>
         {
-            int chosenMhz = cmbClockLimit.SelectedIndex >= 0 && cmbClockLimit.SelectedIndex < ClockLimitPresetsMhz.Length
-                ? ClockLimitPresetsMhz[cmbClockLimit.SelectedIndex]
+            int chosenMhz = cmbClockLimit.SelectedIndex >= 0 && cmbClockLimit.SelectedIndex < clockLimitPresets.Length
+                ? clockLimitPresets[cmbClockLimit.SelectedIndex]
                 : 0;
             if (TrySetGpuClockLimitWithElevation(chosenMhz, out int st))
             {

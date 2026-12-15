@@ -72,6 +72,7 @@ internal sealed class DriverManagerForm : Form
     private readonly Dictionary<(int ComponentId, string Version), string> _downloadedPaths = [];
     private LinkLabel? _applicationVersion;
     private ApplicationUpdate? _requestedApplicationUpdate;
+    private bool _downloadInProgress;
     private bool _isFormClosed;
 
     internal DriverManagerForm(Task<IReadOnlyList<DriverComponent>>? initialComponentsTask = null)
@@ -135,6 +136,7 @@ internal sealed class DriverManagerForm : Form
         _importButton.Click += async (_, _) => await RunUiActionAsync(ImportDriversAsync, "Driver import failed");
         _onlyUpdatesCheck.CheckedChanged += (_, _) => RenderRows(_components, _lastUpdates, _lastAppCheck);
 
+        _refreshButton.Enabled = false;
         Shown += (_, _) =>
         {
             ThemePalette.ApplyTitleBar(Handle, _colors.IsDark);
@@ -462,20 +464,31 @@ internal sealed class DriverManagerForm : Form
 
     private async Task LoadInitialListAsync()
     {
-        var initialTask = Interlocked.Exchange(ref _initialComponentsTask, null);
+        _refreshButton.Enabled = false;
         try
         {
-            _components = initialTask is null
-                ? await _service.BuildDeviceListAsync()
-                : await initialTask;
+            var initialTask = Interlocked.Exchange(ref _initialComponentsTask, null);
+            try
+            {
+                _components = initialTask is null
+                    ? await _service.BuildDeviceListAsync()
+                    : await initialTask;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error("Initial driver device inventory failed; retrying", exception);
+                _components = await _service.BuildDeviceListAsync();
+            }
+            if (_isFormClosed || IsDisposed)
+                return;
+            RenderRows(_components, [], null);
+            SetCheckingLabel();
         }
-        catch (Exception exception)
+        finally
         {
-            AppLog.Error("Initial driver device inventory failed; retrying", exception);
-            _components = await _service.BuildDeviceListAsync();
+            if (!_isFormClosed && !IsDisposed && !_downloadInProgress)
+                _refreshButton.Enabled = true;
         }
-        RenderRows(_components, [], null);
-        SetCheckingLabel();
     }
 
     private void SetCheckingLabel()
@@ -502,8 +515,15 @@ internal sealed class DriverManagerForm : Form
     {
         lock (UpdateCheckLock)
         {
-            if (!force && _firstUpdateCheckTask is not null)
-                return _firstUpdateCheckTask;
+            if (!force && _firstUpdateCheckTask is { } cached)
+            {
+                bool unusable = cached.IsFaulted
+                    || cached.IsCanceled
+                    || (cached.IsCompletedSuccessfully && !cached.Result.Drivers.IsComplete);
+                if (!unusable)
+                    return cached;
+                _firstUpdateCheckTask = null;
+            }
             _firstUpdateCheckTask = RunUpdateCheckAsync(components);
             return _firstUpdateCheckTask;
         }
@@ -608,7 +628,12 @@ internal sealed class DriverManagerForm : Form
             if (!_isFormClosed && !IsDisposed)
             {
                 SetBusy(false);
+                SetDownloadControlsBusy(false);
                 SyncUpdateAllButton();
+            }
+            else
+            {
+                _downloadInProgress = false;
             }
         }
     }
@@ -1965,9 +1990,24 @@ internal sealed class DriverManagerForm : Form
         }
     }
 
+    private void SetDownloadControlsBusy(bool busy, LinkLabel? activeLink = null)
+    {
+        _downloadInProgress = busy;
+        _refreshButton.Enabled = !busy;
+        _onlyUpdatesCheck.Enabled = !busy;
+        _exportButton.Enabled = !busy;
+        _importButton.Enabled = !busy;
+        _updateAllButton.Enabled = !busy && GetPendingDriverUpdates().Count > 0;
+        foreach (var row in _driverRows.Values)
+        {
+            if (!row.VersionLink.IsDisposed && !ReferenceEquals(row.VersionLink, activeLink))
+                row.VersionLink.Enabled = !busy;
+        }
+    }
+
     private async Task DownloadDriverAsync(DriverUpdate update, LinkLabel link)
     {
-        if (!TryGetTransferToken(out var token))
+        if (_downloadInProgress || !TryGetTransferToken(out var token))
             return;
 
         string? chosenPath = DriverUpdateService.PromptSavePath(update, this);
@@ -1981,6 +2021,7 @@ internal sealed class DriverManagerForm : Form
         bool succeeded = false;
         string? downloadedFilePath = null;
 
+        SetDownloadControlsBusy(true, link);
         link.Enabled = false;
         link.Text = L.T("Подключение…", "Connecting…", "连接中…");
         _statusLabel.Text = L.T(
@@ -2056,6 +2097,11 @@ internal sealed class DriverManagerForm : Form
                 }
                 if (!link.IsDisposed)
                     link.Enabled = true;
+                SetDownloadControlsBusy(false);
+            }
+            else
+            {
+                _downloadInProgress = false;
             }
         }
 
@@ -2101,7 +2147,7 @@ internal sealed class DriverManagerForm : Form
     private async Task UpdateAllAsync()
     {
         var pending = GetPendingDriverUpdates();
-        if (pending.Count == 0 || !TryGetTransferToken(out var token))
+        if (pending.Count == 0 || _downloadInProgress || !TryGetTransferToken(out var token))
             return;
 
         string defaultDir = Path.Combine(
@@ -2125,6 +2171,7 @@ internal sealed class DriverManagerForm : Form
         string targetFolder = dialog.SelectedPath;
         var prevStatus = _statusLabel.Text;
         var prevColor = _statusLabel.ForeColor;
+        SetDownloadControlsBusy(true);
         SetBusy(true);
         _updateAllButton.Enabled = false;
         _exportButton.Enabled = false;
@@ -2192,7 +2239,12 @@ internal sealed class DriverManagerForm : Form
                 _exportButton.Enabled = true;
                 _importButton.Enabled = true;
                 SetBusy(false);
+                SetDownloadControlsBusy(false);
                 SyncUpdateAllButton();
+            }
+            else
+            {
+                _downloadInProgress = false;
             }
         }
 

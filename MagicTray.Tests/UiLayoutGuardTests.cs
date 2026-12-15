@@ -787,6 +787,7 @@ public sealed partial class UiLayoutGuardTests
                         HasDiscreteNvidiaGpu: false, HasHonorWmi: true, HasGoodixTouchpad: false, HasSpatialAudioApo: false,
                         MinRefreshHz: 60, MaxRefreshHz: 120));
                     using var profSvc = new SystemProfileService(_ => { }, () => { });
+                    profSvc.SetAppProfileOpener(() => { });
                     using (var profDlg = profSvc.BuildManagerFormForTest(amdX16PlusProfile))
                     {
                         profDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);

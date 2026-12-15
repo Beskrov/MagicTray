@@ -22,12 +22,12 @@ internal static class AtomicFileWriter
         if (!string.IsNullOrWhiteSpace(dir))
             Directory.CreateDirectory(dir);
 
-        string tmpPath = fullPath + ".tmp";
+        string tmpPath = $"{fullPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         string bakPath = GetBackupPath(fullPath);
 
         try
         {
-            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             using (var sw = new StreamWriter(fs, Utf8NoBom))
             {
                 sw.Write(content);

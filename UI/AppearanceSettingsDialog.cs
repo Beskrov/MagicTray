@@ -161,11 +161,13 @@ internal static class AppearanceSettingsDialog
             DropDownStyle = ComboBoxStyle.DropDownList,
             Margin = ThemePalette.ScalePadding(form, 0, 1, 8, 0)
         };
-        var iconStyles = Enum.GetValues<TrayIconStyle>();
+        bool secretIconUnlocked = EasterEggForm.IsUnlockedForCurrentPuzzle();
+        var iconStyles = TrayIconFactory.GetAvailableIconStyles(secretIconUnlocked);
+        var effectiveIcon = TrayIconFactory.ResolveEffectiveIconStyle(HardwareSettings.ExperimentalTrayIconStyle, secretIconUnlocked);
         foreach (var ist in iconStyles)
             cmbIcon.Items.Add(TrayIconFactory.GetIconStyleLabel(ist));
         cmbIcon.Width = ThemePalette.MeasureComboWidth(cmbIcon, form, 210);
-        cmbIcon.SelectedIndex = Math.Max(0, Array.IndexOf(iconStyles, HardwareSettings.ExperimentalTrayIconStyle));
+        cmbIcon.SelectedIndex = Math.Max(0, Array.IndexOf(iconStyles, effectiveIcon));
 
         int prevPx = ThemePalette.Scale(form, 24);
         var picIconNormal = new PictureBox
@@ -191,7 +193,7 @@ internal static class AppearanceSettingsDialog
             oldN?.Dispose();
             oldP?.Dispose();
         }
-        RefreshIconPreviews(HardwareSettings.ExperimentalTrayIconStyle);
+        RefreshIconPreviews(effectiveIcon);
         picIconNormal.Disposed += (_, _) => { picIconNormal.Image?.Dispose(); picIconNormal.Image = null; };
         picIconPerf.Disposed += (_, _) => { picIconPerf.Image?.Dispose(); picIconPerf.Image = null; };
         tip.SetToolTip(picIconNormal, L.T("Обычный вид значка в трее", "Normal tray icon appearance", "普通模式托盘图标"));

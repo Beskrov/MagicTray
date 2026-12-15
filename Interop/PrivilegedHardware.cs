@@ -80,7 +80,7 @@ internal static class PrivilegedHardware
 
             action = definition.Actions.Create(0);
             action.Path = GetExecutablePath();
-            action.Arguments = "--run-pending-hardware-command";
+            action.Arguments = AppPaths.AppendPortableArg("--run-pending-hardware-command");
             folder.RegisterTaskDefinition(TaskName, definition, 6, null, null, 3, null);
             _tasksVerified = true;
         }
@@ -114,10 +114,11 @@ internal static class PrivilegedHardware
             var taskUserId = Convert.ToString(definition.Principal.UserId);
             var currentIdentity = WindowsIdentity.GetCurrent();
             bool ownerMatches = DoesTaskOwnerMatch(taskUserId, currentIdentity.Name, currentIdentity.User?.Value);
+            string expectedArgs = AppPaths.AppendPortableArg("--run-pending-hardware-command");
             bool matchesExe = !string.IsNullOrWhiteSpace(executablePath)
                 && File.Exists(executablePath)
                 && string.Equals(Path.GetFullPath(executablePath), Path.GetFullPath(GetExecutablePath()), StringComparison.OrdinalIgnoreCase)
-                && string.Equals(Convert.ToString(action.Arguments)?.Trim(), "--run-pending-hardware-command", StringComparison.Ordinal);
+                && string.Equals(Convert.ToString(action.Arguments)?.Trim(), expectedArgs, StringComparison.Ordinal);
             _tasksVerified = matchesExe && ownerMatches;
             if (!_tasksVerified)
                 AppLog.Info($"PrivilegedHardware: task verification mismatch (matchesExe={matchesExe}, ownerMatches={ownerMatches}, taskUser='{taskUserId}')");
@@ -700,6 +701,10 @@ internal static class PrivilegedHardware
             _ => argument.Replace("--apply-", "--set-", StringComparison.Ordinal)
         });
         startInfo.ArgumentList.Add(value);
+        if (AppPaths.IsPortable)
+            startInfo.ArgumentList.Add(AppPaths.PortableArg);
+        if (SafeModeService.IsSafeMode)
+            startInfo.ArgumentList.Add(SafeModeService.SafeModeArg);
 
         try
         {
@@ -781,10 +786,11 @@ internal static class PrivilegedHardware
             var taskUserId = Convert.ToString(definition.Principal.UserId);
             var currentIdentity = WindowsIdentity.GetCurrent();
             bool ownerMatches = DoesTaskOwnerMatch(taskUserId, currentIdentity.Name, currentIdentity.User?.Value);
+            string expectedArgs = AppPaths.AppendPortableArg("--run-pending-hardware-command");
             bool matchesExe = !string.IsNullOrWhiteSpace(executablePath)
                 && File.Exists(executablePath)
                 && string.Equals(Path.GetFullPath(executablePath), Path.GetFullPath(GetExecutablePath()), StringComparison.OrdinalIgnoreCase)
-                && string.Equals(Convert.ToString(action.Arguments)?.Trim(), "--run-pending-hardware-command", StringComparison.Ordinal);
+                && string.Equals(Convert.ToString(action.Arguments)?.Trim(), expectedArgs, StringComparison.Ordinal);
             return $"Installed=True, Enabled={enabled}, State={state}, MatchesExe={matchesExe}, OwnerMatches={ownerMatches}";
         }
         catch (FileNotFoundException)

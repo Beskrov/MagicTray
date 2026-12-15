@@ -920,7 +920,7 @@ internal sealed class ApplicationUpdateService
     {
         var startInfo = new ProcessStartInfo(ResolveTargetPath())
         {
-            Arguments = $"--replace-app \"{downloadedPath}\" \"{targetPath}\" \"{backupPath}\" \"{expectedSha256}\"",
+            Arguments = AppPaths.AppendPortableArg($"--replace-app \"{downloadedPath}\" \"{targetPath}\" \"{backupPath}\" \"{expectedSha256}\""),
             UseShellExecute = true,
             Verb = "runas",
             WindowStyle = ProcessWindowStyle.Hidden
@@ -966,6 +966,8 @@ internal sealed class ApplicationUpdateService
         };
         startInfo.ArgumentList.Add(RestartArgument);
         startInfo.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+        if (AppPaths.IsPortable)
+            startInfo.ArgumentList.Add(AppPaths.PortableArg);
         _ = Process.Start(startInfo)
             ?? throw new InvalidOperationException(L.T(
                 "Не удалось перезапустить приложение.",

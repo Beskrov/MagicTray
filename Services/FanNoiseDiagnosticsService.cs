@@ -866,107 +866,123 @@ internal static class FanNoiseDiagnosticsService
             .OrderByDescending(c => c.CpuPercent)
             .Take(6)
             .ToList();
-        EnrichSvchostRoles(top6);
 
-        var ps = SystemInformation.PowerStatus;
-        bool onAc = ps.PowerLineStatus == PowerLineStatus.Online;
-        int batPct = Math.Clamp((int)Math.Round(ps.BatteryLifePercent * 100f), 0, 100);
-        double? batWatts = ExtendedTools.BatteryHealthReader.ReadLiveStatus()?.Watts;
-
-        var schemeGuid = GpuController.GetActivePowerSchemeGuid();
-        var (schemeName, isHighPerfScheme) = ClassifyPowerScheme(schemeGuid);
-        var turboMode = GpuController.TurboBoostMode;
-
-        bool dgpuOn = hw.HasDiscreteNvidiaGpu && (sawActive || sawSleeping || GpuController.IsDgpuEnabled(bypassCache: true));
-        bool dgpuWakePingPong = hw.HasDiscreteNvidiaGpu && dgpuOn && sawActive && sawSleeping;
-        bool dgpuSleeping = !hw.HasDiscreteNvidiaGpu || !dgpuOn || (!sawActive && sawSleeping);
-        IReadOnlyList<string> activeDgpuApps = (hw.HasDiscreteNvidiaGpu && dgpuOn && !dgpuSleeping)
-            ? await Task.Run(GpuController.GetActiveGpuProcesses, token)
-            : [];
-        IReadOnlyList<string> suspectedPollers = hw.HasDiscreteNvidiaGpu && dgpuOn
-            ? FindKnownDgpuPollingProcesses(t1.Values.Select(v => v.Name))
-            : [];
-
-        string biosLabel = "-";
-        bool isHighPowerBios = false;
-        if (hw.HasHonorWmi)
+        return await Task.Run(async () =>
         {
-            if (hw.SupportsHonorWinModes)
-            {
-                var cur = BiosPowerModeController.GetCurrentMode(true);
-                biosLabel = BiosPowerModeController.GetDisplayName(cur);
-                isHighPowerBios = cur is not (HonorBiosPowerMode.Smart or HonorBiosPowerMode.SilentPerformance);
-            }
-            else if (HardwareSettings.HunterModeActive)
-            {
-                biosLabel = "HUNTER";
-                isHighPowerBios = true;
-            }
-            else if (HardwareSettings.PerformanceModeActive)
-            {
-                biosLabel = L.T("Производительный", "Performance", "高性能");
-                isHighPowerBios = true;
-            }
-            else
-            {
-                biosLabel = L.T("Умный (Smart)", "Smart", "智能");
-            }
-        }
+            EnrichSvchostRoles(top6);
 
-        bool chargeTurbo = hw.HasHonorWmi && HardwareSettings.ChargeTurboEnabled == true;
-        int? fan1 = null, fan2 = null, cpuTemp = null, boardTemp = null;
-        if (HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var snap) && snap.IsFresh)
-        {
-            fan1 = snap.Fan1Rpm;
-            fan2 = snap.Fan2Rpm;
-            cpuTemp = snap.CpuTemperature;
-            boardTemp = snap.BatteryTemperature;
-        }
-        else if (hw.HasHonorWmi && (PrivilegedHardware.AreTasksAvailable() || allowElevationForSensors))
-        {
-            // Фоновая задача EC-датчиков читает только HONOR WMI (не будит dGPU); UAC запрашивается только при первом скане, если задача ещё не установлена.
-            bool readOk = PrivilegedHardware.AreTasksAvailable()
-                ? await PrivilegedHardware.TryReadSensorsSilentlyAsync()
-                : await PrivilegedHardware.TryReadSensorsTaskAsync();
-            if (readOk
-                && HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var refreshed)
-                && refreshed.IsFresh)
-            {
-                fan1 = refreshed.Fan1Rpm;
-                fan2 = refreshed.Fan2Rpm;
-                cpuTemp = refreshed.CpuTemperature;
-                boardTemp = refreshed.BatteryTemperature;
-            }
-        }
-        bool sensorsNeedAdmin = hw.HasHonorWmi && cpuTemp is null && fan1 is null && fan2 is null;
-        int? acpiTemp = cpuTemp is null ? TryReadAcpiThermalZoneCelsius() : null;
-        IReadOnlyList<string> runningIdleServices = IdleTriggerService.GetRunningAllowedServices();
-        bool transparencyOn = IdleTriggerService.IsWindowsTransparencyEnabled();
-        bool gameDvrOn = IdleTriggerService.IsGameDvrBackgroundCaptureEnabled();
-        var igpuMode = GpuController.IgpuPowerMode;
-        int curHz = GpuController.GetCurrentRefreshRate();
-        int? minCpuPct = GpuController.GetActiveMinProcessorStatePercent(onAc);
-        int? pcieAspm = GpuController.GetActivePcieAspmMode(onAc);
+            var ps = SystemInformation.PowerStatus;
+            bool onAc = ps.PowerLineStatus == PowerLineStatus.Online;
+            int batPct = Math.Clamp((int)Math.Round(ps.BatteryLifePercent * 100f), 0, 100);
+            double? batWatts = ExtendedTools.BatteryHealthReader.ReadLiveStatus()?.Watts;
 
-        return new FanDiagnosticSnapshot(
-            onAc, batPct, batWatts,
-            totalCpu, top6,
-            schemeGuid, schemeName, isHighPerfScheme,
-            turboMode,
-            hw.HasDiscreteNvidiaGpu, dgpuOn, dgpuSleeping, activeDgpuApps,
-            hw.HasHonorWmi, biosLabel, isHighPowerBios, chargeTurbo,
-            fan1, fan2, cpuTemp, boardTemp, acpiTemp,
-            DateTime.Now,
-            DgpuWakePingPong: dgpuWakePingPong,
-            SuspectedDgpuPollers: suspectedPollers,
-            RunningIdleServices: runningIdleServices,
-            TransparencyEnabled: transparencyOn,
-            GameDvrCaptureEnabled: gameDvrOn,
-            IgpuPowerMode: igpuMode,
-            CurrentRefreshRateHz: curHz,
-            MinProcessorStatePercent: minCpuPct,
-            PcieAspmMode: pcieAspm,
-            SensorsNeedAdmin: sensorsNeedAdmin);
+            var schemeGuid = GpuController.GetActivePowerSchemeGuid();
+            var (schemeName, isHighPerfScheme) = ClassifyPowerScheme(schemeGuid);
+            var turboMode = GpuController.TurboBoostMode;
+
+            bool dgpuOn = hw.HasDiscreteNvidiaGpu && (sawActive || sawSleeping || GpuController.IsDgpuEnabled(bypassCache: true));
+            bool dgpuWakePingPong = hw.HasDiscreteNvidiaGpu && dgpuOn && sawActive && sawSleeping;
+            bool dgpuSleeping = !hw.HasDiscreteNvidiaGpu || !dgpuOn || (!sawActive && sawSleeping);
+            IReadOnlyList<string> activeDgpuApps = (hw.HasDiscreteNvidiaGpu && dgpuOn && !dgpuSleeping)
+                ? GpuController.GetActiveGpuProcesses()
+                : [];
+            IReadOnlyList<string> suspectedPollers = hw.HasDiscreteNvidiaGpu && dgpuOn
+                ? FindKnownDgpuPollingProcesses(t1.Values.Select(v => v.Name))
+                : [];
+
+            string biosLabel = "-";
+            bool isHighPowerBios = false;
+            if (hw.HasHonorWmi)
+            {
+                if (hw.SupportsHonorWinModes)
+                {
+                    var cur = BiosPowerModeController.GetCurrentMode(true);
+                    biosLabel = BiosPowerModeController.GetDisplayName(cur);
+                    isHighPowerBios = cur is not (HonorBiosPowerMode.Smart or HonorBiosPowerMode.SilentPerformance);
+                }
+                else if (HardwareSettings.HunterModeActive)
+                {
+                    biosLabel = "HUNTER";
+                    isHighPowerBios = true;
+                }
+                else if (HardwareSettings.PerformanceModeActive)
+                {
+                    biosLabel = L.T("Производительный", "Performance", "高性能");
+                    isHighPowerBios = true;
+                }
+                else
+                {
+                    biosLabel = L.T("Умный (Smart)", "Smart", "智能");
+                }
+            }
+
+            bool chargeTurbo = hw.HasHonorWmi && HardwareSettings.ChargeTurboEnabled == true;
+            int? fan1 = null, fan2 = null, cpuTemp = null, boardTemp = null;
+            if (HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var snap) && snap.IsFresh)
+            {
+                fan1 = snap.Fan1Rpm;
+                fan2 = snap.Fan2Rpm;
+                cpuTemp = snap.CpuTemperature;
+                boardTemp = snap.BatteryTemperature;
+            }
+            else if (hw.HasHonorWmi && (PrivilegedHardware.AreTasksAvailable() || allowElevationForSensors))
+            {
+                // Фоновая задача EC-датчиков читает только HONOR WMI (не будит dGPU); отказ UAC не срывает скан.
+                bool readOk = false;
+                try
+                {
+                    readOk = PrivilegedHardware.AreTasksAvailable()
+                        ? await PrivilegedHardware.TryReadSensorsSilentlyAsync()
+                        : await PrivilegedHardware.TryReadSensorsTaskAsync();
+                }
+                catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+                {
+                    readOk = false;
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Info($"FanNoise sensor read skipped: {ex.Message}");
+                }
+                if (readOk
+                    && HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var refreshed)
+                    && refreshed.IsFresh)
+                {
+                    fan1 = refreshed.Fan1Rpm;
+                    fan2 = refreshed.Fan2Rpm;
+                    cpuTemp = refreshed.CpuTemperature;
+                    boardTemp = refreshed.BatteryTemperature;
+                }
+            }
+            bool sensorsNeedAdmin = hw.HasHonorWmi && cpuTemp is null && fan1 is null && fan2 is null;
+            int? acpiTemp = cpuTemp is null ? TryReadAcpiThermalZoneCelsius() : null;
+            IReadOnlyList<string> runningIdleServices = IdleTriggerService.GetRunningAllowedServices();
+            bool transparencyOn = IdleTriggerService.IsWindowsTransparencyEnabled();
+            bool gameDvrOn = IdleTriggerService.IsGameDvrBackgroundCaptureEnabled();
+            var igpuMode = GpuController.IgpuPowerMode;
+            int curHz = GpuController.GetCurrentRefreshRate();
+            int? minCpuPct = GpuController.GetActiveMinProcessorStatePercent(onAc);
+            int? pcieAspm = GpuController.GetActivePcieAspmMode(onAc);
+
+            return new FanDiagnosticSnapshot(
+                onAc, batPct, batWatts,
+                totalCpu, top6,
+                schemeGuid, schemeName, isHighPerfScheme,
+                turboMode,
+                hw.HasDiscreteNvidiaGpu, dgpuOn, dgpuSleeping, activeDgpuApps,
+                hw.HasHonorWmi, biosLabel, isHighPowerBios, chargeTurbo,
+                fan1, fan2, cpuTemp, boardTemp, acpiTemp,
+                DateTime.Now,
+                DgpuWakePingPong: dgpuWakePingPong,
+                SuspectedDgpuPollers: suspectedPollers,
+                RunningIdleServices: runningIdleServices,
+                TransparencyEnabled: transparencyOn,
+                GameDvrCaptureEnabled: gameDvrOn,
+                IgpuPowerMode: igpuMode,
+                CurrentRefreshRateHz: curHz,
+                MinProcessorStatePercent: minCpuPct,
+                PcieAspmMode: pcieAspm,
+                SensorsNeedAdmin: sensorsNeedAdmin);
+        }, token);
     }
 
     private static void EnrichSvchostRoles(List<CpuConsumer> top)
@@ -1025,33 +1041,29 @@ internal static class FanNoiseDiagnosticsService
 
     private static bool IsGovernedFeatureUsageTaskRunning()
     {
+        dynamic? service = null;
+        dynamic? folder = null;
+        dynamic? task = null;
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = System.IO.Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
-                Arguments = "/Query /TN \"\\Microsoft\\Windows\\Flighting\\FeatureConfig\\GovernedFeatureUsageProcessing\" /FO LIST",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            using var proc = System.Diagnostics.Process.Start(psi);
-            if (proc is null)
+            var serviceType = Type.GetTypeFromProgID("Schedule.Service");
+            if (serviceType is null)
                 return false;
-            if (!proc.WaitForExit(1500))
-            {
-                try { proc.Kill(); } catch { }
-                return false;
-            }
-            string output = proc.StandardOutput.ReadToEnd();
-            return output.Contains("Running", StringComparison.OrdinalIgnoreCase)
-                || output.Contains("Выполняется", StringComparison.OrdinalIgnoreCase)
-                || output.Contains("正在运行", StringComparison.OrdinalIgnoreCase);
+            service = Activator.CreateInstance(serviceType)!;
+            service.Connect();
+            folder = service.GetFolder(@"\Microsoft\Windows\Flighting\FeatureConfig");
+            task = folder.GetTask("GovernedFeatureUsageProcessing");
+            return Convert.ToInt32(task.State) == 4; // TASK_STATE_RUNNING
         }
         catch
         {
             return false;
+        }
+        finally
+        {
+            if (task is not null && Marshal.IsComObject(task)) Marshal.FinalReleaseComObject(task);
+            if (folder is not null && Marshal.IsComObject(folder)) Marshal.FinalReleaseComObject(folder);
+            if (service is not null && Marshal.IsComObject(service)) Marshal.FinalReleaseComObject(service);
         }
     }
     private static int? TryReadAcpiThermalZoneCelsius()
@@ -1235,6 +1247,9 @@ internal static class FanNoiseDiagnosticsService
                 : L.T("Ничего не выбрано", "Nothing selected", "未选择修复项");
         }
 
+        string? lastMonitorBanner = null;
+        var checkedFixOverrides = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
         void RenderResults(FanDiagnosticSnapshot s, IReadOnlyList<FanNoiseFinding> findings, string? monitorBanner = null)
         {
             if (form.IsDisposed)
@@ -1242,6 +1257,7 @@ internal static class FanNoiseDiagnosticsService
 
             lastSnapshot = s;
             lastFindings = findings;
+            lastMonitorBanner = monitorBanner;
             btnCopyReport.Enabled = true;
             btnReadSensorsAdmin.Visible = s.SensorsNeedAdmin;
 
@@ -1337,12 +1353,17 @@ internal static class FanNoiseDiagnosticsService
                     var cb = new CheckBox
                     {
                         Text = $"{opt.Title}  {badge}",
-                        Checked = opt.DefaultChecked,
+                        Checked = checkedFixOverrides.TryGetValue(opt.Id, out bool savedCheck) ? savedCheck : opt.DefaultChecked,
                         AutoSize = true,
                         MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 28), 0),
                         Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 1)
                     };
-                    cb.CheckedChanged += (_, _) => SyncApplySelectedButton();
+                    var capturedOptId = opt.Id;
+                    cb.CheckedChanged += (_, _) =>
+                    {
+                        checkedFixOverrides[capturedOptId] = cb.Checked;
+                        SyncApplySelectedButton();
+                    };
                     fixCheckboxes.Add((opt, cb));
                     fixBox.Controls.Add(cb);
 
@@ -1618,6 +1639,15 @@ internal static class FanNoiseDiagnosticsService
                 if (!form.IsDisposed)
                     await RunSingleScanAsync(allowElevationForSensors: false);
             }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                notify(L.T("Запрос прав администратора отменён.", "Administrator prompt cancelled.", "已取消管理员授权。"));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Failed to read sensors as admin", ex);
+                notify(ex.Message);
+            }
             finally
             {
                 if (!form.IsDisposed)
@@ -1627,8 +1657,15 @@ internal static class FanNoiseDiagnosticsService
         btnCopyReport.Click += (_, _) =>
         {
             if (lastSnapshot is null || lastFindings is null) return;
-            Clipboard.SetText(FormatForumReport(lastSnapshot, lastFindings));
-            notify(L.T("Отчёт диагностики скопирован в буфер обмена.", "Diagnostic report copied to clipboard.", "诊断报告已复制到剪贴板。"));
+            try
+            {
+                Clipboard.SetText(FormatForumReport(lastSnapshot, lastFindings));
+                notify(L.T("Отчёт диагностики скопирован в буфер обмена.", "Diagnostic report copied to clipboard.", "诊断报告已复制到剪贴板。"));
+            }
+            catch
+            {
+                notify(L.T("Не удалось скопировать отчёт: буфер обмена занят.", "Clipboard is busy — could not copy report.", "剪贴板被占用，无法复制报告。"));
+            }
         };
 
         btnApplySelected.Click += async (_, _) =>
@@ -1722,6 +1759,8 @@ internal static class FanNoiseDiagnosticsService
                     $"Applied {doneCount} of {selected.Count} selected fixes.",
                     $"已应用 {doneCount}/{selected.Count} 项所选修复。"));
                 await Task.Delay(500);
+                if (form.IsDisposed)
+                    return;
                 await RunSingleScanAsync();
             }
             catch (Exception ex)
@@ -1743,7 +1782,7 @@ internal static class FanNoiseDiagnosticsService
             lblIntro.MaximumSize = new Size(w, 0);
             lblStatus.MaximumSize = new Size(w - ThemePalette.Scale(form, 24), 0);
             if (lastSnapshot is not null && lastFindings is not null)
-                RenderResults(lastSnapshot, lastFindings);
+                RenderResults(lastSnapshot, lastFindings, lastMonitorBanner);
         }
 
         form.Shown += async (_, _) =>
@@ -1755,8 +1794,10 @@ internal static class FanNoiseDiagnosticsService
         form.Resize += (_, _) => SyncWrapWidths();
         form.FormClosed += (_, _) =>
         {
-            activeCts?.Cancel();
-            activeCts?.Dispose();
+            var cts = activeCts;
+            activeCts = null;
+            cts?.Cancel();
+            cts?.Dispose();
         };
 
         form.ShowDialog();
