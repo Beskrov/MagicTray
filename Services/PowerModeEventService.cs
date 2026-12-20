@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Management;
 
 namespace MagicTray;
@@ -31,6 +32,14 @@ internal sealed class PowerModeEventService : IDisposable
     // и погашенным событием, - поэтому пачка любой длины даёт ровно одно
     // переключение, по первому событию и без задержки.
     private const int HotkeyDebounceMilliseconds = 400;
+    internal const int RapidAudioCycleDebounceMilliseconds = 40;
+
+    internal static int ResolveFnKeyDebounceMs(bool isRapidAudioCycle) =>
+        isRapidAudioCycle ? RapidAudioCycleDebounceMilliseconds : HotkeyDebounceMilliseconds;
+
+    internal static bool IsRapidAudioCycleFnKey(string keyTag) =>
+        GpuController.GetFnKeyAction(keyTag) == GpuController.FnCustomActionSentinel
+        && GpuController.GetFnKeyCustomActionId(keyTag) is "audio_output_cycle" or "audio_input_cycle";
 
     internal static event Action<uint>? RawWmiCodeObserved;
 
@@ -59,11 +68,14 @@ internal sealed class PowerModeEventService : IDisposable
     private long _lastScreenshotKeyTime = -HotkeyDebounceMilliseconds;
     private long _lastF10KeyTime = -HotkeyDebounceMilliseconds;
     private long _lastF11KeyTime = -HotkeyDebounceMilliseconds;
-    private long _lastAlertTime = -HotkeyDebounceMilliseconds;
+    private readonly ConcurrentDictionary<uint, long> _lastAlertTimeByCode = new();
     private long _lastRefreshKeyTime = -HotkeyDebounceMilliseconds;
     private long _lastTouchpadKeyTime = -HotkeyDebounceMilliseconds;
     private uint _lastTouchpadCode;
     private volatile bool _currentState = HardwareSettings.PerformanceModeActive;
+    private int _lastObservedBiosRawMode = -1;
+    private readonly Func<int?> _readBiosRawMode;
+    private readonly Func<bool> _canEnablePerformance;
 
     internal PowerModeEventService(
         Action<bool> onModeChanged,
@@ -81,7 +93,9 @@ internal sealed class PowerModeEventService : IDisposable
         Action<bool>? onTouchpadKey = null,
         Action? onRefreshRateKey = null,
         Action? onBacklightAutoKey = null,
-        Action<string, ToastIconKind>? onFirmwareHudAlert = null)
+        Action<string, ToastIconKind>? onFirmwareHudAlert = null,
+        Func<int?>? readBiosRawMode = null,
+        Func<bool>? canEnablePerformance = null)
     {
         _onModeChanged = onModeChanged;
         _onBacklightChanged = onBacklightChanged;
@@ -99,6 +113,49 @@ internal sealed class PowerModeEventService : IDisposable
         _onRefreshRateKey = onRefreshRateKey;
         _onBacklightAutoKey = onBacklightAutoKey;
         _onFirmwareHudAlert = onFirmwareHudAlert;
+        _readBiosRawMode = readBiosRawMode ?? BiosPowerModeController.TryReadRawMode;
+        _canEnablePerformance = canEnablePerformance ?? (() => PerformanceModePolicy.CanEnable(out _));
+    }
+
+    internal enum FnP0x2A6Action
+    {
+        ConfirmedMode = 0,
+        Rejected = 1,
+        FallbackToggle = 2
+    }
+
+    internal static FnP0x2A6Action ResolveFnP0x2A6Decision(
+        int? previousRawMode,
+        int? actualRawMode,
+        bool canEnablePerformance,
+        bool isFiveMode,
+        out bool resolvedPerfState)
+    {
+        if (actualRawMode is { } actual)
+        {
+            if (previousRawMode is { } prev && prev == actual && !canEnablePerformance)
+            {
+                resolvedPerfState = false;
+                return FnP0x2A6Action.Rejected;
+            }
+            if (previousRawMode is { } prevSame && prevSame == actual && actual == 0)
+            {
+                resolvedPerfState = false;
+                return FnP0x2A6Action.Rejected;
+            }
+            var mode = BiosPowerModeController.FromRawCode(actual, isFiveMode);
+            resolvedPerfState = mode != HonorBiosPowerMode.Smart;
+            return FnP0x2A6Action.ConfirmedMode;
+        }
+
+        if (!canEnablePerformance)
+        {
+            resolvedPerfState = false;
+            return FnP0x2A6Action.Rejected;
+        }
+
+        resolvedPerfState = false;
+        return FnP0x2A6Action.FallbackToggle;
     }
 
     internal static bool TryResolveTouchpadEvent(uint code, out bool enabled)
@@ -141,9 +198,9 @@ internal sealed class PowerModeEventService : IDisposable
         WinLockOnCode => L.T("Клавиша Win заблокирована.", "Win key locked.", "Win 键已锁定。"),
         WinLockOffCode => L.T("Клавиша Win разблокирована.", "Win key unlocked.", "Win 键已解锁。"),
         WeakChargerCode => L.T(
-            "Подключён слабый или нестандартный блок питания — зарядка может идти медленнее.",
-            "Low-power or non-standard charger detected — charging may be slower.",
-            "检测到低功率或非标充电器，充电速度可能较慢。"),
+            "Подключён слабый или нестандартный блок питания — зарядка медленнее, режимы «Производительный» и HUNTER могут быть недоступны.",
+            "Low-power or non-standard charger detected — charging is slower and Performance / HUNTER modes may be unavailable.",
+            "检测到低功率或非标充电器，充电变慢，高性能与 HUNTER 模式可能不可用。"),
         PowerSwitchFailedCode => L.T(
             "Не удалось переключить режим мощности: подключите штатный блок питания (от 90 Вт) и убедитесь, что заряд > 20%.",
             "Power mode switch rejected: plug in the standard charger (90 W+) and ensure battery > 20%.",
@@ -193,8 +250,7 @@ internal sealed class PowerModeEventService : IDisposable
     {
         try
         {
-            if (HardwareSettings.WmiWorkerEcoQoSOptOut && !SafeModeService.IsSafeMode)
-                _ = ProcessEfficiency.OptCurrentThreadOutOfEfficiencyMode();
+            _ = ProcessEfficiency.OptWmiThreadOutOfEfficiencyMode();
             ProcessEvent(eventArgs);
         }
         catch (Exception exception)
@@ -205,6 +261,9 @@ internal sealed class PowerModeEventService : IDisposable
 
     private void ProcessEvent(EventArrivedEventArgs eventArgs)
     {
+        if (!SessionContext.IsActiveConsoleSession())
+            return;
+
         var value = eventArgs.NewEvent.Properties["Force"]?.Value;
         if (value is null)
             return;
@@ -255,35 +314,35 @@ internal sealed class PowerModeEventService : IDisposable
         {
             _currentState = false;
             _onPowerSwitchRejected?.Invoke();
-            if (Accept(ref _lastAlertTime) && DescribeFirmwareAlert(code) is { } rejectMessage)
+            if (AcceptForCode(code) && DescribeFirmwareAlert(code) is { } rejectMessage)
                 NotifyFirmwareAlert(code, rejectMessage);
             return;
         }
 
         if (DescribeFirmwareAlert(code) is { } alertMessage)
         {
-            if (Accept(ref _lastAlertTime))
+            if (AcceptForCode(code))
                 NotifyFirmwareAlert(code, alertMessage);
             return;
         }
 
         if (code == 0x28A)
         {
-            if (Accept(ref _lastF10KeyTime))
+            if (Accept(ref _lastF10KeyTime, ResolveFnKeyDebounceMs(IsRapidAudioCycleFnKey("F10"))))
                 GpuController.ExecuteFnKeyAction("F10");
             return;
         }
 
         if (code == 0x28B)
         {
-            if (Accept(ref _lastF11KeyTime))
+            if (Accept(ref _lastF11KeyTime, ResolveFnKeyDebounceMs(IsRapidAudioCycleFnKey("F11"))))
                 GpuController.ExecuteFnKeyAction("F11");
             return;
         }
 
         if (code == ScreenshotKeyCode)
         {
-            if (Accept(ref _lastScreenshotKeyTime))
+            if (Accept(ref _lastScreenshotKeyTime, ResolveFnKeyDebounceMs(IsRapidAudioCycleFnKey("F12"))))
                 GpuController.ExecuteFnKeyAction("F12");
             return;
         }
@@ -350,7 +409,7 @@ internal sealed class PowerModeEventService : IDisposable
                     string autoMsg = L.T("Подсветка клавиатуры: Авторежим BIOS", "Keyboard backlight: BIOS Auto", "键盘背光：BIOS 自动");
                     if (_onFirmwareHudAlert is not null)
                         _onFirmwareHudAlert(autoMsg, ToastIconKind.BacklightAuto);
-                    else if (HardwareSettings.ExperimentalLegacyBacklightWmi && !SafeModeService.IsSafeMode)
+                    else if (HardwareSettings.ExperimentalLegacyBacklightWmi && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.LegacyBacklightWmi))
                         _onFirmwareAlert?.Invoke(autoMsg);
                 }
             }
@@ -367,7 +426,7 @@ internal sealed class PowerModeEventService : IDisposable
                 {
                     _onRefreshRateKey();
                 }
-                else if (HardwareSettings.ExperimentalLegacyBacklightWmi && !SafeModeService.IsSafeMode)
+                else if (HardwareSettings.ExperimentalLegacyBacklightWmi && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.LegacyBacklightWmi))
                 {
                     string rrMsg = L.T("Переключение частоты экрана (Fn + R)", "Display refresh rate toggle (Fn + R)", "屏幕刷新率切换 (Fn + R)");
                     if (_onFirmwareHudAlert is not null)
@@ -381,13 +440,15 @@ internal sealed class PowerModeEventService : IDisposable
 
         if (code == 0x2A8)
         {
+            if (BiosPowerModeController.IsFnPEventSuppressed())
+                return;
             // HUNTER на игровых моделях (issue #7). Событие сообщает итоговый
             // режим, а не нажатие, поэтому повтор безвреден и порог не нужен.
             _currentState = false;
             bool isFiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
-            BiosPowerModeController.SyncStateFromRawCode(
-                BiosPowerModeController.ToRawCode(isFiveMode ? HonorBiosPowerMode.UltimateHunter : HonorBiosPowerMode.Hunter, isFiveMode),
-                isFiveMode);
+            byte rawHunter = BiosPowerModeController.ToRawCode(isFiveMode ? HonorBiosPowerMode.UltimateHunter : HonorBiosPowerMode.Hunter, isFiveMode);
+            Volatile.Write(ref _lastObservedBiosRawMode, rawHunter);
+            BiosPowerModeController.SyncStateFromRawCode(rawHunter, isFiveMode);
             _onModeChanged(false);
             return;
         }
@@ -395,21 +456,49 @@ internal sealed class PowerModeEventService : IDisposable
         if (code is not (0x2A0 or 0x2A1 or 0x2A6))
             return;
 
+        if (BiosPowerModeController.IsFnPEventSuppressed())
+            return;
+
         var now = Environment.TickCount64;
         if (now - Interlocked.Read(ref _lastEventTime) < 500)
             return;
 
         Interlocked.Exchange(ref _lastEventTime, now);
-        _currentState = code switch
-        {
-            0x2A0 => false,
-            0x2A1 => true,
-            _ => !_currentState
-        };
         bool fiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
-        BiosPowerModeController.SyncStateFromRawCode(
-            _currentState ? BiosPowerModeController.ToRawCode(HonorBiosPowerMode.Performance, fiveMode) : (byte)0,
-            fiveMode);
+
+        if (code == 0x2A6)
+        {
+            int? prevRaw = Volatile.Read(ref _lastObservedBiosRawMode) is >= 0 and var p
+                ? p
+                : HardwareSettings.ActiveBiosPowerModeCode;
+            int? actualRaw = _readBiosRawMode();
+            var decision = ResolveFnP0x2A6Decision(prevRaw, actualRaw, _canEnablePerformance(), fiveMode, out bool perfState);
+            if (decision == FnP0x2A6Action.Rejected)
+            {
+                _currentState = false;
+                _onPowerSwitchRejected?.Invoke();
+                if (AcceptForCode(PowerSwitchFailedCode) && DescribeFirmwareAlert(PowerSwitchFailedCode) is { } rejectMsg)
+                    NotifyFirmwareAlert(PowerSwitchFailedCode, rejectMsg);
+                return;
+            }
+            if (decision == FnP0x2A6Action.ConfirmedMode && actualRaw is { } confirmedRaw)
+            {
+                _currentState = perfState;
+                Volatile.Write(ref _lastObservedBiosRawMode, confirmedRaw);
+                BiosPowerModeController.SyncStateFromRawCode(confirmedRaw, fiveMode);
+                _onModeChanged(_currentState);
+                return;
+            }
+            _currentState = !_currentState;
+        }
+        else
+        {
+            _currentState = code == 0x2A1;
+        }
+
+        byte targetRaw = _currentState ? BiosPowerModeController.ToRawCode(HonorBiosPowerMode.Performance, fiveMode) : (byte)0;
+        Volatile.Write(ref _lastObservedBiosRawMode, targetRaw);
+        BiosPowerModeController.SyncStateFromRawCode(targetRaw, fiveMode);
         _onModeChanged(_currentState);
     }
 
@@ -426,10 +515,45 @@ internal sealed class PowerModeEventService : IDisposable
     /// Пропускает первое событие пачки и гасит остальные. Отсчёт сдвигается
     /// и погашенным событием: пока прошивка повторяет нажатие, порог не истекает.
     /// </summary>
-    private static bool Accept(ref long lastTime)
+    private bool AcceptForCode(uint code)
+    {
+        var now = Environment.TickCount64;
+        long previous = -HotkeyDebounceMilliseconds;
+        _lastAlertTimeByCode.AddOrUpdate(
+            code,
+            now,
+            (_, old) =>
+            {
+                previous = old;
+                return now;
+            });
+        return now - previous >= HotkeyDebounceMilliseconds;
+    }
+
+    internal static bool AcceptPerCodeForTest(ConcurrentDictionary<uint, long> map, uint code, long nowTick, int debounceMs = HotkeyDebounceMilliseconds)
+    {
+        long previous = -debounceMs;
+        map.AddOrUpdate(
+            code,
+            nowTick,
+            (_, old) =>
+            {
+                previous = old;
+                return nowTick;
+            });
+        return nowTick - previous >= debounceMs;
+    }
+
+    internal static bool AcceptWithDebounceForTest(ref long lastTime, long nowTick, int debounceMs)
+    {
+        var previous = Interlocked.Exchange(ref lastTime, nowTick);
+        return nowTick - previous >= debounceMs;
+    }
+
+    private static bool Accept(ref long lastTime, int debounceMs = HotkeyDebounceMilliseconds)
     {
         var now = Environment.TickCount64;
         var previous = Interlocked.Exchange(ref lastTime, now);
-        return now - previous >= HotkeyDebounceMilliseconds;
+        return now - previous >= debounceMs;
     }
 }

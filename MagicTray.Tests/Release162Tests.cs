@@ -373,20 +373,27 @@ public sealed class Release162Tests
     }
 
     [Fact]
-    public void TrayIconFactory_All5Styles_AndNativePopupMenuCheckmark_RenderCleanly()
+    public void TrayIconFactory_All6Styles_AndNativePopupMenuCheckmark_RenderCleanly()
     {
         var styles = Enum.GetValues<TrayIconStyle>();
-        Assert.Equal(5, styles.Length);
+        Assert.Equal(6, styles.Length);
 
         var lockedList = TrayIconFactory.GetAvailableIconStyles(includeSecretUnlocked: false);
-        Assert.Equal(4, lockedList.Length);
+        Assert.Equal(2, lockedList.Length);
+        Assert.Contains(TrayIconStyle.ClassicM, lockedList);
+        Assert.Contains(TrayIconStyle.MonochromeM, lockedList);
+        Assert.DoesNotContain(TrayIconStyle.Matryoshka, lockedList);
+        Assert.DoesNotContain(TrayIconStyle.Panda, lockedList);
+        Assert.DoesNotContain(TrayIconStyle.LibertyTorch, lockedList);
         Assert.DoesNotContain(TrayIconStyle.AscendedM, lockedList);
 
         var unlockedList = TrayIconFactory.GetAvailableIconStyles(includeSecretUnlocked: true);
-        Assert.Equal(5, unlockedList.Length);
+        Assert.Equal(6, unlockedList.Length);
         Assert.Contains(TrayIconStyle.AscendedM, unlockedList);
 
         Assert.Equal(TrayIconStyle.ClassicM, TrayIconFactory.ResolveEffectiveIconStyle(TrayIconStyle.AscendedM, secretUnlocked: false));
+        Assert.Equal(TrayIconStyle.ClassicM, TrayIconFactory.ResolveEffectiveIconStyle(TrayIconStyle.Matryoshka, secretUnlocked: false));
+        Assert.Equal(TrayIconStyle.MonochromeM, TrayIconFactory.ResolveEffectiveIconStyle(TrayIconStyle.MonochromeM, secretUnlocked: false));
         Assert.Equal(TrayIconStyle.AscendedM, TrayIconFactory.ResolveEffectiveIconStyle(TrayIconStyle.AscendedM, secretUnlocked: true));
         Assert.Equal(TrayIconStyle.ClassicM, TrayIconFactory.ResolveEffectiveIconStyle((TrayIconStyle)99, secretUnlocked: true));
 
@@ -395,27 +402,40 @@ public sealed class Release162Tests
             string label = TrayIconFactory.GetIconStyleLabel(style);
             Assert.False(string.IsNullOrWhiteSpace(label));
 
-            using var bmpNormal = TrayIconFactory.CreatePreviewBitmap(style, performanceMode: false, size: 32);
-            using var bmpPerf = TrayIconFactory.CreatePreviewBitmap(style, performanceMode: true, size: 32);
+            using var bmpNormal = TrayIconFactory.CreatePreviewBitmap(style, TrayIconPowerVisualState.Smart, size: 32, darkOverride: true);
+            using var bmpPerf = TrayIconFactory.CreatePreviewBitmap(style, TrayIconPowerVisualState.Performance, size: 32, darkOverride: true);
+            using var bmpQuiet = TrayIconFactory.CreatePreviewBitmap(style, TrayIconPowerVisualState.Quiet, size: 32, darkOverride: true);
+            using var bmpLight = TrayIconFactory.CreatePreviewBitmap(style, TrayIconPowerVisualState.Smart, size: 32, darkOverride: false);
             Assert.Equal(32, bmpNormal.Width);
             Assert.Equal(32, bmpNormal.Height);
-            Assert.Equal(32, bmpPerf.Width);
-            Assert.Equal(32, bmpPerf.Height);
 
             bool hasVisiblePixels = false;
             bool differsInPerfMode = false;
-            for (int y = 0; y < 32 && (!hasVisiblePixels || !differsInPerfMode); y++)
-            for (int x = 0; x < 32 && (!hasVisiblePixels || !differsInPerfMode); x++)
+            bool differsByTheme = false;
+            bool differsInQuietMode = false;
+            for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++)
             {
                 var pxN = bmpNormal.GetPixel(x, y);
                 var pxP = bmpPerf.GetPixel(x, y);
+                var pxQ = bmpQuiet.GetPixel(x, y);
+                var pxL = bmpLight.GetPixel(x, y);
                 if (pxN.A > 20)
                     hasVisiblePixels = true;
                 if (pxN.ToArgb() != pxP.ToArgb())
                     differsInPerfMode = true;
+                if (pxN.ToArgb() != pxQ.ToArgb())
+                    differsInQuietMode = true;
+                if (pxN.ToArgb() != pxL.ToArgb())
+                    differsByTheme = true;
             }
             Assert.True(hasVisiblePixels, $"Style {style} preview rendered blank bitmap.");
-            Assert.True(differsInPerfMode, $"Style {style} must visually react to Performance/HUNTER mode.");
+            if (style == TrayIconStyle.MonochromeM)
+                Assert.True(differsByTheme, "MonochromeM must invert between dark and light taskbar themes.");
+            else
+                Assert.True(differsInPerfMode, $"Style {style} must visually react to Performance/HUNTER mode.");
+            if (style == TrayIconStyle.ClassicM)
+                Assert.True(differsInQuietMode, "ClassicM must distinguish Quiet (green) from Smart (cyan).");
         }
 
         using var menu = new NativePopupMenu();
@@ -429,7 +449,7 @@ public sealed class Release162Tests
     {
         Assert.True(TrayMenuVisibility.QuickHeaderOptions.Length >= 20);
         var defaults = TrayMenuVisibility.ParseQuickHeaderIds(null);
-        Assert.Equal(TrayMenuVisibility.MaxQuickHeaderIcons, defaults.Count);
+        Assert.Equal(5, defaults.Count);
 
         var ordered = TrayMenuVisibility.ParseQuickHeaderIds("apps_uninstall,open_deck,profiles");
         Assert.Equal(["apps_uninstall", "open_deck", "profiles"], ordered);
@@ -568,12 +588,9 @@ public sealed class Release162Tests
     }
 
     [Fact]
-    public void TrayMenuVisibility_IsQuickHeaderCustomizationEnabled_MatchesStyledMenuAndSafeMode()
+    public void TrayMenuVisibility_IsQuickHeaderCustomizationEnabled_AlwaysTrueForCompactMenu()
     {
-        Assert.False(TrayMenuVisibility.IsQuickHeaderCustomizationEnabled(styledTrayMenuEnabled: false, isSafeMode: false));
-        Assert.False(TrayMenuVisibility.IsQuickHeaderCustomizationEnabled(styledTrayMenuEnabled: false, isSafeMode: true));
-        Assert.False(TrayMenuVisibility.IsQuickHeaderCustomizationEnabled(styledTrayMenuEnabled: true, isSafeMode: true));
-        Assert.True(TrayMenuVisibility.IsQuickHeaderCustomizationEnabled(styledTrayMenuEnabled: true, isSafeMode: false));
+        Assert.True(TrayMenuVisibility.IsQuickHeaderCustomizationEnabled());
     }
 
     [Fact]

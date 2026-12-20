@@ -103,6 +103,8 @@ internal sealed class HonorWmiSession : IDisposable
 
     internal byte[] Call(ulong command, bool silentOnRejected = false)
     {
+        _ = ProcessEfficiency.OptWmiThreadOutOfEfficiencyMode();
+
         Exception? lastError = null;
 
         for (var attempt = 0; attempt < 2; attempt++)

@@ -77,8 +77,14 @@ internal static class ProcessEfficiency
     /// пока остальные фоновые потоки процесса остаются в энергоэффективном режиме.
     /// </summary>
     internal static bool OptCurrentThreadOutOfEfficiencyMode()
+        => OptCurrentThreadOutOfEfficiencyModeCore(HardwareSettings.UiEcoQoSOptOut);
+
+    internal static bool OptWmiThreadOutOfEfficiencyMode()
+        => OptCurrentThreadOutOfEfficiencyModeCore(HardwareSettings.WmiWorkerEcoQoSOptOut);
+
+    private static bool OptCurrentThreadOutOfEfficiencyModeCore(bool enabled)
     {
-        if (SafeModeService.IsSafeMode || !HardwareSettings.UiEcoQoSOptOut)
+        if (!SafeModePolicy.IsFeatureAllowed(SafeModeFeature.EcoQoSOptOut) || !enabled)
             return false;
 
         try

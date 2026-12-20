@@ -89,12 +89,16 @@ public sealed class Release153Tests
         try
         {
             L.OverrideForTests = AppLanguage.Russian;
-            Assert.Equal("📋 Скопировать картинку", CircleToSearchService.GetCopyImageButtonText(false));
-            Assert.Equal("📋 Скопировать и сохранить картинку", CircleToSearchService.GetCopyImageButtonText(true));
+            Assert.Equal("🖼 Копировать фото", CircleToSearchService.GetCopyImageButtonText(false));
+            Assert.Equal("🖼 Копировать и сохранить", CircleToSearchService.GetCopyImageButtonText(true));
 
             L.OverrideForTests = AppLanguage.English;
-            Assert.Equal("📋 Copy image", CircleToSearchService.GetCopyImageButtonText(false));
-            Assert.Equal("📋 Copy & save image", CircleToSearchService.GetCopyImageButtonText(true));
+            Assert.Equal("🖼 Copy image", CircleToSearchService.GetCopyImageButtonText(false));
+            Assert.Equal("🖼 Copy & Save", CircleToSearchService.GetCopyImageButtonText(true));
+
+            L.OverrideForTests = AppLanguage.Chinese;
+            Assert.Equal("🖼 复制图片", CircleToSearchService.GetCopyImageButtonText(false));
+            Assert.Equal("🖼 复制并保存", CircleToSearchService.GetCopyImageButtonText(true));
 
             using var bmp = new Bitmap(16, 16);
             string? saved = CircleToSearchService.TrySaveBitmapToScreenshots(bmp, tempDir);

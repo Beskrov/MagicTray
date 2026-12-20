@@ -55,7 +55,8 @@ internal static class TrayMenuVisibility
         new("igpu_mode", "power", "Встроенная графика iGPU (Intel / AMD)", "Integrated GPU power mode (Intel / AMD)", "核显功耗模式 (Intel / AMD)", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("auto_power", "power", "Автоэкономия от батареи", "Auto battery saver", "电池自动省电", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: true),
         new("app_profiles", "power", "Автопрофили игр и программ (.exe)", "Game & app auto-profiles (.exe)", "游戏与应用自动配置 (.exe)", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: false),
-        new("charge_turbo", "power", "Быстрая зарядка (Charge Turbo)", "Fast charging (Charge Turbo)", "极速充电 (Charge Turbo)", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: true),
+        new("charge_turbo", "power", "Быстрая зарядка (Charge Turbo)", "Fast charging (Charge Turbo)", "极速充电 (Charge Turbo)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
+        new("remote_work", "power", "Режим удалённой работы (закрытая крышка)", "Remote work mode (lid closed on AC)", "远程工作模式（插电合盖）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("fan_dust_clean", "power", "Продувка вентиляторов от пыли (BIOS)", "Fan dust cleaning (BIOS)", "风扇除尘模式 (BIOS)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
         new("lid_power_on", "power", "Включение ноутбука при открытии крышки (BIOS)", "Power on by opening lid (BIOS)", "开盖自动开机 (BIOS)", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: true),
         new("lid_wake", "power", "Пробуждение из сна при открытии крышки (Windows)", "Wake from sleep on lid open (Windows)", "开盖唤醒（Windows 睡眠）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
@@ -64,25 +65,24 @@ internal static class TrayMenuVisibility
         new("keyboard", "io", "Клавиатура (подсветка, таймер, Fn-Lock)", "Keyboard (backlight, timeout, Fn-Lock)", "键盘（背光、超时、Fn 锁定）", TrayMenuPlacement.Main, RequiresBackground: false, RequiresAdmin: true),
         new("touchpad", "io", "Тачпад (вибрация, чувствительность, жесты)", "Touchpad (haptics, sensitivity, gestures)", "触控板（振动、压感与手势）", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: false),
         new("color_profiles", "io", "Цветовые профили экрана", "Display color profiles", "屏幕色彩配置文件", TrayMenuPlacement.Main, RequiresBackground: false, RequiresAdmin: false),
-        new("builtin_display", "io", "Отключить встроенный экран (монитор / удалёнка)", "Toggle built-in display (monitor / remote)", "关闭内置屏幕（外接 / 远程）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
+        new("builtin_display", "io", "Отключить встроенный экран (монитор / удалёнка)", "Toggle built-in display (monitor / remote)", "关闭内置屏幕（外接 / 远程）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("screenshot_mode", "io", "Клавиша PrintScreen (Ножницы / буфер)", "PrintScreen mode (Snipping / clipboard)", "PrintScreen 截图模式（截图工具 / 剪贴板）", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: false),
-        new("fn_keys", "io", "Настройка клавиш Fn + F10 / F11 / F12", "Configure Fn + F10 / F11 / F12 keys", "配置 Fn + F10 / F11 / F12 快捷键", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: false),
-        new("custom_hotkeys", "io", "Пользовательские хоткеи...", "Custom global hotkeys...", "自定义全局快捷键...", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: false),
+        new("fn_keys", "io", "Настройка клавиш Fn + F10 / F11 / F12", "Configure Fn + F10 / F11 / F12 keys", "配置 Fn + F10 / F11 / F12 快捷键", TrayMenuPlacement.Hidden, RequiresBackground: true, RequiresAdmin: false),
+        new("custom_hotkeys", "io", "Пользовательские хоткеи...", "Custom global hotkeys...", "自定义全局快捷键...", TrayMenuPlacement.Hidden, RequiresBackground: true, RequiresAdmin: false),
         new("comfort_display", "io", "Защита глаз / Электронная книга (цикл)", "Eye care / E-book display mode (cycle)", "护眼 / 电子书屏幕模式（循环）", TrayMenuPlacement.Hidden, RequiresBackground: true, RequiresAdmin: false),
         new("create_color_profiles", "io", "Создать базовые профили экрана (EDID / sRGB / P3)...", "Create base display profiles (EDID / sRGB / P3)...", "创建基础屏幕色彩配置 (EDID / sRGB / P3)...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
 
         // --- Инструменты и обслуживание ---
         new("drivers", "tools", "Драйвера и BIOS HONOR", "HONOR Drivers & BIOS", "HONOR 驱动与 BIOS", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("keep_awake", "tools", "Уснуть через... (таймер сна)", "Sleep in... (sleep timer)", "定时休眠", TrayMenuPlacement.Main, RequiresBackground: true, RequiresAdmin: false),
-        new("remote_work", "tools", "Режим удалённой работы (закрытая крышка)", "Remote work mode (lid closed on AC)", "远程工作模式（插电合盖）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("clipboard_history", "tools", "Буфер обмена Windows (панель и хоткей)", "Windows Clipboard History (flyout & hotkey)", "Windows 剪贴板历史（浮窗与快捷键）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
-        new("circle_search", "tools", "Обведи и найди (OCR и поиск с экрана)", "Circle to Search (screen OCR & search)", "画圈搜索（屏幕文字识别与搜索）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
-        new("fan_noise_tester", "tools", "Контроль потребления и шума...", "Power & noise control...", "功耗与噪音控制...", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
-        new("live_mini_monitor", "tools", "Мини-монитор (FPS / CPU / GPU)", "Mini-Monitor (FPS / CPU / GPU)", "迷你监控 (FPS / CPU / GPU)", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
+        new("circle_search", "tools", "Обведи и найди (OCR и поиск с экрана)", "Circle to Search (screen OCR & search)", "画圈搜索（屏幕文字识别与搜索）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("fan_noise_tester", "tools", "Контроль потребления и шума...", "Power & noise control...", "功耗与噪音控制...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("live_mini_monitor", "tools", "Мини-монитор (FPS / CPU / GPU)", "Mini-Monitor (FPS / CPU / GPU)", "迷你监控 (FPS / CPU / GPU)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("apps_uninstall", "tools", "Установка и удаление программ", "Programs & Apps (uninstall)", "应用与程序卸载", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("win_quick_tools", "tools", "Система Windows (Диспетчеры / Панель)", "Windows tools (Task / Device Mgr)", "Windows 系统工具", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("power_actions", "tools", "Питание ПК (Сон / Гибернация / BIOS)", "PC Power (Sleep / Hibernate / BIOS)", "电源操作（睡眠 / 休眠 / BIOS）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
-        new("text_layout", "io", "Раскладка и регистр текста", "Text layout & case switch", "文本布局与大小写转换", TrayMenuPlacement.Hidden, RequiresBackground: true, RequiresAdmin: false),
+        new("text_layout", "tools", "Раскладка и регистр текста", "Text layout & case switch", "文本布局与大小写转换", TrayMenuPlacement.Hidden, RequiresBackground: true, RequiresAdmin: false),
         new("spatial_audio", "tools", "Пространственный звук Honor (Spatial Audio)", "Honor Spatial Audio", "荣耀空间音频", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
         new("driver_backup", "tools", "Бэкап драйверов и калибровки (.zip)...", "Backup drivers & calibration (.zip)...", "备份驱动程序与校色文件 (.zip)...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("unified_backup", "tools", "Единый бэкап и восстановление...", "Unified Backup & Restore...", "统一备份与还原...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
@@ -93,8 +93,15 @@ internal static class TrayMenuVisibility
         new("display_drr", "io", "Автогерцовка Windows (DRR)", "Windows Dynamic Refresh Rate (DRR)", "Windows 动态刷新率 (DRR)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("mic_mute", "io", "Микрофон: Вкл / Выкл (F7)", "Microphone mute toggle (F7)", "麦克风静音切换 (F7)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("camera_mute", "io", "Камера: Шторка приватности (F8)", "Camera privacy toggle (F8)", "摄像头隐私开关 (F8)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
-        new("deck_constructor", "tools", "[⚠ Эксперим.] Конструктор пульта...", "[⚠ Exp.] Control Deck constructor...", "[⚠ 实验性] 控制台布局设置...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("deck_constructor", "tools", "Конструктор пульта...", "Control Deck constructor...", "控制台布局设置...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("pc_manager_compat", "tools", "Режим совместимости (PC Manager / OSD)...", "Compatibility mode (PC Manager / OSD)...", "兼容模式（电脑管家 / OSD）...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("audio_output_cycle", "io", "Аудиовыход: Переключить (цикл)", "Audio output: Cycle device", "音频输出：切换设备", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("audio_input_cycle", "io", "Микрофон: Переключить (цикл)", "Microphone: Cycle input", "麦克风：切换输入", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("cleaning_mode", "tools", "Режим протирки экрана и клавиатуры", "Screen & keyboard cleaning mode", "屏幕与键盘清洁模式", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("win_screen_record", "tools", "Запись области экрана (Win+Shift+R)", "Screen area recording (Win+Shift+R)", "区域录屏 (Win+Shift+R)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("wifi_toggle", "tools", "Сеть: Wi-Fi (вкл/выкл)", "Wi-Fi (toggle)", "网络：Wi-Fi（开关）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("theme_toggle", "tools", "Тема: Светлая / Тёмная", "Theme: Light / Dark", "主题：浅色 / 深色", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("bios_brightness", "io", "[⚠ Эксперим.] Яркость экрана BIOS WMI", "[⚠ Exp.] BIOS WMI brightness", "[⚠ 实验性] BIOS WMI 亮度", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
         new("experimental", "tools", "Экспериментальное...", "Experimental features...", "实验性功能...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("kvm_station", "tools", "[⚠ Эксперим.] Системник / KVM-станция", "[⚠ Exp.] Desktop / KVM Station", "[⚠ 实验性] 桌面 / KVM 工作站", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
         new("touchpad_auto", "io", "[⚠ Эксперим.] Автоотключение тачпада от мыши", "[⚠ Exp.] Auto-disable touchpad on mouse", "[⚠ 实验性] 外接鼠标时自动禁用触控板", TrayMenuPlacement.Hidden, RequiresBackground: true, RequiresAdmin: true),
@@ -422,7 +429,7 @@ internal static class TrayMenuVisibility
         new("keyboard", "Подсветка клавиатуры", "Keyboard Backlight", "键盘背光", true),
         new("refresh_rate", "Частота экрана (Гц)", "Display Refresh Rate", "屏幕刷新率", true),
         new("color_profile", "Цветовой профиль экрана", "Display Color Profile", "屏幕色彩配置", true),
-        new("comfort_display", "Защита глаз / Чтение", "Eye Care / eBook", "护眼 / 电子书", true),
+        new("comfort_display", "Защита глаз / Чтение (цикл)", "Eye Care / eBook (cycle)", "护眼 / 电子书（循环）", false),
         new("live_mini_monitor", "Мини-монитор (FPS/°C/Вт)", "Live Mini-Monitor", "迷你监控浮窗", false),
         new("fan_noise_tester", "Контроль потребления и шума", "Power & Noise Control", "功耗与噪音控制", false),
         new("mic_mute", "Микрофон (Вкл/Выкл F7)", "Microphone Mute (F7)", "麦克风开关 (F7)", false),
@@ -434,17 +441,20 @@ internal static class TrayMenuVisibility
         new("power_actions", "Питание ПК (сон/перезагрузка)", "PC Power Actions", "电脑电源控制", true),
         new("keep_awake", "Таймер сна (Уснуть через...)", "Sleep Timer", "定时休眠", true),
         new("screen_off", "Чёрная шторка (погасить экран)", "Blackout Curtain (screen off)", "黑屏熄屏幕布", false),
+        new("audio_output_cycle", "Переключить аудиовыход", "Cycle Audio Output", "切换音频输出", false),
+        new("audio_input_cycle", "Переключить микрофон", "Cycle Microphone", "切换麦克风", false),
+        new("cleaning_mode", "Режим протирки", "Cleaning Mode", "清洁模式", false),
+        new("win_screen_record", "Запись области экрана", "Screen Recording", "区域录屏", false),
         new("experimental", "Экспериментальные функции", "Experimental Features", "实验性功能", false)
     ];
 
     internal static readonly string[] DefaultQuickHeaderIds =
     [
-        "open_deck",
-        "profiles",
-        "dgpu_toggle",
-        "charge_limit",
+        "circle_search",
         "live_mini_monitor",
-        "apps_uninstall"
+        "comfort_display",
+        "fan_noise_tester",
+        "screen_off"
     ];
 
     private static readonly Dictionary<string, QuickHeaderOption> QuickHeaderMap =
@@ -480,8 +490,7 @@ internal static class TrayMenuVisibility
         };
     }
 
-    internal static bool IsQuickHeaderCustomizationEnabled(bool styledTrayMenuEnabled, bool isSafeMode)
-        => styledTrayMenuEnabled && !isSafeMode;
+    internal static bool IsQuickHeaderCustomizationEnabled() => true;
 
     internal static List<string> GetQuickHeaderIds(HardwareProfile? hw = null)
     {
@@ -879,23 +888,14 @@ internal static class TrayMenuVisibility
         cmbFilter.Width = ThemePalette.MeasureComboWidth(cmbFilter, form, 220);
         cmbFilter.SelectedIndex = 0;
 
-        bool compactMenuActive = IsQuickHeaderCustomizationEnabled(
-            HardwareSettings.ExperimentalStyledTrayMenuEnabled,
-            SafeModeService.IsSafeMode);
         int headerCount = GetQuickHeaderIds(hwProfile).Count;
-        string BuildQuickHeaderButtonText() => compactMenuActive
-            ? L.T(
-                $"📌 Значки шапки компактного меню ({headerCount}/{MaxQuickHeaderIcons})...",
-                $"📌 Compact header icons ({headerCount}/{MaxQuickHeaderIcons})...",
-                $"📌 顶部快捷图标 ({headerCount}/{MaxQuickHeaderIcons})...")
-            : L.T(
-                $"📌 Шапка компактного меню (вкл. в «Оформлении»)",
-                $"📌 Compact header icons (enable in Appearance)",
-                $"📌 顶部快捷图标（请在“外观”启用）");
+        string BuildQuickHeaderButtonText() => L.T(
+            $"📌 Значки шапки компактного меню ({headerCount}/{MaxQuickHeaderIcons})...",
+            $"📌 Compact header icons ({headerCount}/{MaxQuickHeaderIcons})...",
+            $"📌 顶部快捷图标 ({headerCount}/{MaxQuickHeaderIcons})...");
         var btnQuickHeader = new Button
         {
             Text = BuildQuickHeaderButtonText(),
-            Enabled = compactMenuActive,
             AutoSize = true,
             Padding = ThemePalette.ScalePadding(form, 8, 2, 8, 2),
             Margin = ThemePalette.ScalePadding(form, 4, 0, 0, 4)
@@ -961,15 +961,10 @@ internal static class TrayMenuVisibility
             ShowAlways = true
         };
         form.Disposed += (_, _) => tip.Dispose();
-        tip.SetToolTip(btnQuickHeader, compactMenuActive
-            ? L.T(
-                "Настроить до 6 быстрых значков и их порядок в шапке компактного меню трея.",
-                "Configure up to 6 quick header icons and their order in the compact tray menu.",
-                "配置紧凑托盘菜单顶部的最多 6 个快捷图标及顺序。")
-            : L.T(
-                "Сейчас включено классическое системное меню трея. Выберите «Компактное (в стиле Пульта)» в окне «Пульт → Сервис → Оформление и трей», чтобы настроить значки шапки.",
-                "Classic Win32 tray menu is currently active. Choose \"Compact (Control Deck style)\" in Control Deck → Tools → Appearance & Tray to customize header icons.",
-                "当前使用的是经典系统托盘菜单。请在“控制台 → 工具 → 外观与托盘”中选择“紧凑风格（控制台样式）”后再配置顶部图标。"));
+        tip.SetToolTip(btnQuickHeader, L.T(
+            "Настроить до 6 быстрых значков и их порядок в шапке компактного меню трея.",
+            "Configure up to 6 quick header icons and their order in the compact tray menu.",
+            "配置紧凑托盘菜单顶部的最多 6 个快捷图标及顺序。"));
 
         void UpdateSummaryAndDots()
         {
@@ -1220,15 +1215,16 @@ internal static class TrayMenuVisibility
             Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 2)
         };
         tip.SetToolTip(btnHardwarePreset, L.T(
-            "Сбросить раскладку меню под характеристики вашего ноутбука: скрывает неподдерживаемые пункты, выносит ключевое управление RTX или iGPU/CPU на первый план и убирает лишнее в «Доп. настройки».",
-            "Reset menu layout to match this laptop's hardware: hides unsupported controls and surfaces key RTX or iGPU/CPU items automatically.",
-            "按当前笔记本硬件配置重置推荐菜单布局：隐藏不支持的功能，并自动突出独显或核显/CPU 常用开关。"));
+            "Вернуть стандартную схему меню трея и скрыть неподдерживаемые функции (на моделях без dGPU выносит Turbo Boost и iGPU в основное меню).",
+            "Reset the tray menu to the default scheme and hide unsupported features (on laptops without a dGPU, promotes Turbo Boost and iGPU to the main menu).",
+            "恢复默认托盘菜单布局并隐藏不支持的功能（无独显机型会将睿频与核显移至主菜单）。"));
         btnHardwarePreset.Click += (_, _) =>
         {
             var auto = HardwareCapabilities.BuildInitialMenuLayout(hwProfile);
             foreach (var (def, unsupportedReason, _, _, _, cmb) in rows)
-                if (unsupportedReason is null)
-                    cmb.SelectedIndex = (int)auto.GetValueOrDefault(def.Id, def.DefaultPlacement);
+                cmb.SelectedIndex = unsupportedReason is not null
+                    ? (int)TrayMenuPlacement.Hidden
+                    : (int)auto.GetValueOrDefault(def.Id, def.DefaultPlacement);
             UpdateSummaryAndDots();
         };
         leftBtns.Controls.Add(btnHardwarePreset);

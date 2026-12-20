@@ -44,7 +44,8 @@ internal sealed class KeyboardBacklightController
             _ => throw new ArgumentOutOfRangeException(nameof(level))
         };
 
-        bool useExperimentalLegacy = HardwareSettings.ExperimentalLegacyBacklightWmi && !SafeModeService.IsSafeMode;
+        bool useExperimentalLegacy = HardwareSettings.ExperimentalLegacyBacklightWmi
+            && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.LegacyBacklightWmi);
 
         try
         {

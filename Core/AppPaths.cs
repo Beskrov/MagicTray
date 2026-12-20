@@ -58,6 +58,30 @@ internal static class AppPaths
 
     internal static string GetDataFile(string fileName) => Path.Combine(DataDir, fileName);
 
+    /// <summary>
+    /// Rejects bare relative paths in elevated or CLI modes so caller cwd cannot redirect file access.
+    /// </summary>
+    internal static bool TryResolveRootedCliPath(string? rawPath, out string? fullPath)
+    {
+        fullPath = null;
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return false;
+
+        string trimmed = rawPath.Trim().Trim('"');
+        if (!Path.IsPathFullyQualified(trimmed))
+            return false;
+
+        try
+        {
+            fullPath = Path.GetFullPath(trimmed);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     internal static string AppendPortableArg(string? args)
     {
         string baseArgs = args?.Trim() ?? string.Empty;

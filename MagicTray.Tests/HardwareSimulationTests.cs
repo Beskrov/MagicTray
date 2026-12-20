@@ -29,10 +29,14 @@ public class HardwareSimulationTests
         Assert.Equal(TrayMenuPlacement.Main, layout["perf_profiles"]);
         Assert.Equal(TrayMenuPlacement.Main, layout["dgpu"]);
         Assert.Equal(TrayMenuPlacement.Main, layout["charge_limit"]);
+        Assert.Equal(TrayMenuPlacement.Extra, layout["turbo_boost"]);
+        Assert.Equal(TrayMenuPlacement.Extra, layout["igpu_mode"]);
         Assert.Equal(TrayMenuPlacement.Extra, layout["touchpad"]);
         Assert.Equal(TrayMenuPlacement.Extra, layout["drivers"]);
         Assert.Equal(TrayMenuPlacement.Extra, layout["clipboard_history"]);
-        Assert.Equal(TrayMenuPlacement.Extra, layout["circle_search"]);
+        Assert.Equal(TrayMenuPlacement.Hidden, layout["circle_search"]);
+        Assert.Equal(TrayMenuPlacement.Hidden, layout["live_mini_monitor"]);
+        Assert.Equal(TrayMenuPlacement.Hidden, layout["fan_noise_tester"]);
         Assert.Equal(TrayMenuPlacement.Extra, layout["gpu_oc"]);
         Assert.Equal(TrayMenuPlacement.Hidden, layout["hunter_mode"]);
         Assert.Equal(TrayMenuPlacement.Hidden, layout["power_mode"]);
@@ -55,7 +59,7 @@ public class HardwareSimulationTests
         Assert.Equal(TrayMenuPlacement.Hidden, layout["hunter_mode"]);
         Assert.Equal(TrayMenuPlacement.Hidden, layout["touchpad"]);
 
-        // На ноутбуках без dGPU настройки CPU, iGPU и профили должны быть на виду в основном меню.
+        // На ноутбуках без dGPU Turbo Boost и iGPU выносятся в основное меню.
         Assert.Equal(TrayMenuPlacement.Main, layout["perf_profiles"]);
         Assert.Equal(TrayMenuPlacement.Main, layout["turbo_boost"]);
         Assert.Equal(TrayMenuPlacement.Main, layout["igpu_mode"]);
@@ -90,7 +94,7 @@ public class HardwareSimulationTests
         Assert.Equal(TrayMenuPlacement.Hidden, layout["drivers"]);
         Assert.Equal(TrayMenuPlacement.Hidden, layout["lid_power_on"]);
 
-        // Универсальные функции Windows остаются доступными.
+        // Универсальные функции Windows доступны; без dGPU Turbo Boost и iGPU — в основном меню.
         Assert.Equal(TrayMenuPlacement.Main, layout["perf_profiles"]);
         Assert.Equal(TrayMenuPlacement.Main, layout["turbo_boost"]);
         Assert.Equal(TrayMenuPlacement.Main, layout["igpu_mode"]);
@@ -1666,11 +1670,12 @@ public class HardwareSimulationTests
 
         var extra = MagicTrayContext.GetSectionsForPlacement(TrayMenuPlacement.Extra, layout);
         Assert.NotEmpty(extra);
-        Assert.Contains(extra, s => s.Id == "fan_noise_tester");
         Assert.Contains(extra, s => s.Id == "drivers");
-        Assert.Contains(extra, s => s.Id == "circle_search");
         Assert.Contains(extra, s => s.Id == "clipboard_history");
         Assert.Contains(extra, s => s.Id == "touchpad");
+        Assert.DoesNotContain(extra, s => s.Id == "fan_noise_tester");
+        Assert.DoesNotContain(extra, s => s.Id == "circle_search");
+        Assert.DoesNotContain(extra, s => s.Id == "live_mini_monitor");
 
         layout["keyboard"] = TrayMenuPlacement.Extra;
         var extraUpdated = MagicTrayContext.GetSectionsForPlacement(TrayMenuPlacement.Extra, layout);

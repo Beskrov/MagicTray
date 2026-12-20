@@ -2568,7 +2568,7 @@ public class Wave2Tests
 
         Assert.False(DeckLayoutSettings.IsExperimentalAction("camera_mute_toggle"));
         Assert.False(DeckLayoutSettings.IsExperimentalAction("win_devmgmt"));
-        Assert.Equal(97, CustomHotkeyManager.BuildLocalizedActions().Length);
+        Assert.Equal(100, CustomHotkeyManager.BuildLocalizedActions().Length);
 
         var bareSupport = new DeckLayoutSettings.DeckSupportSnapshot(
             HasHonorWmi: false,
@@ -2617,7 +2617,19 @@ public class Wave2Tests
             "kvm_station",
             "touchpad_auto",
             "touchscreen_toggle",
-            "fan_full_speed"
+            "fan_full_speed",
+            "charge_turbo",
+            "remote_work",
+            "builtin_display",
+            "fn_keys",
+            "custom_hotkeys",
+            "audio_output_cycle",
+            "audio_input_cycle",
+            "cleaning_mode",
+            "win_screen_record",
+            "wifi_toggle",
+            "theme_toggle",
+            "bios_brightness"
         ];
         foreach (string id in hiddenByDefaultNewIds)
         {
@@ -2626,15 +2638,15 @@ public class Wave2Tests
         }
 
         Assert.Equal(TrayMenuPlacement.Extra, defaults["apps_uninstall"]);
-        Assert.Equal(TrayMenuPlacement.Extra, defaults["live_mini_monitor"]);
+        Assert.Equal(TrayMenuPlacement.Hidden, defaults["live_mini_monitor"]);
         Assert.DoesNotContain("reboot_bios", defaults.Keys);
-        Assert.DoesNotContain("wifi_toggle", defaults.Keys);
-        Assert.DoesNotContain("theme_toggle", defaults.Keys);
-        Assert.DoesNotContain("bios_brightness", defaults.Keys);
+        Assert.Contains("wifi_toggle", defaults.Keys);
+        Assert.Contains("theme_toggle", defaults.Keys);
+        Assert.Contains("bios_brightness", defaults.Keys);
 
         Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["HwOSD.exe"]));
         Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["OSDMainService"]));
-        Assert.Equal(51, TrayMenuVisibility.Sections.Length);
+        Assert.Equal(58, TrayMenuVisibility.Sections.Length);
     }
 
     [Fact]

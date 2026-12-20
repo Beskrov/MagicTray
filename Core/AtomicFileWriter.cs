@@ -25,20 +25,44 @@ internal static class AtomicFileWriter
         string tmpPath = $"{fullPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         string bakPath = GetBackupPath(fullPath);
 
+        const int maxAttempts = 3;
         try
         {
-            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            using (var sw = new StreamWriter(fs, Utf8NoBom))
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
-                sw.Write(content);
-                sw.Flush();
-                fs.Flush(flushToDisk: true);
+                try
+                {
+                    using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+                    using (var sw = new StreamWriter(fs, Utf8NoBom))
+                    {
+                        sw.Write(content);
+                        sw.Flush();
+                        fs.Flush(flushToDisk: true);
+                    }
+                    break;
+                }
+                catch (IOException) when (attempt + 1 < maxAttempts)
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                    Thread.Sleep(35 * (attempt + 1));
+                }
             }
 
-            if (File.Exists(fullPath))
-                File.Replace(tmpPath, fullPath, bakPath, ignoreMetadataErrors: true);
-            else
-                File.Move(tmpPath, fullPath, overwrite: true);
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(fullPath))
+                        File.Replace(tmpPath, fullPath, bakPath, ignoreMetadataErrors: true);
+                    else
+                        File.Move(tmpPath, fullPath, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt + 1 < maxAttempts)
+                {
+                    Thread.Sleep(40 * (attempt + 1));
+                }
+            }
         }
         catch
         {

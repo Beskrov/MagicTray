@@ -59,7 +59,7 @@ internal sealed class BatteryProtectionService : IDisposable
         bool guardEnabled,
         bool currentlyThrottled)
     {
-        if (!guardEnabled || SafeModeService.IsSafeMode)
+        if (!guardEnabled)
             return currentlyThrottled ? OverheatGuardDecision.ReleaseThermalPause : OverheatGuardDecision.None;
 
         if (!onAc)
@@ -128,7 +128,7 @@ internal sealed class BatteryProtectionService : IDisposable
 
     private async Task CheckOverheatGuardAndCalibrationAsync()
     {
-        if (_disposed || SafeModeService.IsSafeMode || !HardwareCapabilities.Current.HasHonorWmi)
+        if (_disposed || !HardwareCapabilities.Current.HasHonorWmi)
             return;
 
         if (!_calibrationReminderShown

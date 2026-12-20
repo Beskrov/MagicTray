@@ -103,8 +103,196 @@ internal sealed class CircleToSearchService : IDisposable
     }
 
     internal static string GetCopyImageButtonText(bool alsoSave) => alsoSave
-        ? L.T("📋 Скопировать и сохранить картинку", "📋 Copy & save image", "📋 复制并保存图片")
-        : L.T("📋 Скопировать картинку", "📋 Copy image", "📋 复制图片");
+        ? L.T("🖼 Копировать и сохранить", "🖼 Copy & Save", "🖼 复制并保存")
+        : L.T("🖼 Копировать фото", "🖼 Copy image", "🖼 复制图片");
+
+    internal static void SyncSaveButtonState(Button btnCopyImage, Button btnSave, bool alsoSave)
+    {
+        btnCopyImage.Text = GetCopyImageButtonText(alsoSave);
+        btnSave.Visible = !alsoSave;
+    }
+
+    internal enum SelectionMenuItemKind
+    {
+        Separator = 0,
+        CopySelectedText = 1,
+        SelectAllText = 2,
+        CopyAllText = 3,
+        CopyImage = 4,
+        CopyAndSaveImage = 5,
+        SavePng = 6
+    }
+
+    internal static List<SelectionMenuItemKind> BuildSelectionContextMenuSpec(
+        bool hasSelectedText,
+        bool hasRecognizedText,
+        bool alsoSaveOnCopy)
+    {
+        var items = new List<SelectionMenuItemKind>(2);
+        if (hasSelectedText)
+        {
+            items.Add(SelectionMenuItemKind.CopySelectedText);
+            items.Add(SelectionMenuItemKind.SelectAllText);
+        }
+        else if (hasRecognizedText)
+        {
+            items.Add(SelectionMenuItemKind.CopyAllText);
+            items.Add(SelectionMenuItemKind.SelectAllText);
+        }
+        else
+        {
+            items.Add(alsoSaveOnCopy ? SelectionMenuItemKind.CopyAndSaveImage : SelectionMenuItemKind.CopyImage);
+            if (!alsoSaveOnCopy)
+                items.Add(SelectionMenuItemKind.SavePng);
+        }
+        return items;
+    }
+
+    private sealed class ThemedMenuColorTable : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground => ThemePalette.Current.Surface;
+        public override Color ImageMarginGradientBegin => ThemePalette.Current.Surface;
+        public override Color ImageMarginGradientMiddle => ThemePalette.Current.Surface;
+        public override Color ImageMarginGradientEnd => ThemePalette.Current.Surface;
+        public override Color MenuBorder => ThemePalette.Current.Border;
+        public override Color MenuItemBorder => ThemePalette.Current.Accent;
+        public override Color MenuItemSelected => ThemePalette.Current.ButtonHover;
+        public override Color MenuItemSelectedGradientBegin => ThemePalette.Current.ButtonHover;
+        public override Color MenuItemSelectedGradientEnd => ThemePalette.Current.ButtonHover;
+        public override Color SeparatorDark => ThemePalette.Current.Border;
+        public override Color SeparatorLight => ThemePalette.Current.Border;
+    }
+
+    internal static bool ShouldStayInSelectionOnMouseDown(
+        bool actionBarVisible,
+        bool hasTranslatedOverlay,
+        Rectangle selectionRect,
+        Point clickPoint) =>
+        actionBarVisible
+        && !hasTranslatedOverlay
+        && selectionRect.Width >= 12
+        && selectionRect.Height >= 12
+        && selectionRect.Contains(clickPoint);
+
+    internal static Form CreateActionBarForLayoutTest(bool alsoSaveOnCopy)
+    {
+        var form = new Form
+        {
+            AutoScaleMode = AutoScaleMode.Dpi,
+            FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual,
+            ShowInTaskbar = false
+        };
+        int S(int v) => ThemePalette.Scale(form, v);
+        form.Size = new Size(S(960), S(220));
+        Padding SPad(int l, int t, int r, int b) => new(S(l), S(t), S(r), S(b));
+        var font = ThemePalette.SmallFont;
+        int barMaxW = Math.Max(S(520), form.ClientSize.Width - S(16));
+
+        var barRoot = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Location = new Point(S(8), S(8)),
+            Tag = "card"
+        };
+        Button MakeBtn(string text, string? tag = null) => new()
+        {
+            Text = text,
+            Tag = tag,
+            Font = font,
+            AutoSize = true,
+            Padding = SPad(9, 3, 9, 3),
+            Margin = SPad(0, 0, 5, 4)
+        };
+        var primaryRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            MaximumSize = new Size(Math.Max(S(260), barMaxW - S(24)), 0),
+            Margin = SPad(0, 0, 0, 6)
+        };
+        var btnCopyImage = MakeBtn(GetCopyImageButtonText(alsoSaveOnCopy), "primary");
+        var btnSave = MakeBtn(L.T("💾 Сохранить", "💾 Save PNG", "💾 保存 PNG"));
+        SyncSaveButtonState(btnCopyImage, btnSave, alsoSaveOnCopy);
+        var btnCopyText = MakeBtn(L.T("📝 Копировать текст", "📝 Copy text", "📝 复制文字"));
+        var btnSearchText = MakeBtn(L.T("🔍 Найти", "🔍 Search", "🔍 搜索"));
+        var btnSearchImage = MakeBtn(L.T("🖼 По картинке", "🖼 Visual search", "🖼 搜图"));
+        var btnTranslate = MakeBtn(L.T("🌐 Перевести ▾", "🌐 Translate ▾", "🌐 翻译 ▾"));
+        var btnLiveSelection = MakeBtn(L.T("▶ Живая зона", "▶ Live zone", "▶ 实时翻译"));
+        primaryRow.Controls.AddRange([btnCopyImage, btnSave, btnCopyText, btnSearchText, btnSearchImage, btnTranslate, btnLiveSelection]);
+
+        var optionsRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            MaximumSize = new Size(Math.Max(S(260), barMaxW - S(24)), 0),
+            Margin = new Padding(0)
+        };
+        int MeasureCombo(ComboBox cb, int minW)
+        {
+            int maxW = 0;
+            foreach (var it in cb.Items)
+                maxW = Math.Max(maxW, TextRenderer.MeasureText(it?.ToString() ?? "", font).Width);
+            return Math.Max(maxW + S(40), S(minW));
+        }
+        var cmbLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = font, Margin = SPad(4, 2, 10, 2) };
+        cmbLang.Items.AddRange([
+            L.T("OCR: Авто", "OCR: Auto", "OCR：自动"),
+            L.T("OCR: Русский", "OCR: Russian", "OCR：俄语"),
+            L.T("OCR: English", "OCR: English", "OCR：英语"),
+            L.T("OCR: 中文 (Китайский)", "OCR: 中文 (Chinese)", "OCR：中文")
+        ]);
+        cmbLang.Width = MeasureCombo(cmbLang, 152);
+        cmbLang.SelectedIndex = 0;
+
+        var cmbEngine = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = font, Margin = SPad(0, 2, 10, 2) };
+        cmbEngine.Items.AddRange([
+            L.T("Поиск: Авто (система)", "Search: Auto (OS default)", "搜索：自动"),
+            "Google",
+            L.T("Яндекс", "Yandex", "Yandex"),
+            "Bing",
+            "DuckDuckGo"
+        ]);
+        cmbEngine.Width = MeasureCombo(cmbEngine, 165);
+        cmbEngine.SelectedIndex = 0;
+
+        var cbAlsoSave = new CheckBox
+        {
+            AutoSize = true,
+            Checked = alsoSaveOnCopy,
+            Font = font,
+            Text = L.T("Копировать + PNG", "Copy + save PNG", "复制时保存 PNG"),
+            Margin = SPad(2, 4, 8, 2)
+        };
+        var btnToggleText = MakeBtn(L.T("✎ Текст", "✎ Text", "✎ 文字"));
+        var btnFolder = MakeBtn("📁");
+        var btnRetry = MakeBtn(L.T("↻ Заново", "↻ Redraw", "↻ 重选"));
+        var btnCancel = MakeBtn("✕");
+        optionsRow.Controls.AddRange([cmbLang, cmbEngine, cbAlsoSave, btnToggleText, btnFolder, btnRetry, btnCancel]);
+
+        barRoot.Controls.AddRange([primaryRow, optionsRow]);
+        form.Controls.Add(barRoot);
+        ThemePalette.Apply(form);
+        barRoot.PerformLayout();
+        form.ClientSize = new Size(Math.Max(S(560), barRoot.PreferredSize.Width + S(16)), Math.Max(S(90), barRoot.PreferredSize.Height + S(16)));
+        return form;
+    }
+
+    internal static (bool Copied, string? SavedPath) CopyAndOptionallySave(
+        bool alsoSave,
+        Func<bool> copyAction,
+        Func<string?> saveAction)
+    {
+        if (!copyAction())
+            return (false, null);
+        string? saved = alsoSave ? saveAction() : null;
+        return (true, saved);
+    }
 
     internal static string GetDefaultScreenshotsDirectory()
     {
@@ -668,6 +856,7 @@ internal sealed class CircleToSearchService : IDisposable
             }
         }
 
+        int createdCount = 0;
         try
         {
             for (int i = 0; i < captures.Count; i++)
@@ -682,6 +871,7 @@ internal sealed class CircleToSearchService : IDisposable
                     anyMonitorBusy: AnyMonitorBusy,
                     setActiveMonitor: SetActiveMonitor,
                     closeAllOverlays: CloseAllOverlays);
+                createdCount = i + 1;
                 sessions.Add(session);
                 _activeOverlays.Add(session.Overlay);
             }
@@ -689,11 +879,8 @@ internal sealed class CircleToSearchService : IDisposable
         }
         catch
         {
-            foreach (var (bounds, bmp) in captures)
-            {
-                if (sessions.All(s => s.Overlay.Bounds != bounds))
-                    bmp.Dispose();
-            }
+            for (int i = createdCount; i < captures.Count; i++)
+                captures[i].Screenshot.Dispose();
             CloseAllOverlays();
             throw;
         }
@@ -778,51 +965,16 @@ internal sealed class CircleToSearchService : IDisposable
             Margin = SPad(0, 0, 6, 2)
         };
         var btnTranslateScreen = MakeTopBtn(L.T("🌐 Перевести весь экран", "🌐 Translate screen", "🌐 翻译全屏"), "primary");
-        var btnLiveZone = MakeTopBtn(L.T("▶ Живой перевод зоны", "▶ Live zone", "▶ 区域实时翻译"));
-        var btnOcrLangTop = MakeTopBtn(GetOcrLangBadge(HardwareSettings.CircleSearchOcrLang));
         var btnTargetLang = MakeTopBtn(GetTargetLangBadge(HardwareSettings.CircleSearchTranslateTarget));
         var btnToggleOriginal = MakeTopBtn(L.T("👁 Показать оригинал", "👁 Show original", "👁 查看原文"));
         btnToggleOriginal.Visible = false;
         var btnCopyTranslated = MakeTopBtn(L.T("📋 Копировать перевод", "📋 Copy translation", "📋 复制译文"));
         btnCopyTranslated.Visible = false;
-        var cbSaveShot = new CheckBox
-        {
-            Text = L.T("💾 Сохранять в Снимки", "💾 Save to Screenshots", "💾 保存到截图"),
-            Font = overlayFont,
-            Checked = HardwareSettings.CircleSearchSaveImageToScreenshots,
-            AutoSize = true,
-            Margin = SPad(0, 3, 4, 2)
-        };
-        var btnFolderTop = MakeTopBtn("📁");
-        btnFolderTop.Margin = SPad(0, 0, 8, 2);
-        btnFolderTop.Click += (_, _) =>
-        {
-            overlay.TopMost = false;
-            try
-            {
-                if (ShowScreenshotsFolderPicker(overlay) is { } picked)
-                {
-                    ToastPopup.Show(
-                        L.T("Папка скриншотов", "Screenshots folder", "截图保存路径"),
-                        picked,
-                        ToastIconKind.Screenshot,
-                        durationMs: 3600);
-                }
-            }
-            finally
-            {
-                if (!overlay.IsDisposed)
-                {
-                    overlay.TopMost = true;
-                    overlay.Activate();
-                }
-            }
-        };
 
         string defaultHintText = L.T(
-            "Обведите область (Shift — рамка) • T — перевод • Esc — выход",
-            "Circle area (Shift — box) • T — translate • Esc — exit",
-            "圈选区域（按住 Shift 框选）• T 翻译 • Esc 退出");
+            "Обведите область (Shift — рамка) • Ctrl+C / Ctrl+S • T — перевод • Esc — выход",
+            "Circle area (Shift — box) • Ctrl+C / Ctrl+S • T — translate • Esc — exit",
+            "圈选区域（Shift 框选）• Ctrl+C / Ctrl+S • T 翻译 • Esc 退出");
         var lblHint = new Label
         {
             Text = defaultHintText,
@@ -833,7 +985,7 @@ internal sealed class CircleToSearchService : IDisposable
         var btnCloseTop = MakeTopBtn("✕");
         btnCloseTop.Margin = new Padding(0);
 
-        hintRow.Controls.AddRange([btnTranslateScreen, btnLiveZone, btnOcrLangTop, btnTargetLang, btnToggleOriginal, btnCopyTranslated, cbSaveShot, btnFolderTop, lblHint, btnCloseTop]);
+        hintRow.Controls.AddRange([btnTranslateScreen, btnTargetLang, btnToggleOriginal, btnCopyTranslated, lblHint, btnCloseTop]);
         hintPanel.Controls.Add(hintRow);
         overlay.Controls.Add(hintPanel);
 
@@ -948,6 +1100,7 @@ internal sealed class CircleToSearchService : IDisposable
             Multiline = true,
             Font = overlayFont,
             ScrollBars = ScrollBars.Vertical,
+            Visible = false,
             Width = Math.Max(S(260), barMaxW - S(28)),
             Height = S(76),
             Margin = SPad(0, 0, 0, 8)
@@ -970,21 +1123,66 @@ internal sealed class CircleToSearchService : IDisposable
             Padding = SPad(9, 3, 9, 3),
             Margin = SPad(0, 0, 5, 4)
         };
-
-        var btnCopyText = MakeBtn(L.T("📝 Копировать текст", "📝 Copy text", "📝 复制文字"), "primary");
-        var btnSearchText = MakeBtn(L.T("🔍 Найти текст", "🔍 Search text", "🔍 搜索文字"));
-        var btnTranslateInPlace = MakeBtn(L.T("✨ Перевести поверх", "✨ Translate in place", "✨ 覆盖翻译"));
-        var btnLiveSelection = MakeBtn(L.T("▶ Живой перевод", "▶ Live region", "▶ 实时翻译"));
-        var btnTranslate = MakeBtn(L.T("🌐 Веб-переводчик", "🌐 Web translate", "🌐 网页翻译"));
-        var btnSearchImage = MakeBtn(L.T("🖼 Поиск по картинке", "🖼 Visual search", "🖼 搜图"));
-        var btnCopyImage = MakeBtn(GetCopyImageButtonText(cbSaveShot.Checked));
-        cbSaveShot.CheckedChanged += (_, _) =>
+        Label MakeGroupSep() => new()
         {
-            HardwareSettings.CircleSearchSaveImageToScreenshots = cbSaveShot.Checked;
-            btnCopyImage.Text = GetCopyImageButtonText(cbSaveShot.Checked);
-            actionBar.PerformLayout();
+            Text = "|",
+            Tag = "muted",
+            Font = overlayFont,
+            AutoSize = true,
+            Margin = SPad(3, 5, 8, 4)
         };
-        primaryRow.Controls.AddRange([btnCopyText, btnSearchText, btnTranslateInPlace, btnLiveSelection, btnTranslate, btnSearchImage, btnCopyImage]);
+
+        var overlayTip = new ToolTip { InitialDelay = 250, AutoPopDelay = 5000 };
+
+        // 1 кнопка = 1 действие; при включённом «Копировать + PNG» кнопки объединяются в «Копировать и сохранить»
+        var btnCopyImage = MakeBtn(GetCopyImageButtonText(HardwareSettings.CircleSearchSaveImageToScreenshots), "primary");
+        var btnSave = MakeBtn(L.T("💾 Сохранить", "💾 Save PNG", "💾 保存 PNG"));
+        SyncSaveButtonState(btnCopyImage, btnSave, HardwareSettings.CircleSearchSaveImageToScreenshots);
+        var btnCopyText = MakeBtn(L.T("📝 Копировать текст", "📝 Copy text", "📝 复制文字"));
+        btnCopyText.Enabled = false;
+        var btnSearchText = MakeBtn(L.T("🔍 Найти", "🔍 Search", "🔍 搜索"));
+        var btnSearchImage = MakeBtn(L.T("🖼 По картинке", "🖼 Visual search", "🖼 搜图"));
+        var btnTranslate = MakeBtn(L.T("🌐 Перевести ▾", "🌐 Translate ▾", "🌐 翻译 ▾"));
+        var btnLiveSelection = MakeBtn(L.T("▶ Живая зона", "▶ Live zone", "▶ 实时翻译"));
+
+        overlayTip.SetToolTip(btnCopyImage, L.T(
+            "Скопировать снимок в буфер обмена (Ctrl+C). При включённом «Копировать + PNG» сразу сохраняет файл.",
+            "Copy screenshot to clipboard (Ctrl+C). Also saves PNG when Copy + save PNG is enabled.",
+            "将截图复制到剪贴板（Ctrl+C）。开启“复制时保存 PNG”后会同时保存文件。"));
+        overlayTip.SetToolTip(btnSave, L.T("Только сохранить снимок в PNG в папку скриншотов (Ctrl+S), без копирования в буфер.", "Only save screenshot as PNG to the screenshots folder (Ctrl+S), without copying to clipboard.", "仅将截图保存为 PNG 到截图文件夹（Ctrl+S），不复制到剪贴板。"));
+        overlayTip.SetToolTip(btnCopyText, L.T("Скопировать выделенный фрагмент текста на картинке или весь распознанный текст (Ctrl+C).", "Copy selected text fragment on the image or all recognized text (Ctrl+C).", "复制图片上选中的文字片段或全部识别文字（Ctrl+C）。"));
+        overlayTip.SetToolTip(btnSearchText, L.T("Искать распознанный или введённый текст в правой панели поиска (Enter / Ctrl+Enter).", "Search recognized or edited text in the side search pane (Enter / Ctrl+Enter).", "在右侧搜索面板搜索识别或编辑后的文字（Enter / Ctrl+Enter）。"));
+        overlayTip.SetToolTip(btnSearchImage, L.T("Скопировать снимок и открыть поиск по картинке в правой панели (автозагрузки нет).", "Copy crop and open visual search in the side pane (nothing is uploaded automatically).", "复制截图并在右侧面板打开以图搜图（不会自动上传）。"));
+        overlayTip.SetToolTip(btnTranslate, L.T("Клик — перевести поверх (T / Space); стрелка справа — веб-переводчик.", "Click to translate in place (T / Space); right edge opens web translator.", "点击覆盖翻译（T / Space）；点击右侧箭头打开网页翻译。"));
+        overlayTip.SetToolTip(btnLiveSelection, L.T("Запустить живой перевод выбранной области с автообновлением.", "Start live auto-updating translation for the selected region.", "启动所选区域的实时自动翻译。"));
+
+        var translateMenu = new ContextMenuStrip { Font = overlayFont };
+        var miTranslateInPlace = new ToolStripMenuItem(L.T("Перевести поверх (в кадре)", "Translate in place", "覆盖翻译"));
+        var miTranslateWeb = new ToolStripMenuItem(L.T("Веб-переводчик", "Web translate", "网页翻译"));
+        translateMenu.Items.AddRange([miTranslateInPlace, miTranslateWeb]);
+
+        primaryRow.Controls.AddRange([btnCopyImage, btnSave, btnCopyText, MakeGroupSep(), btnSearchText, btnSearchImage, btnTranslate, btnLiveSelection]);
+
+        // Контекстная строка для URL / QR (строго по клику, без автозапуска)
+        var contextRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Visible = false,
+            MaximumSize = new Size(Math.Max(S(260), barMaxW - S(24)), 0),
+            Margin = SPad(0, 0, 0, 6)
+        };
+        var btnOpenDetectedUrl = MakeBtn(L.T("🔗 Открыть ссылку", "🔗 Open link", "🔗 打开链接"), "primary");
+        var btnCopyDetectedUrl = MakeBtn(L.T("📋 URL", "📋 URL", "📋 链接"));
+        var btnCopyQrPayload = MakeBtn(L.T("▦ Копировать QR", "▦ Copy QR", "▦ 复制二维码"));
+        overlayTip.SetToolTip(btnOpenDetectedUrl, L.T("Открыть найденную ссылку http/https в браузере по умолчанию.", "Open detected http/https link in your default browser.", "在默认浏览器中打开识别到的 http/https 链接。"));
+        overlayTip.SetToolTip(btnCopyDetectedUrl, L.T("Скопировать найденную ссылку в буфер обмена.", "Copy detected link to clipboard.", "将识别到的链接复制到剪贴板。"));
+        overlayTip.SetToolTip(btnCopyQrPayload, L.T("Скопировать содержимое распознанного QR-кода.", "Copy decoded QR code payload.", "复制识别到的二维码内容。"));
+        btnOpenDetectedUrl.Visible = false;
+        btnCopyDetectedUrl.Visible = false;
+        btnCopyQrPayload.Visible = false;
+        contextRow.Controls.AddRange([btnOpenDetectedUrl, btnCopyDetectedUrl, btnCopyQrPayload]);
 
         var optionsRow = new FlowLayoutPanel
         {
@@ -1012,6 +1210,7 @@ internal sealed class CircleToSearchService : IDisposable
         ]);
         cmbLang.Width = MeasureTargetComboWidth(cmbLang, 152);
         cmbLang.SelectedIndex = Math.Max(0, Array.IndexOf(langTags, HardwareSettings.CircleSearchOcrLang));
+        overlayTip.SetToolTip(cmbLang, L.T("Язык локального распознавания текста (Windows OCR).", "Language for offline text recognition (Windows OCR).", "离线文字识别语言（Windows OCR）。"));
 
         var cmbEngine = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = overlayFont, Margin = SPad(0, 2, 10, 2) };
         string[] engineIds = ["auto", "google", "yandex", "bing", "duckduckgo"];
@@ -1024,14 +1223,80 @@ internal sealed class CircleToSearchService : IDisposable
         ]);
         cmbEngine.Width = MeasureTargetComboWidth(cmbEngine, 165);
         cmbEngine.SelectedIndex = Math.Max(0, Array.IndexOf(engineIds, HardwareSettings.CircleSearchEngine));
+        overlayTip.SetToolTip(cmbEngine, L.T("Поисковая система для текстового и визуального поиска.", "Search engine for text and visual search.", "用于文字搜索和以图搜图的搜索引擎。"));
+
+        var btnFolder = MakeBtn("📁");
+        btnFolder.Margin = SPad(0, 0, 5, 0);
+        overlayTip.SetToolTip(btnFolder, L.T("Выбрать папку для сохранения скриншотов (ничего не сохраняет и не копирует).", "Choose folder for saved screenshots (does not save or copy anything).", "选择截图保存文件夹（不会保存或复制任何内容）。"));
+        btnFolder.Click += (_, _) =>
+        {
+            overlay.TopMost = false;
+            try
+            {
+                if (ShowScreenshotsFolderPicker(overlay) is { } picked)
+                {
+                    ToastPopup.Show(
+                        L.T("Папка скриншотов", "Screenshots folder", "截图保存路径"),
+                        picked,
+                        ToastIconKind.Screenshot,
+                        durationMs: 3600);
+                }
+            }
+            finally
+            {
+                if (!overlay.IsDisposed)
+                {
+                    overlay.TopMost = true;
+                    overlay.Activate();
+                }
+            }
+        };
+        Rectangle selectionRect = Rectangle.Empty;
+        var cbAlsoSaveOnCopy = new CheckBox
+        {
+            AutoSize = true,
+            Checked = HardwareSettings.CircleSearchSaveImageToScreenshots,
+            Font = overlayFont,
+            Text = L.T("Копировать + PNG", "Copy + save PNG", "复制时保存 PNG"),
+            Margin = SPad(2, 4, 8, 2)
+        };
+        overlayTip.SetToolTip(cbAlsoSaveOnCopy, L.T(
+            "Если включено, кнопка «Копировать фото» сразу и копирует снимок в буфер, и сохраняет PNG. Кнопка «Сохранить» остаётся отдельной.",
+            "When enabled, Copy image copies to clipboard AND saves PNG. The Save PNG button always remains independent.",
+            "开启后，“复制图片”会同时复制到剪贴板并保存 PNG；独立的“保存 PNG”按钮保持不变。"));
+        cbAlsoSaveOnCopy.CheckedChanged += (_, _) =>
+        {
+            HardwareSettings.CircleSearchSaveImageToScreenshots = cbAlsoSaveOnCopy.Checked;
+            SyncSaveButtonState(btnCopyImage, btnSave, cbAlsoSaveOnCopy.Checked);
+            actionBar.PerformLayout();
+            if (actionBar.Visible)
+                PositionActionBar(selectionRect);
+        };
+
+        var btnToggleText = MakeBtn(L.T("✎ Текст", "✎ Text", "✎ 文字"));
+        btnToggleText.Margin = SPad(0, 0, 5, 0);
+        overlayTip.SetToolTip(btnToggleText, L.T(
+            "Показать или скрыть поле редактирования распознанного текста (выделять и копировать текст можно прямо на картинке).",
+            "Show or hide the editable recognized text field (you can drag-select text directly on the image).",
+            "显示或隐藏识别文本编辑框（可直接在图片上拖动选择文字）。"));
+        btnToggleText.Click += (_, _) =>
+        {
+            txtOcr.Visible = !txtOcr.Visible;
+            if (txtOcr.Visible)
+                txtOcr.Focus();
+            if (actionBar.Visible)
+                PositionActionBar(selectionRect);
+        };
 
         var btnRetry = MakeBtn(L.T("↻ Заново", "↻ Redraw", "↻ 重选"));
         var btnCancel = MakeBtn("✕");
         btnRetry.Margin = SPad(0, 0, 5, 0);
         btnCancel.Margin = new Padding(0);
-        optionsRow.Controls.AddRange([cmbLang, cmbEngine, btnRetry, btnCancel]);
+        overlayTip.SetToolTip(btnRetry, L.T("Сбросить текущее выделение и выделить новую область.", "Clear current selection and draw a new region.", "清除当前选区并重新框选。"));
+        overlayTip.SetToolTip(btnCancel, L.T("Закрыть «Обведи и найди» (Esc).", "Close Circle to Search (Esc).", "关闭画圈搜索（Esc）。"));
+        optionsRow.Controls.AddRange([cmbLang, cmbEngine, cbAlsoSaveOnCopy, btnToggleText, btnFolder, btnRetry, btnCancel]);
 
-        barRoot.Controls.AddRange([txtOcr, primaryRow, optionsRow]);
+        barRoot.Controls.AddRange([txtOcr, primaryRow, contextRow, optionsRow]);
         actionBar.Controls.Add(barRoot);
         overlay.Controls.Add(actionBar);
 
@@ -1059,9 +1324,11 @@ internal sealed class CircleToSearchService : IDisposable
         var lassoPoints = new List<Point>(128);
         Point rectStart = Point.Empty;
         Point rectEnd = Point.Empty;
-        Rectangle selectionRect = Rectangle.Empty;
         Bitmap? croppedBitmap = null;
         int ocrGeneration = 0;
+        CancellationTokenSource? ocrCts = null;
+        string? detectedUrl = null;
+        string? detectedQrPayload = null;
 
         var translatedBoxes = new List<TranslatedOverlayBox>();
         bool showTranslatedOverlay = false;
@@ -1203,7 +1470,7 @@ internal sealed class CircleToSearchService : IDisposable
             translateCts = cts;
 
             btnTranslateScreen.Enabled = false;
-            btnTranslateInPlace.Enabled = false;
+            btnTranslate.Enabled = false;
             btnToggleOriginal.Visible = false;
             btnCopyTranslated.Visible = false;
             lblHint.Text = L.T(
@@ -1316,37 +1583,113 @@ internal sealed class CircleToSearchService : IDisposable
                 if (!overlay.IsDisposed)
                 {
                     btnTranslateScreen.Enabled = true;
-                    btnTranslateInPlace.Enabled = true;
+                    btnTranslate.Enabled = true;
                 }
             }
         }
 
-        async Task RunOcrForCropAsync(Bitmap? cropSnap, int gen)
+        List<OcrWordBox> ocrWords = [];
+        int selWordAnchor = -1;
+        int selWordEnd = -1;
+        bool selectingOcrText = false;
+
+        string GetSelectedOcrText() =>
+            (selWordAnchor >= 0 && selWordEnd >= 0 && ocrWords.Count > 0)
+                ? WindowsOcrBridge.SelectOcrWordsText(ocrWords, selWordAnchor, selWordEnd)
+                : string.Empty;
+
+        void UpdateContextualActions()
+        {
+            if (overlay.IsDisposed)
+                return;
+
+            string usable = GetUsableQueryText();
+            string selectedOnImage = GetSelectedOcrText();
+            btnCopyText.Enabled = selectedOnImage.Length > 0 || usable.Length > 0;
+            detectedUrl = QrAndUrlDetector.ExtractFirstSafeHttpUrl(selectedOnImage.Length > 0 ? selectedOnImage : usable)
+                ?? QrAndUrlDetector.ExtractFirstSafeHttpUrl(detectedQrPayload);
+            bool hasUrl = !string.IsNullOrEmpty(detectedUrl);
+            bool hasQr = !string.IsNullOrEmpty(detectedQrPayload);
+
+            btnOpenDetectedUrl.Visible = hasUrl;
+            btnCopyDetectedUrl.Visible = hasUrl;
+            btnCopyQrPayload.Visible = hasQr;
+            contextRow.Visible = hasUrl || hasQr;
+            if (actionBar.Visible)
+                actionBar.PerformLayout();
+        }
+
+        async Task RunOcrForCropAsync(Bitmap? cropSnap, Rectangle targetSelRect, int gen, CancellationToken ct)
         {
             if (cropSnap is null || overlay.IsDisposed)
                 return;
 
             string lang = langTags[Math.Clamp(cmbLang.SelectedIndex, 0, langTags.Length - 1)];
             txtOcr.Text = L.T("Распознаю текст локально (Windows OCR)...", "Recognizing text offline (Windows OCR)...", "正在离线识别文字...");
+            ocrWords = [];
+            selWordAnchor = -1;
+            selWordEnd = -1;
+            selectingOcrText = false;
             btnCopyText.Enabled = false;
             btnSearchText.Enabled = false;
             btnTranslate.Enabled = false;
+            detectedQrPayload = null;
+            UpdateContextualActions();
 
-            using var cloneForThread = (Bitmap)cropSnap.Clone();
-            var (ok, text, err) = await Task.Run(() => WindowsOcrBridge.RecognizeBitmap(cloneForThread, lang));
-            if (overlay.IsDisposed || gen != ocrGeneration)
-                return;
+            try
+            {
+                int cropW = Math.Max(1, cropSnap.Width);
+                int cropH = Math.Max(1, cropSnap.Height);
+                using var cloneForThread = (Bitmap)cropSnap.Clone();
+                using var qrClone = (Bitmap)cropSnap.Clone();
+                var qrResult = await Task.Run(() => QrAndUrlDetector.TryDecodeQr(qrClone), ct);
+                var (ok, words, text, err) = await Task.Run(() => WindowsOcrBridge.RecognizeWordsWithBounds(cloneForThread, lang), ct);
+                if (overlay.IsDisposed || gen != ocrGeneration || ct.IsCancellationRequested)
+                    return;
 
-            btnCopyText.Enabled = true;
-            btnSearchText.Enabled = true;
-            btnTranslate.Enabled = true;
-            txtOcr.Text = ok
-                ? (string.IsNullOrWhiteSpace(text)
-                    ? L.T("(Текст на выделенном фрагменте не найден — можно ввести запрос вручную или искать по картинке)",
-                          "(No text detected — type a query manually or use Visual Search)",
-                          "（未检测到文字 — 可手动输入或直接搜图）")
-                    : text)
-                : $"[{err}]";
+                detectedQrPayload = qrResult?.Payload;
+                if (ok && words.Count > 0 && targetSelRect.Width > 0 && targetSelRect.Height > 0)
+                {
+                    float sx = targetSelRect.Width / (float)cropW;
+                    float sy = targetSelRect.Height / (float)cropH;
+                    ocrWords = new List<OcrWordBox>(words.Count);
+                    foreach (var w in words)
+                    {
+                        var mapped = new RectangleF(
+                            targetSelRect.Left + w.Bounds.X * sx,
+                            targetSelRect.Top + w.Bounds.Y * sy,
+                            Math.Max(1f, w.Bounds.Width * sx),
+                            Math.Max(1f, w.Bounds.Height * sy));
+                        ocrWords.Add(new OcrWordBox(w.Text, mapped, w.LineIndex));
+                    }
+                    overlay.Invalidate(targetSelRect);
+                }
+
+                txtOcr.Text = ok
+                    ? (string.IsNullOrWhiteSpace(text)
+                        ? L.T("(Текст на выделенном фрагменте не найден — можно ввести запрос вручную или искать по картинке)",
+                              "(No text detected — type a query manually or use Visual Search)",
+                              "（未检测到文字 — 可手动输入或直接搜图）")
+                        : text)
+                    : $"[{err}]";
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                if (!overlay.IsDisposed && gen == ocrGeneration)
+                    txtOcr.Text = $"[{ex.Message}]";
+            }
+            finally
+            {
+                if (!overlay.IsDisposed && gen == ocrGeneration)
+                {
+                    btnSearchText.Enabled = true;
+                    btnTranslate.Enabled = true;
+                    UpdateContextualActions();
+                }
+            }
         }
 
         string GetUsableQueryText()
@@ -1379,6 +1722,17 @@ internal sealed class CircleToSearchService : IDisposable
         void ClearSelection()
         {
             ocrGeneration++;
+            ocrCts?.Cancel();
+            ocrCts?.Dispose();
+            ocrCts = null;
+            detectedUrl = null;
+            detectedQrPayload = null;
+            contextRow.Visible = false;
+            ocrWords = [];
+            selWordAnchor = -1;
+            selWordEnd = -1;
+            selectingOcrText = false;
+            overlay.Cursor = Cursors.Cross;
             dragging = false;
             lassoPoints.Clear();
             selectionRect = Rectangle.Empty;
@@ -1485,8 +1839,6 @@ internal sealed class CircleToSearchService : IDisposable
         void HandleOcrLanguageSelected(string selectedTag)
         {
             HardwareSettings.CircleSearchOcrLang = selectedTag;
-            btnOcrLangTop.Text = GetOcrLangBadge(selectedTag);
-            RepositionHintPanel();
 
             if (selectedTag.StartsWith("zh", StringComparison.OrdinalIgnoreCase) && !WindowsOcrBridge.HasChineseOcrSupport())
             {
@@ -1500,7 +1852,10 @@ internal sealed class CircleToSearchService : IDisposable
             if (croppedBitmap is not null && actionBar.Visible)
             {
                 ocrGeneration++;
-                _ = RunOcrForCropAsync(croppedBitmap, ocrGeneration);
+                ocrCts?.Cancel();
+                ocrCts?.Dispose();
+                ocrCts = new CancellationTokenSource();
+                _ = RunOcrForCropAsync(croppedBitmap, selectionRect, ocrGeneration, ocrCts.Token);
             }
             if (translatedBoxes.Count > 0)
                 _ = TranslateRegionInPlaceAsync(activeTranslateRegion);
@@ -1513,17 +1868,7 @@ internal sealed class CircleToSearchService : IDisposable
             if (cmbLang.SelectedIndex >= 0 && cmbLang.SelectedIndex < langTags.Length)
                 HandleOcrLanguageSelected(langTags[cmbLang.SelectedIndex]);
         };
-
-        btnOcrLangTop.Click += (_, _) =>
-        {
-            string cur = HardwareSettings.CircleSearchOcrLang;
-            string next = GetNextOcrLang(cur);
-            int idx = Math.Max(0, Array.IndexOf(langTags, next));
-            syncingLang = true;
-            try { cmbLang.SelectedIndex = idx; }
-            finally { syncingLang = false; }
-            HandleOcrLanguageSelected(langTags[idx]);
-        };
+        txtOcr.TextChanged += (_, _) => UpdateContextualActions();
         cmbEngine.SelectedIndexChanged += (_, _) =>
         {
             if (cmbEngine.SelectedIndex >= 0 && cmbEngine.SelectedIndex < engineIds.Length)
@@ -1544,16 +1889,31 @@ internal sealed class CircleToSearchService : IDisposable
             OpenBrowserUrl(url);
         };
 
-        btnLiveZone.Click += (_, _) =>
+        btnOpenDetectedUrl.Click += (_, _) =>
         {
-            ClearSelection();
-            ClearTranslationState(invalidate: true);
-            liveZonePickMode = true;
-            lblHint.Text = L.T(
-                "Обведите зону на экране для живого перевода • Esc — отмена",
-                "Draw area on screen for live translation • Esc to cancel",
-                "请框选需要实时翻译的区域 • Esc 取消");
-            RepositionHintPanel();
+            if (string.IsNullOrEmpty(detectedUrl))
+                return;
+            string url = detectedUrl;
+            closeAllOverlays();
+            OpenBrowserUrl(url);
+        };
+        btnCopyDetectedUrl.Click += (_, _) =>
+        {
+            if (string.IsNullOrEmpty(detectedUrl))
+                return;
+            if (TrySetClipboardTextSafe(detectedUrl))
+                notifier?.Invoke(L.T("Ссылка скопирована в буфер обмена.", "Link copied to clipboard.", "链接已复制到剪贴板。"));
+            else
+                notifier?.Invoke(L.T("Не удалось скопировать ссылку: буфер обмена занят.", "Clipboard is busy — could not copy link.", "剪贴板被占用，无法复制链接。"));
+        };
+        btnCopyQrPayload.Click += (_, _) =>
+        {
+            if (string.IsNullOrEmpty(detectedQrPayload))
+                return;
+            if (TrySetClipboardTextSafe(detectedQrPayload))
+                notifier?.Invoke(L.T("Содержимое QR скопировано в буфер обмена.", "QR content copied to clipboard.", "二维码内容已复制到剪贴板。"));
+            else
+                notifier?.Invoke(L.T("Не удалось скопировать QR: буфер обмена занят.", "Clipboard is busy — could not copy QR.", "剪贴板被占用，无法复制二维码。"));
         };
 
         btnTranslateScreen.Click += (_, _) =>
@@ -1593,25 +1953,10 @@ internal sealed class CircleToSearchService : IDisposable
                 notifier?.Invoke(L.T("Не удалось скопировать текст: буфер обмена занят.", "Clipboard is busy — could not copy.", "剪贴板被占用，无法复制。"));
         };
 
-        btnTranslateInPlace.Click += (_, _) =>
+        void DoCopyTextOnly()
         {
-            if (selectionRect.Width < 12 || selectionRect.Height < 12)
-                return;
-            var region = selectionRect;
-            actionBar.Visible = false;
-            _ = TranslateRegionInPlaceAsync(region);
-        };
-
-        btnLiveSelection.Click += (_, _) =>
-        {
-            if (selectionRect.Width < 20 || selectionRect.Height < 20)
-                return;
-            StartLiveZoneSession(selectionRect);
-        };
-
-        btnCopyText.Click += (_, _) =>
-        {
-            string q = GetUsableQueryText();
+            string selected = GetSelectedOcrText();
+            string q = selected.Length > 0 ? selected : GetUsableQueryText();
             if (q.Length == 0) return;
             if (!TrySetClipboardTextSafe(q))
             {
@@ -1630,10 +1975,82 @@ internal sealed class CircleToSearchService : IDisposable
             else
             {
                 closeAllOverlays();
-                notifier?.Invoke(L.T("Текст с экрана скопирован в буфер обмена.", "Screen text copied to clipboard.", "屏幕文字已复制到剪贴板。"));
+                notifier?.Invoke(selected.Length > 0
+                    ? L.T("Выделенный текст скопирован в буфер обмена.", "Selected text copied to clipboard.", "已复制选中的文字。")
+                    : L.T("Текст с экрана скопирован в буфер обмена.", "Screen text copied to clipboard.", "屏幕文字已复制到剪贴板。"));
             }
-        };
-        btnSearchText.Click += (_, _) =>
+        }
+
+        void DoCopyImageOnly()
+        {
+            if (croppedBitmap is null) return;
+            var (copied, savedPath) = CopyAndOptionallySave(
+                HardwareSettings.CircleSearchSaveImageToScreenshots,
+                () => TrySetClipboardImageSafe(croppedBitmap),
+                () => TrySaveBitmapToScreenshots(croppedBitmap));
+            if (!copied)
+            {
+                notifier?.Invoke(L.T("Не удалось скопировать изображение: буфер обмена занят.", "Clipboard is busy — could not copy image.", "剪贴板被占用，无法复制图片。"));
+                return;
+            }
+            if (searchDrawer.Visible)
+            {
+                actionBar.Visible = false;
+                lblHint.Text = savedPath is not null
+                    ? L.T($"✓ Скопировано и сохранено: {savedPath}", $"✓ Copied & saved: {savedPath}", $"✓ 已复制并保存：{savedPath}")
+                    : L.T(
+                        "✓ Картинка скопирована — можно выделить ещё фрагмент",
+                        "✓ Image copied — select another region or Esc",
+                        "✓ 已复制图片 — 可继续框选");
+                RepositionHintPanel();
+            }
+            else
+            {
+                closeAllOverlays();
+                if (savedPath is null)
+                    notifier?.Invoke(L.T("Выделенный фрагмент скопирован в буфер обмена.", "Selected region copied to clipboard.", "选区截图已复制到剪贴板。"));
+            }
+            if (savedPath is not null)
+            {
+                ToastPopup.Show(
+                    L.T("Снимок скопирован и сохранён", "Screenshot copied & saved", "截图已复制并保存"),
+                    savedPath,
+                    ToastIconKind.Screenshot,
+                    durationMs: 5000);
+            }
+            else if (HardwareSettings.CircleSearchSaveImageToScreenshots)
+            {
+                notifier?.Invoke(L.T("Картинка скопирована, но сохранить PNG в папку не удалось.", "Image copied, but saving PNG to folder failed.", "图片已复制，但保存 PNG 失败。"));
+            }
+        }
+
+        void DoSavePng()
+        {
+            if (croppedBitmap is null) return;
+            string? savedPath = TrySaveBitmapToScreenshots(croppedBitmap);
+            if (savedPath is null)
+            {
+                notifier?.Invoke(L.T("Не удалось сохранить снимок в папку скриншотов.", "Could not save screenshot to folder.", "无法保存截图到文件夹。"));
+                return;
+            }
+            if (searchDrawer.Visible)
+            {
+                actionBar.Visible = false;
+                lblHint.Text = L.T($"✓ Сохранено: {savedPath}", $"✓ Saved: {savedPath}", $"✓ 已保存：{savedPath}");
+                RepositionHintPanel();
+            }
+            else
+            {
+                closeAllOverlays();
+            }
+            ToastPopup.Show(
+                L.T("Снимок сохранён", "Screenshot saved", "截图已保存"),
+                savedPath,
+                ToastIconKind.Screenshot,
+                durationMs: 5500);
+        }
+
+        void DoSearchText()
         {
             string q = GetUsableQueryText();
             if (q.Length == 0) return;
@@ -1645,14 +2062,46 @@ internal sealed class CircleToSearchService : IDisposable
                     "Поиск открыт справа — можно выделить ещё текст или Esc",
                     "Search opened on right — circle more text or Esc",
                     "已在右侧打开搜索 — 可继续框选或按 Esc"));
-        };
-        btnTranslate.Click += (_, _) =>
+        }
+
+        void DoTranslateInPlace()
+        {
+            if (selectionRect.Width < 12 || selectionRect.Height < 12)
+                return;
+            var region = selectionRect;
+            actionBar.Visible = false;
+            _ = TranslateRegionInPlaceAsync(region);
+        }
+
+        void DoTranslateWeb()
         {
             string q = GetUsableQueryText();
             if (q.Length == 0) return;
             string eng = ResolveEffectiveSearchEngine();
             actionBar.Visible = false;
             _ = OpenInSearchDrawerAsync(BuildTranslateUrl(q, eng));
+        }
+
+        miTranslateInPlace.Click += (_, _) => DoTranslateInPlace();
+        miTranslateWeb.Click += (_, _) => DoTranslateWeb();
+
+        btnCopyImage.Click += (_, _) => DoCopyImageOnly();
+        btnCopyText.Click += (_, _) => DoCopyTextOnly();
+        btnSave.Click += (_, _) => DoSavePng();
+        btnSearchText.Click += (_, _) => DoSearchText();
+        btnTranslate.Click += (_, _) =>
+        {
+            var pt = btnTranslate.PointToClient(Cursor.Position);
+            if (pt.X >= btnTranslate.Width - S(22))
+                translateMenu.Show(btnTranslate, new Point(0, btnTranslate.Height));
+            else
+                DoTranslateInPlace();
+        };
+        btnLiveSelection.Click += (_, _) =>
+        {
+            if (selectionRect.Width < 20 || selectionRect.Height < 20)
+                return;
+            StartLiveZoneSession(selectionRect);
         };
         btnSearchImage.Click += (_, _) =>
         {
@@ -1671,63 +2120,109 @@ internal sealed class CircleToSearchService : IDisposable
                     "Crop in clipboard — press Ctrl+V in search pane on right (nothing uploaded automatically)",
                     "截图已复制 — 请在右侧搜索框按 Ctrl+V（未自动上传）"));
         };
-        btnCopyImage.Click += (_, _) =>
-        {
-            if (croppedBitmap is null) return;
-            bool copiedImg = TrySetClipboardImageSafe(croppedBitmap);
-            string? savedPath = HardwareSettings.CircleSearchSaveImageToScreenshots
-                ? TrySaveBitmapToScreenshots(croppedBitmap)
-                : null;
-            if (!copiedImg && savedPath is null)
-            {
-                notifier?.Invoke(L.T("Не удалось скопировать изображение: буфер обмена занят.", "Clipboard is busy — could not copy image.", "剪贴板被占用，无法复制图片。"));
-                return;
-            }
-            if (searchDrawer.Visible)
-            {
-                actionBar.Visible = false;
-                lblHint.Text = savedPath is not null
-                    ? L.T(
-                        $"✓ Скопировано и сохранено: {savedPath}",
-                        $"✓ Copied & saved: {savedPath}",
-                        $"✓ 已复制并保存：{savedPath}")
-                    : L.T(
-                        "✓ Картинка скопирована — можно выделить ещё фрагмент",
-                        "✓ Image copied — select another region or Esc",
-                        "✓ 已复制图片 — 可继续框选");
-                RepositionHintPanel();
-                if (savedPath is not null)
-                {
-                    ToastPopup.Show(
-                        L.T("Снимок сохранён", "Screenshot saved", "截图已保存"),
-                        savedPath,
-                        ToastIconKind.Screenshot,
-                        durationMs: 5500);
-                }
-            }
-            else
-            {
-                closeAllOverlays();
-                if (savedPath is not null)
-                {
-                    ToastPopup.Show(
-                        L.T("Снимок сохранён и скопирован", "Screenshot copied & saved", "截图已复制并保存"),
-                        savedPath,
-                        ToastIconKind.Screenshot,
-                        durationMs: 5500);
-                }
-                else
-                {
-                    notifier?.Invoke(L.T("Выделенный фрагмент скопирован в буфер обмена.", "Selected region copied to clipboard.", "选区截图已复制到剪贴板。"));
-                }
-            }
-        };
 
         overlay.MouseEnter += (_, _) =>
         {
             if (!anyMonitorBusy() && !isActiveMonitor(overlay))
                 setActiveMonitor(overlay, false);
         };
+
+        var selectionContextMenu = new ContextMenuStrip { Font = overlayFont, ShowImageMargin = false };
+        bool pendingContextMenu = false;
+
+        void SelectAllOcrWords()
+        {
+            if (ocrWords.Count == 0)
+                return;
+            selWordAnchor = 0;
+            selWordEnd = ocrWords.Count - 1;
+            selectingOcrText = false;
+            UpdateContextualActions();
+            overlay.Invalidate(selectionRect);
+        }
+
+        void ShowSelectionContextMenu(Point clientPoint)
+        {
+            var pal = ThemePalette.Current;
+            selectionContextMenu.Renderer = new ToolStripProfessionalRenderer(new ThemedMenuColorTable());
+            selectionContextMenu.BackColor = pal.Surface;
+            selectionContextMenu.ForeColor = pal.Foreground;
+            selectionContextMenu.Items.Clear();
+
+            bool hasSelected = GetSelectedOcrText().Length > 0;
+            bool hasRecognized = ocrWords.Count > 0 || GetUsableQueryText().Length > 0;
+            bool alsoSave = HardwareSettings.CircleSearchSaveImageToScreenshots;
+
+            foreach (var kind in BuildSelectionContextMenuSpec(hasSelected, hasRecognized, alsoSave))
+            {
+                if (kind == SelectionMenuItemKind.Separator)
+                {
+                    selectionContextMenu.Items.Add(new ToolStripSeparator());
+                    continue;
+                }
+
+                string label = kind switch
+                {
+                    SelectionMenuItemKind.CopySelectedText => L.T("📝 Копировать текст", "📝 Copy text", "📝 复制文字"),
+                    SelectionMenuItemKind.SelectAllText => L.T("▤ Выделить весь текст", "▤ Select all text", "▤ 全选文字"),
+                    SelectionMenuItemKind.CopyAllText => L.T("📝 Копировать весь текст", "📝 Copy all text", "📝 复制全部文字"),
+                    SelectionMenuItemKind.CopyAndSaveImage => GetCopyImageButtonText(true),
+                    SelectionMenuItemKind.CopyImage => GetCopyImageButtonText(false),
+                    SelectionMenuItemKind.SavePng => L.T("💾 Сохранить", "💾 Save PNG", "💾 保存 PNG"),
+                    _ => ""
+                };
+                var item = new ToolStripMenuItem(label)
+                {
+                    ForeColor = pal.Foreground,
+                    BackColor = pal.Surface
+                };
+                switch (kind)
+                {
+                    case SelectionMenuItemKind.CopySelectedText:
+                        item.Click += (_, _) => DoCopyTextOnly();
+                        break;
+                    case SelectionMenuItemKind.SelectAllText:
+                        item.Click += (_, _) => SelectAllOcrWords();
+                        break;
+                    case SelectionMenuItemKind.CopyAllText:
+                        item.Click += (_, _) =>
+                        {
+                            string allText = ocrWords.Count > 0
+                                ? WindowsOcrBridge.SelectOcrWordsText(ocrWords, 0, ocrWords.Count - 1)
+                                : GetUsableQueryText();
+                            if (allText.Length == 0)
+                                return;
+                            if (!TrySetClipboardTextSafe(allText))
+                            {
+                                notifier?.Invoke(L.T("Не удалось скопировать текст: буфер обмена занят.", "Clipboard is busy — could not copy.", "剪贴板被占用，无法复制。"));
+                                return;
+                            }
+                            if (searchDrawer.Visible)
+                            {
+                                actionBar.Visible = false;
+                                lblHint.Text = L.T("✓ Текст скопирован — можно выделить другой фрагмент", "✓ Text copied — select another area or Esc", "✓ 已复制文字 — 可继续框选其他区域");
+                                RepositionHintPanel();
+                            }
+                            else
+                            {
+                                closeAllOverlays();
+                                notifier?.Invoke(L.T("Текст с экрана скопирован в буфер обмена.", "Screen text copied to clipboard.", "屏幕文字已复制到剪贴板。"));
+                            }
+                        };
+                        break;
+                    case SelectionMenuItemKind.CopyImage:
+                    case SelectionMenuItemKind.CopyAndSaveImage:
+                        item.Click += (_, _) => DoCopyImageOnly();
+                        break;
+                    case SelectionMenuItemKind.SavePng:
+                        item.Click += (_, _) => DoSavePng();
+                        break;
+                }
+                selectionContextMenu.Items.Add(item);
+            }
+
+            selectionContextMenu.Show(overlay, clientPoint);
+        }
 
         overlay.MouseDown += (_, e) =>
         {
@@ -1739,8 +2234,38 @@ internal sealed class CircleToSearchService : IDisposable
                 SetForegroundWindow(overlay.Handle);
                 overlay.Activate();
             }
+            if (ShouldStayInSelectionOnMouseDown(actionBar.Visible, translatedBoxes.Count > 0, selectionRect, e.Location))
+            {
+                if (e.Button == MouseButtons.Right)
+                {
+                    pendingContextMenu = true;
+                    return;
+                }
+                if (ocrWords.Count > 0)
+                {
+                    int hitWord = WindowsOcrBridge.HitTestOcrWord(ocrWords, e.Location, pad: 10f);
+                    if (hitWord < 0)
+                        hitWord = WindowsOcrBridge.HitTestOcrWordOrNearest(ocrWords, e.Location, pad: 10f);
+                    if (hitWord >= 0)
+                    {
+                        selectingOcrText = true;
+                        selWordAnchor = hitWord;
+                        selWordEnd = hitWord;
+                        overlay.Cursor = Cursors.IBeam;
+                        overlay.Invalidate(selectionRect);
+                    }
+                }
+                // Inside the existing selection frame, clicks never reset the crop.
+                return;
+            }
+
             ClearTranslationState();
             actionBar.Visible = false;
+            ocrWords = [];
+            selWordAnchor = -1;
+            selWordEnd = -1;
+            selectingOcrText = false;
+            overlay.Cursor = Cursors.Cross;
             DisposeCrop();
             dragging = true;
             rectMode = e.Button == MouseButtons.Right || Control.ModifierKeys.HasFlag(Keys.Shift);
@@ -1754,7 +2279,27 @@ internal sealed class CircleToSearchService : IDisposable
 
         overlay.MouseMove += (_, e) =>
         {
-            if (!dragging) return;
+            if (selectingOcrText && ocrWords.Count > 0)
+            {
+                int nextEnd = WindowsOcrBridge.HitTestOcrWordOrNearest(ocrWords, e.Location, pad: 10f);
+                if (nextEnd >= 0 && nextEnd != selWordEnd)
+                {
+                    selWordEnd = nextEnd;
+                    overlay.Invalidate(selectionRect);
+                }
+                return;
+            }
+            if (!dragging)
+            {
+                Cursor desired = (actionBar.Visible && translatedBoxes.Count == 0 && ocrWords.Count > 0
+                    && selectionRect.Contains(e.Location)
+                    && WindowsOcrBridge.HitTestOcrWord(ocrWords, e.Location, pad: 10f) >= 0)
+                    ? Cursors.IBeam
+                    : Cursors.Cross;
+                if (overlay.Cursor != desired)
+                    overlay.Cursor = desired;
+                return;
+            }
             var dragBounds = new Size(GetWorkWidth(), overlay.ClientSize.Height);
             if (rectMode || liveZonePickMode)
             {
@@ -1773,8 +2318,43 @@ internal sealed class CircleToSearchService : IDisposable
             overlay.Invalidate();
         };
 
-        overlay.MouseUp += (_, _) =>
+        overlay.MouseDoubleClick += (_, e) =>
         {
+            if (e.Button != MouseButtons.Left
+                || !ShouldStayInSelectionOnMouseDown(actionBar.Visible, translatedBoxes.Count > 0, selectionRect, e.Location)
+                || ocrWords.Count == 0)
+            {
+                return;
+            }
+            int hitWord = WindowsOcrBridge.HitTestOcrWord(ocrWords, e.Location, pad: 10f);
+            if (hitWord < 0)
+                hitWord = WindowsOcrBridge.HitTestOcrWordOrNearest(ocrWords, e.Location, pad: 10f);
+            if (hitWord >= 0)
+            {
+                selectingOcrText = false;
+                selWordAnchor = hitWord;
+                selWordEnd = hitWord;
+                UpdateContextualActions();
+                overlay.Invalidate(selectionRect);
+            }
+        };
+
+        overlay.MouseUp += (_, e) =>
+        {
+            if (pendingContextMenu && e.Button == MouseButtons.Right)
+            {
+                pendingContextMenu = false;
+                if (ShouldStayInSelectionOnMouseDown(actionBar.Visible, translatedBoxes.Count > 0, selectionRect, e.Location))
+                    ShowSelectionContextMenu(e.Location);
+                return;
+            }
+            if (selectingOcrText)
+            {
+                selectingOcrText = false;
+                UpdateContextualActions();
+                overlay.Invalidate(selectionRect);
+                return;
+            }
             if (!dragging) return;
             dragging = false;
 
@@ -1804,7 +2384,10 @@ internal sealed class CircleToSearchService : IDisposable
             overlay.Invalidate();
 
             ocrGeneration++;
-            _ = RunOcrForCropAsync(croppedBitmap, ocrGeneration);
+            ocrCts?.Cancel();
+            ocrCts?.Dispose();
+            ocrCts = new CancellationTokenSource();
+            _ = RunOcrForCropAsync(croppedBitmap, selectionRect, ocrGeneration, ocrCts.Token);
         };
 
         overlay.Paint += (_, e) =>
@@ -1836,6 +2419,27 @@ internal sealed class CircleToSearchService : IDisposable
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
                 var accent = ThemePalette.Current.Accent;
+                if (translatedBoxes.Count == 0 && ocrWords.Count > 0 && !dragging)
+                {
+                    int lo = selWordAnchor >= 0 && selWordEnd >= 0 ? Math.Min(selWordAnchor, selWordEnd) : -1;
+                    int hi = selWordAnchor >= 0 && selWordEnd >= 0 ? Math.Max(selWordAnchor, selWordEnd) : -1;
+                    using var wordTint = new SolidBrush(Color.FromArgb(18, 255, 255, 255));
+                    using var selFill = new SolidBrush(Color.FromArgb(105, accent.R, accent.G, accent.B));
+                    using var selBorder = new Pen(Color.FromArgb(200, accent.R, accent.G, accent.B), 1f);
+                    for (int i = 0; i < ocrWords.Count; i++)
+                    {
+                        var r = ocrWords[i].Bounds;
+                        if (i >= lo && i <= hi)
+                        {
+                            e.Graphics.FillRectangle(selFill, r);
+                            e.Graphics.DrawRectangle(selBorder, r.X, r.Y, r.Width, r.Height);
+                        }
+                        else if (lo < 0)
+                        {
+                            e.Graphics.FillRectangle(wordTint, r);
+                        }
+                    }
+                }
                 if (!rectMode && !liveZonePickMode && lassoPoints.Count >= 3 && dragging)
                 {
                     using var lassoPen = new Pen(accent, S(3))
@@ -1876,13 +2480,44 @@ internal sealed class CircleToSearchService : IDisposable
                 return;
             }
 
+            if (e.Control && e.KeyCode == Keys.C && actionBar.Visible && ShouldRouteCtrlCToOverlay(txtOcr.Focused, txtOcr.SelectionLength))
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                if (GetSelectedOcrText().Length > 0 || (txtOcr.Focused && GetUsableQueryText().Length > 0))
+                    DoCopyTextOnly();
+                else
+                    DoCopyImageOnly();
+                return;
+            }
+
+            if (e.Control && e.KeyCode == Keys.S && actionBar.Visible && croppedBitmap is not null)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                DoSavePng();
+                return;
+            }
+
+            if (e.KeyCode == Keys.Enter && actionBar.Visible && ShouldTriggerSearchOnEnter(txtOcr.Focused, e.Control))
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                DoSearchText();
+                return;
+            }
+
             if (txtOcr.Focused)
                 return;
 
             if (e.KeyCode == Keys.T)
             {
                 e.Handled = true;
-                if (translatedBoxes.Count == 0)
+                if (translatedBoxes.Count == 0 && actionBar.Visible && selectionRect.Width >= 12 && selectionRect.Height >= 12)
+                {
+                    DoTranslateInPlace();
+                }
+                else if (translatedBoxes.Count == 0)
                 {
                     ClearSelection();
                     _ = TranslateRegionInPlaceAsync(null);
@@ -1905,20 +2540,24 @@ internal sealed class CircleToSearchService : IDisposable
 
         overlay.FormClosed += (_, _) =>
         {
+            static void SafeDispose(Action action)
+            {
+                try { action(); } catch { }
+            }
+
             ocrGeneration++;
-            translateCts?.Cancel();
-            translateCts?.Dispose();
-            translateCts = null;
-            drawerAnimTimer?.Stop();
-            drawerAnimTimer?.Dispose();
-            drawerAnimTimer = null;
-            webViewHost?.Dispose();
-            webViewHost = null;
-            DisposeCrop();
-            screenshot.Dispose();
-            overlayFont.Dispose();
+            SafeDispose(() => { ocrCts?.Cancel(); ocrCts?.Dispose(); ocrCts = null; });
+            SafeDispose(() => { translateCts?.Cancel(); translateCts?.Dispose(); translateCts = null; });
+            SafeDispose(() => { drawerAnimTimer?.Stop(); drawerAnimTimer?.Dispose(); drawerAnimTimer = null; });
+            SafeDispose(() => { webViewHost?.Dispose(); webViewHost = null; });
+            SafeDispose(() => overlayTip.Dispose());
+            SafeDispose(() => translateMenu.Dispose());
+            SafeDispose(() => selectionContextMenu.Dispose());
+            SafeDispose(DisposeCrop);
+            SafeDispose(screenshot.Dispose);
+            SafeDispose(overlayFont.Dispose);
             _activeOverlays.Remove(overlay);
-            overlay.Dispose();
+            SafeDispose(overlay.Dispose);
             if (!_closingOverlays)
                 closeAllOverlays();
         };
@@ -1926,7 +2565,7 @@ internal sealed class CircleToSearchService : IDisposable
         return new MonitorOverlaySession
         {
             Overlay = overlay,
-            IsBusy = () => dragging || liveZonePickMode || actionBar.Visible || searchDrawer.Visible || translatedBoxes.Count > 0,
+            IsBusy = () => dragging || selectingOcrText || liveZonePickMode || actionBar.Visible || searchDrawer.Visible || translatedBoxes.Count > 0,
             HasDrawerOpen = () => searchDrawer.Visible,
             SetHintVisible = visible =>
             {
@@ -1948,7 +2587,6 @@ internal sealed class CircleToSearchService : IDisposable
             {
                 if (overlay.IsDisposed)
                     return;
-                btnOcrLangTop.Text = GetOcrLangBadge(HardwareSettings.CircleSearchOcrLang);
                 btnTargetLang.Text = GetTargetLangBadge(HardwareSettings.CircleSearchTranslateTarget);
                 syncingLang = true;
                 try
@@ -1961,12 +2599,19 @@ internal sealed class CircleToSearchService : IDisposable
                 int engIdx = Math.Max(0, Array.IndexOf(engineIds, HardwareSettings.CircleSearchEngine));
                 if (cmbEngine.SelectedIndex != engIdx)
                     cmbEngine.SelectedIndex = engIdx;
-                if (cbSaveShot.Checked != HardwareSettings.CircleSearchSaveImageToScreenshots)
-                    cbSaveShot.Checked = HardwareSettings.CircleSearchSaveImageToScreenshots;
+                cbAlsoSaveOnCopy.Checked = HardwareSettings.CircleSearchSaveImageToScreenshots;
+                SyncSaveButtonState(btnCopyImage, btnSave, cbAlsoSaveOnCopy.Checked);
+                actionBar.PerformLayout();
                 RepositionHintPanel();
             }
         };
     }
+
+    internal static bool ShouldRouteCtrlCToOverlay(bool txtOcrFocused, int selectionLength)
+        => !(txtOcrFocused && selectionLength > 0);
+
+    internal static bool ShouldTriggerSearchOnEnter(bool txtOcrFocused, bool ctrlDown)
+        => !txtOcrFocused || ctrlDown;
 
     internal static string GetTargetLangBadge(string? targetLang) =>
         ScreenTranslateService.NormalizeTargetLang(targetLang) switch

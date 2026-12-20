@@ -971,12 +971,12 @@ internal sealed class ToastPopup : Form
         if (IsDisposed)
             return;
 
+        if (_icon != icon || !emphasizeMarkedLine)
+            _lockedEmphasizeWidth = 0;
         _icon = icon;
         _accentOverride = accentOverride;
         _title = title ?? string.Empty;
         _text = text ?? string.Empty;
-        if (!emphasizeMarkedLine)
-            _lockedEmphasizeWidth = 0;
         _emphasizeMarkedLine = emphasizeMarkedLine;
 
         _closeTimer.Stop();

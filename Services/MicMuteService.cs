@@ -39,12 +39,25 @@ internal sealed class MicMuteService : IDisposable
             if (_disposed)
                 return;
 
-            var volume = Resolve();
-            if (volume is null || volume.GetMute(out var muted) != 0)
-                return;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    var volume = Resolve();
+                    if (volume is null || volume.GetMute(out var muted) != 0)
+                        return;
 
-            // Прошивка могла погасить индикатор во сне, поэтому запись обязательна.
-            UpdateLed(muted, force: true);
+                    // Прошивка могла погасить индикатор во сне, поэтому запись обязательна.
+                    UpdateLed(muted, force: true);
+                    return;
+                }
+                catch (InvalidComObjectException)
+                {
+                    Release();
+                    ReleaseComObject(_enumerator);
+                    _enumerator = null;
+                }
+            }
         }
     }
 
@@ -60,28 +73,49 @@ internal sealed class MicMuteService : IDisposable
             if (_disposed)
                 return null;
 
-            var volume = Resolve();
-            if (volume is null)
-                return null;
-
-            if (volume.GetMute(out var muted) != 0)
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                Release();
-                return null;
-            }
+                try
+                {
+                    var volume = Resolve();
+                    if (volume is null)
+                        return null;
 
-            var target = !muted;
-            if (volume.SetMute(target, IntPtr.Zero) != 0)
-            {
-                // Конечная точка могла исчезнуть вместе с устройством - следующий
-                // вызов найдёт её заново.
-                Release();
-                return null;
-            }
+                    if (volume.GetMute(out var muted) != 0)
+                    {
+                        Release();
+                        return null;
+                    }
 
-            UpdateLed(target, force: false);
-            AppLog.Info($"Microphone {(target ? "muted" : "unmuted")} by Fn key");
-            return target;
+                    var target = !muted;
+                    if (volume.SetMute(target, IntPtr.Zero) != 0)
+                    {
+                        // Конечная точка могла исчезнуть вместе с устройством - следующий
+                        // вызов найдёт её заново.
+                        Release();
+                        return null;
+                    }
+
+                    UpdateLed(target, force: false);
+                    AppLog.Info($"Microphone {(target ? "muted" : "unmuted")} by Fn key");
+                    return target;
+                }
+                catch (InvalidComObjectException) when (attempt == 0)
+                {
+                    Release();
+                    ReleaseComObject(_enumerator);
+                    _enumerator = null;
+                }
+                catch (Exception exception)
+                {
+                    LogFailureOnce($"Microphone mute is unavailable: {exception.Message}");
+                    Release();
+                    ReleaseComObject(_enumerator);
+                    _enumerator = null;
+                    return null;
+                }
+            }
+            return null;
         }
     }
 
@@ -214,7 +248,10 @@ internal sealed class MicMuteService : IDisposable
     private static void ReleaseComObject(object? value)
     {
         if (value is not null && Marshal.IsComObject(value))
-            Marshal.FinalReleaseComObject(value);
+        {
+            // ReleaseComObject decrements only this holder's refcount instead of invalidating shared RCWs.
+            try { Marshal.ReleaseComObject(value); } catch { }
+        }
     }
 
     /// <summary>

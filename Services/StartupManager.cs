@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -21,6 +22,12 @@ internal static class StartupManager
     private const string RegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "MagicTray";
     private const string ElevatedStartupTaskName = "MagicTray Elevated Startup";
+    private const string BuiltinUsersGroupSid = "S-1-5-32-545";
+    // Strict SEC-30 ACL blocking is deferred to v1.7.0 (Inno Setup installer in Program Files).
+    internal const bool EnforceElevatedTaskAcl = false;
+
+    private const string AuthenticatedUsersSid = "S-1-5-11";
+    private const string EveryoneSid = "S-1-1-0";
     private const string NotifyIconSettingsPath = @"Control Panel\NotifyIconSettings";
     private const string ProgramFilesX64Guid = "{6D809377-6AF0-444B-8957-A3773F02200E}";
     private const string ProgramFilesX86Guid = "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}";
@@ -136,9 +143,19 @@ internal static class StartupManager
 
             string executable = Environment.ProcessPath
                 ?? throw new InvalidOperationException("Could not determine MagicTray.exe path.");
+            // Strict SEC-30 ACL blocking is deferred to v1.7.0 (Inno Setup installer in Program Files).
+
+            bool useSharedUsersGroup = IsSharedNonUserProfilePath(executable);
             definition = service.NewTask(0);
             definition.RegistrationInfo.Description = "MagicTray elevated autostart without UAC";
-            definition.Principal.UserId = WindowsIdentity.GetCurrent().Name;
+            if (useSharedUsersGroup)
+            {
+                definition.Principal.GroupId = BuiltinUsersGroupSid;
+            }
+            else
+            {
+                definition.Principal.UserId = WindowsIdentity.GetCurrent().Name;
+            }
             definition.Principal.LogonType = 3; // InteractiveToken
             definition.Principal.RunLevel = 1;  // Highest
             definition.Settings.Enabled = true;
@@ -151,7 +168,8 @@ internal static class StartupManager
             definition.Settings.RestartInterval = "PT1M";
 
             trigger = definition.Triggers.Create(9); // TASK_TRIGGER_LOGON
-            trigger.UserId = WindowsIdentity.GetCurrent().Name;
+            if (!useSharedUsersGroup)
+                trigger.UserId = WindowsIdentity.GetCurrent().Name;
 
             action = definition.Actions.Create(0);
             action.Path = executable;
@@ -247,6 +265,140 @@ internal static class StartupManager
             Process.Start(psi);
         }
         catch { }
+    }
+
+    internal static bool IsSharedNonUserProfilePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        try
+        {
+            string full = Path.GetFullPath(path);
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(userProfile))
+            {
+                string normProfile = Path.GetFullPath(userProfile).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                if (full.StartsWith(normProfile, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return !IsTemporaryOrDownloadsPath(full);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool HasUnsafeWriteAce(IEnumerable<(string Sid, FileSystemRights Rights, AccessControlType Type)> rules, out string? offendingSid)
+    {
+        const FileSystemRights dangerousRights =
+            FileSystemRights.WriteData
+            | FileSystemRights.AppendData
+            | FileSystemRights.WriteExtendedAttributes
+            | FileSystemRights.WriteAttributes
+            | FileSystemRights.Delete
+            | FileSystemRights.DeleteSubdirectoriesAndFiles
+            | FileSystemRights.ChangePermissions
+            | FileSystemRights.TakeOwnership;
+
+        foreach (var (sid, rights, type) in rules)
+        {
+            if (type != AccessControlType.Allow)
+                continue;
+            if (!string.Equals(sid, EveryoneSid, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(sid, BuiltinUsersGroupSid, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(sid, AuthenticatedUsersSid, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if ((rights & dangerousRights) != 0)
+            {
+                offendingSid = sid;
+                return true;
+            }
+        }
+
+        offendingSid = null;
+        return false;
+    }
+
+    internal static bool IsPathSafeForElevatedTask(string? executablePath, out string reason)
+    {
+        reason = string.Empty;
+        if (string.IsNullOrWhiteSpace(executablePath) || !Path.IsPathFullyQualified(executablePath))
+        {
+            reason = "Executable path is not fully qualified.";
+            return false;
+        }
+
+        string fullExe;
+        try
+        {
+            fullExe = Path.GetFullPath(executablePath);
+        }
+        catch (Exception ex)
+        {
+            reason = ex.Message;
+            return false;
+        }
+
+        if (IsTemporaryOrDownloadsPath(fullExe))
+        {
+            reason = "Executable is located in Temp or Downloads.";
+            return false;
+        }
+
+        if (!IsSharedNonUserProfilePath(fullExe))
+        {
+            reason = "Executable is located inside a user-writable profile directory.";
+            return false;
+        }
+
+        string? dir = Path.GetDirectoryName(fullExe);
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            reason = "Executable directory is empty.";
+            return false;
+        }
+
+        if (!CheckObjectAclSafe(dir, isDirectory: true, out reason))
+            return false;
+
+        if (File.Exists(fullExe) && !CheckObjectAclSafe(fullExe, isDirectory: false, out reason))
+            return false;
+
+        return true;
+    }
+
+    private static bool CheckObjectAclSafe(string path, bool isDirectory, out string reason)
+    {
+        reason = string.Empty;
+        try
+        {
+            FileSystemSecurity security = isDirectory
+                ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access)
+                : new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+
+            var rules = new List<(string Sid, FileSystemRights Rights, AccessControlType Type)>();
+            foreach (AuthorizationRule rawRule in security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
+            {
+                if (rawRule is FileSystemAccessRule fsRule && fsRule.IdentityReference is SecurityIdentifier sid)
+                    rules.Add((sid.Value, fsRule.FileSystemRights, fsRule.AccessControlType));
+            }
+
+            if (HasUnsafeWriteAce(rules, out string? offendingSid))
+            {
+                reason = $"Path '{path}' grants write/modify access to non-admin SID {offendingSid}.";
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            reason = $"Could not verify ACL on '{path}': {ex.Message}";
+            return false;
+        }
     }
 
     internal static bool IsTemporaryOrDownloadsPath(string? path)

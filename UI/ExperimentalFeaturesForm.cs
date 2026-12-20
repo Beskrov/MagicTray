@@ -485,6 +485,8 @@ internal sealed class ExperimentalFeaturesForm : Form
                     break;
                 case "input_gestures":
                     BuildExperimentalFnTriggersCard();
+                    BuildCopilotRemapCard();
+                    BuildFnPBehaviorCard();
                     BuildTouchpadAutoCard();
                     if (!hideUnsupported || ExperimentalController.IsTouchscreenSupported())
                         BuildTouchscreenCard();
@@ -1032,11 +1034,154 @@ internal sealed class ExperimentalFeaturesForm : Form
         flow.Controls.Add(cbBindChain);
     }
 
+    private void BuildFnPBehaviorCard()
+    {
+        var curMode = HardwareSettings.ExperimentalFnPBehaviorMode;
+        bool active = curMode != FnPBehaviorMode.Default && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.FnPOverride);
+        string status = curMode switch
+        {
+            FnPBehaviorMode.BiosOverlay => L.T("Режим: Слой поверх BIOS", "Mode: BIOS Overlay", "模式：BIOS 叠加层"),
+            FnPBehaviorMode.CycleSystemProfiles => L.T($"Режим: Цикл профилей ({HardwareSettings.ExperimentalFnPCycleSlotCsv})", $"Mode: Cycle profiles ({HardwareSettings.ExperimentalFnPCycleSlotCsv})", $"模式：循环配置方案 ({HardwareSettings.ExperimentalFnPCycleSlotCsv})"),
+            _ => L.T("Выключено (штатная реакция BIOS + сверка 0x0E04)", "Disabled (native BIOS behavior + 0x0E04 verification)", "已关闭（原生 BIOS 行为 + 0x0E04 校验）")
+        };
+
+        var flow = CreateFeatureCard(
+            L.T("Экспериментальное поведение Fn+P (0x2A6)", "Experimental Fn+P Behavior (0x2A6)", "Fn+P 实验性行为 (0x2A6)"),
+            status,
+            active ? "accent" : "muted",
+            L.T("позволяет использовать кнопку Fn+P либо как слой поверх переключения BIOS (применяет выбранный профиль к Умному/Производительному режиму), либо для циклического переключения профилей MagicTray с окном подавления петли 800 мс. При активном игровом автопрофиле в режиме цикла он ставится на паузу до закрытия игры.",
+                "lets Fn+P either apply a MagicTray profile overlay on top of BIOS switching, or cycle chosen MagicTray system profiles with an 800 ms feedback suppression window. Active game auto-profiles pause until the game exits in cycle mode.",
+                "允许将 Fn+P 用作 BIOS 切换上的方案叠加层，或带 800 毫秒防循环窗口循环切换 MagicTray 配置方案；循环模式下正在运行的游戏自动配置将暂停至游戏关闭。"),
+            L.T("в режиме «Цикл профилей» прошивка физически переключает BIOS до доставки WMI-события, поэтому при смене режима возможен краткий рывок оборотов вентиляторов.",
+                "in Cycle Profiles mode the firmware switches BIOS before emitting the WMI event, so a brief fan/power flicker can occur before MagicTray applies the target profile.",
+                "在循环配置模式下，固件会先切换 BIOS 再发送 WMI 事件，因此可能出现短暂风扇转速波动。"));
+
+        var modeRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 4) };
+        var cmbMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Margin = ThemePalette.ScalePadding(this, 0, 0, 8, 2) };
+        cmbMode.Items.AddRange([
+            L.T("Штатно (BIOS)", "Default (BIOS)", "默认 (BIOS)"),
+            L.T("Слой поверх BIOS", "BIOS Overlay", "BIOS 叠加层"),
+            L.T("Цикл профилей MagicTray", "Cycle MagicTray Profiles", "循环 MagicTray 方案")
+        ]);
+        cmbMode.Width = ThemePalette.MeasureComboWidth(cmbMode, this, 220);
+        cmbMode.SelectedIndex = Math.Clamp((int)curMode, 0, 2);
+
+        var txtSlots = new TextBox
+        {
+            Text = HardwareSettings.ExperimentalFnPCycleSlotCsv,
+            Width = ThemePalette.Scale(this, 88),
+            Enabled = curMode == FnPBehaviorMode.CycleSystemProfiles,
+            Margin = ThemePalette.ScalePadding(this, 0, 1, 6, 2)
+        };
+        var lblSlots = new Label
+        {
+            Text = L.T("Слоты (0–4):", "Slots (0–4):", "槽位 (0–4)："),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 4, 4, 2)
+        };
+        modeRow.Controls.AddRange([cmbMode, lblSlots, txtSlots]);
+
+        cmbMode.SelectedIndexChanged += (_, _) =>
+        {
+            var next = (FnPBehaviorMode)Math.Clamp(cmbMode.SelectedIndex, 0, 2);
+            HardwareSettings.ExperimentalFnPBehaviorMode = next;
+            txtSlots.Enabled = next == FnPBehaviorMode.CycleSystemProfiles;
+            _onChanged?.Invoke();
+            ScheduleGroupRefresh();
+        };
+        txtSlots.TextChanged += (_, _) =>
+        {
+            HardwareSettings.ExperimentalFnPCycleSlotCsv = txtSlots.Text;
+        };
+
+        flow.Controls.Add(modeRow);
+    }
+
+    private void BuildCopilotRemapCard()
+    {
+        var cur = HardwareSettings.CopilotRemapMode;
+        bool active = cur != CopilotRemapMode.Disabled && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.FnMultimediaHook);
+        string status = cur switch
+        {
+            CopilotRemapMode.RightCtrl => L.T("Активно: клавиша Copilot → правый Ctrl", "Active: Copilot key → Right Ctrl", "已启用：Copilot 键 → 右 Ctrl"),
+            CopilotRemapMode.MagicTrayAction => L.T($"Активно: действие ({HardwareSettings.CopilotActionId})", $"Active: action ({HardwareSettings.CopilotActionId})", $"已启用：动作 ({HardwareSettings.CopilotActionId})"),
+            CopilotRemapMode.RunApp => L.T("Активно: запуск программы", "Active: launch app", "已启用：启动程序"),
+            _ => L.T("Выключено (единый хук WH_KEYBOARD_LL не активен)", "Disabled (central WH_KEYBOARD_LL hook inactive)", "已关闭（统一 WH_KEYBOARD_LL 钩子未运行）")
+        };
+
+        var flow = CreateFeatureCard(
+            L.T("Переназначение клавиши Copilot (Win+Shift+F23)", "Copilot Key Remap (Win+Shift+F23)", "Copilot 键重映射 (Win+Shift+F23)"),
+            status,
+            active ? "accent" : "muted",
+            L.T("работает через единый централизованный хук WH_KEYBOARD_LL с защитной меткой dwExtraInfo и подавлением оригинала при частичном SendInput (исключает залипание Win/Shift). Позволяет вернуть правый Ctrl, вызвать действие MagicTray или запустить программу.",
+                "runs on the centralized WH_KEYBOARD_LL hook tagged with dwExtraInfo and partial-SendInput suppression (prevents stuck Win/Shift). Remaps the Copilot key to Right Ctrl, a MagicTray action, or a custom app.",
+                "通过带 dwExtraInfo 标记的统一 WH_KEYBOARD_LL 钩子实现，并在 SendInput 部分发送时拦截原键以防 Win/Shift 卡住，可映射为右 Ctrl、MagicTray 动作或程序。"),
+            L.T("при выключенной опции хук не устанавливается и не расходует ресурсы. Не рекомендуется в играх со строгими античитами.",
+                "when disabled, the hook is uninstalled with zero overhead. Avoid enabling alongside strict kernel anti-cheats.",
+                "关闭时不会安装钩子（零占用）。带严格内核反作弊的网游中请谨慎启用。"));
+
+        var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 4) };
+        var cmbMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Margin = ThemePalette.ScalePadding(this, 0, 0, 8, 2) };
+        cmbMode.Items.AddRange([
+            L.T("Выключено", "Disabled", "关闭"),
+            L.T("Правый Ctrl", "Right Ctrl", "右 Ctrl"),
+            L.T("Действие MagicTray", "MagicTray action", "MagicTray 动作"),
+            L.T("Запустить программу (.exe)", "Launch app (.exe)", "启动程序 (.exe)")
+        ]);
+        cmbMode.Width = ThemePalette.MeasureComboWidth(cmbMode, this, 210);
+        cmbMode.SelectedIndex = Math.Clamp((int)cur, 0, 3);
+
+        var cmbAct = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2), Visible = cur == CopilotRemapMode.MagicTrayAction };
+        var actIds = new[] { "open_dashboard", "circle_search", "clipboard_history", "audio_output_cycle", "audio_input_cycle", "cleaning_mode", "win_screen_record" };
+        var actLabels = new[]
+        {
+            L.T("Пульт MagicTray", "Control Deck", "控制台"),
+            L.T("Обведи и найди", "Circle to Search", "画圈搜索"),
+            L.T("Буфер обмена", "Clipboard History", "剪贴板历史"),
+            L.T("Цикл аудиовыхода", "Audio output cycle", "切换音频输出"),
+            L.T("Цикл микрофонов", "Microphone cycle", "切换麦克风"),
+            L.T("Режим протирки", "Cleaning mode", "清洁模式"),
+            L.T("Запись области (Win+Shift+R)", "Screen record (Win+Shift+R)", "区域录屏 (Win+Shift+R)")
+        };
+        cmbAct.Items.AddRange(actLabels);
+        cmbAct.Width = ThemePalette.MeasureComboWidth(cmbAct, this, 200);
+        cmbAct.SelectedIndex = Math.Max(0, Array.IndexOf(actIds, HardwareSettings.CopilotActionId));
+
+        var txtExe = new TextBox
+        {
+            Text = HardwareSettings.CopilotExePath ?? string.Empty,
+            Width = ThemePalette.Scale(this, 200),
+            PlaceholderText = @"C:\Tools\app.exe",
+            Visible = cur == CopilotRemapMode.RunApp,
+            Margin = ThemePalette.ScalePadding(this, 0, 1, 6, 2)
+        };
+
+        cmbMode.SelectedIndexChanged += (_, _) =>
+        {
+            var next = (CopilotRemapMode)Math.Clamp(cmbMode.SelectedIndex, 0, 3);
+            HardwareSettings.CopilotRemapMode = next;
+            cmbAct.Visible = next == CopilotRemapMode.MagicTrayAction;
+            txtExe.Visible = next == CopilotRemapMode.RunApp;
+            CentralKeyboardHook.SyncHookState();
+            _onChanged?.Invoke();
+            ScheduleGroupRefresh();
+        };
+        cmbAct.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmbAct.SelectedIndex >= 0 && cmbAct.SelectedIndex < actIds.Length)
+                HardwareSettings.CopilotActionId = actIds[cmbAct.SelectedIndex];
+        };
+        txtExe.TextChanged += (_, _) => HardwareSettings.CopilotExePath = txtExe.Text;
+
+        row.Controls.AddRange([cmbMode, cmbAct, txtExe]);
+        flow.Controls.Add(row);
+    }
+
     private void BuildExperimentalFnTriggersCard()
     {
         int activeCount = ExperimentalFnTriggers.GetEnabledRuleCount();
         bool hasWmi = HardwareCapabilities.Current.HasHonorWmi;
-        bool masterOn = HardwareSettings.ExperimentalFnTriggersEnabled && !SafeModeService.IsSafeMode;
+        bool masterOn = HardwareSettings.ExperimentalFnTriggersEnabled && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.FnTriggers);
         bool hookOn = masterOn && HardwareSettings.ExperimentalFnMultimediaHookEnabled;
 
         string statusText = masterOn
@@ -1906,17 +2051,17 @@ internal sealed class ExperimentalFeaturesForm : Form
             ? L.T("ВКЛЮЧЕНО: используется классическая системная подсказка Windows (до 127 символов).",
                 "ENABLED: using the classic Windows tray tooltip (up to 127 characters).",
                 "已启用：使用传统 Windows 托盘文本提示（最多 127 字符）。")
-            : L.T("Выключено (по умолчанию): при наведении на значок в трее открывается обновлённая карточка телеметрии.",
-                "Disabled (default): hovering the tray icon shows the modern telemetry card.",
-                "已关闭（默认）：悬停托盘图标时显示新版遥测悬浮卡片。");
+            : L.T("Выключено (по умолчанию): при наведении на значок в трее открывается обновлённая карточка датчиков.",
+                "Disabled (default): hovering the tray icon shows the modern sensors card.",
+                "已关闭（默认）：悬停托盘图标时显示新版传感器悬浮卡片。");
 
         var flow = CreateFeatureCard(
             L.T("Классическая подсказка трея (Windows 127 символов)", "Classic Windows Tray Tooltip (127 chars)", "经典系统托盘文本提示（127 字符）"),
             status,
             enabled ? "accent" : "muted",
-            L.T("возвращает стандартный системный тултип Windows (до 127 символов) вместо новой карточки телеметрии с иконками.",
-                "switches back to the standard OS text tooltip (127-char limit) instead of the new icon telemetry card.",
-                "切换回操作系统原生纯文本气泡提示（限 127 字符），替代带图标的遥测悬浮卡片。"),
+            L.T("возвращает стандартный системный тултип Windows (до 127 символов) вместо новой карточки датчиков с иконками.",
+                "switches back to the standard OS text tooltip (127-char limit) instead of the new icon sensors card.",
+                "切换回操作系统原生纯文本气泡提示（限 127 字符），替代带图标的传感器悬浮卡片。"),
             L.T("длинные названия режимов и профилей в классическом тултипе автоматически сокращаются из-за лимита Windows.",
                 "longer mode/profile names are abbreviated in the classic tooltip due to Windows' 127-char limit.",
                 "由于 Windows 127 字符长度限制，经典提示中的名称会被自动精简。"));

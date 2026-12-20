@@ -334,7 +334,7 @@ internal static class CameraMuteController
     }
 
     internal static bool ShouldUseCameraBiosSpoof()
-        => !SafeModeService.IsSafeMode
+        => SafeModePolicy.IsFeatureAllowed(SafeModeFeature.CameraBiosSpoof)
            && HardwareSettings.ExperimentalCameraBiosSpoofEnabled
            && !ShouldUseHardPnpDisable()
            && HasMultipinCameraMftDriver();
@@ -969,7 +969,6 @@ internal static class CameraMuteController
     internal static bool ShouldSyncWindowsPrivacyWithOsd()
         => !ShouldUseHardPnpDisable()
            && !ShouldUseCameraBiosSpoof()
-           && HasMultipinCameraMftDriver()
            && !IsDriverMftSoftMuteActive();
 
     internal static bool HasSonixCameraMftDriver()
@@ -1781,7 +1780,8 @@ internal static class CameraMuteController
 
         if (!IsDriverMftSoftMuteActive())
         {
-            bool privacyOk = TrySetWindowsPrivacyCameraDenied(off, requireMachineScope: true);
+            bool privacyOk = TrySetWindowsPrivacyCameraDenied(off, requireMachineScope: true)
+                             || TrySetWindowsPrivacyCameraDenied(off, requireMachineScope: false);
             if (privacyOk)
                 TrySyncCameraStatusBestEffort(off);
             return privacyOk;

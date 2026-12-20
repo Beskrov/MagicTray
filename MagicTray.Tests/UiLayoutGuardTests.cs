@@ -802,19 +802,29 @@ public sealed partial class UiLayoutGuardTests
                         MinRefreshHz: 60, MaxRefreshHz: 120));
                     using var profSvc = new SystemProfileService(_ => { }, () => { });
                     profSvc.SetAppProfileOpener(() => { });
-                    using (var profDlg = profSvc.BuildManagerFormForTest(amdX16PlusProfile))
+                    var prevAdminBadgeOverride = AdminBadgePainter.ShouldShowOverrideForTest;
+                    try
                     {
-                        profDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
-                        _ = profDlg.Handle;
-                        // Simulate pre-v1.5.0 failure case where ClientSize.Width (1462) > maxClientW (<=1443)
-                        profDlg.ClientSize = new Size(1462, profDlg.ClientSize.Height);
-                        ThemePalette.EnsureFormFitsContent(profDlg, workingAreaOverride: new Rectangle(0, 0, 1585, 1000));
-                        ThemePalette.EnsureFormFitsContent(profDlg, workingAreaOverride: wa);
-                        var profIssues = ThemePalette.InspectLayoutOverflow(profDlg);
-                        Assert.True(
-                            profIssues.Count == 0,
-                            $"SystemProfileManager(AMD) overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
-                            + string.Join("\n", profIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        foreach (bool showAdminBadges in new[] { false, true })
+                        {
+                            AdminBadgePainter.ShouldShowOverrideForTest = () => showAdminBadges;
+                            using var profDlg = profSvc.BuildManagerFormForTest(amdX16PlusProfile);
+                            profDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                            _ = profDlg.Handle;
+                            // Simulate pre-v1.5.0 failure case where ClientSize.Width (1462) > maxClientW (<=1443)
+                            profDlg.ClientSize = new Size(1462, profDlg.ClientSize.Height);
+                            ThemePalette.EnsureFormFitsContent(profDlg, workingAreaOverride: new Rectangle(0, 0, 1585, 1000));
+                            ThemePalette.EnsureFormFitsContent(profDlg, workingAreaOverride: wa);
+                            var profIssues = ThemePalette.InspectLayoutOverflow(profDlg);
+                            Assert.True(
+                                profIssues.Count == 0,
+                                $"SystemProfileManager(AMD) overflow [{lang}] adminBadges={showAdminBadges} at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                                + string.Join("\n", profIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        }
+                    }
+                    finally
+                    {
+                        AdminBadgePainter.ShouldShowOverrideForTest = prevAdminBadgeOverride;
                     }
                 }
             });
@@ -1069,6 +1079,17 @@ public sealed partial class UiLayoutGuardTests
                             appIssues.Count == 0,
                             $"AppearanceSettingsDialog overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
                             + string.Join("\n", appIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
+                    foreach (bool alsoSave in new[] { false, true })
+                    {
+                        using var barDlg = CircleToSearchService.CreateActionBarForLayoutTest(alsoSave);
+                        _ = barDlg.Handle;
+                        var barIssues = ThemePalette.InspectLayoutOverflow(barDlg);
+                        Assert.True(
+                            barIssues.Count == 0,
+                            $"CircleToSearch action bar (alsoSave={alsoSave}) overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", barIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
                     });
                 }

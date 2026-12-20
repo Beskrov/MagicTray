@@ -31,7 +31,7 @@ internal sealed class BacklightScheduleService : IDisposable
 
     internal async Task RestoreAfterResumeAsync()
     {
-        if (_disposed || Interlocked.CompareExchange(ref _resumeRestoreInFlight, 1, 0) != 0)
+        if (_disposed || !SessionContext.IsActiveConsoleSession() || Interlocked.CompareExchange(ref _resumeRestoreInFlight, 1, 0) != 0)
             return;
 
         try
@@ -151,6 +151,9 @@ internal sealed class BacklightScheduleService : IDisposable
 
         try
         {
+            if (!SessionContext.IsActiveConsoleSession())
+                return;
+
             if (!HardwareSettings.BacklightScheduleEnabled)
             {
                 try { _timer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }

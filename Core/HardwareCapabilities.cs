@@ -264,9 +264,8 @@ internal static class HardwareCapabilities
     }
 
     /// <summary>
-    /// Возвращает стартовую раскладку меню трея, адаптированную под конкретное железо ноутбука.
-    /// Неприменимые функции скрываются, а на моделях без dGPU на передний план выходят
-    /// профили производительности, управление CPU/iGPU и частота экрана.
+    /// Возвращает стартовую раскладку меню трея на базе стандартной схемы по умолчанию:
+    /// скрывает неподдерживаемые функции, а на моделях без dGPU выносит Turbo Boost и iGPU в основное меню.
     /// </summary>
     internal static Dictionary<string, TrayMenuPlacement> BuildInitialMenuLayout(HardwareProfile profile)
     {
@@ -281,18 +280,12 @@ internal static class HardwareCapabilities
             layout["gpu_oc"] = TrayMenuPlacement.Hidden;
             layout["hunter_mode"] = TrayMenuPlacement.Hidden;
 
-            // Пользователям без dGPU важно быстро управлять CPU/iGPU и профилями для игр и батареи.
-            layout["perf_profiles"] = TrayMenuPlacement.Main;
+            // На моделях без dGPU выносим Turbo Boost и режим iGPU в основное меню.
             layout["turbo_boost"] = TrayMenuPlacement.Main;
             layout["igpu_mode"] = TrayMenuPlacement.Main;
 
             if (!profile.HasMultipleRefreshRates)
                 layout["auto_power"] = TrayMenuPlacement.Hidden;
-        }
-        else
-        {
-            layout["perf_profiles"] = TrayMenuPlacement.Main;
-            layout["igpu_mode"] = TrayMenuPlacement.Extra;
         }
 
         // 2. Ноутбуки без тачпада Goodix (например, MagicBook X14/X16)
@@ -315,13 +308,7 @@ internal static class HardwareCapabilities
             layout["keyboard"] = TrayMenuPlacement.Hidden;
             layout["drivers"] = TrayMenuPlacement.Hidden;
             layout["fn_keys"] = TrayMenuPlacement.Hidden;
-        }
-        else
-        {
-            // На ноутбуках HONOR настройка хоткеев и Fn+F10–F12 уже встроена в «Клавиатура и подсветка» (основное меню),
-            // поэтому дублировать их в «Доп. настройках» по умолчанию не нужно.
-            layout["fn_keys"] = TrayMenuPlacement.Hidden;
-            layout["custom_hotkeys"] = TrayMenuPlacement.Hidden;
+            layout["bios_brightness"] = TrayMenuPlacement.Hidden;
         }
 
         return layout;

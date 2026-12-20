@@ -89,9 +89,18 @@ internal sealed class TrayHoverCardPopup : Form
             Margin = ThemePalette.ScalePadding(this, 0, 1, 10, 2)
         };
 
+        Font CreateMonoFont() => new(
+            "Consolas",
+            Math.Max(10f, 11.5f * (ThemePalette.DpiScaleOverrideForTest ?? Math.Max(1f, (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f))),
+            FontStyle.Regular,
+            GraphicsUnit.Pixel);
+
+        var monoFont = CreateMonoFont();
+        Disposed += (_, _) => monoFont.Dispose();
+
         Label MakeVal() => new()
         {
-            Font = ThemePalette.SmallFont,
+            Font = monoFont,
             AutoSize = true,
             Anchor = AnchorStyles.Left,
             Margin = ThemePalette.ScalePadding(this, 0, 1, 0, 2)
@@ -142,6 +151,13 @@ internal sealed class TrayHoverCardPopup : Form
         Shown += (_, _) => ThemePalette.ClampFormToWorkingArea(this);
         DpiChanged += (_, _) =>
         {
+            var oldMono = monoFont;
+            monoFont = CreateMonoFont();
+            _lblCpuVal.Font = monoFont;
+            _lblGpuVal.Font = monoFont;
+            _lblBatVal.Font = monoFont;
+            _lblFanVal.Font = monoFont;
+            oldMono.Dispose();
             _card.MinimumSize = new Size(ThemePalette.Scale(this, 236), 0);
             ThemePalette.Apply(this);
             ThemePalette.EnsureFormFitsContent(this);
@@ -284,6 +300,11 @@ internal sealed class TrayHoverCardPopup : Form
                     ? $"{snap.Fan1Rpm?.ToString() ?? "?"} / {snap.Fan2Rpm?.ToString() ?? "?"} {L.T("об/мин", "RPM", "转/分")}"
                     : "—";
             }
+
+            // Anti-jitter sticky width: grow smoothly, never bounce smaller while metrics fluctuate.
+            int prefW = _card.PreferredSize.Width;
+            if (prefW > _card.MinimumSize.Width)
+                _card.MinimumSize = new Size(prefW, 0);
         }
         finally
         {

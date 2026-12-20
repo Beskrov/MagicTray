@@ -586,7 +586,7 @@ internal static class HubDialogs
             L.T("Экономия батареи", "Max battery", "最长续航")
         });
         cmbIgpu.Width = ThemePalette.MeasureComboWidth(cmbIgpu, hub.Form, 200);
-        cmbIgpu.SelectedIndex = (int)GpuController.IgpuPowerMode;
+        cmbIgpu.SelectedIndex = (int)GpuController.CurrentEffectiveIgpuPowerMode;
         cmbIgpu.SelectedIndexChanged += (_, _) =>
         {
             if (cmbIgpu.SelectedIndex is >= 0 and <= 2)
@@ -1443,27 +1443,114 @@ internal static class HubDialogs
                 colorFlow.Controls.Add(btnNb);
             }
         }
-        else
+        var userColorFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        void RebuildUserColorList()
         {
-            var btnAddCustom = new Button
+            userColorFlow.SuspendLayout();
+            try
             {
-                Text = L.T("+ Добавить свой профиль (.icc / .icm)…", "+ Add custom profile (.icc / .icm)...", "+ 添加自定义配置文件 (.icc / .icm)..."),
-                AutoSize = true,
-                Padding = new Padding(9, 3, 9, 3),
-                Margin = new Padding(0, 0, 6, 4)
-            };
-            btnAddCustom.Click += (_, _) => ExtendedTools.DisplayColorManager.AddCustomProfileInteractive();
-            colorFlow.Controls.Add(btnAddCustom);
+                var old = userColorFlow.Controls.Cast<Control>().ToArray();
+                userColorFlow.Controls.Clear();
+                foreach (var c in old) c.Dispose();
+
+                bool canCustom = ExtendedTools.DisplayColorManager.CanApplyCustomProfiles();
+                string? activeCustom = ExtendedTools.DisplayColorManager.CurrentCustomProfile;
+                var userList = ExtendedTools.DisplayColorManager.GetUserProfiles();
+
+                if (!canCustom)
+                {
+                    userColorFlow.Controls.Add(hub.MakeHint(L.T(
+                        "Встроенный экран отключён или активен HDR — применение профилей временно недоступно.",
+                        "Built-in display is disabled or HDR is active — custom profiles are temporarily unavailable.",
+                        "内置屏幕已关闭或 HDR 已开启 — 自定义配置暂不可用。")));
+                    return;
+                }
+
+                foreach (var up in userList)
+                {
+                    string profName = up;
+                    string shortTitle = Path.GetFileNameWithoutExtension(profName);
+                    if (string.IsNullOrWhiteSpace(shortTitle)) shortTitle = profName;
+
+                    var pair = new FlowLayoutPanel
+                    {
+                        FlowDirection = FlowDirection.LeftToRight,
+                        WrapContents = false,
+                        AutoSize = true,
+                        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                        Margin = new Padding(0, 0, 6, 4)
+                    };
+                    var bApply = new Button
+                    {
+                        Text = shortTitle,
+                        Tag = string.Equals(activeCustom, profName, StringComparison.OrdinalIgnoreCase) ? "primary" : null,
+                        AutoSize = true,
+                        Padding = new Padding(9, 3, 9, 3),
+                        Margin = new Padding(0)
+                    };
+                    bApply.Click += (_, _) =>
+                    {
+                        ExtendedTools.DisplayColorManager.ApplyCustomProfile(profName, isEmbedded: false);
+                        HubBuilder.RefreshGroupHighlight(colorButtons, null);
+                        RebuildUserColorList();
+                    };
+                    var bDel = new Button
+                    {
+                        Text = "×",
+                        AutoSize = true,
+                        Padding = new Padding(4, 3, 4, 3),
+                        Margin = new Padding(1, 0, 0, 0)
+                    };
+                    bDel.Click += (_, _) =>
+                    {
+                        var confirm = MessageBox.Show(
+                            L.T($"Удалить пользовательский профиль «{profName}» из списка?",
+                                $"Remove custom profile \"{profName}\" from the list?",
+                                $"确定从列表中移除自定义配置文件“{profName}”吗？"),
+                            "MagicTray",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Question);
+                        if (confirm == DialogResult.Yes)
+                        {
+                            ExtendedTools.DisplayColorManager.RemoveUserProfile(profName);
+                            RebuildUserColorList();
+                        }
+                    };
+                    pair.Controls.AddRange([bApply, bDel]);
+                    userColorFlow.Controls.Add(pair);
+                }
+
+                var btnAddCustom = new Button
+                {
+                    Text = L.T("+ Добавить свой профиль (.icc / .icm)…", "+ Add custom profile (.icc / .icm)...", "+ 添加自定义配置文件 (.icc / .icm)..."),
+                    AutoSize = true,
+                    Padding = new Padding(9, 3, 9, 3),
+                    Margin = new Padding(0, 0, 6, 4)
+                };
+                btnAddCustom.Click += (_, _) =>
+                {
+                    ExtendedTools.DisplayColorManager.AddCustomProfileInteractive();
+                    RebuildUserColorList();
+                };
+                userColorFlow.Controls.Add(btnAddCustom);
+                ThemePalette.Apply(userColorFlow);
+            }
+            finally
+            {
+                userColorFlow.ResumeLayout(true);
+            }
         }
+        RebuildUserColorList();
 
         hub.AddSection(
             L.T("Цветовые профили экрана", "Display Color Profiles", "屏幕色彩配置"),
             colorFlow,
+            userColorFlow,
             hub.MakeHint(hasBuiltInPresets
                 ? L.T(
-                    "sRGB убирает перенасыщенность на широких экранах; DCI-P3 — для кино и HDR; Notebookcheck — калибровка под 16\" Honor (LHC90E2).",
-                    "sRGB removes oversaturation on wide-gamut panels; DCI-P3 is for movies; Notebookcheck is calibrated for 16\" Honor (LHC90E2).",
-                    "sRGB 适合广色域屏幕防过饱和；DCI-P3 适合影音；Notebookcheck 针对 16 英寸荣耀屏校色。")
+                    "sRGB убирает перенасыщенность на широких экранах; DCI-P3 — для кино и HDR; Notebookcheck — калибровка под 16\" Honor (LHC90E2). Ниже отображаются все добавленные вами .icc/.icm профили.",
+                    "sRGB removes oversaturation on wide-gamut panels; DCI-P3 is for movies; Notebookcheck is calibrated for 16\" Honor (LHC90E2). All your custom .icc/.icm profiles are listed below.",
+                    "sRGB 适合广色域屏幕防过饱和；DCI-P3 适合影音；Notebookcheck 针对 16 英寸荣耀屏校色。下方列出所有自定义 .icc/.icm 配置。")
                 : panelLabel));
 
         // --- Комфорт и встроенный экран ---

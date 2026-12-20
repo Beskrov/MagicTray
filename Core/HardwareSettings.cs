@@ -16,6 +16,25 @@ internal enum PopupTabPosition
     Top = 2
 }
 
+internal enum FnPBehaviorMode
+{
+    Default = 0,
+    BiosOverlay = 1,
+    CycleSystemProfiles = 2
+}
+
+internal enum TrayMiddleClickAction
+{
+    Off = 0,
+    ProfilePicker = 10,
+    ClipboardHistory = 11,
+    CircleSearch = 12,
+    AudioOutputCycle = 13,
+    ToggleKeepAwake = 4,
+    ScreenOff = 14,
+    CleaningMode = 5
+}
+
 /// <summary>
 /// Состояние приложения в HKCU\Software\MagicTray.
 ///
@@ -129,6 +148,18 @@ internal static class HardwareSettings
     private const string PreferredBuildFlavorValue = "PreferredBuildFlavor";
     private const string ManualDgpuDisabledValue = "ManualDgpuDisabled";
     private const string ElevatedStartupTaskEnabledValue = "ElevatedStartupTaskEnabled";
+    private const string ElevationDeclinedByUserValue = "ElevationDeclinedByUser";
+    private const string ShowAdminBadgesValue = "ShowAdminBadges";
+    private const string ExperimentalFnPBehaviorModeValue = "ExperimentalFnPBehaviorMode";
+    private const string ExperimentalFnPCycleSlotCsvValue = "ExperimentalFnPCycleSlotCsv";
+    private const string ExperimentalFnPOverlaySmartSlotValue = "ExperimentalFnPOverlaySmartSlot";
+    private const string ExperimentalFnPOverlayPerfSlotValue = "ExperimentalFnPOverlayPerfSlot";
+    private const string TrayMiddleClickActionValue = "TrayMiddleClickAction";
+    private const string CopilotRemapModeValue = "CopilotRemapMode";
+    private const string CopilotActionIdValue = "CopilotActionId";
+    private const string CopilotExePathValue = "CopilotExePath";
+    private const string FirstRunUtcValue = "FirstRunUtc";
+    private const string SupportTickerDismissedValue = "SupportTickerDismissed";
     private const string CircleSearchSaveImageToScreenshotsValue = "CircleSearchSaveImageToScreenshots";
     private const string CircleSearchAllMonitorsValue = "CircleSearchAllMonitors";
     private const string ExperimentalUseClassicTrayTooltipValue = "ExperimentalUseClassicTrayTooltip";
@@ -160,7 +191,6 @@ internal static class HardwareSettings
     private const string ExperimentalWindowLayoutProtectionEnabledValue = "ExperimentalWindowLayoutProtectionEnabled";
     private const string ExperimentalAppStylePresetValue = "ExperimentalAppStylePreset";
     private const string ExperimentalTrayIconStyleValue = "ExperimentalTrayIconStyle";
-    private const string ExperimentalStyledTrayMenuEnabledValue = "ExperimentalStyledTrayMenuEnabled";
     private const string ExperimentalStyledTrayTickerEnabledValue = "ExperimentalStyledTrayTickerEnabled";
     private const string TrayQuickHeaderIdsValue = "TrayQuickHeaderIds";
     private const string BackgroundFeaturesHiddenOnDeckValue = "BackgroundFeaturesHiddenOnDeck";
@@ -172,7 +202,9 @@ internal static class HardwareSettings
         GpuController.IntegratedGpuPowerMode? PreviousIgpuMode,
         bool EnabledDrr,
         bool? PreviousAdaptiveBrightness,
-        int PreviousBrightness)
+        int PreviousBrightness,
+        int? AppliedBatteryProfileSlot = null,
+        int? PreviousProfileSlot = null)
     {
         internal bool HasAnyPending =>
             DisabledDgpu
@@ -180,9 +212,10 @@ internal static class HardwareSettings
             || PreviousIgpuMode.HasValue
             || EnabledDrr
             || PreviousAdaptiveBrightness.HasValue
-            || PreviousBrightness >= 0;
+            || PreviousBrightness >= 0
+            || AppliedBatteryProfileSlot.HasValue;
 
-        internal static readonly AutoBatteryRestoreSnapshot Empty = new(false, 0, null, false, null, -1);
+        internal static readonly AutoBatteryRestoreSnapshot Empty = new(false, 0, null, false, null, -1, null, null);
     }
 
     // Обращения идут из UI-потока, фоновых задач и обработчика событий WMI,
@@ -859,7 +892,13 @@ internal static class HardwareSettings
         int als = s.PreviousAdaptiveBrightness switch { true => 1, false => 0, null => -1 };
         int bright = s.PreviousBrightness >= 0 ? Math.Clamp(s.PreviousBrightness, 0, 100) : -1;
         int hz = s.PreviousRefreshHz > 0 ? s.PreviousRefreshHz : 0;
-        return $"dgpu={(s.DisabledDgpu ? 1 : 0)};hz={hz};igpu={igpu};drr={(s.EnabledDrr ? 1 : 0)};als={als};bright={bright}";
+        string baseStr = $"dgpu={(s.DisabledDgpu ? 1 : 0)};hz={hz};igpu={igpu};drr={(s.EnabledDrr ? 1 : 0)};als={als};bright={bright}";
+        if (s.AppliedBatteryProfileSlot is >= 0 and < 5)
+        {
+            int prevProf = s.PreviousProfileSlot is >= 0 and < 5 ? s.PreviousProfileSlot.Value : -1;
+            return $"{baseStr};prof={s.AppliedBatteryProfileSlot.Value};prevprof={prevProf}";
+        }
+        return baseStr;
     }
 
     internal static AutoBatteryRestoreSnapshot ParseAutoBatteryRestore(string? raw)
@@ -873,6 +912,8 @@ internal static class HardwareSettings
         bool drr = false;
         bool? als = null;
         int bright = -1;
+        int? prof = null;
+        int? prevProf = null;
 
         foreach (var part in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -906,10 +947,19 @@ internal static class HardwareSettings
                 case "bright":
                     bright = n >= 0 ? Math.Clamp(n, 0, 100) : -1;
                     break;
+                case "prof":
+                    prof = n is >= 0 and < 5 ? n : null;
+                    break;
+                case "prevprof":
+                    prevProf = n is >= -1 and < 5 ? n : null;
+                    break;
             }
         }
 
-        return new AutoBatteryRestoreSnapshot(dgpu, hz, igpu, drr, als, bright);
+        if (!prof.HasValue)
+            prevProf = null;
+
+        return new AutoBatteryRestoreSnapshot(dgpu, hz, igpu, drr, als, bright, prof, prevProf);
     }
 
     internal static AutoBatteryRestoreSnapshot AutoBatteryRestore
@@ -1347,12 +1397,6 @@ internal static class HardwareSettings
         set => WriteEnum<TrayIconStyle>(ExperimentalTrayIconStyleValue, value == TrayIconStyle.ClassicM ? null : value);
     }
 
-    internal static bool ExperimentalStyledTrayMenuEnabled
-    {
-        get => ResolveDefaultTrueFlag(ReadInt(ExperimentalStyledTrayMenuEnabledValue));
-        set => WriteInt(ExperimentalStyledTrayMenuEnabledValue, value ? 1 : 0);
-    }
-
     internal static bool ExperimentalStyledTrayTickerEnabled
     {
         get => ResolveDefaultTrueFlag(ReadInt(ExperimentalStyledTrayTickerEnabledValue));
@@ -1371,29 +1415,104 @@ internal static class HardwareSettings
         set => WriteInt(BackgroundFeaturesHiddenOnDeckValue, value ? 1 : 0);
     }
 
+    internal static bool ElevationDeclinedByUser
+    {
+        get => ReadInt(ElevationDeclinedByUserValue) is { } v && v != 0;
+        set => WriteInt(ElevationDeclinedByUserValue, value ? 1 : 0);
+    }
+
+    internal static bool ShowAdminBadges
+    {
+        get => ReadInt(ShowAdminBadgesValue) is { } v && v != 0;
+        set => WriteInt(ShowAdminBadgesValue, value ? 1 : 0);
+    }
+
+    internal static FnPBehaviorMode ExperimentalFnPBehaviorMode
+    {
+        get => ReadEnum<FnPBehaviorMode>(ExperimentalFnPBehaviorModeValue) ?? FnPBehaviorMode.Default;
+        set => WriteEnum<FnPBehaviorMode>(ExperimentalFnPBehaviorModeValue, value == FnPBehaviorMode.Default ? null : value);
+    }
+
+    internal static string ExperimentalFnPCycleSlotCsv
+    {
+        get => ReadString(ExperimentalFnPCycleSlotCsvValue) ?? "0,1,2";
+        set => WriteString(ExperimentalFnPCycleSlotCsvValue, string.IsNullOrWhiteSpace(value) ? null : value.Trim());
+    }
+
+    internal static int? ExperimentalFnPOverlaySmartSlot
+    {
+        get => ReadInt(ExperimentalFnPOverlaySmartSlotValue) is { } v and >= 0 ? v : null;
+        set => WriteInt(ExperimentalFnPOverlaySmartSlotValue, value is >= 0 ? value : null);
+    }
+
+    internal static int? ExperimentalFnPOverlayPerfSlot
+    {
+        get => ReadInt(ExperimentalFnPOverlayPerfSlotValue) is { } v and >= 0 ? v : null;
+        set => WriteInt(ExperimentalFnPOverlayPerfSlotValue, value is >= 0 ? value : null);
+    }
+
+    internal static TrayMiddleClickAction ParseTrayMiddleClickAction(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return TrayMiddleClickAction.ProfilePicker;
+
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "profilepicker" or "profile_picker" or "cycleprofiles" or "profile_cycle" or "1" or "10" => TrayMiddleClickAction.ProfilePicker,
+            "clipboardhistory" or "clipboard_history" or "11" => TrayMiddleClickAction.ClipboardHistory,
+            "circlesearch" or "circle_search" or "12" => TrayMiddleClickAction.CircleSearch,
+            "audiooutputcycle" or "audio_output_cycle" or "13" => TrayMiddleClickAction.AudioOutputCycle,
+            "togglekeepawake" or "keep_awake" or "keep_awake_toggle" or "4" => TrayMiddleClickAction.ToggleKeepAwake,
+            "screenoff" or "screen_off" or "14" => TrayMiddleClickAction.ScreenOff,
+            "cleaningmode" or "cleaning_mode" or "5" => TrayMiddleClickAction.CleaningMode,
+            _ => TrayMiddleClickAction.Off
+        };
+    }
+
+    internal static TrayMiddleClickAction TrayMiddleClickAction
+    {
+        get => ParseTrayMiddleClickAction(ReadString(TrayMiddleClickActionValue));
+        set => WriteEnum<TrayMiddleClickAction>(TrayMiddleClickActionValue, value);
+    }
+
+    internal static CopilotRemapMode CopilotRemapMode
+    {
+        get => ReadEnum<CopilotRemapMode>(CopilotRemapModeValue) ?? CopilotRemapMode.Disabled;
+        set => WriteEnum<CopilotRemapMode>(CopilotRemapModeValue, value == CopilotRemapMode.Disabled ? null : value);
+    }
+
+    internal static string CopilotActionId
+    {
+        get => ReadString(CopilotActionIdValue) ?? "open_dashboard";
+        set => WriteString(CopilotActionIdValue, string.IsNullOrWhiteSpace(value) ? null : value.Trim());
+    }
+
+    internal static string? CopilotExePath
+    {
+        get => ReadString(CopilotExePathValue);
+        set => WriteString(CopilotExePathValue, string.IsNullOrWhiteSpace(value) ? null : value.Trim());
+    }
+
+    internal static DateTime? FirstRunUtc
+    {
+        get
+        {
+            string? raw = ReadString(FirstRunUtcValue);
+            return DateTime.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var dt)
+                ? dt
+                : null;
+        }
+        set => WriteString(FirstRunUtcValue, value?.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    internal static bool SupportTickerDismissed
+    {
+        get => ReadInt(SupportTickerDismissedValue) is { } v && v != 0;
+        set => WriteInt(SupportTickerDismissedValue, value ? 1 : 0);
+    }
+
     internal static bool HasAnyExperimentalFeatureEnabled()
-        => KvmStationEnabled
-           || KvmWakeScheduleEnabled
-           || FanCurveExperimentalEnabled
-           || FanFullSpeedEnabled
-           || AutoDisableTouchpadOnMouse
-           || TouchscreenDisabled
-           || !WmiWorkerEcoQoSOptOut
-           || !UiEcoQoSOptOut
-           || ExperimentalLegacyBacklightWmi
-           || ExperimentalBiosBrightnessFallback
-           || ExperimentalCameraBiosSpoofEnabled
-           || ExperimentalCameraMftChainFixEnabled
-           || ExperimentalExtendedGpuOc
-           || ExperimentalGpuUnderclockEnabled
-           || ExperimentalFnTriggersEnabled
-           || ExperimentalFnMultimediaHookEnabled
-           || ExperimentalUseClassicTrayTooltip
-           || ExperimentalClamshellAcEnabled
-           || ExperimentalBatteryOverheatGuardEnabled
-           || ExperimentalBatteryCalibrationReminderDays > 0
-           || ExperimentalHwinfoExportEnabled
-           || ExperimentalWindowLayoutProtectionEnabled;
+        => SafeModePolicy.HasAnyRiskyExperimentEnabled();
 
     private static string? ReadString(string name)
     {

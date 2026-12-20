@@ -1374,7 +1374,7 @@ internal static class ExtendedTools
                 if (!File.Exists(UserProfilesListPath)) return new();
                 return File.ReadAllLines(UserProfilesListPath)
                     .Select(x => x.Trim())
-                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Where(x => !string.IsNullOrWhiteSpace(x) && !IsProtectedBuiltInProfileName(x))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
             }
@@ -1474,20 +1474,51 @@ internal static class ExtendedTools
             }
 
             var list = GetUserProfiles();
-            if (!list.Contains(fileName, StringComparer.OrdinalIgnoreCase))
+            if (!IsProtectedBuiltInProfileName(fileName) && !list.Contains(fileName, StringComparer.OrdinalIgnoreCase))
             {
                 list.Add(fileName);
                 SaveUserProfiles(list);
             }
-            ApplyCustomProfile(fileName, isEmbedded: false);
+            ApplyCustomProfile(fileName, isEmbedded: IsProtectedBuiltInProfileName(fileName));
+        }
+
+        private static readonly HashSet<string> ProtectedBuiltInProfiles = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "HonorsRGB.icc",
+            "HonorP3.icc",
+            "HonorNative.icc",
+            "notebookcheck.icm"
+        };
+
+        internal static bool IsProtectedBuiltInProfileName(string? fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+                return false;
+            string name = Path.GetFileName(fileName.Trim());
+            return ProtectedBuiltInProfiles.Contains(name);
         }
 
         public static void RemoveUserProfile(string fileName)
         {
+            if (string.IsNullOrWhiteSpace(fileName))
+                return;
+            if (IsProtectedBuiltInProfileName(fileName))
+            {
+                Notify(L.T(
+                    $"Встроенный профиль {fileName} защищён от удаления.",
+                    $"Built-in profile {fileName} is protected and cannot be deleted.",
+                    $"内置配置文件 {fileName} 受保护，无法删除。"));
+                return;
+            }
+
             var list = GetUserProfiles();
-            list.RemoveAll(x => string.Equals(x, fileName, StringComparison.OrdinalIgnoreCase));
+            int removed = list.RemoveAll(x => string.Equals(x, fileName, StringComparison.OrdinalIgnoreCase));
+            if (removed == 0)
+                return;
+
             SaveUserProfiles(list);
-            if (string.Equals(CurrentCustomProfile, fileName, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(CurrentCustomProfile, fileName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(SavedCustomProfileName, fileName, StringComparison.OrdinalIgnoreCase))
             {
                 CurrentCustomProfile = null;
                 SavedCustomProfileName = null;
@@ -2785,7 +2816,7 @@ internal static class ExtendedTools
         {
             if (latchBusy) return;
             EasterEggForm.ClearUnlock();
-            if (HardwareSettings.ExperimentalTrayIconStyle == TrayIconStyle.AscendedM)
+            if (HardwareSettings.ExperimentalTrayIconStyle is not (TrayIconStyle.ClassicM or TrayIconStyle.MonochromeM))
             {
                 HardwareSettings.ExperimentalTrayIconStyle = TrayIconStyle.ClassicM;
                 ExperimentalFeaturesForm.NotifyAppearanceOrBehaviorChanged();
@@ -2858,9 +2889,9 @@ internal static class ExtendedTools
                     ToastPopup.Show(
                         "MagicTray",
                         L.T(
-                            "Открыт секретный значок трея «★ Прокачанная M»! Выбрать можно в «Сервис → Оформление и трей».",
-                            "Secret tray icon \"★ Ascended M\" unlocked! Select it in Tools → Appearance & Tray.",
-                            "已解锁隐藏托盘图标「★ 进阶版 M」！可在「工具 → 外观与托盘」中启用。"),
+                            "Открыт набор секретных значков трея (включая «★ 16-бит Аркада M»)! Выбрать можно в «Сервис → Оформление и трей».",
+                            "Secret tray icon set unlocked (including \"★ 16-bit Arcade M\")! Select in Tools → Appearance & Tray.",
+                            "已解锁隐藏托盘图标套装（含「★ 16位街机 M」）！可在「工具 → 外观与托盘」中选择。"),
                         ToastIconKind.None,
                         durationMs: 4200);
                     await Task.Delay(240);

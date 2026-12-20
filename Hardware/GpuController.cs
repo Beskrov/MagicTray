@@ -1464,7 +1464,7 @@ internal static class GpuController
         catch { return ""; }
     }
 
-    private const int FnCustomActionSentinel = 100;
+    internal const int FnCustomActionSentinel = 100;
 
     internal static string? MapLegacyFnActionToCustomId(int legacyAction) => legacyAction switch
     {
@@ -3069,6 +3069,16 @@ internal static class GpuController
         _cachedRefreshRates = null;
     }
 
+    internal static List<int> FilterCanonicalRefreshRates(IEnumerable<int> rawRates)
+    {
+        var set = new SortedSet<int>(rawRates.Where(r => r >= 48));
+        // Drop NTSC fractional duplicates when the canonical integer rate is also present.
+        if (set.Contains(60)) set.Remove(59);
+        if (set.Contains(120)) set.Remove(119);
+        if (set.Contains(240)) set.Remove(239);
+        return set.ToList();
+    }
+
     internal static IReadOnlyList<int> GetSupportedRefreshRates()
     {
         long now = Environment.TickCount64;
@@ -3076,7 +3086,7 @@ internal static class GpuController
         if (_cachedRefreshRates is { } cached && cachedAt != 0 && (now - cachedAt) < RefreshRatesCacheTtlMs)
             return cached;
 
-        var result = new SortedSet<int>();
+        var rawRates = new HashSet<int>();
         try
         {
             string? dev = ExtendedTools.DisplayColorManager.TryGetBuiltInDisplayGdiName();
@@ -3087,32 +3097,35 @@ internal static class GpuController
             if (!EnumDisplaySettings(dev, -1, ref current))
                 return [];
 
+            const int dmInterlaced = 0x2;
             var probe = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
             for (int i = 0; EnumDisplaySettings(dev, i, ref probe); i++)
             {
                 if (probe.dmPelsWidth == current.dmPelsWidth
                     && probe.dmPelsHeight == current.dmPelsHeight
                     && probe.dmBitsPerPel == current.dmBitsPerPel
+                    && (probe.dmDisplayFlags & dmInterlaced) == 0
                     && probe.dmDisplayFrequency >= 48)
                 {
-                    result.Add(probe.dmDisplayFrequency);
+                    rawRates.Add(probe.dmDisplayFrequency);
                 }
             }
-            if (result.Count > 0)
+            var filtered = FilterCanonicalRefreshRates(rawRates);
+            if (filtered.Count > 0)
             {
-                int min = result.Min;
-                int max = result.Max;
+                int min = filtered[0];
+                int max = filtered[^1];
                 if (HardwareSettings.BuiltInMinRefreshHz != min)
                     HardwareSettings.BuiltInMinRefreshHz = min;
                 if (HardwareSettings.BuiltInMaxRefreshHz != max)
                     HardwareSettings.BuiltInMaxRefreshHz = max;
             }
+            _cachedRefreshRates = filtered;
+            Interlocked.Exchange(ref _refreshRatesCacheTick, now == 0 ? 1 : now);
+            return filtered;
         }
         catch { }
-        var list = result.ToList();
-        _cachedRefreshRates = list;
-        Interlocked.Exchange(ref _refreshRatesCacheTick, now == 0 ? 1 : now);
-        return list;
+        return [];
     }
 
     internal static int GetCurrentRefreshRate()
@@ -3140,7 +3153,7 @@ internal static class GpuController
         if (rc == 0)
         {
             InvalidateRefreshRatesCache();
-            ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
+            ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(120);
             return true;
         }
 
@@ -3159,7 +3172,7 @@ internal static class GpuController
                 if (fallbackRc == 0)
                 {
                     InvalidateRefreshRatesCache();
-                    ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(1000);
+                    ExtendedTools.DisplayColorManager.ScheduleReapplyAfterDisplayChange(120);
                     return true;
                 }
                 break;

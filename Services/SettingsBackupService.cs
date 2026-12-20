@@ -377,21 +377,21 @@ internal static partial class SettingsBackupService
         Directory.CreateDirectory(AppDataDir);
         if (dto.CustomHotkeysJson is not null)
         {
-            File.WriteAllText(Path.Combine(AppDataDir, "custom_hotkeys.json"), dto.CustomHotkeysJson);
+            AtomicFileWriter.WriteAllTextAtomic(Path.Combine(AppDataDir, "custom_hotkeys.json"), dto.CustomHotkeysJson);
             CustomHotkeyManager.ReloadFromDisk();
         }
 
         if (dto.AppProfilesJson is not null)
-            File.WriteAllText(Path.Combine(AppDataDir, "app_profiles.json"), dto.AppProfilesJson);
+            AtomicFileWriter.WriteAllTextAtomic(Path.Combine(AppDataDir, "app_profiles.json"), dto.AppProfilesJson);
 
         if (dto.SystemProfilesJson is not null)
-            File.WriteAllText(SystemProfileService.ConfigPath, dto.SystemProfilesJson);
+            AtomicFileWriter.WriteAllTextAtomic(SystemProfileService.ConfigPath, dto.SystemProfilesJson);
 
         if (dto.CustomColorProfiles is { Count: > 0 })
         {
-            File.WriteAllLines(
+            AtomicFileWriter.WriteAllTextAtomic(
                 Path.Combine(AppDataDir, "custom_color_profiles.txt"),
-                dto.CustomColorProfiles.Distinct(StringComparer.OrdinalIgnoreCase));
+                string.Join(Environment.NewLine, dto.CustomColorProfiles.Distinct(StringComparer.OrdinalIgnoreCase)));
         }
 
         GpuController.ApplyTurboBoostPolicy();
@@ -411,7 +411,7 @@ internal static partial class SettingsBackupService
         try
         {
             var json = SerializeBackup(CaptureCurrent());
-            File.WriteAllText(sfd.FileName, json, Encoding.UTF8);
+            AtomicFileWriter.WriteAllTextAtomic(sfd.FileName, json);
             ExtendedTools.Notify(L.T(
                 $"Настройки сохранены: {Path.GetFileName(sfd.FileName)}",
                 $"Settings exported: {Path.GetFileName(sfd.FileName)}",

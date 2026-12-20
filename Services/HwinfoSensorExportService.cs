@@ -12,7 +12,7 @@ internal static class HwinfoSensorExportService
 
     internal static void ExportIfEnabled(string subKeyOverride = HwinfoCustomRoot)
     {
-        if (!HardwareSettings.ExperimentalHwinfoExportEnabled || SafeModeService.IsSafeMode)
+        if (!HardwareSettings.ExperimentalHwinfoExportEnabled || !SafeModePolicy.IsFeatureAllowed(SafeModeFeature.HwinfoExport))
             return;
 
         var snap = DiagnosticsService.CaptureHoverTelemetrySnapshot();

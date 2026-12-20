@@ -150,7 +150,9 @@ internal static class ThemePalette
     internal static ThemeColors LightPaletteForTests => LightColors;
 
     internal static AppStylePreset ActiveStylePreset
-        => SafeModeService.IsSafeMode ? AppStylePreset.Classic : HardwareSettings.ExperimentalAppStylePreset;
+        => SafeModePolicy.IsFeatureAllowed(SafeModeFeature.AppStylePreset)
+            ? HardwareSettings.ExperimentalAppStylePreset
+            : AppStylePreset.Classic;
 
     internal static string GetStylePresetLabel(AppStylePreset preset) => preset switch
     {
@@ -917,6 +919,8 @@ internal static class ThemePalette
                     }
                     break;
             case Panel or FlowLayoutPanel or TableLayoutPanel:
+                if (c is ScrollableControl autoScroller && autoScroller.AutoScroll)
+                    TrySetExplorerTheme(autoScroller, palette.IsDark);
                 if (string.Equals(c.Tag as string, "deck-card", StringComparison.Ordinal))
                 {
                     c.BackColor = palette.Background;
@@ -933,14 +937,38 @@ internal static class ThemePalette
         }
     }
 
-    private static void TrySetExplorerTheme(Control control, bool dark)
+    private static readonly ConditionalWeakTable<Control, object> ScrollbarHookedControls = new();
+
+    internal static void TrySetExplorerTheme(Control control, bool dark)
     {
-        void Set()
+        static void ApplyHandle(Control ctrl, bool isDark)
         {
-            if (control.IsHandleCreated)
-                _ = SetWindowTheme(control.Handle, dark ? "DarkMode_Explorer" : "Explorer", null);
+            if (!ctrl.IsHandleCreated || ctrl.IsDisposed)
+                return;
+            try
+            {
+                _ = SetWindowTheme(ctrl.Handle, isDark ? "DarkMode_Explorer" : "Explorer", null);
+            }
+            catch
+            {
+                // Non-themed environments and headless test hosts can ignore uxtheme failures.
+            }
         }
-        if (control.IsHandleCreated) Set();
-        else control.HandleCreated += (_, _) => Set();
+
+        if (control.IsHandleCreated)
+        {
+            ApplyHandle(control, dark);
+            return;
+        }
+
+        if (ScrollbarHookedControls.TryGetValue(control, out _))
+            return;
+
+        ScrollbarHookedControls.Add(control, new object());
+        control.HandleCreated += static (sender, _) =>
+        {
+            if (sender is Control ctrl)
+                ApplyHandle(ctrl, Current.IsDark);
+        };
     }
 }

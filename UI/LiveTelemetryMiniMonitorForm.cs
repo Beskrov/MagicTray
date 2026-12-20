@@ -340,7 +340,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
             static () => L.T("Оперативная память (°C, %, ГБ)", "RAM (°C, %, GB)", "内存（温度、占用、GB）")),
         new(MiniMonitorMetrics.Ssd,
             static () => "SSD:",
-            static () => L.T("Накопитель SSD (°C, %)", "SSD drive (°C, %)", "固态硬盘 SSD（温度、占用）")),
+            static () => L.T("Накопитель SSD (°C, % активности диска)", "SSD drive (°C, % disk activity)", "固态硬盘 SSD（温度、磁盘活动%）")),
         new(MiniMonitorMetrics.Battery,
             static () => L.T("Батарея:", "Battery:", "电池："),
             static () => L.T("Батарея (°C, %, Вт)", "Battery (°C, %, W)", "电池（温度、电量、功率）")),
@@ -2289,43 +2289,5 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
     }
 
     private static int? ReadMaxNvmeTemperatureC()
-    {
-        const uint fileShareRw = 3;
-        const uint openExisting = 3;
-        const uint ioctlStorageQueryProperty = 0x002D1400;
-        const int storageDeviceTemperatureProperty = 51;
-        IntPtr invalid = new(-1);
-
-        int? maxTemp = null;
-        byte[] inBuf = new byte[12];
-        BitConverter.GetBytes(storageDeviceTemperatureProperty).CopyTo(inBuf, 0);
-        byte[] outBuf = new byte[512];
-
-        for (int idx = 0; idx < 4; idx++)
-        {
-            IntPtr h = CreateFileW($@"\\.\PhysicalDrive{idx}", 0, fileShareRw, IntPtr.Zero, openExisting, 0, IntPtr.Zero);
-            if (h == IntPtr.Zero || h == invalid)
-                continue;
-
-            try
-            {
-                if (!DeviceIoControl(h, ioctlStorageQueryProperty, inBuf, inBuf.Length, outBuf, outBuf.Length, out int ret, IntPtr.Zero)
-                    || ret < 28)
-                    continue;
-
-                ushort count = BitConverter.ToUInt16(outBuf, 12);
-                for (int s = 0; s < count && (24 + s * 16 + 4) <= ret; s++)
-                {
-                    short tempC = BitConverter.ToInt16(outBuf, 24 + s * 16 + 2);
-                    if (tempC is >= 10 and <= 115 && (!maxTemp.HasValue || tempC > maxTemp.Value))
-                        maxTemp = tempC;
-                }
-            }
-            finally
-            {
-                _ = CloseHandle(h);
-            }
-        }
-        return maxTemp;
-    }
+        => SsdTelemetryService.ReadMaxTemperatureOnlyC();
 }

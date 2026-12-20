@@ -46,37 +46,94 @@ internal sealed class BatteryProtectionController
         };
     }
 
-    internal void SetMode(BatteryProtectionMode mode)
+    internal static void ApplyModeWithVerification(
+        BatteryProtectionMode mode,
+        Action<int, int> writeThresholds,
+        Func<(int? Start, int? End)> readThresholds,
+        Action<int> sleepMs)
     {
         var thresholds = Thresholds(mode);
 
-        using var session = new HonorWmiSession();
         if (mode == BatteryProtectionMode.Disabled)
         {
-            SetThresholds(session, 0, 0);
-            Thread.Sleep(1000);
-        }
+            writeThresholds(0, 0);
+            sleepMs(1000);
 
-        SetThresholds(session, thresholds.Start, thresholds.End);
-
-        try
-        {
-            var output = session.Call(ReadThresholdsCommand);
-            if (output.Length > 2 && output[0] == 0)
+            Exception? lastWriteError = null;
+            (int? Start, int? End) lastRead = (null, null);
+            const int maxAttempts = 3;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                int actualStart = output[1];
-                int actualEnd = output[2];
-                if (actualStart != thresholds.Start || actualEnd != thresholds.End)
+                try
                 {
-                    AppLog.Info(
-                        $"Battery thresholds readback differs for {mode}: expected {thresholds.Start}-{thresholds.End}%, actual {actualStart}-{actualEnd}%");
+                    writeThresholds(thresholds.Start, thresholds.End);
+                    lastWriteError = null;
                 }
+                catch (Exception ex)
+                {
+                    lastWriteError = ex;
+                    AppLog.Error($"Battery Disabled write (0,100) attempt {attempt}/{maxAttempts} failed", ex);
+                    if (attempt < maxAttempts)
+                        sleepMs(300);
+                    continue;
+                }
+
+                lastRead = readThresholds();
+                if (lastRead == (0, 100))
+                    return;
+                if (!lastRead.Start.HasValue && !lastRead.End.HasValue)
+                    return;
+
+                AppLog.Info(
+                    $"Battery Disabled readback mismatch (attempt {attempt}/{maxAttempts}): expected 0-100%, actual {lastRead.Start}-{lastRead.End}%");
+                if (attempt < maxAttempts)
+                    sleepMs(300);
             }
+
+            if (lastWriteError is not null)
+            {
+                AppLog.Error($"Battery EC thresholds may remain at (0,0) after {maxAttempts} failed attempts to write (0,100)!");
+                throw new InvalidOperationException("Failed to write (0,100) after intermediate (0,0) reset.", lastWriteError);
+            }
+            if (lastRead == (0, 0))
+            {
+                AppLog.Error("Battery EC thresholds stuck at (0,0) after 0x1103 verification!");
+                throw new InvalidOperationException("Battery controller still reports (0,0) after attempting to disable charge limit.");
+            }
+            return;
         }
-        catch (Exception ex)
+
+        writeThresholds(thresholds.Start, thresholds.End);
+        var actual = readThresholds();
+        if (actual.Start.HasValue && actual.End.HasValue
+            && (actual.Start.Value != thresholds.Start || actual.End.Value != thresholds.End))
         {
-            AppLog.Error("Battery threshold readback check failed", ex);
+            AppLog.Info(
+                $"Battery thresholds readback differs for {mode}: expected {thresholds.Start}-{thresholds.End}%, actual {actual.Start}-{actual.End}%");
         }
+    }
+
+    internal void SetMode(BatteryProtectionMode mode)
+    {
+        using var session = new HonorWmiSession();
+        ApplyModeWithVerification(
+            mode,
+            (start, end) => SetThresholds(session, start, end),
+            () =>
+            {
+                try
+                {
+                    var output = session.Call(ReadThresholdsCommand);
+                    if (output.Length > 2 && output[0] == 0)
+                        return (output[1], output[2]);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("Battery threshold readback check failed", ex);
+                }
+                return (null, null);
+            },
+            Thread.Sleep);
     }
 
     private static void SetThresholds(HonorWmiSession session, int start, int end)

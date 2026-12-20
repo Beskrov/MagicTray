@@ -402,6 +402,8 @@ internal static class CustomHotkeyManager
         new("wifi_toggle", L.T("Сеть: Wi-Fi (вкл/выкл)", "Network: Wi-Fi (toggle)", "网络：Wi-Fi（开/关）")),
         new("spatial_audio_toggle", L.T("Звук: Пространственный звук Honor (вкл/выкл)", "Audio: Honor Spatial Audio (toggle)", "音频：荣耀空间音频（开关）")),
         new("audio_output_cycle", L.T("Звук: Переключить устройство вывода (цикл + OSD)", "Audio: Switch output device (cycle + OSD)", "音频：循环切换输出设备（含屏幕提示）")),
+        new("audio_input_cycle", L.T("Звук: Переключить микрофон (цикл + OSD)", "Audio: Switch microphone input (cycle + OSD)", "音频：循环切换麦克风输入（含屏幕提示）")),
+        new("cleaning_mode", L.T("Сервис: Режим протирки экрана и клавиатуры", "Tools: Screen & keyboard cleaning mode", "工具：屏幕与键盘清洁模式")),
         new("media_play_pause", L.T("Медиа: Воспроизведение / Пауза", "Media: Play / Pause", "媒体：播放 / 暂停")),
         new("media_next_track", L.T("Медиа: Следующий трек", "Media: Next track", "媒体：下一曲")),
         new("media_prev_track", L.T("Медиа: Предыдущий трек", "Media: Previous track", "媒体：上一曲")),
@@ -460,6 +462,7 @@ internal static class CustomHotkeyManager
         new("win_hdr", L.T("Windows: Настройки HDR (яркость SDR)", "Windows: HDR settings (SDR brightness)", "Windows：HDR 设置（SDR 亮度）")),
         new("win_clear_clipboard", L.T("Windows: Очистить буфер обмена", "Windows: Clear clipboard", "Windows：清空剪贴板")),
         new("win_snip", L.T("Windows: Ножницы (скриншот области)", "Windows: Snipping Tool (area capture)", "Windows：截图工具（区域截图）")),
+        new("win_screen_record", L.T("Windows: Запись области экрана (Win+Shift+R)", "Windows: Screen region recording (Win+Shift+R)", "Windows：区域录屏 (Win+Shift+R)")),
         new("win_screenshot_clip", L.T("Windows: Скриншот экрана в буфер", "Windows: Full screenshot to clipboard", "Windows：全屏截图到剪贴板")),
         new("win_calc", L.T("Windows: Калькулятор", "Windows: Calculator", "Windows：计算器")),
         new("win_sleep", L.T("Windows: Перевести в сон", "Windows: Sleep", "Windows：睡眠")),
@@ -628,13 +631,13 @@ internal static class CustomHotkeyManager
         "charge_once_100", "charge_limit_cycle", "charge_turbo_toggle",
         "kb_backlight_cycle", "kb_als_toggle", "fn_lock_toggle",
         "touchpad_haptics_cycle", "mic_mute_toggle", "camera_mute_toggle", "spatial_audio_toggle",
-        "audio_output_cycle", "media_play_pause", "media_next_track", "media_prev_track",
+        "audio_output_cycle", "audio_input_cycle", "cleaning_mode", "media_play_pause", "media_next_track", "media_prev_track",
         "refresh_rate_cycle", "color_cycle", "comfort_display_cycle", "shadow_boost_cycle",
         "toggle_builtin_display", "screen_off", "display_als_brightness_toggle", "display_drr_toggle",
         "open_dashboard", "keep_awake_toggle", "remote_work_toggle",
         "clipboard_history", "circle_search", "text_layout_convert", "text_case_cycle",
         "live_mini_monitor", "exp_fan_full_speed_toggle",
-        "win_snip", "win_screenshot_clip", "win_sleep", "win_hibernate",
+        "win_snip", "win_screen_record", "win_screenshot_clip", "win_sleep", "win_hibernate",
         "win_always_on_top", "win_apps_features", "win_appwiz", "win_devmgmt",
         "open_url", "run_exe"
     };
@@ -1011,6 +1014,20 @@ internal static class CustomHotkeyManager
                     return true;
                 case "win_snip":
                     StartupManager.LaunchNonElevated("ms-screenclip:");
+                    return true;
+                case "win_screen_record":
+                    if (Environment.OSVersion.Version.Build < 22621)
+                    {
+                        ToastPopup.Show(
+                            "MagicTray",
+                            L.T("Штатная запись области экрана («Ножницы») доступна только в Windows 11 (сборка 22621+).",
+                                "Built-in screen region recording (Snipping Tool) requires Windows 11 (Build 22621+).",
+                                "内置区域录屏（截图工具）仅支持 Windows 11（Build 22621+）。"),
+                            ToastIconKind.Warning,
+                            durationMs: 3600);
+                        return false;
+                    }
+                    _ = CentralKeyboardHook.SendWinShiftRWhenModifiersReleasedAsync(800);
                     return true;
                 case "win_screenshot_clip":
                     var bounds = SystemInformation.VirtualScreen;

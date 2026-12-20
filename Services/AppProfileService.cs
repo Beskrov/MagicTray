@@ -58,7 +58,14 @@ internal sealed class AppProfileService : IDisposable
     private readonly object _gpuOcGate = new();
     private List<AppProfile> _profiles = [];
     private string? _activeProfileExe;
-    internal bool IsOverrideActive => _activeProfileExe is not null;
+    internal bool IsOverrideActive => _activeProfileExe is not null && !string.Equals(_pausedByFnPForExe, _activeProfileExe, StringComparison.OrdinalIgnoreCase);
+    private string? _pausedByFnPForExe;
+
+    internal void PauseOverrideForCurrentApp()
+    {
+        if (_activeProfileExe is { } exe)
+            _pausedByFnPForExe = exe;
+    }
     private HonorBiosPowerMode? _savedBiosMode;
     private bool _appliedBiosMode;
     private GpuController.CpuTurboMode? _savedTurboMode;
@@ -295,7 +302,7 @@ internal sealed class AppProfileService : IDisposable
 
     private void OnTimerTick(object? sender, EventArgs e)
     {
-        if (_disposed) return;
+        if (_disposed || !SessionContext.IsActiveConsoleSession()) return;
 
         if ((GpuOverclockController.PendingOcResetOnWake || GpuOverclockController.PendingClockLimitResetOnWake)
             && GpuController.HasDiscreteGpu()
@@ -334,6 +341,8 @@ internal sealed class AppProfileService : IDisposable
                 if (ShouldReleaseHeldProfile(DateTime.UtcNow, ref _profileLostSinceUtc, HardwareSettings.AppProfileHoldSeconds))
                 {
                     _consecutiveHotOcTicks = 0;
+        if (_activeProfileExe is null)
+            _pausedByFnPForExe = null;
                     RestoreSavedBaseline();
                 }
             }
@@ -1323,7 +1332,10 @@ internal sealed class AppProfileService : IDisposable
 
         int comboW = ThemePalette.Scale(dlg, 250);
         int rowIdx = 0;
-        void AddGridRow(string labelText, Control ctrl)
+        var badgeTip = new ToolTip { AutoPopDelay = 12000, InitialDelay = 250, ShowAlways = true };
+        dlg.Disposed += (_, _) => badgeTip.Dispose();
+
+        void AddGridRow(string labelText, Control ctrl, bool requiresAdmin = false)
         {
             grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             var lbl = new Label
@@ -1333,9 +1345,29 @@ internal sealed class AppProfileService : IDisposable
                 Anchor = AnchorStyles.Left,
                 Margin = ThemePalette.ScalePadding(dlg, 0, 4, 10, 2)
             };
+            if (requiresAdmin && AdminBadgePainter.CreateShieldAIndicator(dlg, badgeTip) is { } badge)
+            {
+                lbl.Margin = ThemePalette.ScalePadding(dlg, 0, 2, 2, 2);
+                badge.Margin = ThemePalette.ScalePadding(dlg, 2, 3, 6, 2);
+                var wrap = new FlowLayoutPanel
+                {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = false,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Anchor = AnchorStyles.Left,
+                    Margin = new Padding(0)
+                };
+                wrap.Controls.Add(lbl);
+                wrap.Controls.Add(badge);
+                grid.Controls.Add(wrap, 0, rowIdx);
+            }
+            else
+            {
+                grid.Controls.Add(lbl, 0, rowIdx);
+            }
             ctrl.Anchor = AnchorStyles.Left;
             ctrl.Margin = ThemePalette.ScalePadding(dlg, 0, 2, 0, 2);
-            grid.Controls.Add(lbl, 0, rowIdx);
             grid.Controls.Add(ctrl, 1, rowIdx);
             rowIdx++;
         }
@@ -1398,7 +1430,7 @@ internal sealed class AppProfileService : IDisposable
         cmbPowerMode.Width = ThemePalette.MeasureComboWidth(cmbPowerMode, dlg, comboW);
         cmbPowerMode.SelectedIndex = selPowerIdx >= 0 ? selPowerIdx : 0;
         if (showBios)
-            AddGridRow(L.T("Режим BIOS (от сети):", "BIOS power mode (AC):", "BIOS 性能模式（插电）："), cmbPowerMode);
+            AddGridRow(L.T("Режим BIOS (от сети):", "BIOS power mode (AC):", "BIOS 性能模式（插电）："), cmbPowerMode, requiresAdmin: true);
 
         // 3. CPU Turbo Boost
         var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Name = "cmbTurbo" };

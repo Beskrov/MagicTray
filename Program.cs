@@ -45,6 +45,9 @@ internal static class Program
         if (cliArgs.Length == 0)
             return RunTray(args);
 
+        // Pin working directory to the system folder in CLI/elevated modes to block cwd hijacking.
+        try { Environment.CurrentDirectory = Environment.SystemDirectory; } catch { }
+
         var value = cliArgs.Length > 1 ? cliArgs[1] : null;
         return cliArgs[0] switch
         {
@@ -122,8 +125,8 @@ internal static class Program
 
             // Дочерний процесс окна драйверов: работает молча, результат
             // передаёт файлом, поэтому обёртки с MessageBox ему не нужны.
-            "--export-drivers" => DriverTransferService.Export(value),
-            "--import-drivers" => DriverTransferService.Import(value),
+            "--export-drivers" => AppPaths.TryResolveRootedCliPath(value, out var exportPath) ? DriverTransferService.Export(exportPath) : 2,
+            "--import-drivers" => AppPaths.TryResolveRootedCliPath(value, out var importPath) ? DriverTransferService.Import(importPath) : 2,
 
             "--install-privileged-tasks" => Interactive(InstallPrivilegedTasks, value),
             "--uninstall-privileged-tasks" => Interactive(UninstallPrivilegedTasks, value),
@@ -132,7 +135,7 @@ internal static class Program
             "--restart-after" => RunTrayAfter(value, args),
             "--circle-search" => RunCircleSearchCommand(args),
             "--self-check" => SelfCheckService.RunCli(cliArgs.Length > 1 ? cliArgs[1..] : []),
-            "--collect-admin-diagnostics" => SettingsBackupService.RunAdminDiagnosticsCli(value),
+            "--collect-admin-diagnostics" => AppPaths.TryResolveRootedCliPath(value, out var diagPath) ? SettingsBackupService.RunAdminDiagnosticsCli(diagPath) : 2,
 
             _ => RunTray(args)
         };

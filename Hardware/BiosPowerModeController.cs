@@ -21,6 +21,16 @@ internal static class BiosPowerModeController
     internal const ulong ProbeSupportCommand = 0x00001004;
     internal const ulong GetModeCommand = 0x00000E04;
     internal const ulong SetModeCommand = 0x00000F04;
+    private static long _suppressFnPEventUntilTick;
+
+    internal static void SuppressFnPEventWindow(int durationMs = 800)
+    {
+        long until = Environment.TickCount64 + Math.Max(0, durationMs);
+        Interlocked.Exchange(ref _suppressFnPEventUntilTick, until);
+    }
+
+    internal static bool IsFnPEventSuppressed()
+        => Environment.TickCount64 < Interlocked.Read(ref _suppressFnPEventUntilTick);
 
     internal static readonly HonorBiosPowerMode[] FiveModeOrder =
     [
@@ -178,6 +188,7 @@ internal static class BiosPowerModeController
             if (mask.HasValue)
                 HardwareSettings.PowerModeMask = mask.Value;
         }
+        SuppressFnPEventWindow(800);
 
         ulong command = SetModeCommand | ((ulong)rawCode << 16);
         session.Call(command);

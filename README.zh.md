@@ -8,7 +8,7 @@
 [![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%7C%2011%20x64-blue)](#运行要求与快速开始)
 [![许可证: GPL-3.0](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-blue)](LICENSE)
 
-**MagicTray** 是一款轻量、便携的 Windows 托盘工具，适用于 **HONOR MagicBook**、**HUAWEI MateBook** 及所有 **Windows 10/11 笔记本**。直接调用 ACPI-WMI、电池 IOCTL、Goodix 触控板、Windows `powrprof.dll`、Intel `ControlLib`、NVIDIA `NVAPI`/`NVML` 与 `D3DKMT`——内存仅约 25–35 MB、零遥测，且严格避免误唤醒 `D3cold` 休眠独显。
+**MagicTray** 是一款轻量、便携的 Windows 托盘工具，适用于 **HONOR MagicBook**、**HUAWEI MateBook** 及所有 **Windows 10/11 笔记本**。直接调用 ACPI-WMI、电池 IOCTL、Goodix 触控板、Windows `powrprof.dll`、Intel `ControlLib`、NVIDIA `NVAPI`/`NVML` 与 `D3DKMT`——内存仅约 25–35 MB、零追踪零广告，且严格避免误唤醒 `D3cold` 休眠独显。
 
 ## 界面概览：左键控制台与右键托盘菜单
 
@@ -48,11 +48,11 @@
 | 类别 | 功能亮点 |
 | :--- | :--- |
 | **电源与散热** | BIOS 性能模式（静音 / 平衡 / 性能 / `HUNTER`）、自定义风扇曲线与除尘、分核 CPU 睿频策略、5 组配置、**自动场景 2.0**（定时/条件触发、Alt+Tab 保持）及电池自动省电。 |
-| **显卡与遥测** | 独显热开关（外接屏幕保护与重启保持）、**NVAPI** 超频/降频 + **NVML** 核心频率上限（`900–2700 MHz`）、过热自动归零、被动 PnP 故障码诊断，以及免提权 AMD/Intel **核显实时传感器**。 |
+| **显卡与传感器** | 独显热开关（外接屏幕保护与重启保持）、**NVAPI** 超频/降频 + **NVML** 核心频率上限（`900–2700 MHz`）、过热自动归零、被动 PnP 故障码诊断，以及免提权 AMD/Intel **核显实时传感器**。 |
 | **屏幕与色彩** | 刷新率切换与 DRR/`ControlLib`、内置 `.icc`/`.icm` 预设与唤醒自动重应用、护眼/电子书模式、暗部提亮、外接显示器 `DDC/CI` 亮度及一键熄屏黑幕。 |
-| **输入与相机** | Goodix 压感震动与边缘手势、**F7** 麦克风与 **F8** 摄像头柔和隐私开关（`multipinmft`/`honorcamera` + Windows 隐私回退）、`Fn+F10–F12`、精选 **Win32 全局快捷键** 与布局转换。 |
-| **工具与自定义** | **迷你监控**（逐像素透明、ETW `FPS / 1% Low`、SSD 温/率、游戏穿透模式）、**功耗与噪音 2.0** + 遥测清理 + 硬件体检、画圈搜索 OCR、剪贴板历史、**托盘/控制台自定义器** 及“关闭全部后台活动”。 |
-| **安全与外观** | `.bak` 原子写入保护、按住 `Shift` 安全跳过启动项、**8** 套视觉风格、**4** 款动态矢量托盘图标、默认启用的 **风格化紧凑托盘菜单**（可在“工具 → 外观与托盘”切回经典菜单）及事件驱动 **窗口布局保护**（实验性）。 |
+| **输入与相机** | Goodix 压感震动与边缘手势、**F7** 麦克风与 **F8** 摄像头柔和隐私开关（`multipinmft`/`honorcamera` + Windows 隐私回退）、麦克风循环切换、Windows 11 区域录屏（`Win+Shift+R`）、**Copilot** 键重映射、`Fn+F10–F12`、精选 **Win32 全局快捷键** 与布局转换。 |
+| **工具与自定义** | **迷你监控**（逐像素透明、ETW `FPS / 1% Low`、SSD 温/率、游戏穿透模式）、被动 **SSD 健康度**（`TBW`/通电时长/°C）、**功耗与噪音 2.0** + 遥测清理 + 硬件体检、画圈搜索 2.0（离线 OCR 与图片划词）、清洁模式、剪贴板历史、**托盘/控制台自定义器** 及“关闭全部后台活动”。 |
+| **安全与外观** | `.bak` 原子写入保护、按住 `Shift` 安全跳过启动项、**8** 套视觉风格、**2** 款动态矢量托盘图标、统一的**紧凑托盘菜单**（默认 5 个不重复的快捷图标、悬停侧边子菜单，中键点击打开快捷配置条）及事件驱动**窗口布局保护**（实验性）。 |
 
 ## 运行要求与快速开始
 1. **Windows 10 / 11 (x64)** —— HONOR/HUAWEI 机型可直接控制 ACPI-WMI BIOS 功能（无需安装 *HONOR PC Manager* 或 *HONOR OSD*，检测到官方组件时自动礼让）。通用屏幕、电池、快捷键、OCR 与监控适用于各类 Windows 笔记本。
@@ -66,11 +66,17 @@ dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:
 ```
 
 ## 隐私、SmartScreen 与开源许可
-- **零遥测零广告：** 仅在手动检查驱动或检测 GitHub 新版本时联网（升级强制校验 `SHA-256`）。严格采用安全 Win32 API（CI 含 Defender 扫描与 SLSA 构建溯源）。
+- **零追踪零广告：** 仅在手动检查驱动或检测 GitHub 新版本时联网（升级强制校验 `SHA-256`）。严格采用安全 Win32 API（CI 含 Defender 扫描与 SLSA 构建溯源）。
 - **SmartScreen 提示：** 在获得开源代码签名证书前——**欢迎在 GitHub 点亮 ★ Star，助力项目申请 SignPath Foundation 免费代码签名证书以消除 SmartScreen 提示！**——校验哈希后点击 **仍要运行** 即可。详见 [SECURITY.md](SECURITY.md) 与 [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md)。
 - 灵感源自 [Wintego/Honor-PC-Helper](https://github.com/Wintego/Honor-PC-Helper) *(在其基础上重构并发展为独立架构、控制台界面、硬件诊断及多平台工具集)*。
 - 基于 [GPL-3.0](LICENSE) 开源协议发布。独立开源项目，与 HONOR 官方无隶属关系。
 
-## 支持与联系
-- **反馈与联系：** Telegram [@beskrov](https://t.me/beskrov) · 邮箱：[frozencorehc24@gmail.com](mailto:frozencorehc24@gmail.com)
-- **支持项目发展：** 欢迎在 GitHub 点亮 ★ Star（助力申请 SignPath 免费开源代码签名证书），或通过 [CloudTips](https://pay.cloudtips.ru/p/09ab6461) / [Telegram Tribute](https://t.me/tribute/app?startapp=dViY) / [Tribute Web](https://web.tribute.tg/d/ViY) 赞助支持。
+## 支持项目
+- **★ 在 GitHub 点亮 Star** —— 助力申请 SignPath 免费开源代码签名证书
+- **CloudTips：** [https://pay.cloudtips.ru/p/09ab6461](https://pay.cloudtips.ru/p/09ab6461)
+- **Telegram Tribute：** [https://t.me/tribute/app?startapp=dViY](https://t.me/tribute/app?startapp=dViY)
+- **Tribute Web（网页端）：** [https://web.tribute.tg/d/ViY](https://web.tribute.tg/d/ViY)
+
+## 联系方式与反馈
+- **Telegram：** [@beskrov](https://t.me/beskrov)
+- **邮箱：** [frozencorehc24@gmail.com](mailto:frozencorehc24@gmail.com)

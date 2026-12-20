@@ -28,6 +28,8 @@ internal sealed class ShellTrayIcon : IDisposable
     private const uint NifTip = 0x00000004;
     private const uint NifShowTip = 0x00000080;
 
+    private const uint NinPopupOpen = 0x0406;
+    private const uint NinPopupClose = 0x0407;
     private const uint NotifyIconVersion4 = 4;
     private const uint TrayIconId = 1;
 
@@ -74,12 +76,29 @@ internal sealed class ShellTrayIcon : IDisposable
         {
             if (m.Msg == WmTrayIcon)
             {
-                int evt = (int)(m.LParam.ToInt64() & 0xFFFF);
-                _onTrayEvent(evt);
+                // Default v0/v3 layout: wParam = uID, lParam = raw mouse message.
+                // (v4 packs LOWORD(lParam) = event and HIWORD(lParam) = uID.)
+                int evt = ExtractTrayEventCode(m.WParam, m.LParam, version4: false);
+                if (evt != 0)
+                    _onTrayEvent(evt);
                 return;
             }
             base.WndProc(ref m);
         }
+    }
+
+    internal static int ExtractTrayEventCode(IntPtr wParam, IntPtr lParam, bool version4)
+    {
+        if (version4)
+        {
+            uint packedId = (uint)((lParam.ToInt64() >> 16) & 0xFFFF);
+            if (packedId != 0 && packedId != TrayIconId)
+                return 0;
+            return (int)(lParam.ToInt64() & 0xFFFF);
+        }
+        if ((uint)(wParam.ToInt64() & 0xFFFFFFFF) != TrayIconId)
+            return 0;
+        return (int)(lParam.ToInt64() & 0xFFFF);
     }
 
     private readonly TrayCallbackWindow _window;
@@ -177,6 +196,9 @@ internal sealed class ShellTrayIcon : IDisposable
 
         switch (evt)
         {
+            case (int)NinPopupOpen:
+            case (int)NinPopupClose:
+                return;
             case WmMouseMove:
             {
                 var pos = Control.MousePosition;
@@ -231,9 +253,8 @@ internal sealed class ShellTrayIcon : IDisposable
         if (Shell_NotifyIconW(NimAdd, ref data))
         {
             _added = true;
-            var ver = BuildData(0);
-            ver.uTimeoutOrVersion = NotifyIconVersion4;
-            _ = Shell_NotifyIconW(NimSetVersion, ref ver);
+            // Intentionally avoid NIM_SETVERSION=NOTIFYICON_VERSION_4: on Windows 11 Build 26300
+            // v4 still draws an empty hover tooltip frame even with NIF_SHOWTIP omitted.
         }
     }
 

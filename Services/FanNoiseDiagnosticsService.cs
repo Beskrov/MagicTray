@@ -958,7 +958,7 @@ internal static class FanNoiseDiagnosticsService
             IReadOnlyList<string> runningIdleServices = IdleTriggerService.GetRunningAllowedServices();
             bool transparencyOn = IdleTriggerService.IsWindowsTransparencyEnabled();
             bool gameDvrOn = IdleTriggerService.IsGameDvrBackgroundCaptureEnabled();
-            var igpuMode = GpuController.IgpuPowerMode;
+            var igpuMode = GpuController.CurrentEffectiveIgpuPowerMode;
             int curHz = GpuController.GetCurrentRefreshRate();
             int? minCpuPct = GpuController.GetActiveMinProcessorStatePercent(onAc);
             int? pcieAspm = GpuController.GetActivePcieAspmMode(onAc);

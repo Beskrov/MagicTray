@@ -195,7 +195,7 @@ internal sealed class WindowLayoutProtectionService : IDisposable
         if (_disposed)
             return;
 
-        if (HardwareSettings.ExperimentalWindowLayoutProtectionEnabled && !SafeModeService.IsSafeMode)
+        if (HardwareSettings.ExperimentalWindowLayoutProtectionEnabled && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.WindowLayoutProtection))
             Start();
         else
             Stop();
@@ -214,7 +214,7 @@ internal sealed class WindowLayoutProtectionService : IDisposable
 
     private void ScheduleRestore()
     {
-        if (_disposed || !_started || !HardwareSettings.ExperimentalWindowLayoutProtectionEnabled || SafeModeService.IsSafeMode)
+        if (_disposed || !_started || !HardwareSettings.ExperimentalWindowLayoutProtectionEnabled || !SafeModePolicy.IsFeatureAllowed(SafeModeFeature.WindowLayoutProtection))
             return;
 
         CancellationTokenSource cts;

@@ -134,6 +134,7 @@ internal sealed class SystemProfileService : IDisposable
     private System.Windows.Forms.Timer? _scheduleTimer;
     private int _deferredAutoTriggerSlot = -1;
     private bool _disposed;
+    private bool _isManagerDialogOpen;
 
     internal void SetAppProfileOpener(Action openAppProfiles) => _openAppProfiles = openAppProfiles;
 
@@ -209,8 +210,8 @@ internal sealed class SystemProfileService : IDisposable
         RestoreBaselineIfRebooted();
         ReloadFromDisk();
 
-        var ps = SystemInformation.PowerStatus;
-        _appliedOnAc = ps.PowerLineStatus == PowerLineStatus.Online ? 1 : 0;
+        // Unknown (-1) until the first startup/resume reconciliation so booting on battery triggers OnBattery scenarios.
+        _appliedOnAc = -1;
         _lastScreenCount = Screen.AllScreens.Length;
 
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -1661,9 +1662,17 @@ internal sealed class SystemProfileService : IDisposable
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
-        if (_disposed || !ScenariosEnabled || e.Mode != PowerModes.StatusChange)
+        if (_disposed || !ScenariosEnabled || !SessionContext.IsActiveConsoleSession())
+            return;
+        if (e.Mode is not (PowerModes.StatusChange or PowerModes.Resume))
             return;
 
+        int delayMs = e.Mode == PowerModes.Resume ? 2500 : 2000;
+        SchedulePowerLineEvaluation(delayMs);
+    }
+
+    private void SchedulePowerLineEvaluation(int delayMs)
+    {
         CancellationTokenSource cts;
         lock (_powerDebounceLock)
         {
@@ -1673,25 +1682,40 @@ internal sealed class SystemProfileService : IDisposable
             _powerDebounceCts = cts;
         }
 
-        _ = DebouncedEvaluatePowerLineAsync(cts.Token);
+        _ = DebouncedEvaluatePowerLineAsync(delayMs, cts.Token);
     }
 
-    private async Task DebouncedEvaluatePowerLineAsync(CancellationToken token)
+    private async Task DebouncedEvaluatePowerLineAsync(int delayMs, CancellationToken token)
     {
         try
         {
-            await Task.Delay(2000, token).ConfigureAwait(false);
+            await Task.Delay(Math.Max(0, delayMs), token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             return;
         }
 
-        if (_disposed || !ScenariosEnabled || token.IsCancellationRequested)
+        if (_disposed || !ScenariosEnabled || token.IsCancellationRequested || !SessionContext.IsActiveConsoleSession())
             return;
 
+        bool onAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+        _ = ReconcilePowerState(onAc);
+    }
+
+    internal bool ReconcilePowerState(bool onAc)
+    {
+        lock (_powerDebounceLock)
+        {
+            _powerDebounceCts?.Cancel();
+            _powerDebounceCts?.Dispose();
+            _powerDebounceCts = null;
+        }
+
+        if (_disposed || !ScenariosEnabled || !SessionContext.IsActiveConsoleSession())
+            return false;
+
         var ps = SystemInformation.PowerStatus;
-        bool onAc = ps.PowerLineStatus == PowerLineStatus.Online;
         int onAcInt = onAc ? 1 : 0;
         int pct = (int)Math.Round(ps.BatteryLifePercent * 100f);
 
@@ -1710,7 +1734,7 @@ internal sealed class SystemProfileService : IDisposable
                     ? L.T("Сеть AC", "AC Power", "接通电源")
                     : L.T("Батарея", "Battery", "电池供电");
                 ApplyProfileSlot(matched.SlotIndex, reason, isUnattendedAutoTrigger: true);
-                return;
+                return true;
             }
         }
 
@@ -1718,10 +1742,14 @@ internal sealed class SystemProfileService : IDisposable
         {
             var matchedLow = FindTriggeredProfile(snapshot, ProfileTrigger.OnLowBattery, pct, onAc, Screen.AllScreens.Length, DateTime.Now.TimeOfDay);
             if (matchedLow is not null)
+            {
                 ApplyProfileSlot(matchedLow.SlotIndex, L.T($"Заряд {pct}%", $"Battery {pct}%", $"电量 {pct}%"), isUnattendedAutoTrigger: true);
-            else
-                Interlocked.Exchange(ref _lastLowBatteryFired, 0);
+                return true;
+            }
+            Interlocked.Exchange(ref _lastLowBatteryFired, 0);
         }
+
+        return false;
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
@@ -1811,7 +1839,7 @@ internal sealed class SystemProfileService : IDisposable
 
     private void EvaluateScheduleTriggers()
     {
-        if (_disposed || !ScenariosEnabled)
+        if (_disposed || !ScenariosEnabled || !SessionContext.IsActiveConsoleSession())
             return;
 
         List<SystemProfile> snapshot;
@@ -1840,14 +1868,32 @@ internal sealed class SystemProfileService : IDisposable
 
     internal void ShowManagerDialog()
     {
-        var working = GetProfilesSnapshot().ToList();
-        var hw = HardwareCapabilities.Current;
-        int selectedSlot = _activeSlot >= 0 ? _activeSlot : 0;
+        if (_disposed || _isManagerDialogOpen)
+            return;
 
-        using var form = CreateManagerFormCore(working, hw, selectedSlot, out var commitOnSave);
-        if (form.ShowDialog() == DialogResult.OK)
+        _isManagerDialogOpen = true;
+        try
         {
-            commitOnSave();
+            var working = GetProfilesSnapshot().ToList();
+            var hw = HardwareCapabilities.Current;
+            int selectedSlot = _activeSlot >= 0 ? _activeSlot : 0;
+
+            using var form = CreateManagerFormCore(working, hw, selectedSlot, out var commitOnSave);
+            CloseReason lastCloseReason = CloseReason.None;
+            form.FormClosing += (_, e) => lastCloseReason = e.CloseReason;
+            long openedAt = Environment.TickCount64;
+            var result = form.ShowDialog();
+            long elapsedMs = Environment.TickCount64 - openedAt;
+            if (elapsedMs < 250)
+                AppLog.Info($"SystemProfileManager closed unexpectedly quickly ({elapsedMs} ms, result={result}, reason={lastCloseReason})");
+            if (result == DialogResult.OK)
+            {
+                commitOnSave();
+            }
+        }
+        finally
+        {
+            _isManagerDialogOpen = false;
         }
 
         ProcessEfficiency.TrimWorkingSet();
@@ -1989,7 +2035,7 @@ internal sealed class SystemProfileService : IDisposable
 
         var editorScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BorderStyle = BorderStyle.None, Tag = "card", Padding = ThemePalette.ScalePadding(form, 12) };
         var ed = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, Tag = "card" };
-        ed.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ThemePalette.Scale(form, 205)));
+        ed.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         ed.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
         int r = 0;
@@ -2008,7 +2054,7 @@ internal sealed class SystemProfileService : IDisposable
             r++;
         }
 
-        void AddRow(string labelText, Control ctrl, string? rowTip = null)
+        void AddRow(string labelText, Control ctrl, string? rowTip = null, bool requiresAdmin = false)
         {
             var lbl = new Label { Text = labelText, AutoSize = true, Anchor = AnchorStyles.Left, Margin = ThemePalette.ScalePadding(form, 2, 6, 8, 4) };
             if (!string.IsNullOrWhiteSpace(rowTip))
@@ -2016,7 +2062,28 @@ internal sealed class SystemProfileService : IDisposable
                 tip.SetToolTip(lbl, rowTip);
                 tip.SetToolTip(ctrl, rowTip);
             }
-            ed.Controls.Add(lbl, 0, r);
+            if (requiresAdmin && !string.IsNullOrEmpty(labelText) && AdminBadgePainter.CreateShieldAIndicator(form, tip) is { } badge)
+            {
+                lbl.Margin = ThemePalette.ScalePadding(form, 2, 4, 2, 2);
+                badge.Margin = ThemePalette.ScalePadding(form, 2, 5, 4, 2);
+                var wrap = new FlowLayoutPanel
+                {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = false,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Anchor = AnchorStyles.Left,
+                    Margin = new Padding(0),
+                    Tag = "card"
+                };
+                wrap.Controls.Add(lbl);
+                wrap.Controls.Add(badge);
+                ed.Controls.Add(wrap, 0, r);
+            }
+            else
+            {
+                ed.Controls.Add(lbl, 0, r);
+            }
             ctrl.Margin = ThemePalette.ScalePadding(form, 2, 3, 2, 4);
             ed.Controls.Add(ctrl, 1, r);
             r++;
@@ -2249,7 +2316,8 @@ internal sealed class SystemProfileService : IDisposable
             AddRow(L.T("Режим BIOS:", "BIOS power mode:", "BIOS 性能模式："), cmbPower, L.T(
                 "Фирменный теплопакет и кривая вентиляторов в BIOS:\n• Умный — баланс тишины и скорости\n• Произв. — повышенная мощность от розетки\n• HUNTER — максимум мощности и оборотов (нужен штатный БП).",
                 "Firmware power limit & fan curve:\n• Smart — balanced\n• Performance — higher AC wattage\n• HUNTER — peak power & fan speed (requires original charger).",
-                "BIOS 功耗与风扇策略：\n• 智能 — 均衡\n• 高性能 — 插电提高功耗\n• HUNTER — 极限性能与高风速（需原装电源）。"));
+                "BIOS 功耗与风扇策略：\n• 智能 — 均衡\n• 高性能 — 插电提高功耗\n• HUNTER — 极限性能与高风速（需原装电源）。"),
+                requiresAdmin: true);
         uint gamingDefaultCap = GpuController.CurrentGamingCapAcMhz;
         int acCap = ComputeGamingProfileMaxMhz(hasDiscreteGpu: true);
         int igpuCap = ComputeGamingProfileMaxMhz(hasDiscreteGpu: false);
@@ -2305,11 +2373,13 @@ internal sealed class SystemProfileService : IDisposable
             AddRow(L.T("Дискретная dGPU:", "Discrete dGPU:", "独立显卡 (dGPU)："), cmbDgpu, L.T(
                 "Аппаратно включает или отключает дискретную видеокарту NVIDIA RTX через BIOS (выключение убирает 10–15 Вт паразитного нагрева; блокируется, если к RTX подключён внешний монитор).",
                 "Hardware BIOS enable/disable for NVIDIA RTX (turning off saves 10–15 W idle heat; safely blocked if an external display is connected to RTX).",
-                "通过 BIOS 硬开关 NVIDIA 独显（关闭可节省约 10–15 W 空闲功耗；若外接显示器直连 RTX 将受保护禁止关闭）。"));
+                "通过 BIOS 硬开关 NVIDIA 独显（关闭可节省约 10–15 W 空闲功耗；若外接显示器直连 RTX 将受保护禁止关闭）。"),
+                requiresAdmin: true);
             AddRow(L.T("Разгон NVIDIA:", "NVIDIA Overclock:", "NVIDIA 超频："), ocWrap, L.T(
                 "Безопасные сдвиги частот GPU и глобальный лимит кадров (применяются только если dGPU включена).",
                 "GPU Core/Memory clock offsets and global NVIDIA FPS cap (applied only when dGPU is enabled).",
-                "GPU 核心/显存频率偏移与全局 FPS 上限（仅在独显开启时应用）。"));
+                "GPU 核心/显存频率偏移与全局 FPS 上限（仅在独显开启时应用）。"),
+                requiresAdmin: true);
             tip.SetToolTip(cbOc, L.T("Включите, чтобы этот профиль применял указанные сдвиги частот GPU и лимит FPS.", "Enable to let this profile apply the GPU clock offsets and FPS limit.", "勾选后由本配置应用右侧超频与帧率上限。"));
             tip.SetToolTip(numCore, L.T("Сдвиг частоты ядра Core (МГц). Стабильный запас для игр обычно +105…+120 МГц (0 = сток).", "Core clock offset (MHz). Typical safe gaming range is +105…+120 MHz (0 = stock).", "核心频率偏移 (MHz)，常规游戏稳定推荐 +105…+120 MHz（0 = 默认）。"));
             tip.SetToolTip(numMem, L.T("Сдвиг частоты видеопамяти Mem (МГц). Обычно +250…+300 МГц (0 = сток).", "Memory clock offset (MHz). Typical safe gaming range is +250…+300 MHz (0 = stock).", "显存频率偏移 (MHz)，常规稳定推荐 +250…+300 MHz（0 = 默认）。"));

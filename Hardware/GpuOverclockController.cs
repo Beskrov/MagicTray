@@ -29,10 +29,10 @@ internal static class GpuOverclockController
     }
 
     internal static bool IsExtendedOcActive()
-        => HardwareSettings.ExperimentalExtendedGpuOc && !SafeModeService.IsSafeMode;
+        => HardwareSettings.ExperimentalExtendedGpuOc && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.GpuOverclock);
 
     internal static bool IsUnderclockActive()
-        => HardwareSettings.ExperimentalGpuUnderclockEnabled && !SafeModeService.IsSafeMode;
+        => HardwareSettings.ExperimentalGpuUnderclockEnabled && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.GpuUnderclock);
 
     internal static int GetEffectiveMinCoreMhz()
         => IsUnderclockActive() ? HardMinUnderclockCoreMhz : 0;
@@ -934,11 +934,15 @@ internal static class GpuOverclockController
             proc.WaitForExit(15000);
             status = proc.ExitCode;
             if (status == 0)
+            {
+                PrivilegedHardware.ResetElevationDeclined();
                 UpdateCachedOffsets(coreMhz, memMhz);
+            }
             return status == 0;
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
+            PrivilegedHardware.NoteElevationDeclined();
             status = 1223; // Пользователь отменил UAC
             return false;
         }
@@ -1045,11 +1049,15 @@ internal static class GpuOverclockController
             proc.WaitForExit(15000);
             status = proc.ExitCode;
             if (status == 0)
+            {
+                PrivilegedHardware.ResetElevationDeclined();
                 UpdateCachedClockLimit(clamped);
+            }
             return status == 0;
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
+            PrivilegedHardware.NoteElevationDeclined();
             status = 1223;
             return false;
         }

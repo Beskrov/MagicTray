@@ -19,6 +19,12 @@ internal static class ExperimentalFnTriggers
     private const int WmKeyDown = 0x0100;
     private const int WmSysKeyDown = 0x0104;
     private const int TriggerCooldownMs = 450;
+    internal const int RapidAudioCycleCooldownMs = 40;
+
+    internal static int ResolveRuleCooldownMs(IEnumerable<FnTriggerActionStep> steps) =>
+        steps.Any(s => s.ActionId is "audio_output_cycle" or "audio_input_cycle")
+            ? RapidAudioCycleCooldownMs
+            : TriggerCooldownMs;
 
     internal sealed class FnTriggerActionStep
     {
@@ -313,7 +319,7 @@ internal static class ExperimentalFnTriggers
 
     internal static bool TryHandleWmiCode(uint code)
     {
-        if (!HardwareSettings.ExperimentalFnTriggersEnabled || SafeModeService.IsSafeMode)
+        if (!HardwareSettings.ExperimentalFnTriggersEnabled || !SafeModePolicy.IsFeatureAllowed(SafeModeFeature.FnTriggers))
             return false;
 
         EnsureLoaded();
@@ -332,7 +338,7 @@ internal static class ExperimentalFnTriggers
         suppressDefault = false;
         if (!HardwareSettings.ExperimentalFnTriggersEnabled
             || !HardwareSettings.ExperimentalFnMultimediaHookEnabled
-            || SafeModeService.IsSafeMode)
+            || !SafeModePolicy.IsFeatureAllowed(SafeModeFeature.FnMultimediaHook))
             return false;
 
         EnsureLoaded();
@@ -362,8 +368,9 @@ internal static class ExperimentalFnTriggers
 
         foreach (var rule in matching)
         {
+            int cooldownMs = ResolveRuleCooldownMs(rule.Actions);
             long prev = LastFiredTick.GetOrAdd(rule.TriggerKey, -TriggerCooldownMs);
-            if (now - prev < TriggerCooldownMs)
+            if (now - prev < cooldownMs)
                 continue;
             LastFiredTick[rule.TriggerKey] = now;
 
@@ -445,7 +452,7 @@ internal static class ExperimentalFnTriggers
     {
         bool needRuntimeHook = HardwareSettings.ExperimentalFnTriggersEnabled
             && HardwareSettings.ExperimentalFnMultimediaHookEnabled
-            && !SafeModeService.IsSafeMode;
+            && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.FnMultimediaHook);
         bool needHook = needRuntimeHook || _hidCaptureCallback is not null;
 
         void ApplyOnUiThread()

@@ -17,6 +17,15 @@ internal sealed class StyledTrayMenuPopup : Form
     private const int DwmwcpRound = 2;
 
     private const int WmSetRedraw = 0x000B;
+    private const int WmMouseActivate = 0x0021;
+    private const int MaNoActivate = 3;
+    private const int WmXButtonUp = 0x020C;
+    private const int XButton1 = 1;
+    private const int WsExNoActivate = 0x08000000;
+    private const int WsExToolWindow = 0x00000080;
+    private const int WsExTopMost = 0x00000008;
+    private const int HoverOpenDelayMs = 220;
+    private const int HoverCloseDelayMs = 260;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -66,25 +75,76 @@ internal sealed class StyledTrayMenuPopup : Form
 
     private readonly Action<Action>? _scheduleAction;
     private readonly System.Windows.Forms.Timer _focusTimer;
+    private readonly System.Windows.Forms.Timer _hoverOpenTimer;
+    private readonly System.Windows.Forms.Timer _hoverCloseTimer;
     private readonly long _ignoreDeactivateUntilTick;
     private readonly IReadOnlyList<QuickHeaderItem> _quickItems;
     private readonly IReadOnlyList<CapturedTrayMenuEntry> _entries;
     private readonly List<(string Title, IReadOnlyList<CapturedTrayMenuEntry> Entries)> _navStack = [];
     private readonly List<QuickIconButton> _quickButtons = [];
     private readonly ToolTip _tip;
+    private readonly XButtonBackMessageFilter _xButtonFilter;
+
+    private SubMenuFlyoutForm? _activeFlyout;
+    private Control? _activeFlyoutAnchor;
+    private string? _activeFlyoutTitle;
+    private Control? _pendingHoverAnchor;
+    private string? _pendingHoverTitle;
+    private IReadOnlyList<CapturedTrayMenuEntry>? _pendingHoverEntries;
+    private bool _showingFlyout;
 
     internal int NavigationDepthForTest => _navStack.Count;
+    internal int ScrollOffsetForTest => _scrollOffset;
+    internal bool IsHoverFlyoutOpenForTest => _activeFlyout is { IsDisposed: false, Visible: true };
+    internal string? ActiveFlyoutTitleForTest => _activeFlyoutTitle;
+    internal void ShowHoverFlyoutForTest(Control anchorRow, string title, IReadOnlyList<CapturedTrayMenuEntry> entries)
+        => ShowHoverFlyout(anchorRow, title, entries);
+    internal void CloseHoverFlyoutForTest() => CloseHoverFlyout();
     internal void OpenSubMenuForTest(string title, IReadOnlyList<CapturedTrayMenuEntry> entries) => NavigateIntoSubMenu(title, entries);
     internal void NavigateBackForTest() => NavigateBack();
+    internal bool HandleXButton1BackForTest() => HandleXButton1Back();
 
     private int _expandedHeaderIndex = -1;
     private int _scrollOffset;
+    private Control? _activeParentRow;
+    private Control? _lastActiveChildRow;
     private TableLayoutPanel? _scrollFrame;
     private ViewportPanel? _viewport;
     private FlowLayoutPanel? _listPanel;
     private ThemedScrollTrack? _scrollTrack;
     private LiveTickerBar? _tickerBar;
+    private Control? _iconStrip;
+    private Control? _footerSep;
+    private Control? _footerStrip;
     private bool _closed;
+
+    internal int QuickButtonDimmedCountForTest => _quickButtons.Count(b => b.IsDimmedForTest);
+    internal bool HasSearchTextBoxForTest => Controls.Cast<Control>().Any(ContainsTextBox);
+    internal int ListViewportHeightForTest => _scrollFrame?.Height ?? 0;
+    internal List<(string Text, bool IsDimmed, bool IsExpanded, int Indent)> GetRowStatesForTest()
+    {
+        var result = new List<(string, bool, bool, int)>();
+        if (_listPanel is null)
+            return result;
+        foreach (Control c in _listPanel.Controls)
+        {
+            if (c is FlatMenuRowButton row)
+                result.Add((row.Text, row.IsDimmedForTest, row.IsExpandedForTest, row.IndentForTest));
+        }
+        return result;
+    }
+
+    private static bool ContainsTextBox(Control root)
+    {
+        if (root is TextBox)
+            return true;
+        foreach (Control ch in root.Controls)
+        {
+            if (ContainsTextBox(ch))
+                return true;
+        }
+        return false;
+    }
 
     protected override bool ShowWithoutActivation => false;
 
@@ -210,7 +270,7 @@ internal sealed class StyledTrayMenuPopup : Form
         Action<Action>? scheduleAction)
     {
         _quickItems = quickItems;
-        _entries = entries;
+        _entries = FlattenEntriesToTwoLevels(entries);
         _scheduleAction = scheduleAction;
         _ignoreDeactivateUntilTick = Environment.TickCount64 + 350;
         _tip = new ToolTip
@@ -219,6 +279,32 @@ internal sealed class StyledTrayMenuPopup : Form
             InitialDelay = 650,
             ReshowDelay = 250,
             ShowAlways = true
+        };
+
+        _hoverOpenTimer = new System.Windows.Forms.Timer { Interval = HoverOpenDelayMs };
+        _hoverOpenTimer.Tick += (_, _) =>
+        {
+            _hoverOpenTimer.Stop();
+            if (_closed || IsDisposed || !Visible)
+                return;
+            var anchor = _pendingHoverAnchor;
+            var title = _pendingHoverTitle;
+            var children = _pendingHoverEntries;
+            if (anchor is null || anchor.IsDisposed || !anchor.Visible || title is null || children is null || children.Count == 0)
+                return;
+            if (!IsPointerOnControl(anchor))
+                return;
+            ShowHoverFlyout(anchor, title, children);
+        };
+        _hoverCloseTimer = new System.Windows.Forms.Timer { Interval = HoverCloseDelayMs };
+        _hoverCloseTimer.Tick += (_, _) =>
+        {
+            _hoverCloseTimer.Stop();
+            if (_activeFlyout is { IsDisposed: false, Visible: true } fly && fly.Bounds.Contains(Cursor.Position))
+                return;
+            if (_activeFlyoutAnchor is { IsDisposed: false, Visible: true } anchor && IsPointerOnControl(anchor))
+                return;
+            CloseHoverFlyout();
         };
 
         FormBorderStyle = FormBorderStyle.None;
@@ -266,6 +352,7 @@ internal sealed class StyledTrayMenuPopup : Form
                 };
                 if (!string.IsNullOrWhiteSpace(item.Tooltip))
                     _tip.SetToolTip(qBtn, item.Tooltip);
+                qBtn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
                 qBtn.Click += (_, _) =>
                 {
                     if (hasChildren)
@@ -276,6 +363,7 @@ internal sealed class StyledTrayMenuPopup : Form
                 _quickButtons.Add(qBtn);
                 iconStrip.Controls.Add(qBtn);
             }
+            _iconStrip = iconStrip;
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.Controls.Add(iconStrip, 0, row++);
         }
@@ -350,6 +438,7 @@ internal sealed class StyledTrayMenuPopup : Form
             BackColor = ThemePalette.Current.Border,
             Margin = ThemePalette.ScalePadding(this, 0, 1, 0, 3)
         };
+        _footerSep = footerSep;
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(footerSep, 0, row++);
 
@@ -392,6 +481,7 @@ internal sealed class StyledTrayMenuPopup : Form
             "exit", false, onExit,
             L.T("Выход из MagicTray", "Exit MagicTray", "退出 MagicTray")), 3, 0);
 
+        _footerStrip = footerStrip;
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(footerStrip, 0, row);
 
@@ -406,7 +496,10 @@ internal sealed class StyledTrayMenuPopup : Form
             if (e.KeyCode == Keys.Escape)
             {
                 e.Handled = true;
-                CloseSafely();
+                if (_activeFlyout is { IsDisposed: false, Visible: true })
+                    CloseHoverFlyout();
+                else
+                    CloseSafely();
             }
             else if (e.KeyCode == Keys.Back && (_navStack.Count > 0 || _expandedHeaderIndex >= 0))
             {
@@ -417,31 +510,48 @@ internal sealed class StyledTrayMenuPopup : Form
         MouseWheel += (_, e) => HandleWheelDelta(e.Delta);
         Deactivate += (_, _) =>
         {
-            if (Environment.TickCount64 >= _ignoreDeactivateUntilTick)
-                CloseSafely();
+            if (_showingFlyout || Environment.TickCount64 < _ignoreDeactivateUntilTick)
+                return;
+            if (_activeFlyout is { IsDisposed: false, IsHandleCreated: true } fly && GetForegroundWindow() == fly.Handle)
+                return;
+            CloseSafely();
         };
 
         _focusTimer = new System.Windows.Forms.Timer { Interval = 200 };
         _focusTimer.Tick += (_, _) =>
         {
-            if (IsDisposed || Disposing || !Visible)
+            if (IsDisposed || Disposing || !Visible || _showingFlyout)
                 return;
             if (Environment.TickCount64 < _ignoreDeactivateUntilTick)
                 return;
             IntPtr fg = GetForegroundWindow();
             if (fg == Handle)
                 return;
+            if (_activeFlyout is { IsDisposed: false, IsHandleCreated: true } fly && fg == fly.Handle)
+                return;
             if (fg != IntPtr.Zero)
             {
                 _ = GetWindowThreadProcessId(fg, out uint pid);
-                if (pid == (uint)Environment.ProcessId && Control.FromHandle(fg) == this)
-                    return;
+                if (pid == (uint)Environment.ProcessId)
+                {
+                    var fgCtrl = Control.FromHandle(fg);
+                    if (fgCtrl == this || fgCtrl == _activeFlyout)
+                        return;
+                }
             }
             CloseSafely();
         };
         _focusTimer.Start();
+        _xButtonFilter = new XButtonBackMessageFilter(this);
+        Application.AddMessageFilter(_xButtonFilter);
         FormClosed += (_, _) =>
         {
+            Application.RemoveMessageFilter(_xButtonFilter);
+            _hoverOpenTimer.Stop();
+            _hoverOpenTimer.Dispose();
+            _hoverCloseTimer.Stop();
+            _hoverCloseTimer.Dispose();
+            CloseHoverFlyout();
             _focusTimer.Stop();
             _focusTimer.Dispose();
             _tip.Dispose();
@@ -492,10 +602,10 @@ internal sealed class StyledTrayMenuPopup : Form
             }
         }
 
+        CloseHoverFlyout();
         _navStack.Clear();
         _expandedHeaderIndex = (index < 0 || _expandedHeaderIndex == index) ? -1 : index;
-        for (int i = 0; i < _quickButtons.Count; i++)
-            _quickButtons[i].SetExpanded(i == _expandedHeaderIndex);
+        SyncQuickButtonStates();
 
         _scrollOffset = 0;
         RebuildMenuList();
@@ -503,9 +613,183 @@ internal sealed class StyledTrayMenuPopup : Form
         FitAndPositionNearCursor(preserveSize: true, preserveLocation: true);
     }
 
-    private void NavigateIntoSubMenu(string title, IReadOnlyList<CapturedTrayMenuEntry> entries)
+    private void SyncQuickButtonStates()
     {
+        bool inListSubmenu = _navStack.Count > 0;
+        for (int i = 0; i < _quickButtons.Count; i++)
+        {
+            bool expanded = !inListSubmenu && i == _expandedHeaderIndex;
+            _quickButtons[i].SetExpanded(expanded);
+        }
+    }
+
+    private void NavigateIntoSubMenu(string title, IReadOnlyList<CapturedTrayMenuEntry> entries, int replaceFromDepth = -1)
+    {
+        CloseHoverFlyout();
+        if (replaceFromDepth >= 0 && replaceFromDepth < _navStack.Count)
+            _navStack.RemoveRange(replaceFromDepth, _navStack.Count - replaceFromDepth);
         _navStack.Add((title, entries));
+        SyncQuickButtonStates();
+        RebuildMenuList();
+        ScrollActiveSubMenuIntoView();
+        FitAndPositionNearCursor(preserveSize: true, preserveLocation: true);
+    }
+
+    private void ScrollActiveSubMenuIntoView()
+    {
+        if (_listPanel is null || _viewport is null || _activeParentRow is null)
+            return;
+
+        int viewH = Math.Max(1, _viewport.ClientSize.Height);
+        int y = 0;
+        int parentTop = -1;
+        int blockBottom = -1;
+
+        foreach (Control c in _listPanel.Controls)
+        {
+            int itemH = c.Height + c.Margin.Vertical;
+            if (ReferenceEquals(c, _activeParentRow))
+            {
+                parentTop = y;
+                blockBottom = y + itemH;
+            }
+            if (ReferenceEquals(c, _lastActiveChildRow))
+            {
+                blockBottom = y + itemH;
+                break;
+            }
+            y += itemH;
+        }
+
+        if (parentTop < 0)
+            return;
+        if (blockBottom < parentTop)
+            blockBottom = parentTop;
+
+        int blockH = blockBottom - parentTop;
+        int target = _scrollOffset;
+        if (blockH >= viewH)
+            target = parentTop;
+        else if (blockBottom - _scrollOffset > viewH)
+            target = blockBottom - viewH;
+        else if (parentTop < _scrollOffset)
+            target = parentTop;
+
+        ApplyScrollOffset(target);
+    }
+
+    private bool HandleXButton1Back()
+    {
+        if (_activeFlyout is { IsDisposed: false, Visible: true })
+        {
+            CloseHoverFlyout();
+            return true;
+        }
+        if (_navStack.Count == 0 && _expandedHeaderIndex < 0)
+            return false;
+        NavigateBack();
+        return true;
+    }
+
+    internal static List<CapturedTrayMenuEntry> FlattenEntriesToTwoLevels(IReadOnlyList<CapturedTrayMenuEntry> source)
+    {
+        var result = new List<CapturedTrayMenuEntry>(source.Count);
+        foreach (var entry in source)
+        {
+            if (entry.IsSeparator || entry.Children is not { Count: > 0 })
+            {
+                result.Add(entry);
+                continue;
+            }
+            var flattenedChildren = FlattenSubEntriesToSingleLevel(entry.Children);
+            result.Add(entry with { Children = flattenedChildren });
+        }
+        return result;
+    }
+
+    private static List<CapturedTrayMenuEntry> FlattenSubEntriesToSingleLevel(IReadOnlyList<CapturedTrayMenuEntry> source)
+    {
+        var result = new List<CapturedTrayMenuEntry>();
+        bool lastWasSep = true;
+
+        void AppendFlattened(IReadOnlyList<CapturedTrayMenuEntry> items)
+        {
+            foreach (var item in items)
+            {
+                if (item.IsSeparator)
+                {
+                    if (!lastWasSep)
+                    {
+                        result.Add(item);
+                        lastWasSep = true;
+                    }
+                    continue;
+                }
+
+                if (item.Children is { Count: > 0 })
+                {
+                    var nested = FlattenSubEntriesToSingleLevel(item.Children);
+                    if (!nested.Any(x => !x.IsSeparator))
+                        continue;
+
+                    if (!lastWasSep)
+                    {
+                        result.Add(new CapturedTrayMenuEntry("", false, false, true, null, null, null));
+                        lastWasSep = true;
+                    }
+                    if (!string.IsNullOrWhiteSpace(item.Text))
+                    {
+                        result.Add(new CapturedTrayMenuEntry(item.Text.Trim(), Enabled: false, Checked: false, IsSeparator: false, Callback: null, Children: null, Tooltip: item.Tooltip));
+                        lastWasSep = false;
+                    }
+                    AppendFlattened(nested);
+                    if (!lastWasSep)
+                    {
+                        result.Add(new CapturedTrayMenuEntry("", false, false, true, null, null, null));
+                        lastWasSep = true;
+                    }
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(item.Text))
+                        continue;
+                    result.Add(item);
+                    lastWasSep = false;
+                }
+            }
+        }
+
+        AppendFlattened(source);
+        while (result.Count > 0 && result[^1].IsSeparator)
+            result.RemoveAt(result.Count - 1);
+        return result;
+    }
+
+    private sealed class XButtonBackMessageFilter(StyledTrayMenuPopup owner) : IMessageFilter
+    {
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (m.Msg != WmXButtonUp || owner.IsDisposed || !owner.Visible)
+                return false;
+            int xButton = (int)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            if (xButton != XButton1)
+                return false;
+            var target = Control.FromHandle(m.HWnd);
+            var form = target?.FindForm();
+            if (form is null || (form != owner && form != owner._activeFlyout))
+                return false;
+            return owner.HandleXButton1Back();
+        }
+    }
+
+    private void CollapseToDepth(int targetDepth)
+    {
+        CloseHoverFlyout();
+        if (targetDepth <= 0)
+            _navStack.Clear();
+        else if (targetDepth < _navStack.Count)
+            _navStack.RemoveRange(targetDepth, _navStack.Count - targetDepth);
+        SyncQuickButtonStates();
         _scrollOffset = 0;
         RebuildMenuList();
         FitAndPositionNearCursor(preserveSize: true, preserveLocation: true);
@@ -513,9 +797,11 @@ internal sealed class StyledTrayMenuPopup : Form
 
     private void NavigateBack()
     {
+        CloseHoverFlyout();
         if (_navStack.Count > 0)
         {
             _navStack.RemoveAt(_navStack.Count - 1);
+            SyncQuickButtonStates();
             _scrollOffset = 0;
             RebuildMenuList();
             FitAndPositionNearCursor(preserveSize: true, preserveLocation: true);
@@ -527,17 +813,29 @@ internal sealed class StyledTrayMenuPopup : Form
 
     private void HandleWheelDelta(int delta)
     {
+        CloseHoverFlyout();
         int step = ThemePalette.Scale(this, 36);
         ApplyScrollOffset(_scrollOffset + (delta < 0 ? step : -step));
+    }
+
+    private int GetTotalListHeight()
+    {
+        if (_listPanel is null)
+            return 0;
+        int sum = 0;
+        foreach (Control c in _listPanel.Controls)
+            sum += c.Height + c.Margin.Vertical;
+        return Math.Max(sum, _listPanel.PreferredSize.Height);
     }
 
     private void ApplyScrollOffset(int targetOffset)
     {
         if (_listPanel is null || _viewport is null)
             return;
-        int maxScroll = Math.Max(0, _listPanel.PreferredSize.Height - _viewport.ClientSize.Height);
+        int maxScroll = Math.Max(0, GetTotalListHeight() - _viewport.ClientSize.Height);
         _scrollOffset = Math.Clamp(targetOffset, 0, maxScroll);
         _listPanel.Top = -_scrollOffset;
+        _viewport.Invalidate(true);
         UpdateScrollTrack();
     }
 
@@ -545,7 +843,7 @@ internal sealed class StyledTrayMenuPopup : Form
     {
         if (_listPanel is null || _viewport is null || _scrollTrack is null)
             return;
-        int totalH = _listPanel.PreferredSize.Height;
+        int totalH = GetTotalListHeight();
         int viewH = Math.Max(1, _viewport.ClientSize.Height);
         bool needScroll = totalH > viewH + 2;
         if (_scrollTrack.Visible != needScroll)
@@ -576,6 +874,9 @@ internal sealed class StyledTrayMenuPopup : Form
         if (_listPanel is null || _scrollFrame is null)
             return;
 
+        CloseHoverFlyout();
+        _activeParentRow = null;
+        _lastActiveChildRow = null;
         bool freezeRedraw = _listPanel.IsHandleCreated && !_listPanel.IsDisposed;
         if (freezeRedraw)
             _ = SendMessage(_listPanel.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
@@ -590,17 +891,20 @@ internal sealed class StyledTrayMenuPopup : Form
 
             int trackW = _scrollTrack is { Visible: true } st ? st.Width + st.Margin.Horizontal : 0;
             int itemW = Math.Max(ThemePalette.Scale(this, 224), _scrollFrame.Width - trackW - 2);
+            float scale = Math.Max(1f, DeviceDpi / 96f);
 
             void WireWheel(Control c) => c.MouseWheel += (_, e) => HandleWheelDelta(e.Delta);
 
-            void AddBackHeader(string title, Action onBack)
+            void AddBackHeader(string title, Action onBack, int indentLevel = 0, bool isDimmed = false)
             {
                 var btnBack = new FlatMenuRowButton(
                     $"← {L.T("Назад", "Back", "返回")} • {title}",
                     isChecked: false,
                     hasSubMenu: false,
                     isExpanded: false,
-                    indentLevel: 0,
+                    indentLevel: indentLevel,
+                    scale: scale,
+                    isDimmed: isDimmed,
                     isDanger: false,
                     isAccentLabel: true)
                 {
@@ -624,18 +928,22 @@ internal sealed class StyledTrayMenuPopup : Form
 
             if (_navStack.Count > 0)
             {
-                var current = _navStack[^1];
-                AddBackHeader(current.Title, NavigateBack);
-                AddMenuRowsFlat(current.Entries, itemW, WireWheel);
+                IReadOnlyList<CapturedTrayMenuEntry> rootSource =
+                    (_expandedHeaderIndex >= 0 && _quickItems[_expandedHeaderIndex].ResolveChildren() is { Count: > 0 } headerChildren)
+                        ? FlattenSubEntriesToSingleLevel(headerChildren)
+                        : _entries;
+                if (_expandedHeaderIndex >= 0)
+                    AddBackHeader(_quickItems[_expandedHeaderIndex].Tooltip, () => ToggleHeaderView(-1), indentLevel: 0, isDimmed: true);
+                AddMenuRowsHierarchical(rootSource, depth: 0, itemW, scale, WireWheel);
             }
-            else if (_expandedHeaderIndex >= 0 && _quickItems[_expandedHeaderIndex].ResolveChildren() is { Count: > 0 } headerChildren)
+            else if (_expandedHeaderIndex >= 0 && _quickItems[_expandedHeaderIndex].ResolveChildren() is { Count: > 0 } expandedChildren)
             {
                 AddBackHeader(_quickItems[_expandedHeaderIndex].Tooltip, () => ToggleHeaderView(-1));
-                AddMenuRowsFlat(headerChildren, itemW, WireWheel);
+                AddMenuRowsFlat(FlattenSubEntriesToSingleLevel(expandedChildren), depth: 0, itemW, scale, WireWheel, isDimmed: false);
             }
             else
             {
-                AddMenuRowsFlat(_entries, itemW, WireWheel);
+                AddMenuRowsFlat(_entries, depth: 0, itemW, scale, WireWheel, isDimmed: false);
             }
         }
         finally
@@ -646,11 +954,165 @@ internal sealed class StyledTrayMenuPopup : Form
                 _ = SendMessage(_listPanel.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
                 _listPanel.Invalidate(true);
             }
+            if (_viewport is { IsDisposed: false })
+            {
+                _viewport.Invalidate(true);
+                if (_viewport.IsHandleCreated)
+                    _viewport.Update();
+            }
         }
         ApplyScrollOffset(_scrollOffset);
     }
 
-    private void AddMenuRowsFlat(IReadOnlyList<CapturedTrayMenuEntry> source, int itemW, Action<Control> wireWheel)
+    private static bool IsVisibleListEntry(CapturedTrayMenuEntry entry) =>
+        entry.Role is not (TrayMenuEntryRole.DeckHeader
+            or TrayMenuEntryRole.UpdateBanner
+            or TrayMenuEntryRole.SafeModeBanner
+            or TrayMenuEntryRole.ConstructorFooter
+            or TrayMenuEntryRole.HelpFooter
+            or TrayMenuEntryRole.StartupFooter
+            or TrayMenuEntryRole.ExitFooter);
+
+    private void AddMenuRowsHierarchical(
+        IReadOnlyList<CapturedTrayMenuEntry> source,
+        int depth,
+        int itemW,
+        float scale,
+        Action<Control> wireWheel)
+    {
+        if (_listPanel is null)
+            return;
+
+        if (depth >= _navStack.Count)
+        {
+            AddMenuRowsFlat(source, depth, itemW, scale, wireWheel, isDimmed: false);
+            return;
+        }
+
+        var activeFrame = _navStack[depth];
+        bool matchedParent = false;
+        bool lastWasSep = true;
+
+        foreach (var entry in source)
+        {
+            if (!IsVisibleListEntry(entry))
+                continue;
+
+            if (entry.IsSeparator)
+            {
+                if (!lastWasSep)
+                {
+                    var sep = new Panel
+                    {
+                        Height = 1,
+                        Width = Math.Max(40, itemW - 8),
+                        BackColor = Color.FromArgb(110, ThemePalette.Current.Border),
+                        Tag = "keep-color",
+                        Margin = ThemePalette.ScalePadding(this, 4, 3, 4, 3)
+                    };
+                    _listPanel.Controls.Add(sep);
+                    lastWasSep = true;
+                }
+                continue;
+            }
+
+            lastWasSep = false;
+            bool hasChildren = entry.Children is { Count: > 0 };
+            bool isActiveParent = !matchedParent && hasChildren &&
+                (ReferenceEquals(entry.Children, activeFrame.Entries)
+                 || string.Equals(entry.Text, activeFrame.Title, StringComparison.Ordinal));
+            if (isActiveParent)
+                matchedParent = true;
+
+            bool isDeepestParent = depth == _navStack.Count - 1;
+            bool rowDimmed = !isActiveParent || !isDeepestParent;
+            var btn = new FlatMenuRowButton(
+                entry.Text,
+                entry.Checked,
+                hasChildren,
+                isExpanded: isActiveParent,
+                indentLevel: depth,
+                scale: scale,
+                isDimmed: rowDimmed)
+            {
+                Width = itemW,
+                Enabled = entry.Enabled,
+                Margin = new Padding(0, 1, 0, 1)
+            };
+            wireWheel(btn);
+
+            if (isActiveParent)
+            {
+                int targetDepth = isDeepestParent ? depth : depth + 1;
+                btn.Click += (_, _) => CollapseToDepth(targetDepth);
+                btn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
+            }
+            else if (hasChildren)
+            {
+                var captured = entry;
+                int replaceFrom = depth;
+                if (entry.Enabled && !rowDimmed)
+                    WireSubMenuHover(btn, captured.Text, captured.Children!);
+                else
+                    btn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
+                btn.Click += (_, _) => NavigateIntoSubMenu(captured.Text, captured.Children!, replaceFromDepth: replaceFrom);
+            }
+            else
+            {
+                btn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
+                if (entry.Callback is { } cb)
+                    btn.Click += (_, _) => CloseAndRun(cb);
+            }
+
+            _listPanel.Controls.Add(btn);
+
+            if (isActiveParent)
+            {
+                if (isDeepestParent)
+                    _activeParentRow = btn;
+                AddMenuRowsHierarchical(activeFrame.Entries, depth + 1, itemW, scale, wireWheel);
+                if (isDeepestParent && _listPanel.Controls.Count > 0)
+                    _lastActiveChildRow = _listPanel.Controls[^1];
+                lastWasSep = false;
+            }
+        }
+
+        if (!matchedParent)
+        {
+            var btnBack = new FlatMenuRowButton(
+                $"← {L.T("Назад", "Back", "返回")} • {activeFrame.Title}",
+                isChecked: false,
+                hasSubMenu: true,
+                isExpanded: true,
+                indentLevel: depth,
+                scale: scale,
+                isDimmed: depth < _navStack.Count - 1,
+                isDanger: false,
+                isAccentLabel: true)
+            {
+                Width = itemW,
+                Margin = new Padding(0, 1, 0, 2)
+            };
+            int targetDepth = depth;
+            btnBack.Click += (_, _) => CollapseToDepth(targetDepth);
+            wireWheel(btnBack);
+            _listPanel.Controls.Add(btnBack);
+
+            if (depth == _navStack.Count - 1)
+                _activeParentRow = btnBack;
+            AddMenuRowsHierarchical(activeFrame.Entries, depth + 1, itemW, scale, wireWheel);
+            if (depth == _navStack.Count - 1 && _listPanel.Controls.Count > 0)
+                _lastActiveChildRow = _listPanel.Controls[^1];
+        }
+    }
+
+    private void AddMenuRowsFlat(
+        IReadOnlyList<CapturedTrayMenuEntry> source,
+        int depth,
+        int itemW,
+        float scale,
+        Action<Control> wireWheel,
+        bool isDimmed)
     {
         if (_listPanel is null)
             return;
@@ -658,16 +1120,8 @@ internal sealed class StyledTrayMenuPopup : Form
         bool lastWasSep = true;
         foreach (var entry in source)
         {
-            if (entry.Role is TrayMenuEntryRole.DeckHeader
-                or TrayMenuEntryRole.UpdateBanner
-                or TrayMenuEntryRole.SafeModeBanner
-                or TrayMenuEntryRole.ConstructorFooter
-                or TrayMenuEntryRole.HelpFooter
-                or TrayMenuEntryRole.StartupFooter
-                or TrayMenuEntryRole.ExitFooter)
-            {
+            if (!IsVisibleListEntry(entry))
                 continue;
-            }
 
             if (entry.IsSeparator)
             {
@@ -689,7 +1143,14 @@ internal sealed class StyledTrayMenuPopup : Form
 
             lastWasSep = false;
             bool hasChildren = entry.Children is { Count: > 0 };
-            var btn = new FlatMenuRowButton(entry.Text, entry.Checked, hasChildren, isExpanded: false, indentLevel: 0)
+            var btn = new FlatMenuRowButton(
+                entry.Text,
+                entry.Checked,
+                hasChildren,
+                isExpanded: false,
+                indentLevel: depth,
+                scale: scale,
+                isDimmed: isDimmed)
             {
                 Width = itemW,
                 Enabled = entry.Enabled,
@@ -700,11 +1161,17 @@ internal sealed class StyledTrayMenuPopup : Form
             if (hasChildren)
             {
                 var captured = entry;
+                if (entry.Enabled && !isDimmed)
+                    WireSubMenuHover(btn, captured.Text, captured.Children!);
+                else
+                    btn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
                 btn.Click += (_, _) => NavigateIntoSubMenu(captured.Text, captured.Children!);
             }
-            else if (entry.Callback is { } cb)
+            else
             {
-                btn.Click += (_, _) => CloseAndRun(cb);
+                btn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
+                if (entry.Callback is { } cb)
+                    btn.Click += (_, _) => CloseAndRun(cb);
             }
 
             _listPanel.Controls.Add(btn);
@@ -719,18 +1186,30 @@ internal sealed class StyledTrayMenuPopup : Form
         if (!preserveSize)
         {
             var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
-            int maxH = Math.Max(ThemePalette.Scale(this, 240), (int)(wa.Height * 0.72));
-            int listDesiredH = _listPanel.PreferredSize.Height + ThemePalette.Scale(this, 2);
-            int nonScrollOverhead = ThemePalette.Scale(this, 90)
-                + (_tickerBar is { Visible: true } tb ? tb.Height + 6 : 0);
-            int scrollMaxH = Math.Max(ThemePalette.Scale(this, 130), maxH - nonScrollOverhead);
-            int minViewH = Math.Min(scrollMaxH, Math.Max(ThemePalette.Scale(this, 160), listDesiredH));
+            int maxH = Math.Max(ThemePalette.Scale(this, 300), (int)(wa.Height * 0.78));
+            int nonScrollOverhead = Padding.Vertical + _scrollFrame.Margin.Vertical + ThemePalette.Scale(this, 4);
+            if (_iconStrip is { Visible: true } strip)
+            {
+                strip.PerformLayout();
+                nonScrollOverhead += Math.Max(strip.Height, strip.PreferredSize.Height) + strip.Margin.Vertical;
+            }
+            if (_tickerBar is { Visible: true } tb)
+                nonScrollOverhead += tb.Height + tb.Margin.Vertical;
+            if (_footerSep is { Visible: true } fs)
+                nonScrollOverhead += fs.Height + fs.Margin.Vertical;
+            if (_footerStrip is { Visible: true } ft)
+                nonScrollOverhead += Math.Max(ft.Height, ft.PreferredSize.Height) + ft.Margin.Vertical;
+
+            int listDesiredH = GetTotalListHeight() + ThemePalette.Scale(this, 4);
+            int scrollMaxH = Math.Max(ThemePalette.Scale(this, 180), maxH - nonScrollOverhead);
+            int minViewH = Math.Min(scrollMaxH, Math.Max(ThemePalette.Scale(this, 180), listDesiredH));
             _scrollFrame.Height = minViewH;
+            _viewport.Height = minViewH;
 
             PerformLayout();
             var root = Controls.Count > 0 ? Controls[0] : null;
             int targetW = Math.Max(ThemePalette.Scale(this, 276), (root?.PreferredSize.Width ?? ThemePalette.Scale(this, 266)) + Padding.Horizontal);
-            int targetH = Math.Min(maxH, (root?.PreferredSize.Height ?? ThemePalette.Scale(this, 240)) + Padding.Vertical);
+            int targetH = Math.Min(maxH, Math.Max(nonScrollOverhead + minViewH, (root?.PreferredSize.Height ?? ThemePalette.Scale(this, 260)) + Padding.Vertical));
             ClientSize = new Size(Math.Min(targetW, wa.Width - 16), Math.Min(targetH, wa.Height - 16));
         }
 
@@ -768,7 +1247,414 @@ internal sealed class StyledTrayMenuPopup : Form
         if (_closed || IsDisposed)
             return;
         _closed = true;
+        CloseHoverFlyout();
         Close();
+    }
+
+    private static bool IsPointerOnControl(Control ctrl)
+    {
+        if (ctrl.IsDisposed || !ctrl.Visible)
+            return false;
+        try
+        {
+            var topLeft = ctrl.PointToScreen(Point.Empty);
+            var screenRect = new Rectangle(topLeft, ctrl.Size);
+            return screenRect.Contains(Cursor.Position);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void WireSubMenuHover(Control rowBtn, string title, IReadOnlyList<CapturedTrayMenuEntry> children)
+    {
+        rowBtn.MouseEnter += (_, _) =>
+        {
+            if (_closed || IsDisposed || children.Count == 0)
+                return;
+            _hoverCloseTimer.Stop();
+            if (_activeFlyout is { IsDisposed: false, Visible: true } && ReferenceEquals(_activeFlyoutAnchor, rowBtn))
+                return;
+            _pendingHoverAnchor = rowBtn;
+            _pendingHoverTitle = title;
+            _pendingHoverEntries = children;
+            _hoverOpenTimer.Stop();
+            _hoverOpenTimer.Start();
+        };
+        rowBtn.MouseLeave += (_, _) =>
+        {
+            if (ReferenceEquals(_pendingHoverAnchor, rowBtn))
+            {
+                _hoverOpenTimer.Stop();
+                _pendingHoverAnchor = null;
+                _pendingHoverTitle = null;
+                _pendingHoverEntries = null;
+            }
+            if (_activeFlyout is { IsDisposed: false, Visible: true } && ReferenceEquals(_activeFlyoutAnchor, rowBtn))
+                ScheduleCloseHoverFlyout();
+        };
+    }
+
+    private void ScheduleCloseHoverFlyout()
+    {
+        _hoverOpenTimer.Stop();
+        _pendingHoverAnchor = null;
+        _pendingHoverTitle = null;
+        _pendingHoverEntries = null;
+        if (_activeFlyout is { IsDisposed: false, Visible: true })
+        {
+            _hoverCloseTimer.Stop();
+            _hoverCloseTimer.Start();
+        }
+    }
+
+    private void CancelCloseHoverFlyout() => _hoverCloseTimer.Stop();
+
+    internal static Rectangle ComputeFlyoutBounds(
+        Rectangle mainBounds,
+        int anchorScreenTop,
+        Size flyoutSize,
+        Rectangle workingArea,
+        int gapPx,
+        int edgePad = 8,
+        int alignPad = 4)
+    {
+        int w = Math.Min(Math.Max(1, flyoutSize.Width), Math.Max(1, workingArea.Width - edgePad * 2));
+        int h = Math.Min(Math.Max(1, flyoutSize.Height), Math.Max(1, workingArea.Height - edgePad * 2));
+
+        int rightX = mainBounds.Right + gapPx;
+        int leftX = mainBounds.Left - gapPx - w;
+        int x;
+        if (rightX + w <= workingArea.Right - edgePad)
+            x = rightX;
+        else if (leftX >= workingArea.Left + edgePad)
+            x = leftX;
+        else
+            x = (workingArea.Right - mainBounds.Right) >= (mainBounds.Left - workingArea.Left)
+                ? Math.Clamp(rightX, workingArea.Left + edgePad, Math.Max(workingArea.Left + edgePad, workingArea.Right - w - edgePad))
+                : Math.Clamp(leftX, workingArea.Left + edgePad, Math.Max(workingArea.Left + edgePad, workingArea.Right - w - edgePad));
+
+        int y = Math.Clamp(
+            anchorScreenTop - alignPad,
+            workingArea.Top + edgePad,
+            Math.Max(workingArea.Top + edgePad, workingArea.Bottom - h - edgePad));
+        return new Rectangle(x, y, w, h);
+    }
+
+    private void ShowHoverFlyout(Control anchorRow, string title, IReadOnlyList<CapturedTrayMenuEntry> entries)
+    {
+        if (_closed || IsDisposed || anchorRow.IsDisposed || entries.Count == 0)
+            return;
+
+        if (_activeFlyout is { IsDisposed: false, Visible: true } && ReferenceEquals(_activeFlyoutAnchor, anchorRow))
+            return;
+
+        CloseHoverFlyout();
+
+        var anchorTop = anchorRow.IsHandleCreated
+            ? anchorRow.PointToScreen(Point.Empty).Y
+            : Top + Padding.Top;
+        var flyout = new SubMenuFlyoutForm(this, entries);
+        var wa = Screen.FromControl(this).WorkingArea;
+        var bounds = ComputeFlyoutBounds(
+            Bounds,
+            anchorTop,
+            flyout.Size,
+            wa,
+            gapPx: ThemePalette.Scale(this, 4),
+            edgePad: ThemePalette.Scale(this, 8),
+            alignPad: ThemePalette.Scale(this, 4));
+        flyout.Bounds = bounds;
+        flyout.UpdateRowWidths();
+        _activeFlyout = flyout;
+        _activeFlyoutAnchor = anchorRow;
+        _activeFlyoutTitle = title;
+        _showingFlyout = true;
+        try
+        {
+            if (!flyout.IsDisposed && !_closed && !IsDisposed)
+                flyout.Show(this);
+        }
+        finally
+        {
+            _showingFlyout = false;
+        }
+    }
+
+    private void CloseHoverFlyout()
+    {
+        _hoverOpenTimer.Stop();
+        _hoverCloseTimer.Stop();
+        _pendingHoverAnchor = null;
+        _pendingHoverTitle = null;
+        _pendingHoverEntries = null;
+        _activeFlyoutAnchor = null;
+        _activeFlyoutTitle = null;
+        var fly = _activeFlyout;
+        _activeFlyout = null;
+        if (fly is not null && !fly.IsDisposed)
+        {
+            // Wait if called while handle creation is unwinding; avoid double-disposing after Close().
+            try
+            {
+                if (fly.Visible)
+                    fly.Close();
+            }
+            catch { }
+            try
+            {
+                if (!fly.IsDisposed)
+                    fly.Dispose();
+            }
+            catch { }
+        }
+    }
+
+    private sealed class SubMenuFlyoutForm : Form
+    {
+        private readonly StyledTrayMenuPopup _owner;
+        private readonly ViewportPanel _viewport;
+        private readonly FlowLayoutPanel _listPanel;
+        private readonly ThemedScrollTrack _scrollTrack;
+        private readonly ToolTip _tip;
+        private int _scrollOffset;
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= WsExNoActivate | WsExToolWindow | WsExTopMost;
+                return cp;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmMouseActivate)
+            {
+                m.Result = (IntPtr)MaNoActivate;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        internal SubMenuFlyoutForm(StyledTrayMenuPopup owner, IReadOnlyList<CapturedTrayMenuEntry> entries)
+        {
+            _owner = owner;
+            _tip = new ToolTip { AutoPopDelay = 8000, InitialDelay = 550, ReshowDelay = 200, ShowAlways = true };
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
+            var pal = ThemePalette.Current;
+            BackColor = pal.Background;
+            ForeColor = pal.Foreground;
+            Padding = ThemePalette.ScalePadding(owner, 5);
+
+            float scale = Math.Max(1f, owner.DeviceDpi / 96f);
+            var wa = Screen.FromControl(owner).WorkingArea;
+            int minW = ThemePalette.Scale(owner, 210);
+            int maxW = Math.Min(ThemePalette.Scale(owner, 380), Math.Max(minW, wa.Width / 2));
+            int measuredW = minW;
+            foreach (var e in entries)
+            {
+                if (e.IsSeparator || !IsVisibleListEntry(e) || string.IsNullOrWhiteSpace(e.Text))
+                    continue;
+                var sz = TextRenderer.MeasureText(
+                    e.Text,
+                    ThemePalette.BaseFont,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                int rowW = sz.Width + ThemePalette.Scale(owner, 54);
+                if (rowW > measuredW)
+                    measuredW = rowW;
+            }
+            int contentW = Math.Clamp(measuredW, minW, maxW);
+
+            _viewport = new ViewportPanel { Dock = DockStyle.Fill, BackColor = pal.Background };
+            _listPanel = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Location = new Point(0, 0),
+                BackColor = pal.Background,
+                Margin = new Padding(0)
+            };
+            _scrollTrack = new ThemedScrollTrack
+            {
+                Width = Math.Max(5, ThemePalette.Scale(owner, 7)),
+                Dock = DockStyle.Right,
+                Visible = false,
+                Margin = ThemePalette.ScalePadding(owner, 2, 0, 0, 0)
+            };
+            _scrollTrack.ScrollRequested += ApplyScrollOffset;
+
+            void WireKeepOpen(Control c)
+            {
+                c.MouseEnter += (_, _) => _owner.CancelCloseHoverFlyout();
+                c.MouseLeave += (_, _) => _owner.ScheduleCloseHoverFlyout();
+                c.MouseWheel += (_, e) => HandleWheel(e.Delta);
+            }
+
+            WireKeepOpen(this);
+            WireKeepOpen(_viewport);
+            WireKeepOpen(_listPanel);
+            WireKeepOpen(_scrollTrack);
+
+            bool lastWasSep = true;
+            foreach (var entry in entries)
+            {
+                if (!IsVisibleListEntry(entry))
+                    continue;
+                if (entry.IsSeparator)
+                {
+                    if (!lastWasSep)
+                    {
+                        var sep = new Panel
+                        {
+                            Height = 1,
+                            Width = Math.Max(40, contentW - 8),
+                            BackColor = pal.Border,
+                            Tag = "keep-color",
+                            Margin = ThemePalette.ScalePadding(owner, 4, 3, 4, 3)
+                        };
+                        WireKeepOpen(sep);
+                        _listPanel.Controls.Add(sep);
+                        lastWasSep = true;
+                    }
+                    continue;
+                }
+
+                lastWasSep = false;
+                bool hasChildren = entry.Children is { Count: > 0 };
+                var btn = new FlatMenuRowButton(
+                    entry.Text,
+                    entry.Checked,
+                    hasChildren,
+                    isExpanded: false,
+                    indentLevel: 0,
+                    scale: scale,
+                    isDimmed: false)
+                {
+                    Width = contentW,
+                    Enabled = entry.Enabled,
+                    Margin = new Padding(0, 1, 0, 1)
+                };
+                if (!string.IsNullOrWhiteSpace(entry.Tooltip))
+                    _tip.SetToolTip(btn, entry.Tooltip);
+                WireKeepOpen(btn);
+                if (hasChildren)
+                {
+                    var captured = entry;
+                    btn.Click += (_, _) =>
+                    {
+                        if (_owner.IsDisposed || !_owner.IsHandleCreated) return;
+                        _owner.BeginInvoke(() =>
+                        {
+                            if (!_owner.IsDisposed && !_owner._closed)
+                                _owner.NavigateIntoSubMenu(captured.Text, captured.Children!);
+                        });
+                    };
+                }
+                else if (entry.Callback is { } cb)
+                {
+                    btn.Click += (_, _) =>
+                    {
+                        if (_owner.IsDisposed || !_owner.IsHandleCreated) return;
+                        _owner.BeginInvoke(() =>
+                        {
+                            if (!_owner.IsDisposed && !_owner._closed)
+                                _owner.CloseAndRun(cb);
+                        });
+                    };
+                }
+                _listPanel.Controls.Add(btn);
+            }
+
+            _viewport.Controls.Add(_listPanel);
+            var frame = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0),
+                BackColor = pal.Background
+            };
+            frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            frame.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            frame.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            frame.Controls.Add(_viewport, 0, 0);
+            frame.Controls.Add(_scrollTrack, 1, 0);
+            Controls.Add(frame);
+
+            int totalH = GetTotalListHeight();
+            int maxH = Math.Max(ThemePalette.Scale(owner, 180), (int)(wa.Height * 0.72));
+            int needH = Math.Min(maxH, totalH + Padding.Vertical + ThemePalette.Scale(owner, 2));
+            bool needScroll = totalH > needH - Padding.Vertical;
+            _scrollTrack.Visible = needScroll;
+            int trackW = needScroll ? _scrollTrack.Width + _scrollTrack.Margin.Horizontal : 0;
+            ClientSize = new Size(contentW + trackW + Padding.Horizontal + 2, needH);
+            _scrollTrack.UpdateMetrics(totalH, Math.Max(1, needH - Padding.Vertical), 0);
+
+            FormClosed += (_, _) => _tip.Dispose();
+        }
+
+        internal void UpdateRowWidths()
+        {
+            int trackW = _scrollTrack.Visible ? _scrollTrack.Width + _scrollTrack.Margin.Horizontal : 0;
+            int itemW = Math.Max(40, ClientSize.Width - Padding.Horizontal - trackW - 2);
+            foreach (Control c in _listPanel.Controls)
+            {
+                if (c is FlatMenuRowButton)
+                    c.Width = itemW;
+                else if (c is Panel sep && sep.Height == 1)
+                    sep.Width = Math.Max(40, itemW - sep.Margin.Horizontal);
+            }
+        }
+
+        private int GetTotalListHeight()
+        {
+            int sum = 0;
+            foreach (Control c in _listPanel.Controls)
+                sum += c.Height + c.Margin.Vertical;
+            return Math.Max(sum, _listPanel.PreferredSize.Height);
+        }
+
+        private void HandleWheel(int delta)
+        {
+            int step = ThemePalette.Scale(_owner, 36);
+            ApplyScrollOffset(_scrollOffset + (delta < 0 ? step : -step));
+        }
+
+        private void ApplyScrollOffset(int targetOffset)
+        {
+            int maxScroll = Math.Max(0, GetTotalListHeight() - _viewport.ClientSize.Height);
+            _scrollOffset = Math.Clamp(targetOffset, 0, maxScroll);
+            _listPanel.Top = -_scrollOffset;
+            _viewport.Invalidate(true);
+            _scrollTrack.UpdateMetrics(GetTotalListHeight(), Math.Max(1, _viewport.ClientSize.Height), _scrollOffset);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            int pref = DwmwcpRound;
+            _ = DwmSetWindowAttribute(Handle, DwmwaWindowCornerPreference, ref pref, sizeof(int));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using var pen = new Pen(ThemePalette.Current.Border, 1f);
+            e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        }
     }
 
     internal static void ShowPopup(StyledTrayMenuPopup popup)
@@ -895,6 +1781,8 @@ internal sealed class StyledTrayMenuPopup : Form
         private readonly bool _hasChildren;
         private bool _hovered;
         private bool _expanded;
+
+        internal bool IsDimmedForTest => false;
 
         internal QuickIconButton(string actionId, bool isActive, bool hasChildren)
         {
@@ -1177,9 +2065,14 @@ internal sealed class StyledTrayMenuPopup : Form
         private readonly bool _hasSubMenu;
         private readonly bool _isExpanded;
         private readonly int _indent;
+        private readonly bool _isDimmed;
         private readonly bool _isDanger;
         private readonly bool _isAccentLabel;
         private bool _hovered;
+
+        internal bool IsDimmedForTest => _isDimmed;
+        internal bool IsExpandedForTest => _isExpanded;
+        internal int IndentForTest => _indent;
 
         internal FlatMenuRowButton(
             string text,
@@ -1187,6 +2080,8 @@ internal sealed class StyledTrayMenuPopup : Form
             bool hasSubMenu,
             bool isExpanded,
             int indentLevel,
+            float scale = 1f,
+            bool isDimmed = false,
             bool isDanger = false,
             bool isAccentLabel = false)
         {
@@ -1195,30 +2090,32 @@ internal sealed class StyledTrayMenuPopup : Form
             _hasSubMenu = hasSubMenu;
             _isExpanded = isExpanded;
             _indent = indentLevel;
+            _isDimmed = isDimmed;
             _isDanger = isDanger;
             _isAccentLabel = isAccentLabel;
             Tag = "keep-color";
-            Font = isAccentLabel ? ThemePalette.SmallBoldFont : ThemePalette.SmallFont;
+            Font = (isAccentLabel || isExpanded) ? ThemePalette.SmallBoldFont : ThemePalette.SmallFont;
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
             UseVisualStyleBackColor = false;
             TextAlign = ContentAlignment.MiddleLeft;
-            int leftPad = isChecked ? 20 + indentLevel * 10 : 8 + indentLevel * 10;
-            int rightPad = hasSubMenu ? 18 : 8;
-            Padding = new Padding(leftPad, 2, rightPad, 2);
-            Height = 25;
+            ApplyScaledMetrics(Math.Max(1f, scale));
             Cursor = Cursors.Hand;
+        }
+
+        private void ApplyScaledMetrics(float scale)
+        {
+            int lp = (int)Math.Round((_checked ? 20 : 8) * scale + _indent * 12 * scale);
+            int rp = (int)Math.Round((_hasSubMenu ? 18 : 8) * scale);
+            Padding = new Padding(lp, (int)Math.Round(2 * scale), rp, (int)Math.Round(2 * scale));
+            if (!AutoSize)
+                Height = (int)Math.Round(25 * scale);
         }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            float scale = Math.Max(1f, DeviceDpi / 96f);
-            int lp = (int)Math.Round((_checked ? 20 : 8) * scale + _indent * 10 * scale);
-            int rp = (int)Math.Round((_hasSubMenu ? 18 : 8) * scale);
-            Padding = new Padding(lp, (int)Math.Round(2 * scale), rp, (int)Math.Round(2 * scale));
-            if (!AutoSize)
-                Height = (int)Math.Round(24 * scale);
+            ApplyScaledMetrics(Math.Max(1f, DeviceDpi / 96f));
         }
 
         protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
@@ -1232,7 +2129,25 @@ internal sealed class StyledTrayMenuPopup : Form
             float scale = Math.Max(1f, DeviceDpi / 96f);
 
             g.Clear(p.Background);
-            if (_hovered && Enabled)
+            if (_isExpanded && !_isDimmed)
+            {
+                float rad = 4f * scale;
+                float d = rad * 2f;
+                var rf = new RectangleF(1f, 0.5f, Width - 2f, Height - 1f);
+                using var gp = new GraphicsPath();
+                gp.AddArc(rf.X, rf.Y, d, d, 180, 90);
+                gp.AddArc(rf.Right - d, rf.Y, d, d, 270, 90);
+                gp.AddArc(rf.Right - d, rf.Bottom - d, d, d, 0, 90);
+                gp.AddArc(rf.X, rf.Bottom - d, d, d, 90, 90);
+                gp.CloseFigure();
+                Color bgTint = _hovered ? p.ButtonHover : Color.FromArgb(p.IsDark ? 34 : 22, p.Accent);
+                using var br = new SolidBrush(bgTint);
+                g.FillPath(br, gp);
+                using var bar = new SolidBrush(p.Accent);
+                float barX = Math.Max(2f, (2f + _indent * 12f) * scale);
+                g.FillRectangle(bar, barX, 4f * scale, Math.Max(2f, 2.2f * scale), Math.Max(6f, Height - 8f * scale));
+            }
+            else if (_hovered && Enabled)
             {
                 float rad = 4f * scale;
                 float d = rad * 2f;
@@ -1247,13 +2162,25 @@ internal sealed class StyledTrayMenuPopup : Form
                 g.FillPath(br, gp);
             }
 
+            if (_indent > 0)
+            {
+                using var guidePen = new Pen(Color.FromArgb(p.IsDark ? 70 : 55, p.Border), Math.Max(1f, scale));
+                for (int level = 1; level <= _indent; level++)
+                {
+                    float gx = (5f + (level - 1) * 12f) * scale;
+                    g.DrawLine(guidePen, gx, 0f, gx, Height);
+                }
+            }
+
             Color fg = !Enabled
                 ? p.MutedForeground
-                : _isDanger
-                    ? ThemePalette.DangerColor
-                    : _isAccentLabel
-                        ? p.Accent
-                        : p.Foreground;
+                : _isDimmed && !_hovered
+                    ? Color.FromArgb(p.IsDark ? 125 : 140, p.MutedForeground)
+                    : _isDanger
+                        ? ThemePalette.DangerColor
+                        : (_isAccentLabel || _isExpanded)
+                            ? p.Accent
+                            : p.Foreground;
             var textRect = new Rectangle(
                 Padding.Left,
                 0,
@@ -1269,10 +2196,11 @@ internal sealed class StyledTrayMenuPopup : Form
 
             if (_checked)
             {
-                float sx = (5f + _indent * 10f) * scale;
+                float sx = (5f + _indent * 12f) * scale;
                 float cy = Height * 0.5f;
                 float sz = 9.5f * scale;
-                using var pen = new Pen(p.Accent, Math.Max(1.6f, 1.85f * scale))
+                Color checkColor = _isDimmed && !_hovered ? Color.FromArgb(120, p.Accent) : p.Accent;
+                using var pen = new Pen(checkColor, Math.Max(1.6f, 1.85f * scale))
                 {
                     StartCap = LineCap.Round,
                     EndCap = LineCap.Round,
@@ -1291,7 +2219,12 @@ internal sealed class StyledTrayMenuPopup : Form
                 float rx = Width - 10f * scale;
                 float cy = Height * 0.5f;
                 float d = 3.0f * scale;
-                using var arrowPen = new Pen(p.MutedForeground, Math.Max(1.2f, 1.35f * scale))
+                Color arrowColor = (_isExpanded && !_isDimmed)
+                    ? p.Accent
+                    : _isDimmed && !_hovered
+                        ? Color.FromArgb(115, p.MutedForeground)
+                        : p.MutedForeground;
+                using var arrowPen = new Pen(arrowColor, Math.Max(1.2f, 1.35f * scale))
                 {
                     StartCap = LineCap.Round,
                     EndCap = LineCap.Round,

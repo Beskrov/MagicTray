@@ -11,7 +11,7 @@ namespace MagicTray;
 /// </summary>
 internal static class HardwareHealthCheckService
 {
-    internal sealed record DiskStatus(string Model, string StatusText, bool Warning);
+    internal sealed record DiskStatus(string Model, string StatusText, bool Warning, string? Details = null);
     internal sealed record DeviceErrorItem(string Name, int ErrorCode);
 
     internal sealed record HealthCheckReport(
@@ -55,7 +55,9 @@ internal static class HardwareHealthCheckService
             }
             catch { }
 
-            using var searcher = new ManagementObjectSearcher("SELECT Model, Status, PNPDeviceID FROM Win32_DiskDrive");
+            var ssdHealth = SsdTelemetryService.ReadAllDrivesHealth();
+            int driveIdx = 0;
+            using var searcher = new ManagementObjectSearcher("SELECT Model, Status, PNPDeviceID, DeviceID FROM Win32_DiskDrive");
             foreach (ManagementBaseObject d in searcher.Get())
             {
                 using (d)
@@ -63,12 +65,27 @@ internal static class HardwareHealthCheckService
                     string model = d["Model"]?.ToString()?.Trim() ?? "Disk";
                     string wmiStatus = d["Status"]?.ToString()?.Trim() ?? "Unknown";
                     string pnp = d["PNPDeviceID"]?.ToString() ?? "";
+                    string devId = d["DeviceID"]?.ToString() ?? "";
+                    string key = devId.Contains("PhysicalDrive", StringComparison.OrdinalIgnoreCase)
+                        ? devId[(devId.LastIndexOf('\\') + 1)..]
+                        : $"PhysicalDrive{driveIdx}";
+                    driveIdx++;
+
+                    var health = ssdHealth.FirstOrDefault(x => string.Equals(x.DeviceKey, key, StringComparison.OrdinalIgnoreCase))
+                                 ?? ssdHealth.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.DisplayName)
+                                                                  && x.DisplayName.Equals(model, StringComparison.OrdinalIgnoreCase));
+
                     bool smartFail = predictFailByInstance.Any(kv => pnp.Length > 0 && kv.Key.Contains(pnp, StringComparison.OrdinalIgnoreCase) && kv.Value);
-                    bool warn = smartFail || !string.Equals(wmiStatus, "OK", StringComparison.OrdinalIgnoreCase);
-                    string text = smartFail
+                    bool healthWarn = health is { TemperatureC: >= SsdTelemetryService.OverheatTempC }
+                                      || health is { PercentageUsed: >= SsdTelemetryService.CriticalWearUsedPercent };
+                    bool warn = smartFail || healthWarn || !string.Equals(wmiStatus, "OK", StringComparison.OrdinalIgnoreCase);
+
+                    string baseText = smartFail
                         ? L.T($"ВНИМАНИЕ SMART: отказ вероятен ({wmiStatus})", $"SMART WARNING ({wmiStatus})", $"SMART 警告 ({wmiStatus})")
                         : wmiStatus;
-                    disks.Add(new DiskStatus(model, text, warn));
+                    string suffix = health is not null ? SsdTelemetryService.FormatHealthSuffix(health) : "";
+                    string text = string.IsNullOrWhiteSpace(suffix) ? baseText : $"{baseText} ({suffix})";
+                    disks.Add(new DiskStatus(model, text, warn, string.IsNullOrWhiteSpace(suffix) ? null : suffix));
                 }
             }
         }
@@ -115,6 +132,14 @@ internal static class HardwareHealthCheckService
             DgpuState: HardwareCapabilities.Current.HasDiscreteNvidiaGpu ? GpuController.GetDgpuPowerState() : GpuController.DgpuPowerState.NotPresent,
             Disks: disks,
             DeviceErrors: devErrors);
+    }
+
+    internal static string FormatDiskStatusLine(DiskStatus d)
+    {
+        if (d.Warning)
+            return $"⚠ {d.StatusText}";
+        string healthy = L.T("исправен (S.M.A.R.T. без ошибок)", "healthy (S.M.A.R.T. OK)", "正常 (S.M.A.R.T. 无异常)");
+        return string.IsNullOrWhiteSpace(d.Details) ? healthy : $"{healthy} — {d.Details}";
     }
 
     internal static bool IsBenignDeviceWarning(DeviceErrorItem item)
@@ -193,9 +218,7 @@ internal static class HardwareHealthCheckService
         {
             foreach (var d in r.Disks)
             {
-                string statusText = !d.Warning
-                    ? L.T("исправен (S.M.A.R.T. без ошибок)", "healthy (S.M.A.R.T. OK)", "正常 (S.M.A.R.T. 无异常)")
-                    : $"⚠ {d.StatusText}";
+                string statusText = FormatDiskStatusLine(d);
                 sb.AppendLine(L.T($"💾 Диск: {d.Model} — {statusText}", $"💾 Disk: {d.Model} — {statusText}", $"💾 硬盘：{d.Model} — {statusText}"));
             }
         }

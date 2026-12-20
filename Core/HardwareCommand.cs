@@ -64,6 +64,8 @@ internal static class HardwareCommand
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException(startFailedMessage);
         await process.WaitForExitAsync();
+        if (process.ExitCode == 0)
+            PrivilegedHardware.ResetElevationDeclined();
         return process.ExitCode == 0;
     }
 }

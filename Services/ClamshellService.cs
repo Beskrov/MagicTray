@@ -48,7 +48,7 @@ internal static class ClamshellService
         Screen.AllScreens.Length);
 
     internal static bool ShouldActivateClamshell(bool featureEnabled, bool onAc, int screenCount)
-        => featureEnabled && !SafeModeService.IsSafeMode && onAc && screenCount >= 2;
+        => featureEnabled && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.ClamshellActivate) && onAc && screenCount >= 2;
 
     internal static void Sync()
     {

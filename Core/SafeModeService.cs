@@ -44,6 +44,7 @@ internal static class SafeModeService
     internal static void InitializeForTrayStartup(string[] args)
     {
         _crashRecorded = false;
+
         bool forceSafe = args.Any(a => string.Equals(a, SafeModeArg, StringComparison.OrdinalIgnoreCase));
         if (forceSafe)
         {
@@ -91,7 +92,7 @@ internal static class SafeModeService
         IsShiftSafeStartup = ResolveShiftSafeStartup(shiftHeld, IsSafeMode);
         InstallHooks();
         if (IsSafeMode)
-            AppLog.Info("MagicTray started in Safe Mode (all experimental features suspended for this session).");
+            AppLog.Info("MagicTray started in Safe Mode (risky experimental features suspended).");
         else if (IsShiftSafeStartup)
             AppLog.Info("MagicTray started with Shift held: startup GPU OC, clock limit, dGPU disable, and auto-scenarios skipped.");
     }

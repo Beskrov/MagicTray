@@ -136,6 +136,9 @@ internal sealed class KeepAwakeService : IDisposable
 
     internal void CheckTick()
     {
+        if (!SessionContext.IsActiveConsoleSession())
+            return;
+
         if (!_active || !_expiresAtUtc.HasValue)
         {
             _timer.Stop();

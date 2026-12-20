@@ -37,7 +37,7 @@ internal sealed class PrivilegedCommandException(string message) : InvalidOperat
 
 internal static class PrivilegedHardware
 {
-    private const string TaskName = "MagicTray Privileged Hardware";
+    private const string LegacyTaskName = "MagicTray Privileged Hardware";
     private const char CommandSeparator = '\u001F';
     private const string BacklightStateArgument = "--apply-keyboard-backlight-state";
     private const int PickupTimeoutMilliseconds = 10_000;
@@ -45,14 +45,42 @@ internal static class PrivilegedHardware
     private const int ResultTimeoutMilliseconds = 30_000;
     private static readonly object RunLock = new();
 
-    // После отклонения UAC фоновые действия не повторяют запрос в текущем сеансе.
-    private static volatile bool _elevationDeclined;
+    // Persistent across restarts (A3): -1 = not loaded yet, 0 = false, 1 = true.
+    private static volatile int _elevationDeclinedCache = -1;
 
     // Кэшируем проверку регистрации задачи и сбрасываем при сбое запуска.
     private static volatile bool _tasksVerified;
 
+    internal static string BuildTaskNameForSid(string? userSid)
+    {
+        if (string.IsNullOrWhiteSpace(userSid))
+            return LegacyTaskName;
+        string sanitized = new string(userSid.Trim().Where(c => char.IsLetterOrDigit(c) || c == '-').ToArray());
+        return string.IsNullOrWhiteSpace(sanitized)
+            ? LegacyTaskName
+            : $"{LegacyTaskName} ({sanitized})";
+    }
+
+    private static string CurrentTaskName
+        => BuildTaskNameForSid(WindowsIdentity.GetCurrent().User?.Value);
+
+    private static dynamic GetCurrentOrLegacyTask(dynamic folder)
+    {
+        try
+        {
+            return folder.GetTask(CurrentTaskName);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException || (ex is COMException com && (uint)com.HResult == 0x80070002))
+        {
+            return folder.GetTask(LegacyTaskName);
+        }
+    }
+
     internal static void EnsureRegistered()
     {
+        string exePath = GetExecutablePath();
+        // Strict SEC-30 ACL hard-blocking is deferred to v1.7.0 alongside the Program Files installer.
+
         dynamic? service = null;
         dynamic? folder = null;
         dynamic? definition = null;
@@ -72,13 +100,16 @@ internal static class PrivilegedHardware
             definition.Settings.StopIfGoingOnBatteries = false;
             definition.Settings.ExecutionTimeLimit = "PT1M";
             definition.Settings.MultipleInstances = 1; // TASK_INSTANCES_QUEUE: не терять параллельные вызовы
-            if (HardwareSettings.WmiWorkerEcoQoSOptOut && !SafeModeService.IsSafeMode)
+            if (HardwareSettings.WmiWorkerEcoQoSOptOut && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.EcoQoSOptOut))
                 definition.Settings.Priority = 5; // Normal priority (default 7 = below normal)
 
             action = definition.Actions.Create(0);
-            action.Path = GetExecutablePath();
+            action.Path = exePath;
             action.Arguments = AppPaths.AppendPortableArg("--run-pending-hardware-command");
-            folder.RegisterTaskDefinition(TaskName, definition, 6, null, null, 3, null);
+            string taskName = CurrentTaskName;
+            folder.RegisterTaskDefinition(taskName, definition, 6, null, null, 3, null);
+            if (!string.Equals(taskName, LegacyTaskName, StringComparison.OrdinalIgnoreCase))
+                DeleteTask(folder, LegacyTaskName);
             _tasksVerified = true;
         }
         finally
@@ -95,6 +126,8 @@ internal static class PrivilegedHardware
         if (_tasksVerified)
             return true;
 
+        string exePath = GetExecutablePath();
+
         dynamic? service = null;
         dynamic? folder = null;
         dynamic? task = null;
@@ -104,7 +137,7 @@ internal static class PrivilegedHardware
         {
             service = CreateService();
             folder = service.GetFolder("\\");
-            task = folder.GetTask(TaskName);
+            task = GetCurrentOrLegacyTask(folder);
             definition = task.Definition;
             action = definition.Actions.Item(1);
             var executablePath = Convert.ToString(action.Path);
@@ -114,7 +147,7 @@ internal static class PrivilegedHardware
             string expectedArgs = AppPaths.AppendPortableArg("--run-pending-hardware-command");
             bool matchesExe = !string.IsNullOrWhiteSpace(executablePath)
                 && File.Exists(executablePath)
-                && string.Equals(Path.GetFullPath(executablePath), Path.GetFullPath(GetExecutablePath()), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetFullPath(executablePath), Path.GetFullPath(exePath), StringComparison.OrdinalIgnoreCase)
                 && string.Equals(Convert.ToString(action.Arguments)?.Trim(), expectedArgs, StringComparison.Ordinal);
             _tasksVerified = matchesExe && ownerMatches;
             if (!_tasksVerified)
@@ -123,7 +156,8 @@ internal static class PrivilegedHardware
         }
         catch (Exception ex)
         {
-            AppLog.Info($"PrivilegedHardware: AreTasksAvailable failed: {ex.GetType().Name}: {ex.Message}");
+            if (!IsElevationDeclined())
+                AppLog.Info($"PrivilegedHardware: AreTasksAvailable failed: {ex.GetType().Name}: {ex.Message}");
             return false;
         }
         finally
@@ -145,7 +179,8 @@ internal static class PrivilegedHardware
             service = CreateService();
             folder = service.GetFolder("\\");
             _tasksVerified = false;
-            DeleteTask(folder, TaskName);
+            DeleteTask(folder, CurrentTaskName);
+            DeleteTask(folder, LegacyTaskName);
             DeleteTask(folder, "MagicTray Hardware Command");
             DeleteTask(folder, "MagicTray Hardware Settings");
         }
@@ -281,8 +316,36 @@ internal static class PrivilegedHardware
     internal static Task<bool> TryReadSensorsSilentlyAsync()
         => Task.Run(() => TryReadSensorsTask(Elevation.Never));
 
-    /// <summary>Запоминает отказ от UAC, чтобы фоновые действия больше не спрашивали.</summary>
-    internal static void NoteElevationDeclined() => _elevationDeclined = true;
+    internal static bool IsElevationDeclined()
+    {
+        int cached = _elevationDeclinedCache;
+        if (cached >= 0)
+            return cached != 0;
+
+        bool declined = false;
+        try { declined = HardwareSettings.ElevationDeclinedByUser; } catch { }
+        _elevationDeclinedCache = declined ? 1 : 0;
+        return declined;
+    }
+
+    /// <summary>Запоминает отказ от UAC между перезапусками, чтобы фоновые действия больше не спрашивали.</summary>
+    internal static void NoteElevationDeclined()
+    {
+        _elevationDeclinedCache = 1;
+        try { HardwareSettings.ElevationDeclinedByUser = true; } catch { }
+    }
+
+    /// <summary>Сбрасывает флаг отказа от UAC после успешного запуска с правами администратора.</summary>
+    internal static void ResetElevationDeclined()
+    {
+        _elevationDeclinedCache = 0;
+        try
+        {
+            if (HardwareSettings.ElevationDeclinedByUser)
+                HardwareSettings.ElevationDeclinedByUser = false;
+        }
+        catch { }
+    }
 
     private static bool TryReadSensorsTask(Elevation elevation)
     {
@@ -596,7 +659,7 @@ internal static class PrivilegedHardware
             {
                 service = CreateService();
                 folder = service.GetFolder("\\");
-                task = folder.GetTask(TaskName);
+                task = GetCurrentOrLegacyTask(folder);
                 HardwareSettings.HardwareCommandResult = null;
                 HardwareSettings.PendingHardwareCommand = string.Join(CommandSeparator, requestId, argument, value);
                 runningTask = task.Run(null);
@@ -628,12 +691,15 @@ internal static class PrivilegedHardware
         }
     }
 
-    private static bool CanElevate(Elevation elevation) => elevation switch
+    internal static bool CanElevateForTest(Elevation elevation, bool declined) => elevation switch
     {
         Elevation.Interactive => true,
-        Elevation.UnlessDeclined => !_elevationDeclined,
+        Elevation.UnlessDeclined => !declined,
         _ => false
     };
+
+    private static bool CanElevate(Elevation elevation)
+        => CanElevateForTest(elevation, IsElevationDeclined());
 
     /// <summary>Итог команды, которую привилегированный экземпляр уже забрал.</summary>
     private static bool WaitForResult(string requestId, string argument)
@@ -688,6 +754,8 @@ internal static class PrivilegedHardware
             if (process is null)
                 return false;
             process.WaitForExit();
+            if (process.ExitCode == 0)
+                ResetElevationDeclined();
             return process.ExitCode == 0;
         }
         catch (Win32Exception exception) when (exception.NativeErrorCode == 1223)
@@ -745,7 +813,7 @@ internal static class PrivilegedHardware
         {
             service = CreateService();
             folder = service.GetFolder("\\");
-            task = folder.GetTask(TaskName);
+            task = GetCurrentOrLegacyTask(folder);
             bool enabled = Convert.ToBoolean(task.Enabled);
             int stateCode = Convert.ToInt32(task.State);
             string state = stateCode switch

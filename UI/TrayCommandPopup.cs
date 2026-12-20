@@ -192,6 +192,7 @@ internal sealed class TrayCommandPopup : Form
     private readonly List<Button> _tabButtons = [];
     private readonly List<Panel> _tabPages = [];
     private readonly List<FlowLayoutPanel> _tabStacks = [];
+    private TabWheelMessageFilter? _wheelFilter;
     private readonly bool[] _tabPopulated = new bool[TabCount];
     private HardwareProfile _hw = HardwareCapabilities.Current;
     private Label? _lblTelemetry;
@@ -343,6 +344,7 @@ internal sealed class TrayCommandPopup : Form
             Padding = btnPad,
             Margin = btnMargin
         };
+        AdminBadgePainter.AttachCornerShield(btnOnce);
 
         void Sync()
         {
@@ -378,6 +380,7 @@ internal sealed class TrayCommandPopup : Form
                 Padding = btnPad,
                 Margin = btnMargin
             };
+            AdminBadgePainter.AttachCornerShield(b);
             if (tip is not null)
                 tip.SetToolTip(b, def.TipFactory());
             b.Click += async (_, _) =>
@@ -804,10 +807,25 @@ internal sealed class TrayCommandPopup : Form
             }
         };
         _focusWatchTimer.Start();
+        _wheelFilter = new TabWheelMessageFilter(this);
+        Application.AddMessageFilter(_wheelFilter);
+        Disposed += (_, _) =>
+        {
+            if (_wheelFilter is { } wf)
+            {
+                _wheelFilter = null;
+                Application.RemoveMessageFilter(wf);
+            }
+        };
         FormClosed += (_, _) =>
         {
             if (ReferenceEquals(_instance, this))
                 _instance = null;
+            if (_wheelFilter is { } wf)
+            {
+                _wheelFilter = null;
+                Application.RemoveMessageFilter(wf);
+            }
             _focusWatchTimer?.Stop();
             _focusWatchTimer?.Dispose();
             _tip?.Dispose();
@@ -1273,7 +1291,7 @@ internal sealed class TrayCommandPopup : Form
 
     private int GetCardWidth() => Math.Max(
         ThemePalette.Scale(this, 300),
-        _contentAreaWidth - Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - ThemePalette.Scale(this, 6));
+        _contentAreaWidth - Padding.Horizontal - ThemePalette.Scale(this, 16));
 
     private int GetCardInnerWidth() => Math.Max(
         ThemePalette.Scale(this, 260),
@@ -1384,6 +1402,8 @@ internal sealed class TrayCommandPopup : Form
         finally
         {
             page.ResumeLayout(!_buildingUi);
+            if (page is ThemedScrollHost host)
+                host.SyncScrollMetrics();
         }
     }
 
@@ -1410,6 +1430,8 @@ internal sealed class TrayCommandPopup : Form
         finally
         {
             _tabStacks[idx].ResumeLayout(true);
+            if (_tabPages[idx] is ThemedScrollHost host)
+                host.SyncScrollMetrics();
         }
     }
 
@@ -1448,6 +1470,8 @@ internal sealed class TrayCommandPopup : Form
                 _syncPowerBatteryUi?.Invoke();
             if (_activeTab == HotkeysTabIndex)
                 _syncHotkeysTabUi?.Invoke();
+            if (_tabPages[_activeTab] is ThemedScrollHost activeHost)
+                activeHost.SyncScrollMetrics();
         }
         finally
         {
@@ -1741,25 +1765,21 @@ internal sealed class TrayCommandPopup : Form
         _bodyHost = bodyHost;
         for (int i = 0; i < TabCount; i++)
         {
-            var page = new SmoothPanel
-            {
-                Dock = DockStyle.Fill,
-                AutoScroll = true,
-                BorderStyle = BorderStyle.None,
-                Visible = i == _activeTab
-            };
-            page.HorizontalScroll.Maximum = 0;
-            page.HorizontalScroll.Enabled = false;
-            page.HorizontalScroll.Visible = false;
             var stack = new SmoothFlowLayoutPanel
             {
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Dock = DockStyle.Top
+                Location = new Point(0, 0),
+                Margin = new Padding(0)
             };
-            page.Controls.Add(stack);
+            var page = new ThemedScrollHost(stack)
+            {
+                Dock = DockStyle.Fill,
+                BorderStyle = BorderStyle.None,
+                Visible = i == _activeTab
+            };
             _tabStacks.Add(stack);
             _tabPages.Add(page);
             bodyHost.Controls.Add(page);
@@ -2102,9 +2122,18 @@ internal sealed class TrayCommandPopup : Form
                             hideWhileOpen: true,
                             beforeShowRestore: () =>
                             {
-                                if (IsDisposed || Disposing || _closePending) return;
-                                SyncProfileButtonsState();
-                                syncBiosFromDeck?.Invoke();
+                                if (IsDisposed || Disposing || _closePending || !IsHandleCreated) return;
+                                // Defer rebuilding profile buttons until after btnGear.Click unwinds so btnGear is not disposed mid-event.
+                                try
+                                {
+                                    BeginInvoke(() =>
+                                    {
+                                        if (IsDisposed || Disposing || _closePending) return;
+                                        SyncProfileButtonsState();
+                                        syncBiosFromDeck?.Invoke();
+                                    });
+                                }
+                                catch { }
                             });
                     };
                     profFlow.Controls.Add(btnGear);
@@ -2225,6 +2254,7 @@ internal sealed class TrayCommandPopup : Form
                 syncBiosFromDeck = SyncBios;
                 _syncBiosModeUi = SyncBios;
                 var btnSmart = new Button { Text = L.T("Умный", "Smart", "智能"), Tag = !HardwareSettings.PerformanceModeActive && !HardwareSettings.HunterModeActive ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+                AdminBadgePainter.AttachCornerShield(btnSmart);
                 Tip(btnSmart, L.T("Баланс тишины и скорости: BIOS автоматически подбирает лимит мощности и обороты вентиляторов.", "Balanced BIOS mode: firmware adjusts power limits and fan curve automatically.", "智能模式：BIOS 自动平衡功耗与风扇转速。"));
                 btnSmart.Click += async (_, _) =>
                 {
@@ -2239,6 +2269,7 @@ internal sealed class TrayCommandPopup : Form
                     SyncBios();
                 };
                 var btnPerf = new Button { Text = L.T("Произв. (Fn+P)", "Perf (Fn+P)", "高性能"), Tag = HardwareSettings.PerformanceModeActive && !HardwareSettings.HunterModeActive ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+                AdminBadgePainter.AttachCornerShield(btnPerf);
                 Tip(btnPerf, L.T("Повышенный теплопакет CPU/GPU от сети для игр и тяжёлых задач (аналог Fn+P).", "Higher CPU/GPU power limit on AC for gaming and heavy workloads (same as Fn+P).", "高性能模式：插电时提高 CPU/GPU 功耗上限（等效 Fn+P）。"));
                 btnPerf.Click += async (_, _) =>
                 {
@@ -2258,6 +2289,7 @@ internal sealed class TrayCommandPopup : Form
                 if (hw.SupportsHunterMode)
                 {
                     btnHunter = new Button { Text = "HUNTER", Tag = HardwareSettings.HunterModeActive ? "danger" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = new Padding(0) };
+                    AdminBadgePainter.AttachCornerShield(btnHunter);
                     Tip(btnHunter, L.T("Максимальная мощность и обороты вентиляторов для пикового FPS (только от штатного БП).", "Maximum wattage and fan speed for peak FPS (requires original AC charger).", "狂暴模式：最高功耗与风扇转速，适合极限游戏性能（需原装电源）。"));
                     btnHunter.Click += async (_, _) =>
                     {
@@ -2528,6 +2560,7 @@ internal sealed class TrayCommandPopup : Form
             void AddKb(string text, KeyboardBacklightLevel lvl, string tip)
             {
                 var b = new Button { Text = text, Tag = curKb == lvl ? "primary" : null, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2) };
+                AdminBadgePainter.AttachCornerShield(b);
                 Tip(b, tip);
                 b.Click += async (_, _) =>
                 {
@@ -3041,6 +3074,8 @@ internal sealed class TrayCommandPopup : Form
             var ocBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
             var btnApply = new Button { Text = L.T("Применить OC", "Apply OC", "应用超频"), Tag = "primary", AutoSize = true, Enabled = dgpuOn, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
             var btnReset = new Button { Text = L.T("Сброс 0/0", "Reset 0/0", "重置 0/0"), Tag = "danger", AutoSize = true, Enabled = dgpuOn, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+            AdminBadgePainter.AttachCornerShield(btnApply);
+            AdminBadgePainter.AttachCornerShield(btnReset);
             var btnFull = new Button { Text = L.T("Подробнее...", "Full OC...", "详情..."), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = new Padding(0, 0, 0, 2) };
 
             void SyncOcUi()
@@ -3916,11 +3951,29 @@ internal sealed class TrayCommandPopup : Form
                     }
                 }
 
-                foreach (var up in ExtendedTools.DisplayColorManager.GetUserProfiles())
+                var allUserProfiles = canCustomProfiles
+                    ? ExtendedTools.DisplayColorManager.GetUserProfiles()
+                    : [];
+                var orderedUserProfiles = allUserProfiles
+                    .OrderByDescending(p => string.Equals(p, curCustom, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                const int maxVisibleUserProfilesOnDeck = 2;
+                var visibleUserProfiles = orderedUserProfiles.Take(maxVisibleUserProfilesOnDeck).ToList();
+                int hiddenUserProfiles = Math.Max(0, orderedUserProfiles.Count - visibleUserProfiles.Count);
+
+                foreach (var up in visibleUserProfiles)
                 {
                     string profName = up;
                     string shortTitle = Path.GetFileNameWithoutExtension(profName);
                     if (string.IsNullOrWhiteSpace(shortTitle)) shortTitle = profName;
+                    var pair = new FlowLayoutPanel
+                    {
+                        FlowDirection = FlowDirection.LeftToRight,
+                        WrapContents = false,
+                        AutoSize = true,
+                        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                        Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2)
+                    };
                     var bUser = new Button
                     {
                         Text = shortTitle,
@@ -3928,11 +3981,11 @@ internal sealed class TrayCommandPopup : Form
                         Tag = string.Equals(curCustom, profName, StringComparison.OrdinalIgnoreCase) ? "primary" : null,
                         AutoSize = true,
                         Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3),
-                        Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2)
+                        Margin = new Padding(0)
                     };
                     if (!hasBuiltInPresets)
                         bUser.Font = ThemePalette.SmallFont;
-                    Tip(bUser, L.T($"Пользовательский профиль: {profName}. Удалить ненужный можно в окне «Подробнее…».", $"Custom profile: {profName}. Remove unused profiles inside More….", $"自定义配置文件：{profName}。可在“更多…”中删除。"));
+                    Tip(bUser, L.T($"Пользовательский профиль: {profName}.", $"Custom profile: {profName}.", $"自定义配置文件：{profName}。"));
                     bUser.Click += (_, _) =>
                     {
                         using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
@@ -3941,8 +3994,58 @@ internal sealed class TrayCommandPopup : Form
                             RebuildColorButtons();
                         }
                     };
+                    pair.Controls.Add(bUser);
+                    if (!ExtendedTools.DisplayColorManager.IsProtectedBuiltInProfileName(profName))
+                    {
+                        var bDel = new Button
+                        {
+                            Text = "×",
+                            AutoSize = true,
+                            Font = ThemePalette.SmallFont,
+                            Padding = ThemePalette.ScalePadding(this, 4, 3, 4, 3),
+                            Margin = ThemePalette.ScalePadding(this, 1, 0, 0, 0)
+                        };
+                        Tip(bDel, L.T($"Удалить профиль {profName} из списка", $"Remove profile {profName} from list", $"从列表中移除 {profName}"));
+                        bDel.Click += (_, _) =>
+                        {
+                            DialogResult confirm = DialogResult.No;
+                            RunModalChild(() => confirm = ShowOwnedMessageBox(
+                                L.T($"Удалить пользовательский профиль «{profName}» из списка?",
+                                    $"Remove custom profile \"{profName}\" from the list?",
+                                    $"确定从列表中移除自定义配置文件“{profName}”吗？"),
+                                "MagicTray",
+                                MessageBoxButtons.YesNo,
+                                MessageBoxIcon.Question));
+                            if (confirm == DialogResult.Yes)
+                            {
+                                ExtendedTools.DisplayColorManager.RemoveUserProfile(profName);
+                                RebuildColorButtons();
+                            }
+                        };
+                        pair.Controls.Add(bDel);
+                    }
                     colorBtns.Add(bUser);
-                    colorFlow.Controls.Add(bUser);
+                    colorFlow.Controls.Add(pair);
+                }
+
+                if (hiddenUserProfiles > 0)
+                {
+                    var bMore = new Button
+                    {
+                        Text = L.T($"Ещё ({hiddenUserProfiles})…", $"More ({hiddenUserProfiles})...", $"更多 ({hiddenUserProfiles})..."),
+                        Font = ThemePalette.SmallFont,
+                        AutoSize = true,
+                        Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+                        Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2)
+                    };
+                    Tip(bMore, L.T("Открыть полный список пользовательских профилей в «Подробнее…».", "Open full list of custom profiles in Display Hub.", "在详情窗口查看全部自定义配置文件。"));
+                    bMore.Click += (_, _) =>
+                    {
+                        RunModalChild(() => HubDialogs.ShowDisplayHub(_notify), hideWhileOpen: true);
+                        if (!IsDisposed && !Disposing)
+                            RebuildColorButtons();
+                    };
+                    colorFlow.Controls.Add(bMore);
                 }
 
                 ThemePalette.Apply(colorFlow);
@@ -3977,7 +4080,20 @@ internal sealed class TrayCommandPopup : Form
         };
         colorActionsFlow.Controls.AddRange([btnAddCustomIcc, btnGenIcc, btnDispHub]);
 
-        stack.Controls.Add(MakeCard(L.T("Цветовые профили экрана (ICC)", "Display Color Profiles (ICC)", "屏幕色彩配置 (ICC)"), lblColorPipeline, colorFlow, colorActionsFlow));
+        var lblColorHint = new Label
+        {
+            Text = L.T(
+                "Профили работают в приложениях с управлением цветом и Windows 11 ACM (при выключенном HDR). На экранах с охватом sRGB разница между sRGB и P3 может быть незаметна.",
+                "ICC profiles apply in color-managed apps and Windows 11 ACM (when HDR is off). On sRGB panels, sRGB vs P3 may look identical.",
+                "ICC 配置适用于支持色彩管理的应用及关闭 HDR 时的 Windows 11 ACM；在 sRGB 屏幕上 sRGB 与 P3 可能无明显差异。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(GetCardInnerWidth(), 0),
+            Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 0)
+        };
+
+        stack.Controls.Add(MakeCard(L.T("Цветовые профили экрана (ICC)", "Display Color Profiles (ICC)", "屏幕色彩配置 (ICC)"), lblColorPipeline, colorFlow, colorActionsFlow, lblColorHint));
 
         // 3. Параметры дисплея Windows
         var winDispFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
@@ -4883,7 +4999,7 @@ internal sealed class TrayCommandPopup : Form
             tag: overlayActive ? "warning" : null,
             tip: overlayActive
                 ? L.T("Игровой режим сейчас активен (клики проходят сквозь окно). Нажмите, чтобы выйти из оверлея и вернуть рамку с настройками ⚙.", "Game overlay mode is active (click-through). Click to exit overlay and restore the bordered window.", "游戏叠加层当前已启用（鼠标穿透）。点击退出叠加层并恢复窗口边框与设置。")
-                : L.T("Открывает настраиваемое окно телеметрии (включая игровой оверлей с FPS, частотами GPU/CPU, температурой и Ping).", "Opens customizable live telemetry (including borderless game overlay with FPS, GPU/CPU clocks, temp & Ping).", "打开可自定义的实时监控窗口（含游戏透明叠加层、FPS、GPU/CPU 频率、温度与延迟）。"));
+                : L.T("Открывает настраиваемое окно датчиков и FPS (включая игровой оверлей с FPS, частотами GPU/CPU, температурой и Ping).", "Opens customizable sensors & FPS window (including borderless game overlay with FPS, GPU/CPU clocks, temp & Ping).", "打开可自定义的传感器与 FPS 监控窗口（含游戏透明叠加层、FPS、GPU/CPU 频率、温度与延迟）。"));
         AddTool($"🩺 {L.T("Диагностика узлов...", "Hardware check...", "硬件快速体检...")}", () => RunStandaloneModal(() => HardwareHealthCheckService.ShowDialog(SafeModalOwner, _notify)), tip: L.T("Быстрая пассивная проверка АКБ, SMART дисков, ошибок Диспетчера устройств, датчиков RAM DDRS и ШИМ кулеров.", "Passive check for battery wear, disk SMART status, PnP device errors, RAM thermals, and fan PWM.", "被动检测电池健康度、硬盘 SMART、设备管理器错误、内存温度与风扇 PWM。"));
         if (hw.HasHonorWmi)
         {
@@ -5229,6 +5345,277 @@ internal sealed class TrayCommandPopup : Form
     /// Кнопка шапки без яркой фоновой заливки: при активации рисует синюю галочку в цвет акцента
     /// (и опциональный векторный значок, совпадающий со стилизованным меню трея).
     /// </summary>
+    internal sealed class ThemedScrollTrack : Control
+    {
+        private int _totalH = 1;
+        private int _viewH = 1;
+        private int _offset;
+        private bool _hovered;
+        private bool _dragging;
+        private int _dragGrabOffsetY;
+
+        internal event Action<int>? ScrollRequested;
+
+        internal ThemedScrollTrack()
+        {
+            Tag = "keep-color";
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        }
+
+        internal void UpdateMetrics(int totalH, int viewH, int offset)
+        {
+            _totalH = Math.Max(1, totalH);
+            _viewH = Math.Max(1, viewH);
+            _offset = Math.Clamp(offset, 0, Math.Max(0, _totalH - _viewH));
+            Invalidate();
+        }
+
+        private RectangleF ComputeThumbRect()
+        {
+            float h = Math.Max(1, Height);
+            if (_totalH <= _viewH)
+                return RectangleF.Empty;
+            float scale = Math.Max(1f, DeviceDpi / 96f);
+            float thumbH = Math.Min(h, Math.Max(20f * scale, h * (_viewH / (float)_totalH)));
+            float travel = Math.Max(1f, h - thumbH);
+            int maxOffset = Math.Max(1, _totalH - _viewH);
+            float thumbY = travel * (_offset / (float)maxOffset);
+            float padX = Math.Max(1f, Width * 0.14f);
+            return new RectangleF(padX, thumbY, Math.Max(3f, Width - padX * 2f), thumbH);
+        }
+
+        private void ScrollFromThumbY(float targetThumbTop)
+        {
+            float h = Math.Max(1, Height);
+            float scale = Math.Max(1f, DeviceDpi / 96f);
+            float thumbH = Math.Min(h, Math.Max(20f * scale, h * (_viewH / (float)_totalH)));
+            float travel = Math.Max(1f, h - thumbH);
+            float ratio = Math.Clamp(targetThumbTop / travel, 0f, 1f);
+            ScrollRequested?.Invoke((int)Math.Round(ratio * Math.Max(0, _totalH - _viewH)));
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            var thumb = ComputeThumbRect();
+            _dragging = true;
+            Capture = true;
+            _dragGrabOffsetY = thumb.Contains(e.Location) ? (int)(e.Y - thumb.Top) : (int)(thumb.Height * 0.5f);
+            ScrollFromThumbY(e.Y - _dragGrabOffsetY);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_dragging)
+                ScrollFromThumbY(e.Y - _dragGrabOffsetY);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (_dragging)
+            {
+                _dragging = false;
+                Capture = false;
+                Invalidate();
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var pal = ThemePalette.Current;
+            g.Clear(pal.Background);
+
+            var thumb = ComputeThumbRect();
+            if (thumb.IsEmpty)
+                return;
+
+            float scale = Math.Max(1f, DeviceDpi / 96f);
+            float trackPadX = Math.Max(1f, Width * 0.22f);
+            var rail = new RectangleF(trackPadX, 2f * scale, Math.Max(2f, Width - trackPadX * 2f), Math.Max(4f, Height - 4f * scale));
+            using (var railBr = new SolidBrush(Color.FromArgb(pal.IsDark ? 42 : 26, pal.Border)))
+                FillRounded(g, rail, rail.Width * 0.5f, railBr);
+
+            Color thumbCol = (_dragging || _hovered) ? pal.Accent : Color.FromArgb(pal.IsDark ? 165 : 145, pal.MutedForeground);
+            using var thumbBr = new SolidBrush(thumbCol);
+            FillRounded(g, thumb, Math.Min(thumb.Width, thumb.Height) * 0.5f, thumbBr);
+        }
+
+        private static void FillRounded(Graphics g, RectangleF r, float radius, Brush brush)
+        {
+            float d = Math.Max(1f, radius * 2f);
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            using var gp = new System.Drawing.Drawing2D.GraphicsPath();
+            gp.AddArc(r.X, r.Y, d, d, 180, 90);
+            gp.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            gp.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            gp.CloseFigure();
+            g.FillPath(brush, gp);
+        }
+    }
+
+    internal sealed class ThemedScrollHost : Panel
+    {
+        private readonly SmoothPanel _viewport;
+        private readonly ThemedScrollTrack _track;
+        private readonly Control _content;
+        private int _scrollOffset;
+        private bool _syncing;
+
+        internal int ScrollOffset => _scrollOffset;
+        internal bool ScrollBarVisible => _track.Visible;
+        internal int ViewportWidth => _viewport.Width;
+        internal int TrackWidth => _track.Width;
+
+        internal ThemedScrollHost(Control content)
+        {
+            _content = content;
+            AutoScroll = false;
+            DoubleBuffered = true;
+
+            _track = new ThemedScrollTrack
+            {
+                Dock = DockStyle.Right,
+                Width = ThemePalette.Scale(this, 7),
+                Visible = false
+            };
+            _track.ScrollRequested += ApplyScrollOffset;
+
+            _viewport = new SmoothPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoScroll = false,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            _viewport.Controls.Add(_content);
+
+            // Dock Right before Fill (added last) so the scrollbar never overlaps content.
+            Controls.Add(_viewport);
+            Controls.Add(_track);
+
+            _content.SizeChanged += (_, _) => SyncScrollMetrics();
+            _content.ControlAdded += (_, _) => SyncScrollMetrics();
+            _content.ControlRemoved += (_, _) => SyncScrollMetrics();
+            _viewport.SizeChanged += (_, _) => SyncScrollMetrics();
+            SizeChanged += (_, _) => SyncScrollMetrics();
+            HandleCreated += (_, _) => SyncScrollMetrics();
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            SyncScrollMetrics();
+        }
+
+        internal void HandleWheelDelta(int delta)
+        {
+            if (!_track.Visible)
+                return;
+            int step = ThemePalette.Scale(this, 44);
+            ApplyScrollOffset(_scrollOffset + (delta < 0 ? step : -step));
+        }
+
+        internal void ApplyScrollOffset(int targetOffset)
+        {
+            int contentH = Math.Max(_content.Height, _content.PreferredSize.Height);
+            int viewH = Math.Max(1, _viewport.ClientSize.Height);
+            int maxScroll = Math.Max(0, contentH - viewH);
+            _scrollOffset = Math.Clamp(targetOffset, 0, maxScroll);
+            _content.Top = -_scrollOffset;
+            _track.UpdateMetrics(contentH, viewH, _scrollOffset);
+        }
+
+        internal void SyncScrollMetrics()
+        {
+            if (_syncing || IsDisposed)
+                return;
+            _syncing = true;
+            try
+            {
+                int trackW = ThemePalette.Scale(this, 7);
+                if (_track.Width != trackW)
+                    _track.Width = trackW;
+
+                int viewH = Math.Max(1, _viewport.ClientSize.Height);
+                int contentH = Math.Max(_content.Height, _content.PreferredSize.Height);
+                bool needScroll = contentH > viewH + 2;
+                if (_track.Visible != needScroll)
+                {
+                    _track.Visible = needScroll;
+                    PerformLayout();
+                }
+
+                int targetW = Math.Max(1, _viewport.ClientSize.Width);
+                if (_content.Width != targetW)
+                    _content.Width = targetW;
+
+                contentH = Math.Max(_content.Height, _content.PreferredSize.Height);
+                needScroll = contentH > viewH + 2;
+                if (_track.Visible != needScroll)
+                {
+                    _track.Visible = needScroll;
+                    PerformLayout();
+                    targetW = Math.Max(1, _viewport.ClientSize.Width);
+                    if (_content.Width != targetW)
+                        _content.Width = targetW;
+                }
+
+                int maxScroll = Math.Max(0, contentH - viewH);
+                _scrollOffset = Math.Clamp(_scrollOffset, 0, maxScroll);
+                _content.Top = -_scrollOffset;
+                _track.UpdateMetrics(contentH, viewH, _scrollOffset);
+            }
+            finally
+            {
+                _syncing = false;
+            }
+        }
+    }
+
+    private sealed class TabWheelMessageFilter(TrayCommandPopup owner) : IMessageFilter
+    {
+        private const int WmMouseWheel = 0x020A;
+
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (m.Msg != WmMouseWheel || owner.IsDisposed || !owner.Visible)
+                return false;
+            if (owner._activeTab < 0 || owner._activeTab >= owner._tabPages.Count)
+                return false;
+            if (owner._tabPages[owner._activeTab] is not ThemedScrollHost host || !host.ScrollBarVisible)
+                return false;
+
+            var pt = Cursor.Position;
+            if (!owner.RectangleToScreen(owner.ClientRectangle).Contains(pt))
+                return false;
+
+            var hoveredCtrl = Control.FromHandle(m.HWnd);
+            if (hoveredCtrl is null || hoveredCtrl.FindForm() != owner)
+                return false;
+            if (hoveredCtrl is ComboBox { DroppedDown: true } or TextBox { Multiline: true })
+                return false;
+
+            if (!host.RectangleToScreen(host.ClientRectangle).Contains(pt))
+                return false;
+
+            int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            if (delta == 0)
+                return false;
+            host.HandleWheelDelta(delta);
+            return true;
+        }
+    }
+
     private sealed class HeaderStatusButton : Button
     {
         private bool _statusActive;
