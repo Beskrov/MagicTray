@@ -164,9 +164,8 @@ const I18N = {
     tags: {
       brand_new: 'Brand new',
       dust_cleaned: 'Dust cleaned',
-      repaste_cpu: 'CPU repasted / PTM7950',
-      repaste_gpu: 'GPU repasted / PTM7950',
-      repaste_both: 'CPU+GPU repasted / PTM7950',
+      repaste_cpu: 'Repasted / PTM7950',
+      repaste_gpu: 'Repasted / PTM7950',
       stock_unserviced: 'Long unserviced',
       age_lt_6m: 'Under 6m',
       age_6_12m: '6–12m',
@@ -403,9 +402,8 @@ const I18N = {
     tags: {
       brand_new: 'Новый ноутбук',
       dust_cleaned: 'После чистки',
-      repaste_cpu: 'Паста / PTM7950 (CPU)',
-      repaste_gpu: 'Паста / PTM7950 (GPU)',
-      repaste_both: 'Паста / PTM7950 (CPU+GPU)',
+      repaste_cpu: 'Паста / PTM7950',
+      repaste_gpu: 'Паста / PTM7950',
       stock_unserviced: 'Без обслуж.',
       age_lt_6m: 'До 6 мес.',
       age_6_12m: '6–12 мес.',
@@ -642,9 +640,8 @@ const I18N = {
     tags: {
       brand_new: '全新机器',
       dust_cleaned: '刚清灰',
-      repaste_cpu: 'CPU 硅脂 / 相变片',
-      repaste_gpu: 'GPU 硅脂 / 相变片',
-      repaste_both: 'CPU+GPU 硅脂 / 相变片',
+      repaste_cpu: '已换硅脂 / 相变片',
+      repaste_gpu: '已换硅脂 / 相变片',
       stock_unserviced: '长期未清灰',
       age_lt_6m: '6 个月内',
       age_6_12m: '6–12 个月',
@@ -726,7 +723,6 @@ const TAG_CLASS_MAP = {
   dust_cleaned: 'pill-teal',
   repaste_cpu: 'pill-teal',
   repaste_gpu: 'pill-teal',
-  repaste_both: 'pill-teal',
   stock_unserviced: 'pill-amber',
   age_lt_6m: 'pill-indigo',
   age_6_12m: 'pill-indigo',
@@ -999,16 +995,13 @@ function isCpuCapped(e) {
 
 function collapseDisplayTags(tags) {
   if (!Array.isArray(tags) || tags.length === 0) return [];
-  const hasCpu = tags.includes('repaste_cpu');
-  const hasGpu = tags.includes('repaste_gpu');
-  if (!hasCpu || !hasGpu) return tags;
   const out = [];
-  let emitted = false;
+  let emittedRepaste = false;
   for (const tg of tags) {
     if (tg === 'repaste_cpu' || tg === 'repaste_gpu') {
-      if (!emitted) {
-        out.push('repaste_both');
-        emitted = true;
+      if (!emittedRepaste) {
+        out.push('repaste_cpu');
+        emittedRepaste = true;
       }
       continue;
     }
@@ -1192,7 +1185,7 @@ function getFilteredEntries() {
     if (cf.power !== 'all' && (e.powerSource || 'AC') !== cf.power) return false;
     if (cf.preset !== 'all' && e.preset !== cf.preset) return false;
     if (Array.isArray(cf.tags) && cf.tags.length > 0) {
-      if (!Array.isArray(e.tags) || !cf.tags.every((tg) => e.tags.includes(tg))) return false;
+      if (!Array.isArray(e.tags) || !cf.tags.every((tg) => (tg === 'repaste_cpu' ? (e.tags.includes('repaste_cpu') || e.tags.includes('repaste_gpu')) : e.tags.includes(tg)))) return false;
     }
     if (cf.ver !== 'all' && String(e.benchVersion) !== cf.ver) return false;
     if (q) {
@@ -1756,6 +1749,7 @@ function openColPopover(type, anchorBtn) {
     tagWrap.appendChild(el('span', '', tr.popTagLabel));
     const tagList = el('div', 'tag-check-list');
     for (const [k, label] of Object.entries(tr.tags)) {
+      if (k === 'repaste_gpu') continue;
       const itemLbl = el('label', 'tag-check-item');
       const cb = document.createElement('input');
       cb.type = 'checkbox';
