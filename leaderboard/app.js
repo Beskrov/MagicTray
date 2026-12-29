@@ -402,8 +402,8 @@ const I18N = {
     tags: {
       brand_new: 'Новый ноутбук',
       dust_cleaned: 'После чистки',
-      repaste_cpu: 'Паста / PTM7950',
-      repaste_gpu: 'Паста / PTM7950',
+      repaste_cpu: 'Замена пасты / PTM7950',
+      repaste_gpu: 'Замена пасты / PTM7950',
       stock_unserviced: 'Без обслуж.',
       age_lt_6m: 'До 6 мес.',
       age_6_12m: '6–12 мес.',
