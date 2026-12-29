@@ -464,17 +464,7 @@ internal sealed class ClipboardHistoryService : IDisposable
     }
 
     private static bool TrySetClipboardText(string text)
-    {
-        try
-        {
-            Clipboard.SetText(text);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+        => ThemePalette.TrySetClipboardText(text);
 
     internal static Form CreateFlyoutForLayoutTest(
         IReadOnlyList<WindowsClipboardEntry> sampleEntries,
@@ -553,13 +543,13 @@ internal sealed class ClipboardHistoryService : IDisposable
             (int)Math.Round(b * effScale));
 
         Font? scaledTestBaseFont = dpiScaleOverride.HasValue
-            ? new Font("Segoe UI", 9.0f * effScale, FontStyle.Regular)
+            ? new Font("Segoe UI", 12.0f * effScale, FontStyle.Regular, GraphicsUnit.Pixel)
             : null;
         Font? scaledTestSmallFont = dpiScaleOverride.HasValue
-            ? new Font("Segoe UI", 8.25f * effScale, FontStyle.Regular)
+            ? new Font("Segoe UI", 11.0f * effScale, FontStyle.Regular, GraphicsUnit.Pixel)
             : null;
         Font? scaledTestBoldFont = dpiScaleOverride.HasValue
-            ? new Font("Segoe UI", 9.5f * effScale, FontStyle.Bold)
+            ? new Font("Segoe UI", 12.67f * effScale, FontStyle.Bold, GraphicsUnit.Pixel)
             : null;
         Font uiBaseFont = scaledTestBaseFont ?? ThemePalette.BaseFont;
         Font uiSmallFont = scaledTestSmallFont ?? ThemePalette.SmallFont;

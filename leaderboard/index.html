@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MagicTray — Laptop Benchmark Leaderboard</title>
+  <meta name="description" content="Community laptop CPU, GPU and cooling benchmark leaderboard powered by MagicTray by beskrov." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="MagicTray — Laptop CPU, GPU &amp; Cooling Leaderboard" />
+  <meta property="og:description" content="Real-world anonymized laptop benchmark scores, temperatures, watts, clocks, and cooling quality by MagicTray." />
+  <meta property="og:url" content="https://beskrov.github.io/MagicTray/" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%2338bdf8'/%3E%3Cstop offset='100%25' stop-color='%232563eb'/%3E%3C/linearGradient%3E%3ClinearGradient id='l' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%237dd3fc'/%3E%3Cstop offset='100%25' stop-color='%230284c7'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='22' fill='%230f172a'/%3E%3Cpolygon points='8,88 8,14 28,14 50,47 74,14 91,14 56,66 44,66 26,39 26,88' fill='url(%23g)'/%3E%3Cpolygon points='73,56 92,29 92,88 73,88' fill='url(%23l)'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 100 100" width="36" height="36" fill="none">
+            <defs>
+              <linearGradient id="mtBodyGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#38bdf8" />
+                <stop offset="100%" stop-color="#2563eb" />
+              </linearGradient>
+              <linearGradient id="mtLegGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#7dd3fc" />
+                <stop offset="100%" stop-color="#0284c7" />
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="96" height="96" rx="22" fill="#0f172a" stroke="url(#mtBodyGrad)" stroke-width="3.5" />
+            <g transform="translate(10, 10) scale(0.80)">
+              <polygon points="8,88 8,14 28,14 50,47 74,14 91,14 56,66 44,66 26,39 26,88" fill="url(#mtBodyGrad)" />
+              <polygon points="73,56 92,29 92,88 73,88" fill="url(#mtLegGrad)" />
+            </g>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1 data-i18n="title">MagicTray Laptop Leaderboard</h1>
+            <span class="badge-version">v1.7+</span>
+            <a class="badge-author" href="https://github.com/Beskrov/MagicTray" target="_blank" rel="noopener noreferrer">by beskrov</a>
+          </div>
+          <p class="brand-sub" data-i18n="subtitle">Anonymized real-world CPU, GPU &amp; cooling results from Windows laptops</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="ru">RU</button>
+          <button type="button" class="lang-btn" data-lang="zh">ZH</button>
+        </div>
+        <button type="button" id="btnTheme" class="btn-ghost" title="Toggle theme" aria-label="Toggle theme">☀</button>
+        <a class="btn-star" href="https://github.com/Beskrov/MagicTray" target="_blank" rel="noopener noreferrer" data-i18n="btnStar">★ Star</a>
+        <a class="btn-ghost" href="https://github.com/Beskrov/MagicTray/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="btnDownload">Download MagicTray</a>
+        <button type="button" id="btnOpenSubmitModal" class="btn-primary" data-i18n="btnSubmit">🏆 Submit Result</button>
+      </div>
+    </header>
+
+    <section class="kpi-grid" aria-label="Summary metrics">
+      <div class="kpi-card kpi-card-hero kpi-card-clickable" id="kpiLeaderCard" role="button" tabindex="0">
+        <svg class="kpi-bg-art" viewBox="0 0 120 80" fill="none" aria-hidden="true">
+          <path d="M18 66 A 46 46 0 0 1 102 66" stroke="currentColor" stroke-width="6" stroke-linecap="round" opacity="0.45" />
+          <path d="M18 66 A 46 46 0 0 1 88 26" stroke="currentColor" stroke-width="6" stroke-linecap="round" />
+          <circle cx="60" cy="64" r="5" fill="currentColor" />
+          <line x1="60" y1="64" x2="84" y2="34" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" />
+        </svg>
+        <div class="kpi-head">
+          <span class="kpi-label" data-i18n="kpiLeaders">Combo Leader</span>
+          <span class="kpi-icon-badge kpi-icon-gold" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
+              <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
+              <path d="M4 22h16" />
+              <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
+              <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
+              <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />
+            </svg>
+          </span>
+        </div>
+        <div class="kpi-value kpi-value-hero" id="kpiLeaders">—</div>
+        <div class="kpi-hero-foot">
+          <span class="kpi-sub" id="kpiLeaderModel">—</span>
+          <span class="kpi-hero-arrow" aria-hidden="true">↗</span>
+        </div>
+      </div>
+
+      <div class="kpi-card kpi-card-quad">
+        <div class="kpi-quad-grid">
+          <button type="button" class="kpi-mini kpi-mini-cpu" id="kpiTopCpuBtn">
+            <span class="kpi-mini-head">
+              <svg class="kpi-mini-ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+                <rect x="9" y="9" width="6" height="6" />
+                <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
+              </svg>
+              <span class="kpi-mini-label" data-i18n="kpiTopCpu">Top CPU MC</span>
+            </span>
+            <span class="kpi-mini-val" id="kpiTopCpuVal">—</span>
+            <span class="kpi-mini-chip" id="kpiTopCpuChip">—</span>
+          </button>
+
+          <button type="button" class="kpi-mini kpi-mini-gpu" id="kpiTopGpuBtn">
+            <span class="kpi-mini-head">
+              <svg class="kpi-mini-ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="6" width="20" height="12" rx="2.5" />
+                <circle cx="9" cy="12" r="3" />
+                <circle cx="16.5" cy="12" r="2" />
+                <path d="M6 18v2M18 18v2" />
+              </svg>
+              <span class="kpi-mini-label" data-i18n="kpiTopGpu">Top GPU</span>
+            </span>
+            <span class="kpi-mini-val" id="kpiTopGpuVal">—</span>
+            <span class="kpi-mini-chip" id="kpiTopGpuChip">—</span>
+          </button>
+
+          <button type="button" class="kpi-mini kpi-mini-effcard" id="kpiEffCpuBtn">
+            <span class="kpi-mini-head">
+              <svg class="kpi-mini-ico kpi-mini-ico-eff" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13 2 4 14 12 14 11 22 20 10 12 10 13 2" />
+              </svg>
+              <span class="kpi-mini-label" data-i18n="kpiEffCpu">CPU Eff.</span>
+            </span>
+            <span class="kpi-mini-val kpi-mini-eff" id="kpiEffCpuVal">—</span>
+            <span class="kpi-mini-chip" id="kpiEffCpuChip">—</span>
+          </button>
+
+          <button type="button" class="kpi-mini kpi-mini-effcard" id="kpiEffGpuBtn">
+            <span class="kpi-mini-head">
+              <svg class="kpi-mini-ico kpi-mini-ico-eff" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13 2 4 14 12 14 11 22 20 10 12 10 13 2" />
+              </svg>
+              <span class="kpi-mini-label" data-i18n="kpiEffGpu">GPU Eff.</span>
+            </span>
+            <span class="kpi-mini-val kpi-mini-eff" id="kpiEffGpuVal">—</span>
+            <span class="kpi-mini-chip" id="kpiEffGpuChip">—</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="kpi-card kpi-card-runs">
+        <svg class="kpi-bg-art" viewBox="0 0 120 72" fill="none" aria-hidden="true">
+          <rect x="14" y="42" width="12" height="24" rx="3" fill="currentColor" opacity="0.45" />
+          <rect x="34" y="28" width="12" height="38" rx="3" fill="currentColor" opacity="0.65" />
+          <rect x="54" y="34" width="12" height="32" rx="3" fill="currentColor" opacity="0.55" />
+          <rect x="74" y="16" width="12" height="50" rx="3" fill="currentColor" opacity="0.85" />
+          <rect x="94" y="8" width="12" height="58" rx="3" fill="currentColor" />
+        </svg>
+        <div class="kpi-head">
+          <span class="kpi-label" data-i18n="kpiRuns">Total Runs</span>
+          <span class="kpi-icon-badge kpi-icon-sky" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="22 12 18 12 15 20 9 4 6 12 2 12" />
+            </svg>
+          </span>
+        </div>
+        <div class="kpi-value" id="kpiRuns">0</div>
+        <div class="kpi-meta-row" id="kpiUpdatedWrap">
+          <span class="kpi-pill kpi-pill-green" id="kpiVerifiedBadge">—</span>
+          <span class="kpi-date-chip" id="kpiUpdated">—</span>
+        </div>
+      </div>
+
+      <div class="kpi-card kpi-card-models">
+        <svg class="kpi-bg-art" viewBox="0 0 120 72" fill="none" aria-hidden="true">
+          <rect x="24" y="12" width="76" height="44" rx="6" stroke="currentColor" stroke-width="3.5" />
+          <path d="M10 62h104" stroke="currentColor" stroke-width="4" stroke-linecap="round" />
+          <circle cx="62" cy="34" r="9" stroke="currentColor" stroke-width="2.5" opacity="0.6" />
+        </svg>
+        <div class="kpi-head">
+          <span class="kpi-label" data-i18n="kpiModels">Unique Models</span>
+          <span class="kpi-icon-badge kpi-icon-violet" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="12" rx="2" />
+              <line x1="2" y1="20" x2="22" y2="20" />
+            </svg>
+          </span>
+        </div>
+        <div class="kpi-value-row">
+          <span class="kpi-value" id="kpiModels">0</span>
+        </div>
+        <div class="kpi-meta-row">
+          <span class="kpi-pill kpi-pill-violet" id="kpiGpus">—</span>
+          <span class="kpi-pill kpi-pill-neutral" id="kpiCpus">—</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="toolbar-card">
+      <div class="toolbar-top">
+        <div class="view-tabs" role="tablist">
+          <button type="button" class="view-tab active" data-view="runs" role="tab" aria-selected="true" data-i18n="viewRuns">All Runs</button>
+          <button type="button" class="view-tab" data-view="models" role="tab" aria-selected="false" data-i18n="viewModels">By Model (Medians)</button>
+        </div>
+
+        <div class="search-wrap">
+          <input type="search" id="inpSearch" autocomplete="off" spellcheck="false" data-i18n-placeholder="searchPlaceholder" placeholder="Search model, CPU, GPU, RAM, SSD..." />
+        </div>
+      </div>
+
+      <div class="filters-row">
+        <label class="filter-item">
+          <span data-i18n="filterBrand">Brand</span>
+          <select id="selBrand">
+            <option value="all" data-i18n="optAll">All</option>
+          </select>
+        </label>
+
+        <label class="filter-item">
+          <span data-i18n="filterModel">Model</span>
+          <select id="selModel">
+            <option value="all" data-i18n="optAll">All</option>
+          </select>
+        </label>
+
+        <label class="filter-item">
+          <span data-i18n="filterGpu">GPU</span>
+          <select id="selGpuType">
+            <option value="all" data-i18n="optAll">All</option>
+            <option value="dGPU">dGPU</option>
+            <option value="iGPU">iGPU</option>
+          </select>
+        </label>
+
+        <label class="filter-item hidden" id="wrapBenchVer">
+          <span data-i18n="popVerLabel">Bench version</span>
+          <select id="selBenchVer">
+            <option value="all" data-i18n="optAll">All</option>
+          </select>
+        </label>
+
+        <label class="filter-check" id="lblStockOnly">
+          <input type="checkbox" id="chkStockOnly" checked />
+          <span data-i18n="filterStockOnly">Stock only</span>
+        </label>
+
+        <label class="filter-check" id="lblVerifiedOnly">
+          <input type="checkbox" id="chkVerifiedOnly" />
+          <span data-i18n="filterVerified">✓ Verified only</span>
+        </label>
+
+        <button type="button" id="btnResetFilters" class="btn-ghost btn-sm" data-i18n="btnReset">Reset</button>
+        <div class="result-count" id="lblResultCount"></div>
+      </div>
+
+      <div id="activeFilterPills" class="active-pills-row"></div>
+    </section>
+
+    <main class="table-card">
+      <div id="emptyState" class="empty-state hidden">
+        <div class="empty-icon">🏆</div>
+        <h2 id="emptyTitle" data-i18n="emptyTitle">Be the first on the leaderboard!</h2>
+        <p id="emptyBody" data-i18n="emptyBody">No benchmark entries have been published yet. Run a clean Standard or Deep benchmark in MagicTray and submit your anonymized result in 2 clicks.</p>
+        <ol class="empty-steps">
+          <li data-i18n="emptyStep1">Open MagicTray → Laptop Checkup → Step 5 (CPU / GPU Benchmark).</li>
+          <li data-i18n="emptyStep2">Run “Combo: Performance” (or standalone CPU / GPU) with Standard or Deep preset.</li>
+          <li data-i18n="emptyStep3">Click “🏆 Submit to Leaderboard” — MagicTray prepares an anonymized JSON payload and opens a prefilled GitHub Issue.</li>
+        </ol>
+        <div class="empty-actions">
+          <a class="btn-primary" href="https://github.com/Beskrov/MagicTray/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="btnDownload">Download MagicTray</a>
+          <a class="btn-ghost" href="https://github.com/Beskrov/MagicTray" target="_blank" rel="noopener noreferrer" data-i18n="btnRepo">GitHub Repository</a>
+        </div>
+      </div>
+
+      <div id="tableWrap" class="table-wrap">
+        <table class="lb-table" id="lbTable">
+          <thead>
+            <tr>
+              <th class="col-cmp" data-i18n-title="colCompareTip" title="Select a row to compare all others in %">☑</th>
+              <th class="col-rank">#</th>
+              <th class="sortable" data-sort="laptopModel">
+                <div class="th-flex">
+                  <span><span data-i18n="colLaptop">Laptop &amp; Hardware</span> <span class="sort-arrow"></span></span>
+                  <button type="button" class="th-filter-btn" data-popover="hw">▾ CPU/GPU</button>
+                </div>
+              </th>
+              <th class="num sortable" data-sort="comboScore">
+                <div class="th-flex th-flex-right">
+                  <span><span data-i18n="colCombo">Combo</span> <span class="sort-arrow"></span></span>
+                  <button type="button" class="th-filter-btn" data-popover="runType">▾</button>
+                </div>
+              </th>
+              <th class="num sortable" data-sort="cpuSingleScore"><span data-i18n="colSc">CPU SC</span> <span class="sort-arrow"></span></th>
+              <th class="num sortable" data-sort="cpuMultiScore">
+                <div class="th-flex th-flex-right">
+                  <span><span data-i18n="colMc">CPU MC</span> <span class="sort-arrow"></span></span>
+                  <button type="button" class="th-filter-btn" data-popover="cpu">▾</button>
+                </div>
+                <div class="th-sub" data-i18n="subCpuMetrics">GHz · W · °C · pts/W</div>
+              </th>
+              <th class="num sortable" data-sort="gpuScore">
+                <div class="th-flex th-flex-right">
+                  <span><span data-i18n="colGpu">GPU</span> <span class="sort-arrow"></span></span>
+                  <button type="button" class="th-filter-btn" data-popover="gpu">▾</button>
+                </div>
+                <div class="th-sub" data-i18n="subGpuMetrics">MHz · W · °C · pts/W</div>
+              </th>
+              <th class="num sortable" data-sort="coolingScore"><span data-i18n="colCooling">Cooling</span> <span class="sort-arrow"></span></th>
+              <th>
+                <div class="th-flex">
+                  <span data-i18n="colConditions">Conditions</span>
+                  <button type="button" class="th-filter-btn" data-popover="cond" data-i18n="btnColFilter">▾ Filter</button>
+                </div>
+              </th>
+              <th id="thBuy" class="col-buy hidden" data-i18n="colBuy">Buy</th>
+            </tr>
+          </thead>
+          <tbody id="lbBody"></tbody>
+        </table>
+      </div>
+    </main>
+
+    <footer class="footer-card">
+      <div class="footer-top">
+        <div class="footer-about">
+          <div class="footer-brand-line">
+            <strong>MagicTray</strong> <span class="footer-by">by beskrov</span>
+            <span class="footer-dot">·</span>
+            <span data-i18n="footerPrivacy">All entries are anonymized — no serial numbers, usernames, paths, IP/MAC addresses, or hostnames.</span>
+          </div>
+          <div class="footer-star-note">
+            <a href="https://github.com/Beskrov/MagicTray" target="_blank" rel="noopener noreferrer" data-i18n="footerStarNote">★ Star MagicTray on GitHub — it's free and helps the project grow.</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <div class="footer-links">
+          <span class="footer-group-label" data-i18n="footerContacts">Project &amp; contacts:</span>
+          <a href="https://github.com/Beskrov/MagicTray" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <span>·</span>
+          <a href="https://t.me/beskrov" target="_blank" rel="noopener noreferrer">Telegram @beskrov</a>
+          <span>·</span>
+          <a href="mailto:frozencorehc24@gmail.com" data-i18n="linkEmail">Email</a>
+        </div>
+
+        <div class="footer-support-row">
+          <span class="footer-group-label" data-i18n="footerSupport">Support:</span>
+          <a class="support-chip" href="https://pay.cloudtips.ru/p/09ab6461" target="_blank" rel="noopener noreferrer" data-i18n="supportCloudTips">♥ CloudTips (RU / SBP)</a>
+          <a class="support-chip" href="https://t.me/tribute/app?startapp=dViY" target="_blank" rel="noopener noreferrer">♥ Telegram Tribute</a>
+          <a class="support-chip" href="https://web.tribute.tg/d/ViY" target="_blank" rel="noopener noreferrer" data-i18n="supportTributeWeb">♥ Tribute Web</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div id="detailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="modalTitle">—</h2>
+          <div class="modal-sub" id="modalSub">—</div>
+        </div>
+        <button type="button" id="btnCloseModal" class="btn-ghost btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer">
+        <button type="button" id="btnShowGroupRuns" class="btn-ghost btn-sm hidden">Show all runs →</button>
+        <a id="modalBuyLink" class="btn-buy btn-sm hidden" href="#" target="_blank" rel="noopener noreferrer sponsored">🛒 Buy ↗</a>
+        <a id="modalIssueLink" class="btn-ghost btn-sm hidden" href="#" target="_blank" rel="noopener noreferrer" data-i18n="modalViewIssue">View GitHub Issue</a>
+        <button type="button" id="btnCopyLink" class="btn-ghost btn-sm" data-i18n="modalCopyLink">🔗 Copy Link</button>
+        <button type="button" id="btnCopySummary" class="btn-primary btn-sm" data-i18n="modalCopy">Copy Summary</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="submitModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="submitModalTitle">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <div>
+          <h2 id="submitModalTitle" data-i18n="submitModalTitle">How to submit your laptop</h2>
+          <div class="modal-sub" data-i18n="submitModalSub">Anonymized results straight from MagicTray</div>
+        </div>
+        <button type="button" id="btnCloseSubmitModal" class="btn-ghost btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <ol class="empty-steps submit-steps">
+          <li data-i18n="submitStep1">Download and run the official MagicTray release (portable single .exe, no installer).</li>
+          <li data-i18n="submitStep2">Open “Laptop Checkup → Step 5 (CPU / GPU Benchmark)” and run a Standard or Deep test.</li>
+          <li data-i18n="submitStep3">Click “🏆 Submit to Online Leaderboard…” inside the app — MagicTray prepares an anonymized JSON and opens GitHub (free GitHub account required).</li>
+        </ol>
+      </div>
+      <div class="modal-footer">
+        <a class="btn-ghost btn-sm" href="https://github.com/Beskrov/MagicTray/issues/new?template=leaderboard-submission.yml" target="_blank" rel="noopener noreferrer" data-i18n="submitAlreadyHaveJson">Already have JSON? Open GitHub →</a>
+        <a class="btn-primary btn-sm" href="https://github.com/Beskrov/MagicTray/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="btnDownload">⬇ Download MagicTray</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="colPopover" class="col-popover hidden" role="dialog" aria-label="Column filter"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

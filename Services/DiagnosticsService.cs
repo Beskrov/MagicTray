@@ -38,7 +38,16 @@ internal sealed record TrayTelemetrySnapshot(
     int? IgpuTempC = null,
     int? IgpuLoadPercent = null,
     double? IgpuUsedVramGb = null,
-    int? CpuLoadPercent = null);
+    int? CpuLoadPercent = null,
+    string? ReminderRemainingText = null,
+    string? KeepAwakeRemainingText = null,
+    BatteryChargePresentationState BatteryChargeState = BatteryChargePresentationState.Unknown,
+    int? RamTempC = null,
+    int? FanPwmDutyPercent = null,
+    IReadOnlyList<BluetoothBatteryDevice>? BluetoothDevices = null,
+    double? DgpuVramUsedGb = null,
+    double? DgpuVramTotalGb = null,
+    int? DgpuMemLoadPercent = null);
 
 internal static class DiagnosticsService
 {
@@ -54,19 +63,117 @@ internal static class DiagnosticsService
     /// <summary>Снимок мощности вместе со временем измерения: читается и пишется целиком.</summary>
     private sealed record PowerSample(double? Watts, long Ticks);
     private sealed record PackagePowerSample(double? CpuWatts, double? IgpuWatts, long Ticks);
-    private sealed record DgpuLiveSample(int? TempC, double? Watts, int? ClockMhz, int? LoadPercent, long Ticks);
+    private sealed record DgpuLiveSample(
+        int? TempC,
+        double? Watts,
+        int? ClockMhz,
+        int? LoadPercent,
+        long Ticks,
+        double? VramUsedGb = null,
+        double? VramTotalGb = null,
+        int? MemLoadPercent = null);
 
+    internal static readonly Lock NvmlGate = new();
     private static PowerSample? _power;
     private static PackagePowerSample? _packagePower;
     private static DgpuLiveSample? _dgpuLive;
     private static long _dgpuActiveSinceTick;
+    private static long _nvmlPauseUntilTick;
+    private static int _nvmlSuspended;
     private static int _nvmlRefreshInFlight;
+    private static int _pdhRefreshInFlight;
+    private static int _batPowerRefreshInFlight;
+    private static long _thermalCacheInvalidatedUtcTicks;
+
+    internal static void PauseNvmlForSuspend()
+    {
+        Interlocked.Exchange(ref _nvmlSuspended, 1);
+        Volatile.Write(ref _dgpuLive, null);
+        Interlocked.Exchange(ref _dgpuActiveSinceTick, 0);
+    }
+
+    internal static void PauseNvmlForResume(int pauseMs = 9500)
+    {
+        Interlocked.Exchange(ref _nvmlSuspended, 0);
+        ExtendNvmlPause(pauseMs);
+        Volatile.Write(ref _dgpuLive, null);
+        Interlocked.Exchange(ref _dgpuActiveSinceTick, 0);
+    }
+
+    internal static void PauseNvmlForDisplayChange(int pauseMs = 3000)
+    {
+        ExtendNvmlPause(pauseMs);
+        Volatile.Write(ref _dgpuLive, null);
+    }
+
+    private static void ExtendNvmlPause(int pauseMs)
+    {
+        if (pauseMs <= 0)
+            return;
+        long target = Environment.TickCount64 + pauseMs;
+        while (true)
+        {
+            long cur = Volatile.Read(ref _nvmlPauseUntilTick);
+            if (target <= cur)
+                return;
+            if (Interlocked.CompareExchange(ref _nvmlPauseUntilTick, target, cur) == cur)
+                return;
+        }
+    }
+
+    internal static bool IsNvmlPaused(long? nowTickOverride = null)
+    {
+        if (Volatile.Read(ref _nvmlSuspended) != 0)
+            return true;
+        long now = nowTickOverride ?? Environment.TickCount64;
+        return now < Volatile.Read(ref _nvmlPauseUntilTick);
+    }
+
+    internal static void ResetNvmlPauseForTest()
+    {
+        Interlocked.Exchange(ref _nvmlSuspended, 0);
+        Interlocked.Exchange(ref _nvmlPauseUntilTick, 0);
+    }
+
+    internal static void InvalidateThermalCachesOnResume(DateTime? nowUtcOverride = null)
+    {
+        PauseNvmlForResume();
+        Volatile.Write(ref _power, null);
+        Volatile.Write(ref _packagePower, null);
+        lock (CpuFreqGate)
+        {
+            _cachedCpuFreqGhz = null;
+            _cachedCpuFreqTick = 0;
+        }
+        long ticks = (nowUtcOverride ?? DateTime.UtcNow).Ticks;
+        Interlocked.Exchange(ref _thermalCacheInvalidatedUtcTicks, ticks);
+        IntegratedGpuMonitor.InvalidateCache();
+    }
+
+    internal static bool IsThermalSampleStaleAfterResume(DateTime sampledAtUtc)
+    {
+        long invalidatedTicks = Volatile.Read(ref _thermalCacheInvalidatedUtcTicks);
+        return invalidatedTicks != 0 && sampledAtUtc.Ticks <= invalidatedTicks;
+    }
+
+    internal static void ClearThermalInvalidationForTest()
+        => Interlocked.Exchange(ref _thermalCacheInvalidatedUtcTicks, 0);
 
     private static readonly Lock PdhGate = new();
     private static bool _pdhInitAttempted;
     private static IntPtr _pdhQuery;
     private static IntPtr _pdhPkgCounter;
     private static IntPtr _pdhPp1Counter;
+
+    private static readonly Lock CpuFreqGate = new();
+    private static bool _cpuFreqPdhInitAttempted;
+    private static bool _cpuFreqPdhPrimed;
+    private static IntPtr _cpuFreqPdhQuery;
+    private static IntPtr _cpuFreqActualCounter;
+    private static IntPtr _cpuFreqPerfCounter;
+    private static IntPtr _cpuFreqBaseCounter;
+    private static double? _cachedCpuFreqGhz;
+    private static long _cachedCpuFreqTick;
 
     [ThreadStatic] private static StringBuilder? _buffer;
 
@@ -142,8 +249,28 @@ internal static class DiagnosticsService
         public uint Memory;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NvmlMemory
+    {
+        public ulong Total;
+        public ulong Free;
+        public ulong Used;
+    }
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetMemoryInfo")]
+    private static extern int NvmlDeviceGetMemoryInfo(IntPtr device, out NvmlMemory memory);
+
     [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetPowerUsage")]
     private static extern int NvmlDeviceGetPowerUsage(IntPtr device, out uint milliWatts);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetPowerManagementLimit")]
+    private static extern int NvmlDeviceGetPowerManagementLimit(IntPtr device, out uint limitMilliWatts);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetPowerManagementDefaultLimit")]
+    private static extern int NvmlDeviceGetPowerManagementDefaultLimit(IntPtr device, out uint defaultLimitMilliWatts);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetPowerManagementLimitConstraints")]
+    private static extern int NvmlDeviceGetPowerManagementLimitConstraints(IntPtr device, out uint minLimitMilliWatts, out uint maxLimitMilliWatts);
 
     [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetClockInfo")]
     private static extern int NvmlDeviceGetClockInfo(IntPtr device, uint clockType, out uint clockMhz);
@@ -160,6 +287,7 @@ internal static class DiagnosticsService
         // отображались сразу при открытии, пока фоновый опрос обновляет датчики.
         bool hasHoverHardwareState = parsedHardwareState
             && (DateTime.UtcNow - hardwareState.SampledAt) < TimeSpan.FromSeconds(120);
+        bool thermalStaleAfterResume = parsedHardwareState && IsThermalSampleStaleAfterResume(hardwareState.SampledAt);
 
         bool isFiveMode = HardwareCapabilities.Current.SupportsHonorWinModes;
         string biosModeFull = isFiveMode
@@ -190,9 +318,9 @@ internal static class DiagnosticsService
                 _ => "?"
             };
 
-        var (cpuWatts, igpuWatts) = ReadPassiveCpuAndIgpuWatts();
+        var (cpuWatts, igpuWatts) = ReadPassiveCpuAndIgpuWatts(allowBlocking: false);
         int? cpuLoadPercent = ReadCpuLoadPercent();
-        double? batWatts = ReadBatteryPowerWatts();
+        double? batWatts = ReadBatteryPowerWatts(allowBlocking: false);
         bool hasDgpu = HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
         var dgpuState = hasDgpu ? GpuController.GetDgpuPowerState() : GpuController.DgpuPowerState.NotPresent;
 
@@ -245,22 +373,40 @@ internal static class DiagnosticsService
             ? IntegratedGpuMonitor.ReadLiveSample()
             : default;
 
+        var powerStatus = SystemInformation.PowerStatus;
+        bool onAc = powerStatus.PowerLineStatus == PowerLineStatus.Online;
+        int? batteryPercent = powerStatus.BatteryLifePercent is >= 0f and <= 1f
+            ? Math.Clamp((int)Math.Round(powerStatus.BatteryLifePercent * 100f), 0, 100)
+            : null;
+        bool isCharging = (powerStatus.BatteryChargeStatus & BatteryChargeStatus.Charging) != 0;
+        var chargeState = BatteryProtectionService.EvaluateChargePresentationState(
+            onAc: onAc,
+            isCharging: isCharging,
+            isDischarging: !onAc,
+            batteryPercent: batteryPercent,
+            batteryWatts: batWatts,
+            activeMode: state.BatteryProtection,
+            ecChargeStart: hasHoverHardwareState ? hardwareState.ChargeStart : null,
+            ecChargeEnd: hasHoverHardwareState ? hardwareState.ChargeEnd : null,
+            chargeOnceActive: HardwareSettings.ChargeOnceReturnMode.HasValue,
+            inCalibrationHold: HardwareSettings.ChargeOnceFullReachedUtc.HasValue);
+
         return new TrayTelemetrySnapshot(
             BiosModeShort: biosModeShort,
             BiosModeFull: biosModeFull,
             ActiveProfileShort: activeProfileShort,
             ActiveProfileFull: activeProfileFull,
-            CpuTempC: hasHoverHardwareState ? hardwareState.CpuTemperature : null,
+            CpuTempC: hasHoverHardwareState && !thermalStaleAfterResume ? hardwareState.CpuTemperature : null,
             CpuWatts: cpuWatts,
             HasDiscreteGpu: hasDgpu,
             DgpuState: dgpuState,
             DgpuTempC: dgpuLive?.TempC,
             DgpuWatts: dgpuLive?.Watts,
             IgpuLabel: igpuLabel,
-            IgpuWatts: igpuWatts,
+            IgpuWatts: igpuWatts ?? igpuSample.PowerWatts,
             BatteryProtectionText: protection,
             BatteryWatts: batWatts,
-            BatteryTempC: hasHoverHardwareState ? hardwareState.BatteryTemperature : null,
+            BatteryTempC: hasHoverHardwareState && !thermalStaleAfterResume ? hardwareState.BatteryTemperature : null,
             SystemWatts: systemWatts,
             SystemPowerKind: systemPowerKind,
             Fan1Rpm: hasHoverHardwareState ? hardwareState.Fan1Rpm : null,
@@ -272,7 +418,13 @@ internal static class DiagnosticsService
             IgpuTempC: igpuSample.TempC,
             IgpuLoadPercent: igpuSample.LoadPercent,
             IgpuUsedVramGb: igpuSample.UsedVramGb,
-            CpuLoadPercent: cpuLoadPercent);
+            CpuLoadPercent: cpuLoadPercent,
+            BatteryChargeState: chargeState,
+            RamTempC: hasHoverHardwareState && !thermalStaleAfterResume ? hardwareState.RamTemperature : null,
+            FanPwmDutyPercent: hasHoverHardwareState ? hardwareState.FanPwmDutyPercent : null,
+            DgpuVramUsedGb: dgpuLive?.VramUsedGb,
+            DgpuVramTotalGb: dgpuLive?.VramTotalGb,
+            DgpuMemLoadPercent: dgpuLive?.MemLoadPercent);
     }
 
     internal static string BuildCompactToolTip()
@@ -400,7 +552,303 @@ internal static class DiagnosticsService
             text.Append(' ').Append(snap.DgpuWatts.Value.ToString("0.0")).Append(L.T("Вт", "W", "W"));
     }
 
-    internal static void WarmCpuLoadBaseline() => _ = ReadCpuLoadPercent();
+    private const int SystemProcessorPowerInfo = 11;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESSOR_POWER_INFORMATION
+    {
+        public uint Number;
+        public uint MaxMhz;
+        public uint CurrentMhz;
+        public uint MhzLimit;
+        public uint MaxIdleState;
+        public uint CurrentIdleState;
+    }
+
+    [DllImport("powrprof.dll")]
+    private static extern uint CallNtPowerInformation(
+        int informationLevel,
+        IntPtr inputBuffer,
+        uint inputBufferLength,
+        IntPtr outputBuffer,
+        uint outputBufferLength);
+
+    internal static void WarmCpuLoadBaseline()
+    {
+        _ = ReadCpuLoadPercent();
+        PrimeCpuFrequencyPdh();
+    }
+
+    internal static int? ReadCpuLoadPercentLive() => ReadCpuLoadPercent();
+
+    internal static double? ComputeEffectiveCpuFrequencyGhz(double? processorFrequencyMhz, double? percentProcessorPerformance)
+    {
+        if (processorFrequencyMhz is not (>= 200.0 and <= 10000.0)
+            || percentProcessorPerformance is not (>= 5.0 and <= 800.0))
+            return null;
+
+        double ghz = (processorFrequencyMhz.Value * (percentProcessorPerformance.Value / 100.0)) / 1000.0;
+        return ghz is >= 0.3 and <= 8.0 ? Math.Round(ghz, 3) : null;
+    }
+
+    internal static double? ResolveEffectiveGpuPowerLimitWatts(
+        uint? currentLimitMw,
+        uint? defaultLimitMw,
+        uint? maxConstraintMw,
+        double? liveWatts)
+    {
+        static double? ToValidWatts(uint? mw)
+            => mw is >= 5_000 and <= 1_000_000 ? Math.Round(mw.Value / 1000.0, 1) : null;
+
+        double? curW = ToValidWatts(currentLimitMw);
+        double? defW = ToValidWatts(defaultLimitMw);
+        double? maxW = ToValidWatts(maxConstraintMw);
+        double? baseW = curW ?? defW;
+
+        // On NVIDIA laptops with Dynamic Boost 2.0, NVML may report base cTGP (e.g. 55 W)
+        // while live draw scales up toward the VBIOS max constraint (e.g. 115 W).
+        if (maxW.HasValue && baseW.HasValue && liveWatts is > 0.1 && liveWatts.Value > baseW.Value * 1.05 && maxW.Value > baseW.Value)
+            return maxW.Value;
+
+        return baseW ?? maxW;
+    }
+
+    internal static double? SelectCpuBaseFrequencyGhz(
+        double? pdhBaseFreqMhz,
+        int? registryNominalMhz,
+        uint? ntMaxMhz,
+        bool isHybridCpu = false)
+    {
+        double? pdhGhz = pdhBaseFreqMhz is >= 500.0 and <= 10000.0 ? Math.Round(pdhBaseFreqMhz.Value / 1000.0, 2) : null;
+        double? regGhz = registryNominalMhz is >= 500 and <= 10000 ? Math.Round(registryNominalMhz.Value / 1000.0, 2) : null;
+        double? ntGhz = ntMaxMhz is >= 500 and <= 10000 ? Math.Round(ntMaxMhz.Value / 1000.0, 2) : null;
+
+        // On hybrid CPUs (e.g. Intel 12th+/Core Ultra P+E+LPE, AMD Zen 5+5c), PDH Processor Frequency is the
+        // weighted base clock across all core classes. On non-hybrid CPUs without HWP, PDH Processor Frequency
+        // can dip to an idle P-state (e.g. 800 MHz), so prefer nominal registry ~MHz / MaxMhz instead.
+        if (isHybridCpu)
+        {
+            if (pdhGhz.HasValue && regGhz.HasValue)
+                return Math.Min(pdhGhz.Value, regGhz.Value);
+            return pdhGhz ?? regGhz ?? ntGhz;
+        }
+
+        return regGhz ?? ntGhz ?? pdhGhz;
+    }
+
+    internal static double? ReadCpuBaseFrequencyGhz()
+    {
+        int? regMhz = null;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+            if (key?.GetValue("~MHz") is { } raw)
+                regMhz = Convert.ToInt32(raw);
+        }
+        catch { }
+
+        uint? ntMaxMhz = null;
+        bool isHybridCpu = false;
+        int count = Math.Clamp(Environment.ProcessorCount, 1, 256);
+        int itemSize = Marshal.SizeOf<PROCESSOR_POWER_INFORMATION>();
+        uint bufSize = (uint)(count * itemSize);
+        IntPtr ptr = Marshal.AllocHGlobal((int)bufSize);
+        try
+        {
+            if (CallNtPowerInformation(SystemProcessorPowerInfo, IntPtr.Zero, 0, ptr, bufSize) == 0)
+            {
+                uint maxMhz = 0;
+                uint minMaxMhz = uint.MaxValue;
+                uint maxCurMhz = 0;
+                uint minCurMhz = uint.MaxValue;
+                for (int i = 0; i < count; i++)
+                {
+                    var info = Marshal.PtrToStructure<PROCESSOR_POWER_INFORMATION>(IntPtr.Add(ptr, i * itemSize));
+                    if (info.MaxMhz > 0)
+                    {
+                        if (info.MaxMhz > maxMhz) maxMhz = info.MaxMhz;
+                        if (info.MaxMhz < minMaxMhz) minMaxMhz = info.MaxMhz;
+                    }
+                    if (info.CurrentMhz > 0)
+                    {
+                        if (info.CurrentMhz > maxCurMhz) maxCurMhz = info.CurrentMhz;
+                        if (info.CurrentMhz < minCurMhz) minCurMhz = info.CurrentMhz;
+                    }
+                }
+                if (maxMhz > 0)
+                    ntMaxMhz = maxMhz;
+                // Heterogeneous core classes expose distinct MaxMhz (or static P/E/LPE CurrentMhz tiers).
+                isHybridCpu = (minMaxMhz < uint.MaxValue && maxMhz > minMaxMhz)
+                    || (minCurMhz < uint.MaxValue && maxCurMhz > minCurMhz && maxCurMhz - minCurMhz >= 200);
+            }
+        }
+        catch { }
+        finally { Marshal.FreeHGlobal(ptr); }
+
+        double? pdhBaseMhz = isHybridCpu ? TryReadCpuBaseFrequencyMhzViaPdh() : null;
+        return SelectCpuBaseFrequencyGhz(pdhBaseMhz, regMhz, ntMaxMhz, isHybridCpu);
+    }
+
+    private static double? TryReadCpuBaseFrequencyMhzViaPdh()
+    {
+        lock (CpuFreqGate)
+        {
+            EnsureCpuFrequencyPdhInitLocked();
+            if (_cpuFreqPdhQuery == IntPtr.Zero || _cpuFreqBaseCounter == IntPtr.Zero)
+                return null;
+            try
+            {
+                if (PdhCollectQueryData(_cpuFreqPdhQuery) == 0)
+                {
+                    _cpuFreqPdhPrimed = true;
+                    if (PdhGetFormattedCounterValue(_cpuFreqBaseCounter, PdhFmtDouble, IntPtr.Zero, out var freqVal) == 0
+                        && freqVal.CStatus == 0
+                        && freqVal.DoubleValue is >= 500.0 and <= 10000.0)
+                        return freqVal.DoubleValue;
+                }
+            }
+            catch { }
+            return null;
+        }
+    }
+
+    private static void EnsureCpuFrequencyPdhInitLocked()
+    {
+        if (_cpuFreqPdhInitAttempted)
+            return;
+        _cpuFreqPdhInitAttempted = true;
+        try
+        {
+            if (PdhOpenQueryW(null, IntPtr.Zero, out IntPtr q) == 0 && q != IntPtr.Zero)
+            {
+                // Primary on Windows 11+: direct kernel PPM effective clock (handles Intel/AMD hybrid cores natively).
+                IntPtr actual = IntPtr.Zero;
+                _ = PdhAddEnglishCounterW(q, @"\Processor Information(_Total)\Actual Frequency", IntPtr.Zero, out actual);
+
+                // Fallback on Windows 10: Processor Frequency × % Processor Performance / 100.
+                IntPtr perf = IntPtr.Zero;
+                IntPtr freq = IntPtr.Zero;
+                bool hasPair = PdhAddEnglishCounterW(q, @"\Processor Information(_Total)\% Processor Performance", IntPtr.Zero, out perf) == 0
+                    && PdhAddEnglishCounterW(q, @"\Processor Information(_Total)\Processor Frequency", IntPtr.Zero, out freq) == 0;
+
+                if (actual != IntPtr.Zero || hasPair)
+                {
+                    _cpuFreqPdhQuery = q;
+                    _cpuFreqActualCounter = actual;
+                    _cpuFreqPerfCounter = hasPair ? perf : IntPtr.Zero;
+                    _cpuFreqBaseCounter = hasPair ? freq : IntPtr.Zero;
+                }
+                else
+                {
+                    _ = PdhCloseQuery(q);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static void PrimeCpuFrequencyPdh()
+    {
+        lock (CpuFreqGate)
+        {
+            EnsureCpuFrequencyPdhInitLocked();
+            if (_cpuFreqPdhQuery != IntPtr.Zero && !_cpuFreqPdhPrimed)
+            {
+                try
+                {
+                    if (PdhCollectQueryData(_cpuFreqPdhQuery) == 0)
+                        _cpuFreqPdhPrimed = true;
+                }
+                catch { }
+            }
+        }
+    }
+
+    private static double? TryReadCpuFrequencyViaPdh()
+    {
+        lock (CpuFreqGate)
+        {
+            long now = Environment.TickCount64;
+            if (_cachedCpuFreqGhz.HasValue && now - _cachedCpuFreqTick < 400)
+                return _cachedCpuFreqGhz;
+
+            EnsureCpuFrequencyPdhInitLocked();
+            if (_cpuFreqPdhQuery == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                if (PdhCollectQueryData(_cpuFreqPdhQuery) != 0)
+                    return _cachedCpuFreqGhz;
+
+                if (!_cpuFreqPdhPrimed)
+                {
+                    _cpuFreqPdhPrimed = true;
+                    return _cachedCpuFreqGhz;
+                }
+
+                // 1) Windows 11+ Actual Frequency (direct MHz across hybrid P+E+LPE / Zen5+5c cores).
+                if (_cpuFreqActualCounter != IntPtr.Zero
+                    && PdhGetFormattedCounterValue(_cpuFreqActualCounter, PdhFmtDouble, IntPtr.Zero, out var actualVal) == 0
+                    && actualVal.CStatus == 0
+                    && actualVal.DoubleValue is >= 300.0 and <= 8000.0)
+                {
+                    double ghz = Math.Round(actualVal.DoubleValue / 1000.0, 3);
+                    _cachedCpuFreqGhz = ghz;
+                    _cachedCpuFreqTick = now;
+                    return ghz;
+                }
+
+                // 2) Windows 10 fallback: Processor Frequency × % Processor Performance / 100.
+                if (_cpuFreqBaseCounter != IntPtr.Zero
+                    && _cpuFreqPerfCounter != IntPtr.Zero
+                    && PdhGetFormattedCounterValue(_cpuFreqBaseCounter, PdhFmtDouble, IntPtr.Zero, out var freqVal) == 0
+                    && freqVal.CStatus == 0
+                    && PdhGetFormattedCounterValue(_cpuFreqPerfCounter, PdhFmtDouble, IntPtr.Zero, out var perfVal) == 0
+                    && perfVal.CStatus == 0)
+                {
+                    double? ghz = ComputeEffectiveCpuFrequencyGhz(freqVal.DoubleValue, perfVal.DoubleValue);
+                    if (ghz.HasValue)
+                    {
+                        _cachedCpuFreqGhz = ghz;
+                        _cachedCpuFreqTick = now;
+                        return ghz;
+                    }
+                }
+            }
+            catch { }
+
+            return _cachedCpuFreqGhz;
+        }
+    }
+
+    internal static double? ReadCpuAverageFrequencyGhz()
+    {
+        // Primary: live APERF/MPERF effective clock via PDH (matches Windows Task Manager on hybrid Intel HWP & AMD CPUs).
+        double? pdhGhz = TryReadCpuFrequencyViaPdh();
+        if (pdhGhz.HasValue)
+            return pdhGhz;
+
+        int count = Math.Clamp(Environment.ProcessorCount, 1, 256);
+        int itemSize = Marshal.SizeOf<PROCESSOR_POWER_INFORMATION>();
+        uint bufSize = (uint)(count * itemSize);
+        IntPtr ptr = Marshal.AllocHGlobal((int)bufSize);
+        try
+        {
+            if (CallNtPowerInformation(SystemProcessorPowerInfo, IntPtr.Zero, 0, ptr, bufSize) != 0)
+                return null;
+
+            long sumMhz = 0;
+            for (int i = 0; i < count; i++)
+            {
+                var info = Marshal.PtrToStructure<PROCESSOR_POWER_INFORMATION>(IntPtr.Add(ptr, i * itemSize));
+                sumMhz += info.CurrentMhz;
+            }
+            return sumMhz > 0 ? (sumMhz / (double)count) / 1000.0 : null;
+        }
+        catch { return null; }
+        finally { Marshal.FreeHGlobal(ptr); }
+    }
 
     private static int? ReadCpuLoadPercent()
     {
@@ -500,13 +948,40 @@ internal static class DiagnosticsService
         }
     }
 
-    private static (double? CpuWatts, double? IgpuWatts) ReadPassiveCpuAndIgpuWatts()
+    internal static (double? CpuWatts, double? IgpuWatts) ReadPassiveCpuAndIgpuWatts()
+        => ReadPassiveCpuAndIgpuWatts(allowBlocking: true);
+
+    internal static (double? CpuWatts, double? IgpuWatts) ReadPassiveCpuAndIgpuWatts(bool allowBlocking)
     {
         var cached = Volatile.Read(ref _packagePower);
         long now = Environment.TickCount64;
         if (cached is not null && now - cached.Ticks < CpuWattsCacheMilliseconds)
             return (cached.CpuWatts, cached.IgpuWatts);
 
+        if (!allowBlocking)
+        {
+            TriggerAsyncPackagePowerSample();
+            return cached is not null ? (cached.CpuWatts, cached.IgpuWatts) : (null, null);
+        }
+
+        return CollectPackagePowerSampleBlocking(now);
+    }
+
+    private static void TriggerAsyncPackagePowerSample()
+    {
+        if (Interlocked.CompareExchange(ref _pdhRefreshInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try { _ = CollectPackagePowerSampleBlocking(Environment.TickCount64); }
+            catch { }
+            finally { Interlocked.Exchange(ref _pdhRefreshInFlight, 0); }
+        });
+    }
+
+    private static (double? CpuWatts, double? IgpuWatts) CollectPackagePowerSampleBlocking(long now)
+    {
         double? cpuW = null;
         double? igpuW = null;
         lock (PdhGate)
@@ -560,39 +1035,130 @@ internal static class DiagnosticsService
 
     private static void TriggerAsyncActiveDgpuSample()
     {
+        if (IsNvmlPaused())
+            return;
         if (Interlocked.CompareExchange(ref _nvmlRefreshInFlight, 1, 0) != 0)
             return;
 
         _ = Task.Run(() =>
         {
+            try
+            {
+                if (IsNvmlPaused())
+                    return;
+
+                lock (NvmlGate)
+                {
+                    if (IsNvmlPaused())
+                        return;
+                    if (GpuController.GetDgpuPowerState(bypassCache: true) != GpuController.DgpuPowerState.Active)
+                        return;
+
+                    bool initialized = false;
+                    try
+                    {
+                        if (NvmlInit() != 0)
+                            return;
+                        initialized = true;
+                        if (NvmlDeviceGetHandleByIndex(0, out IntPtr dev) != 0 || dev == IntPtr.Zero)
+                            return;
+
+                        int? temp = NvmlDeviceGetTemperature(dev, 0, out uint t) == 0 ? (int)t : null;
+                        double? watts = NvmlDeviceGetPowerUsage(dev, out uint mw) == 0 ? mw / 1000.0 : null;
+                        int? clockMhz = NvmlDeviceGetClockInfo(dev, 0, out uint mhz) == 0 && mhz > 0 ? (int)mhz : null;
+                        bool utilOk = NvmlDeviceGetUtilizationRates(dev, out var util) == 0;
+                        int? loadPct = utilOk ? Math.Clamp((int)util.Gpu, 0, 100) : null;
+                        int? memLoadPct = utilOk ? Math.Clamp((int)util.Memory, 0, 100) : null;
+                        double? vramUsedGb = null;
+                        double? vramTotalGb = null;
+                        if (NvmlDeviceGetMemoryInfo(dev, out var memInfo) == 0 && memInfo.Total > 0)
+                        {
+                            vramUsedGb = Math.Round(memInfo.Used / (1024.0 * 1024.0 * 1024.0), 1);
+                            vramTotalGb = Math.Round(memInfo.Total / (1024.0 * 1024.0 * 1024.0), 1);
+                        }
+                        Volatile.Write(ref _dgpuLive, new DgpuLiveSample(temp, watts, clockMhz, loadPct, Environment.TickCount64, vramUsedGb, vramTotalGb, memLoadPct));
+                    }
+                    finally
+                    {
+                        if (initialized)
+                        {
+                            try { NvmlShutdown(); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _nvmlRefreshInFlight, 0);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Reads live dGPU telemetry via NVML only while dGPU is already active (never wakes D3cold).
+    /// </summary>
+    internal static (int? TempC, double? Watts, int? LoadPercent) ReadActiveDgpuSampleForStress()
+    {
+        var (tempC, watts, loadPercent, _) = ReadActiveDgpuSampleWithTgpForStress();
+        return (tempC, watts, loadPercent);
+    }
+
+    /// <summary>
+    /// Reads live dGPU telemetry and VBIOS power limit (TGP) via NVML only while dGPU is already active (never wakes D3cold).
+    /// </summary>
+    internal static (int? TempC, double? Watts, int? LoadPercent, double? PowerLimitWatts) ReadActiveDgpuSampleWithTgpForStress()
+    {
+        var (tempC, watts, loadPercent, powerLimitWatts, _) = ReadActiveDgpuSampleFullForStress();
+        return (tempC, watts, loadPercent, powerLimitWatts);
+    }
+
+    /// <summary>
+    /// Reads live dGPU telemetry, VBIOS power limit (TGP), and core clock via NVML only while dGPU is already active (never wakes D3cold).
+    /// </summary>
+    internal static (int? TempC, double? Watts, int? LoadPercent, double? PowerLimitWatts, int? ClockMhz) ReadActiveDgpuSampleFullForStress()
+    {
+        if (IsNvmlPaused())
+            return (null, null, null, null, null);
+
+        lock (NvmlGate)
+        {
+            if (IsNvmlPaused())
+                return (null, null, null, null, null);
+            if (GpuController.GetDgpuPowerState(bypassCache: true) != GpuController.DgpuPowerState.Active)
+                return (null, null, null, null, null);
+
             bool initialized = false;
             try
             {
-                if (GpuController.GetDgpuPowerState(bypassCache: true) != GpuController.DgpuPowerState.Active)
-                    return;
-
                 if (NvmlInit() != 0)
-                    return;
+                    return (null, null, null, null, null);
                 initialized = true;
                 if (NvmlDeviceGetHandleByIndex(0, out IntPtr dev) != 0 || dev == IntPtr.Zero)
-                    return;
+                    return (null, null, null, null, null);
 
                 int? temp = NvmlDeviceGetTemperature(dev, 0, out uint t) == 0 ? (int)t : null;
                 double? watts = NvmlDeviceGetPowerUsage(dev, out uint mw) == 0 ? mw / 1000.0 : null;
-                int? clockMhz = NvmlDeviceGetClockInfo(dev, 0, out uint mhz) == 0 && mhz > 0 ? (int)mhz : null;
                 int? loadPct = NvmlDeviceGetUtilizationRates(dev, out var util) == 0 ? Math.Clamp((int)util.Gpu, 0, 100) : null;
-                Volatile.Write(ref _dgpuLive, new DgpuLiveSample(temp, watts, clockMhz, loadPct, Environment.TickCount64));
+                int? clockMhz = NvmlDeviceGetClockInfo(dev, 0, out uint mhz) == 0 && mhz > 0 ? (int)mhz : null;
+                uint? curLimitMw = NvmlDeviceGetPowerManagementLimit(dev, out uint limitMw) == 0 ? limitMw : null;
+                uint? defLimitMw = NvmlDeviceGetPowerManagementDefaultLimit(dev, out uint defMw) == 0 ? defMw : null;
+                uint? maxConstraintMw = NvmlDeviceGetPowerManagementLimitConstraints(dev, out _, out uint maxMw) == 0 ? maxMw : null;
+                double? powerLimitWatts = ResolveEffectiveGpuPowerLimitWatts(curLimitMw, defLimitMw, maxConstraintMw, watts);
+                return (temp, watts, loadPct, powerLimitWatts, clockMhz);
             }
-            catch { }
+            catch
+            {
+                return (null, null, null, null, null);
+            }
             finally
             {
                 if (initialized)
                 {
                     try { NvmlShutdown(); } catch { }
                 }
-                Interlocked.Exchange(ref _nvmlRefreshInFlight, 0);
             }
-        });
+        }
     }
 
     private static void AppendTemperature(StringBuilder text, int? value)
@@ -638,12 +1204,49 @@ internal static class DiagnosticsService
         text.Append(watts.ToString("0.0")).Append(L.T(" Вт", " W", " 瓦"));
     }
 
-    private static double? ReadBatteryPowerWatts()
+    internal static double? ReadBatteryPowerWatts()
+        => ReadBatteryPowerWatts(allowBlocking: true);
+
+    internal static double? ReadBatteryPowerWatts(bool allowBlocking)
     {
         var cached = Volatile.Read(ref _power);
         if (cached is not null && Environment.TickCount64 - cached.Ticks < PowerCacheMilliseconds)
             return cached.Watts;
 
+        if (!allowBlocking)
+        {
+            TriggerAsyncBatteryPowerSample();
+            return cached?.Watts;
+        }
+
+        return CollectBatteryPowerWattsBlocking();
+    }
+
+    private static void TriggerAsyncBatteryPowerSample()
+    {
+        if (Interlocked.CompareExchange(ref _batPowerRefreshInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try { _ = CollectBatteryPowerWattsBlocking(); }
+            catch { }
+            finally { Interlocked.Exchange(ref _batPowerRefreshInFlight, 0); }
+        });
+    }
+
+    internal static void WarmupHoverProbes()
+    {
+        try
+        {
+            _ = CollectPackagePowerSampleBlocking(Environment.TickCount64);
+            _ = CollectBatteryPowerWattsBlocking();
+        }
+        catch { }
+    }
+
+    private static double? CollectBatteryPowerWattsBlocking()
+    {
         double? result = ExtendedTools.BatteryHealthReader.ReadLiveStatus()?.Watts;
         if (!result.HasValue)
         {
@@ -673,5 +1276,29 @@ internal static class DiagnosticsService
 
         Volatile.Write(ref _power, new PowerSample(result, Environment.TickCount64));
         return result;
+    }
+
+    internal static int? ReadBatteryRemainingMwh()
+    {
+        try
+        {
+            var scope = new ManagementScope(@"\\.\root\wmi");
+            scope.Connect();
+            using var searcher = new ManagementObjectSearcher(
+                scope, new ObjectQuery("SELECT RemainingCapacity FROM BatteryStatus"));
+            using var items = searcher.Get();
+            foreach (ManagementBaseObject item in items)
+            {
+                using (item)
+                {
+                    long rem = Convert.ToInt64(item["RemainingCapacity"] ?? 0L);
+                    if (rem is > 0 and <= 500_000)
+                        return (int)rem;
+                }
+                break;
+            }
+        }
+        catch { }
+        return null;
     }
 }

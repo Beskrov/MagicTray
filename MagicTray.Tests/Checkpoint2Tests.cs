@@ -67,7 +67,8 @@ public sealed class Checkpoint2Tests
 
         string suffix = SsdTelemetryService.FormatHealthSuffix(info);
         Assert.Contains("88%", suffix);
-        Assert.Contains("128.0 TBW", suffix);
+        Assert.Contains("128.0", suffix);
+        Assert.DoesNotContain("TBW", suffix, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("45 °C", suffix);
     }
 
@@ -146,7 +147,7 @@ public sealed class Checkpoint2Tests
             PowerModeEventService.ResolveFnP0x2A6Decision(0, null, canEnablePerformance: false, isFiveMode: false, out _));
 
         Assert.Equal(
-            PowerModeEventService.FnP0x2A6Action.FallbackToggle,
+            PowerModeEventService.FnP0x2A6Action.SyncRequired,
             PowerModeEventService.ResolveFnP0x2A6Decision(0, null, canEnablePerformance: true, isFiveMode: false, out _));
 
         Assert.Equal(2, MagicTrayContext.ResolveNextCycleSlot("0,1,2", 1, _ => true));

@@ -28,12 +28,75 @@ internal sealed class TouchpadBrightnessService : IDisposable
     [DllImport("user32.dll")]
     private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
+    internal static readonly int[] ReaderRecoveryDelaysMs = [500, 1500, 3000, 5000, 10000, 10000];
+
+    internal static async Task<bool> RunReaderRecoveryLoopAsync(
+        Func<bool> tryStartReaders,
+        Func<int, CancellationToken, Task> delayAsync,
+        CancellationToken ct,
+        Action<string>? logStateTransition = null)
+    {
+        int elapsed = 0;
+        foreach (int delay in ReaderRecoveryDelaysMs)
+        {
+            try { await delayAsync(delay, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return false; }
+
+            if (ct.IsCancellationRequested)
+                return false;
+
+            elapsed += delay;
+            if (tryStartReaders())
+            {
+                logStateTransition?.Invoke($"Touchpad readers recovered on retry (+{elapsed}ms)");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private sealed class OwnedCts
+    {
+        private readonly CancellationTokenSource _cts = new();
+        private int _refs = 1;
+
+        public CancellationToken Token => _cts.Token;
+
+        public bool TryAcquire()
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref _refs);
+                if (current <= 0)
+                    return false;
+                if (Interlocked.CompareExchange(ref _refs, current + 1, current) == current)
+                    return true;
+            }
+        }
+
+        public void Cancel()
+        {
+            if (Volatile.Read(ref _refs) <= 0)
+                return;
+            try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
+        public void Release()
+        {
+            if (Interlocked.Decrement(ref _refs) == 0)
+                _cts.Dispose();
+        }
+    }
+
     private readonly Action<string> _reportError;
     private readonly Lock _actionLock = new();
     private readonly Lock _lifecycleLock = new();
-    private CancellationTokenSource _cancellation = new();
+    private OwnedCts? _cancellation = new();
     private (byte Type, byte Direction, long Time) _lastGesture;
     private bool _disposed;
+    private bool _everDetected;
+    private int _activeReaders;
+    private int _recoveryInFlight;
 
     internal TouchpadBrightnessService(Action<string> reportError)
     {
@@ -50,9 +113,9 @@ internal sealed class TouchpadBrightnessService : IDisposable
     {
         lock (_lifecycleLock)
         {
-            if (_disposed)
+            if (_disposed || _cancellation is null)
                 return;
-            if (!StartCore(_cancellation.Token))
+            if (!StartCore(_cancellation))
                 AppLog.Info("Compatible Goodix touchpad not detected; edge brightness gestures inactive.");
         }
     }
@@ -62,46 +125,112 @@ internal sealed class TouchpadBrightnessService : IDisposable
     internal void Restart()
     {
         TouchpadVendorLink.InvalidateCache();
-        CancellationToken token;
+        OwnedCts? prev;
+        OwnedCts? next = null;
+        bool needRecovery = false;
         lock (_lifecycleLock)
         {
             if (_disposed)
                 return;
-            _cancellation.Cancel();
-            _cancellation.Dispose();
-            _cancellation = new CancellationTokenSource();
-            token = _cancellation.Token;
-            if (StartCore(token))
+            prev = _cancellation;
+            next = new OwnedCts();
+            _cancellation = next;
+            if (StartCore(next))
             {
                 AppLog.Info("Touchpad readers restarted after device change");
-                return;
+            }
+            else if (next.TryAcquire())
+            {
+                needRecovery = true;
             }
         }
 
-        // После выхода из сна HID-стек тачпада может появляться с задержкой до ~2 секунд.
-        _ = Task.Run(async () =>
-        {
-            int[] delaysMs = [500, 1000, 1500];
-            foreach (int delay in delaysMs)
-            {
-                try { await Task.Delay(delay, token).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return; }
+        prev?.Cancel();
+        prev?.Release();
 
-                lock (_lifecycleLock)
-                {
-                    if (_disposed || token.IsCancellationRequested)
-                        return;
-                    if (StartCore(token))
-                    {
-                        AppLog.Info($"Touchpad readers recovered on retry (+{delay}ms)");
-                        return;
-                    }
-                }
-            }
-        }, token);
+        if (needRecovery && next is not null)
+        {
+            // После выхода из сна HID-стек тачпада может появляться с задержкой (повторы до ~30 с).
+            ScheduleReaderRecovery(next, alreadyAcquired: true);
+        }
     }
 
-    private bool StartCore(CancellationToken cancellation)
+    internal void EnsureReaderHealthyAfterResume()
+    {
+        if (_disposed || !_everDetected)
+            return;
+        if (Volatile.Read(ref _activeReaders) <= 0)
+            Restart();
+    }
+
+    private void ScheduleReaderRecovery(OwnedCts owned, bool alreadyAcquired = false)
+    {
+        bool acquired = alreadyAcquired;
+        try
+        {
+            if (!acquired)
+            {
+                if (!owned.TryAcquire())
+                    return;
+                acquired = true;
+            }
+
+            if (_disposed || owned.Token.IsCancellationRequested)
+                return;
+            if (Interlocked.Exchange(ref _recoveryInFlight, 1) != 0)
+                return;
+
+            CancellationToken token = owned.Token;
+            bool handoff = false;
+            try
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await RunReaderRecoveryLoopAsync(
+                            tryStartReaders: () =>
+                            {
+                                lock (_lifecycleLock)
+                                {
+                                    if (_disposed || token.IsCancellationRequested || !ReferenceEquals(_cancellation, owned))
+                                        return false;
+                                    TouchpadVendorLink.InvalidateCache();
+                                    return StartCore(owned);
+                                }
+                            },
+                            delayAsync: (ms, ct) => Task.Delay(ms, ct),
+                            ct: token,
+                            logStateTransition: AppLog.Info).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref _recoveryInFlight, 0);
+                        owned.Release();
+                    }
+                });
+                handoff = true;
+            }
+            finally
+            {
+                if (!handoff)
+                {
+                    Interlocked.Exchange(ref _recoveryInFlight, 0);
+                }
+                else
+                {
+                    acquired = false;
+                }
+            }
+        }
+        finally
+        {
+            if (acquired)
+                owned.Release();
+        }
+    }
+
+    private bool StartCore(OwnedCts owned)
     {
         try
         {
@@ -110,8 +239,14 @@ internal sealed class TouchpadBrightnessService : IDisposable
                 .Where(device => device.UsagePage >= 0xFF00)
                 .ToArray();
 
+            if (candidates.Length > 0)
+                _everDetected = true;
+
             foreach (var device in candidates)
-                _ = ReadDevice(device, cancellation);
+            {
+                if (owned.TryAcquire())
+                    _ = ReadDevice(device, owned);
+            }
 
             return candidates.Length > 0;
         }
@@ -127,45 +262,65 @@ internal sealed class TouchpadBrightnessService : IDisposable
 
     public void Dispose()
     {
+        OwnedCts? prev;
         lock (_lifecycleLock)
         {
             if (_disposed)
                 return;
             _disposed = true;
-            _cancellation.Cancel();
-            _cancellation.Dispose();
+            prev = _cancellation;
+            _cancellation = null;
         }
+        prev?.Cancel();
+        prev?.Release();
     }
 
-    private async Task ReadDevice(HidDeviceInfo device, CancellationToken cancellation)
+    private async Task ReadDevice(HidDeviceInfo device, OwnedCts owned)
     {
-        using var handle = device.OpenForReading();
-        if (handle.IsInvalid)
-            return;
-
         try
         {
-            await using var stream = new FileStream(handle, FileAccess.Read,
-                Math.Max(device.InputReportLength, (ushort)64), true);
-            var buffer = new byte[Math.Max(device.InputReportLength, (ushort)64)];
-            while (!cancellation.IsCancellationRequested)
+            CancellationToken cancellation = owned.Token;
+            using var handle = device.OpenForReading();
+            if (handle.IsInvalid)
+                return;
+
+            bool unexpectedStop = false;
+            Interlocked.Increment(ref _activeReaders);
+            try
             {
-                var count = await stream.ReadAsync(buffer, cancellation);
-                if (count >= 3 && buffer[0] == TouchpadVendorLink.ReportId)
-                    ProcessGestureReport(buffer.AsSpan(0, count));
+                await using var stream = new FileStream(handle, FileAccess.Read,
+                    Math.Max(device.InputReportLength, (ushort)64), true);
+                var buffer = new byte[Math.Max(device.InputReportLength, (ushort)64)];
+                while (!cancellation.IsCancellationRequested)
+                {
+                    var count = await stream.ReadAsync(buffer, cancellation);
+                    if (count >= 3 && buffer[0] == TouchpadVendorLink.ReportId)
+                        ProcessGestureReport(buffer.AsSpan(0, count));
+                }
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+            }
+            catch (ObjectDisposedException) when (cancellation.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception)
+            {
+                // Устройство пропало (сон, переустановка драйвера) — пробуем переподключиться
+                // даже если WM_DEVICECHANGE не пришёл.
+                unexpectedStop = true;
+                AppLog.Error($"Touchpad reader stopped: {exception.Message}");
+            }
+            finally
+            {
+                int remaining = Interlocked.Decrement(ref _activeReaders);
+                if (unexpectedStop && !_disposed && !cancellation.IsCancellationRequested && remaining <= 0)
+                    ScheduleReaderRecovery(owned);
             }
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        finally
         {
-        }
-        catch (ObjectDisposedException) when (cancellation.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception)
-        {
-            // Устройство пропало (сон, переустановка драйвера) - читатель завершается,
-            // WM_DEVICECHANGE перезапустит его при появлении устройства.
-            AppLog.Error($"Touchpad reader stopped: {exception.Message}");
+            owned.Release();
         }
     }
 

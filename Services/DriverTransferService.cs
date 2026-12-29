@@ -31,12 +31,36 @@ internal static class DriverTransferService
     internal const string ExportArgument = "--export-drivers";
     internal const string ImportArgument = "--import-drivers";
 
-    // Итог лежит в общем для всех учётных записей каталоге: запрос UAC может
-    // быть подтверждён другим администратором, чей %LocalAppData% приложению
-    // недоступен.
-    private static readonly string ResultPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "MagicTray", "driver-transfer.json");
+    private const string ResultFilePrefix = "magictray-drv-";
+    private const string ResultFileSuffix = ".json";
+
+    internal static bool IsSafeResultPath(string? resultPath, string? tempRootOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(resultPath))
+            return false;
+        try
+        {
+            string fullPath = Path.GetFullPath(resultPath);
+            string tempRoot = Path.GetFullPath(tempRootOverride ?? Path.GetTempPath())
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            if (!fullPath.StartsWith(tempRoot, StringComparison.OrdinalIgnoreCase))
+                return false;
+            string name = Path.GetFileName(fullPath);
+            string? parentDir = Path.GetDirectoryName(fullPath);
+            return name.StartsWith(ResultFilePrefix, StringComparison.OrdinalIgnoreCase)
+                && name.EndsWith(ResultFileSuffix, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(parentDir)
+                && string.Equals(
+                    parentDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                    tempRoot,
+                    StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private const int RebootRequiredExitCode = 3010;
     private static int _exportBusy;
@@ -115,6 +139,9 @@ internal static class DriverTransferService
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
+                var oemEncoding = AppPaths.GetConsoleOemEncoding();
+                psi.StandardOutputEncoding = oemEncoding;
+                psi.StandardErrorEncoding = oemEncoding;
             }
             else
             {
@@ -461,7 +488,7 @@ internal static class DriverTransferService
                 "Could not determine the path to MagicTray.exe.",
                 "无法确定 MagicTray.exe 的路径。"));
 
-        TryDelete(ResultPath);
+        string resultPath = Path.Combine(Path.GetTempPath(), $"{ResultFilePrefix}{Guid.NewGuid():N}{ResultFileSuffix}");
         var startInfo = new ProcessStartInfo(executable)
         {
             UseShellExecute = true,
@@ -469,6 +496,9 @@ internal static class DriverTransferService
         };
         startInfo.ArgumentList.Add(argument);
         startInfo.ArgumentList.Add(path);
+        startInfo.ArgumentList.Add(resultPath);
+        if (AppPaths.IsPortable)
+            startInfo.ArgumentList.Add(AppPaths.PortableArg);
 
         AppLog.Info($"Starting elevated driver transfer: {argument} {path}");
         try
@@ -479,7 +509,7 @@ internal static class DriverTransferService
                     "Could not start the driver transfer.",
                     "无法启动驱动程序传输。"));
             await process.WaitForExitAsync(cancellationToken);
-            return ReadResult() ?? new DriverTransferResult(false, 0, false, L.T(
+            return ReadResult(resultPath) ?? new DriverTransferResult(false, 0, false, L.T(
                 $"Перенос драйверов завершился с кодом {process.ExitCode}.",
                 $"The driver transfer exited with code {process.ExitCode}.",
                 $"驱动程序传输以代码 {process.ExitCode} 结束。"));
@@ -489,15 +519,19 @@ internal static class DriverTransferService
             // Пользователь отменил запрос UAC — молча выходим.
             throw new OperationCanceledException(cancellationToken);
         }
+        finally
+        {
+            TryDelete(resultPath);
+        }
     }
 
-    private static DriverTransferResult? ReadResult()
+    private static DriverTransferResult? ReadResult(string resultPath)
     {
         try
         {
-            if (!File.Exists(ResultPath))
+            if (!File.Exists(resultPath))
                 return null;
-            using var stream = File.OpenRead(ResultPath);
+            using var stream = File.OpenRead(resultPath);
             return JsonSerializer.Deserialize<DriverTransferResult>(stream);
         }
         catch (Exception exception)
@@ -507,12 +541,15 @@ internal static class DriverTransferService
         }
         finally
         {
-            TryDelete(ResultPath);
+            TryDelete(resultPath);
         }
     }
 
+    internal static bool ShouldFailDriverExport(int exitCode, int exportedPackageCount)
+        => exportedPackageCount == 0 || exitCode != 0;
+
     /// <summary>Дочерний процесс: выгружает хранилище драйверов в архив.</summary>
-    internal static int Export(string? archivePath)
+    internal static int Export(string? archivePath, string? resultPath = null)
     {
         if (string.IsNullOrWhiteSpace(archivePath))
             return 2;
@@ -526,7 +563,12 @@ internal static class DriverTransferService
                 return Fail(L.T(
                     "Windows не вернула ни одного стороннего драйвера для выгрузки.",
                     "Windows returned no third-party drivers to export.",
-                    "Windows 未返回可导出的第三方驱动程序。") + Detail(exitCode, output));
+                    "Windows 未返回可导出的第三方驱动程序。") + Detail(exitCode, output), resultPath);
+            if (ShouldFailDriverExport(exitCode, packages))
+                return Fail(L.T(
+                    $"Выгрузка драйверов завершилась с ошибкой (выгружено {packages}, код {exitCode}) — неполный архив не создан.",
+                    $"Driver export failed (exported {packages}, exit code {exitCode}) — incomplete archive was not created.",
+                    $"驱动导出失败（已导出 {packages} 个，退出码 {exitCode}）— 未创建不完整的归档。") + Detail(exitCode, output), resultPath);
 
             int colorCount = CopyColorProfiles(Path.Combine(staging, "Color"));
 
@@ -536,12 +578,12 @@ internal static class DriverTransferService
             TryDelete(archivePath);
             ZipFile.CreateFromDirectory(staging, archivePath, CompressionLevel.Optimal, includeBaseDirectory: false);
             AppLog.Info($"Exported {packages} driver package(s) and {colorCount} color profile(s) to {archivePath}");
-            return Succeed(packages, rebootRequired: false, colorProfiles: colorCount);
+            return Succeed(packages, rebootRequired: false, colorProfiles: colorCount, resultPath: resultPath);
         }
         catch (Exception exception)
         {
             AppLog.Error("Driver export failed", exception);
-            return Fail(exception.Message);
+            return Fail(exception.Message, resultPath);
         }
         finally
         {
@@ -550,7 +592,7 @@ internal static class DriverTransferService
     }
 
     /// <summary>Дочерний процесс: возвращает драйверы из архива, папки или одного inf.</summary>
-    internal static int Import(string? sourcePath)
+    internal static int Import(string? sourcePath, string? resultPath = null)
     {
         if (string.IsNullOrWhiteSpace(sourcePath))
             return 2;
@@ -580,7 +622,7 @@ internal static class DriverTransferService
                     return Fail(L.T(
                         "Файл или папка с драйверами не найдены.",
                         "The driver file or folder was not found.",
-                        "未找到驱动程序文件或文件夹。"));
+                        "未找到驱动程序文件或文件夹。"), resultPath);
                 }
 
                 packages = Directory.GetFiles(directory, "*.inf", SearchOption.AllDirectories).Length;
@@ -588,7 +630,7 @@ internal static class DriverTransferService
                     return Fail(L.T(
                         "В выбранном источнике нет файлов драйверов (*.inf).",
                         "The selected source contains no driver files (*.inf).",
-                        "所选来源中没有驱动程序文件 (*.inf)。"));
+                        "所选来源中没有驱动程序文件 (*.inf)。"), resultPath);
                 arguments = ["/add-driver", Path.Combine(Path.GetFullPath(directory), "*.inf"), "/subdirs", "/install"];
             }
 
@@ -598,15 +640,15 @@ internal static class DriverTransferService
                 return Fail(L.T(
                     "Windows отклонила установку драйверов.",
                     "Windows rejected the driver installation.",
-                    "Windows 拒绝了驱动程序安装。") + Detail(exitCode, output));
+                    "Windows 拒绝了驱动程序安装。") + Detail(exitCode, output), resultPath);
 
             AppLog.Info($"Imported {packages} driver package(s) from {sourcePath}");
-            return Succeed(packages, rebootRequired);
+            return Succeed(packages, rebootRequired, resultPath: resultPath);
         }
         catch (Exception exception)
         {
             AppLog.Error("Driver import failed", exception);
-            return Fail(exception.Message);
+            return Fail(exception.Message, resultPath);
         }
         finally
         {
@@ -617,12 +659,15 @@ internal static class DriverTransferService
 
     private static (int ExitCode, string Output) RunPnpUtil(params string[] arguments)
     {
+        var oemEncoding = AppPaths.GetConsoleOemEncoding();
         var startInfo = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "pnputil.exe"))
         {
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            StandardOutputEncoding = oemEncoding,
+            StandardErrorEncoding = oemEncoding
         };
         foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
@@ -654,22 +699,29 @@ internal static class DriverTransferService
             : $" (pnputil: {exitCode}) {detail}";
     }
 
-    private static int Succeed(int packages, bool rebootRequired, int colorProfiles = 0)
-        => WriteResult(new DriverTransferResult(true, packages, rebootRequired, null, colorProfiles)) ? 0 : 1;
+    private static int Succeed(int packages, bool rebootRequired, int colorProfiles = 0, string? resultPath = null)
+        => WriteResult(new DriverTransferResult(true, packages, rebootRequired, null, colorProfiles), resultPath) ? 0 : 1;
 
-    private static int Fail(string error)
+    private static int Fail(string error, string? resultPath = null)
     {
         AppLog.Error($"Driver transfer failed: {error}");
-        WriteResult(new DriverTransferResult(false, 0, false, error));
+        WriteResult(new DriverTransferResult(false, 0, false, error), resultPath);
         return 1;
     }
 
-    private static bool WriteResult(DriverTransferResult result)
+    private static bool WriteResult(DriverTransferResult result, string? resultPath)
     {
+        if (string.IsNullOrWhiteSpace(resultPath))
+            return true;
+        if (!IsSafeResultPath(resultPath))
+        {
+            AppLog.Error("Driver transfer result path rejected as unsafe.");
+            return false;
+        }
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ResultPath)!);
-            using var stream = File.Create(ResultPath);
+            string fullPath = Path.GetFullPath(resultPath);
+            using var stream = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             JsonSerializer.Serialize(stream, result);
             return true;
         }
@@ -691,6 +743,30 @@ internal static class DriverTransferService
     {
         var destinationRoot = Path.GetFullPath(destinationDirectory) + Path.DirectorySeparatorChar;
         using var archive = ZipFile.OpenRead(archivePath);
+        long totalBytes = 0;
+        foreach (var entry in archive.Entries)
+            totalBytes += Math.Max(0, entry.Length);
+
+        try
+        {
+            string? driveRoot = Path.GetPathRoot(destinationRoot);
+            if (!string.IsNullOrWhiteSpace(driveRoot))
+            {
+                var di = new DriveInfo(driveRoot);
+                const long headroomBytes = 64L * 1024L * 1024L;
+                if (di.IsReady && di.AvailableFreeSpace < totalBytes + headroomBytes)
+                    throw new IOException(L.T(
+                        "Недостаточно свободного места для распаковки архива драйверов.",
+                        "Insufficient free disk space to extract the driver archive.",
+                        "磁盘可用空间不足，无法解压驱动存档。"));
+            }
+        }
+        catch (IOException)
+        {
+            throw;
+        }
+        catch { }
+
         foreach (var entry in archive.Entries)
         {
             var destinationPath = Path.GetFullPath(Path.Combine(destinationDirectory, entry.FullName));

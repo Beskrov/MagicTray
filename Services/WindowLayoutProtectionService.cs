@@ -184,8 +184,7 @@ internal sealed class WindowLayoutProtectionService : IDisposable
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         lock (_gate)
         {
-            _restoreCts?.Cancel();
-            _restoreCts?.Dispose();
+            try { _restoreCts?.Cancel(); } catch (ObjectDisposedException) { }
             _restoreCts = null;
         }
     }
@@ -220,18 +219,18 @@ internal sealed class WindowLayoutProtectionService : IDisposable
         CancellationTokenSource cts;
         lock (_gate)
         {
-            _restoreCts?.Cancel();
-            _restoreCts?.Dispose();
+            try { _restoreCts?.Cancel(); } catch (ObjectDisposedException) { }
             cts = new CancellationTokenSource();
             _restoreCts = cts;
         }
 
+        CancellationToken token = cts.Token;
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(1200, cts.Token).ConfigureAwait(false);
-                if (!cts.Token.IsCancellationRequested && !_disposed && _started)
+                await Task.Delay(1200, token).ConfigureAwait(false);
+                if (!token.IsCancellationRequested && !_disposed && _started)
                     RestoreLayoutForCurrentTopology();
             }
             catch (OperationCanceledException)
@@ -240,6 +239,15 @@ internal sealed class WindowLayoutProtectionService : IDisposable
             catch (Exception ex)
             {
                 AppLog.Error("WindowLayoutProtectionService delayed restore failed", ex);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_restoreCts, cts))
+                        _restoreCts = null;
+                }
+                cts.Dispose();
             }
         });
     }

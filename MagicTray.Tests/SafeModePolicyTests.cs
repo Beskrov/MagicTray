@@ -92,7 +92,6 @@ public sealed class SafeModePolicyTests
     [Fact]
     public void SafeModePolicy_SafetyGuardsDoNotTriggerHasAnyExperimental()
     {
-        bool prevTip = HardwareSettings.ExperimentalUseClassicTrayTooltip;
         bool prevGuard = HardwareSettings.ExperimentalBatteryOverheatGuardEnabled;
         int prevCal = HardwareSettings.ExperimentalBatteryCalibrationReminderDays;
         bool prevKvm = HardwareSettings.KvmStationEnabled;
@@ -107,11 +106,13 @@ public sealed class SafeModePolicyTests
         bool prevCamMft = HardwareSettings.ExperimentalCameraMftChainFixEnabled;
         bool prevOc = HardwareSettings.ExperimentalExtendedGpuOc;
         bool prevUc = HardwareSettings.ExperimentalGpuUnderclockEnabled;
+        bool prevRestoreGpu = HardwareSettings.ExperimentalRestoreProfileGpuTuning;
         bool prevFn = HardwareSettings.ExperimentalFnTriggersEnabled;
         bool prevFnHook = HardwareSettings.ExperimentalFnMultimediaHookEnabled;
         bool prevClam = HardwareSettings.ExperimentalClamshellAcEnabled;
         bool prevHwinfo = HardwareSettings.ExperimentalHwinfoExportEnabled;
         bool prevLayout = HardwareSettings.ExperimentalWindowLayoutProtectionEnabled;
+        var prevFnP = HardwareSettings.ExperimentalFnPBehaviorMode;
 
         try
         {
@@ -127,13 +128,14 @@ public sealed class SafeModePolicyTests
             HardwareSettings.ExperimentalCameraMftChainFixEnabled = false;
             HardwareSettings.ExperimentalExtendedGpuOc = false;
             HardwareSettings.ExperimentalGpuUnderclockEnabled = false;
+            HardwareSettings.ExperimentalRestoreProfileGpuTuning = false;
             HardwareSettings.ExperimentalFnTriggersEnabled = false;
             HardwareSettings.ExperimentalFnMultimediaHookEnabled = false;
             HardwareSettings.ExperimentalClamshellAcEnabled = false;
             HardwareSettings.ExperimentalHwinfoExportEnabled = false;
             HardwareSettings.ExperimentalWindowLayoutProtectionEnabled = false;
+            HardwareSettings.ExperimentalFnPBehaviorMode = FnPBehaviorMode.Default;
 
-            HardwareSettings.ExperimentalUseClassicTrayTooltip = true;
             HardwareSettings.ExperimentalBatteryOverheatGuardEnabled = true;
             HardwareSettings.ExperimentalBatteryCalibrationReminderDays = 30;
             Assert.False(HardwareSettings.HasAnyExperimentalFeatureEnabled());
@@ -143,7 +145,6 @@ public sealed class SafeModePolicyTests
         }
         finally
         {
-            HardwareSettings.ExperimentalUseClassicTrayTooltip = prevTip;
             HardwareSettings.ExperimentalBatteryOverheatGuardEnabled = prevGuard;
             HardwareSettings.ExperimentalBatteryCalibrationReminderDays = prevCal;
             HardwareSettings.KvmStationEnabled = prevKvm;
@@ -158,11 +159,13 @@ public sealed class SafeModePolicyTests
             HardwareSettings.ExperimentalCameraMftChainFixEnabled = prevCamMft;
             HardwareSettings.ExperimentalExtendedGpuOc = prevOc;
             HardwareSettings.ExperimentalGpuUnderclockEnabled = prevUc;
+            HardwareSettings.ExperimentalRestoreProfileGpuTuning = prevRestoreGpu;
             HardwareSettings.ExperimentalFnTriggersEnabled = prevFn;
             HardwareSettings.ExperimentalFnMultimediaHookEnabled = prevFnHook;
             HardwareSettings.ExperimentalClamshellAcEnabled = prevClam;
             HardwareSettings.ExperimentalHwinfoExportEnabled = prevHwinfo;
             HardwareSettings.ExperimentalWindowLayoutProtectionEnabled = prevLayout;
+            HardwareSettings.ExperimentalFnPBehaviorMode = prevFnP;
         }
     }
 

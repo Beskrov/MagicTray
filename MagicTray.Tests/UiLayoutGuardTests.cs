@@ -759,7 +759,7 @@ public sealed partial class UiLayoutGuardTests
                             + string.Join("\n", trayIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
 
-                    using (var hoverCard = TrayHoverCardPopup.CreateForLayoutTest())
+                    using (var hoverCard = TrayHoverCardPopup.CreateForLayoutTest(withActiveTimers: true))
                     {
                         hoverCard.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
                         _ = hoverCard.Handle;
@@ -771,6 +771,18 @@ public sealed partial class UiLayoutGuardTests
                             + string.Join("\n", hoverIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
                     }
 
+                    using (var appearDlg = AppearanceSettingsDialog.BuildDialogForTest())
+                    {
+                        appearDlg.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        _ = appearDlg.Handle;
+                        ThemePalette.EnsureFormFitsContent(appearDlg, workingAreaOverride: wa);
+                        var appearIssues = ThemePalette.InspectLayoutOverflow(appearDlg);
+                        Assert.True(
+                            appearIssues.Count == 0,
+                            $"AppearanceSettingsDialog overflow [{lang}] at {wa.Width}x{wa.Height} ({fontSize}pt):\n"
+                            + string.Join("\n", appearIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    }
+
                     foreach (Form extraDlg in new[]
                     {
                         SystemHygieneService.BuildDialogForTest(),
@@ -780,7 +792,11 @@ public sealed partial class UiLayoutGuardTests
                         DdcBrightnessController.BuildDialogForTest(),
                         GpuOverclockController.BuildDialogForTest(),
                         StyledTrayMenuPopup.CreateForLayoutTest(),
-                        TrayMenuVisibility.BuildQuickHeaderDialogForTest()
+                        TrayMenuVisibility.BuildQuickHeaderDialogForTest(),
+                        HubDialogs.BuildDisplayHubForTest(),
+                        MeetingModeDialog.BuildDialogForTest(),
+                        MicMuteIndicatorOverlay.CreateForLayoutTest(),
+                        PrivacyAccessHistoryDialog.BuildDialogForTest()
                     })
                     {
                         using (extraDlg)
@@ -1095,6 +1111,419 @@ public sealed partial class UiLayoutGuardTests
                 }
             });
         });
+    }
+
+    [Fact]
+    public void Checkpoint3Dialogs_BatteryCardAndWakeAudit_NoClippingAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float Scale)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 1.00f),
+                (new Rectangle(0, 0, 1600, 900), 1.25f),
+                (new Rectangle(0, 0, 1920, 1040), 1.50f),
+                (new Rectangle(0, 0, 2560, 1560), 1.67f),
+                (new Rectangle(0, 0, 2560, 1560), 1.75f),
+                (new Rectangle(0, 0, 3072, 1840), 2.00f)
+            };
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, scale) in configs)
+                {
+                    WithSimulatedDpiScale(scale, () =>
+                    {
+                        using var fBat = BatteryCardDialog.BuildDialogForTest();
+                        using var fWake = WakeAuditDialog.BuildDialogForTest();
+                        using var fPowerHubCollapsed = HubDialogs.BuildPowerHubForTest(autoProcessListOverride: "", expandAutoProcessesOverride: false);
+                        using var fPowerHubExpanded = HubDialogs.BuildPowerHubForTest(autoProcessListOverride: "qbittorrent.exe, 7z.exe, ffmpeg.exe", expandAutoProcessesOverride: true);
+                        foreach (var (name, dlg) in new (string, Form)[]
+                        {
+                            ("BatteryCard", fBat),
+                            ("WakeAudit", fWake),
+                            ("PowerHubCollapsed", fPowerHubCollapsed),
+                            ("PowerHubExpanded", fPowerHubExpanded)
+                        })
+                        {
+                            dlg.Font = new Font("Segoe UI", 9f * scale, FontStyle.Regular);
+                            _ = dlg.Handle;
+                            ThemePalette.EnsureFormFitsContent(dlg, workingAreaOverride: wa);
+                            var issues = ThemePalette.InspectLayoutOverflow(dlg);
+                            Assert.True(
+                                issues.Count == 0,
+                                $"{name} overflow [{lang}] at {scale}x:\n"
+                                + string.Join("\n", issues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    [Fact]
+    public void Checkpoint3BDialogs_CheckupWizardAndAutoBattery_NoClippingAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float Scale)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 1.00f),
+                (new Rectangle(0, 0, 1600, 900), 1.25f),
+                (new Rectangle(0, 0, 1920, 1040), 1.50f),
+                (new Rectangle(0, 0, 2560, 1560), 1.67f),
+                (new Rectangle(0, 0, 2560, 1560), 1.75f),
+                (new Rectangle(0, 0, 3072, 1840), 2.00f)
+            };
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, scale) in configs)
+                {
+                    WithSimulatedDpiScale(scale, () =>
+                    {
+                        var sampleProf = new SystemProfileService.SystemProfile
+                        {
+                            SlotIndex = 0,
+                            Name = "Battery",
+                            DgpuAction = ProfileDgpuAction.Disable,
+                            RefreshRateHz = -1,
+                            CpuTurboMode = GpuController.CpuTurboMode.Disabled,
+                            IgpuMode = GpuController.IntegratedGpuPowerMode.MaxBattery
+                        };
+                        using var fAutoBatCollapsed = HubDialogs.BuildAutoBatterySaverDialogForTest(selectedSlotOverride: 0, profileOverride: sampleProf, expandAdvancedOverride: false);
+                        using var fAutoBatExpanded = HubDialogs.BuildAutoBatterySaverDialogForTest(selectedSlotOverride: 0, profileOverride: sampleProf, expandAdvancedOverride: true);
+                        foreach (var (autoName, fAutoBat) in new (string, Form)[]
+                        {
+                            ("AutoBatterySaverCollapsed", fAutoBatCollapsed),
+                            ("AutoBatterySaverExpanded", fAutoBatExpanded)
+                        })
+                        {
+                            fAutoBat.Font = new Font("Segoe UI", 9f * scale, FontStyle.Regular);
+                            _ = fAutoBat.Handle;
+                            ThemePalette.EnsureFormFitsContent(fAutoBat, workingAreaOverride: wa);
+                            var autoIssues = ThemePalette.InspectLayoutOverflow(fAutoBat);
+                            Assert.True(
+                                autoIssues.Count == 0,
+                                $"{autoName} overflow [{lang}] at {scale}x:\n"
+                                + string.Join("\n", autoIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        }
+
+                        using var fFan = FanNoiseDiagnosticsService.BuildDialogForTest();
+                        fFan.Font = new Font("Segoe UI", 9f * scale, FontStyle.Regular);
+                        _ = fFan.Handle;
+                        ThemePalette.EnsureFormFitsContent(fFan, workingAreaOverride: wa);
+                        var fanIssues = ThemePalette.InspectLayoutOverflow(fFan);
+                        Assert.True(
+                            fanIssues.Count == 0,
+                            $"FanNoiseDiagnostics overflow [{lang}] at {scale}x:\n"
+                            + string.Join("\n", fanIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                        using var fPortExp = PortableExportService.BuildPortableExportDialogForTest();
+                        fPortExp.Font = new Font("Segoe UI", 9f * scale, FontStyle.Regular);
+                        _ = fPortExp.Handle;
+                        ThemePalette.EnsureFormFitsContent(fPortExp, workingAreaOverride: wa);
+                        var portIssues = ThemePalette.InspectLayoutOverflow(fPortExp);
+                        Assert.True(
+                            portIssues.Count == 0,
+                            $"PortableExportDialog overflow [{lang}] at {scale}x:\n"
+                            + string.Join("\n", portIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                        int[] steps = (scale == 1.00f || scale == 2.00f) ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 4, 5];
+                        foreach (int step in steps)
+                        {
+                            using var fWiz = LaptopCheckupWizardForm.BuildDialogForTest(step, seedStep5Results: true);
+                            fWiz.Font = new Font("Segoe UI", 9f * scale, FontStyle.Regular);
+                            _ = fWiz.Handle;
+                            ThemePalette.EnsureFormFitsContent(fWiz, workingAreaOverride: wa);
+                            var wizIssues = ThemePalette.InspectLayoutOverflow(fWiz);
+                            Assert.True(
+                                wizIssues.Count == 0,
+                                $"LaptopCheckupWizard(step={step}) overflow [{lang}] at {scale}x:\n"
+                                + string.Join("\n", wizIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        }
+
+                        if (scale == 1.00f || scale == 2.00f)
+                        {
+                            using var fWizStep5Cool = LaptopCheckupWizardForm.BuildDialogForTest(4, seedStep5Results: true, thermalTab: ThermalTestModeTab.CoolingStability);
+                            fWizStep5Cool.Font = new Font("Segoe UI", 9f * scale, FontStyle.Regular);
+                            _ = fWizStep5Cool.Handle;
+                            ThemePalette.EnsureFormFitsContent(fWizStep5Cool, workingAreaOverride: wa);
+                            var coolIssues = ThemePalette.InspectLayoutOverflow(fWizStep5Cool);
+                            Assert.True(
+                                coolIssues.Count == 0,
+                                $"LaptopCheckupWizard(step=4,cooling) overflow [{lang}] at {scale}x:\n"
+                                + string.Join("\n", coolIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                            using var fWizStep5Idle = LaptopCheckupWizardForm.BuildDialogForTest(4, seedStep5Results: false);
+                            fWizStep5Idle.Font = new Font("Segoe UI", 9f * scale, FontStyle.Regular);
+                            _ = fWizStep5Idle.Handle;
+                            ThemePalette.EnsureFormFitsContent(fWizStep5Idle, workingAreaOverride: wa);
+                            var idleIssues = ThemePalette.InspectLayoutOverflow(fWizStep5Idle);
+                            Assert.True(
+                                idleIssues.Count == 0,
+                                $"LaptopCheckupWizard(step=4,idle) overflow [{lang}] at {scale}x:\n"
+                                + string.Join("\n", idleIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        }
+
+                        using var fLb = LaptopCheckupWizardForm.BuildLeaderboardPreviewDialogForTest(hmacKeyOverride: "");
+                        fLb.Font = new Font("Segoe UI", 9f * scale, FontStyle.Regular);
+                        _ = fLb.Handle;
+                        ThemePalette.EnsureFormFitsContent(fLb, workingAreaOverride: wa);
+                        var lbIssues = ThemePalette.InspectLayoutOverflow(fLb);
+                        Assert.True(
+                            lbIssues.Count == 0,
+                            $"LeaderboardPreviewDialog overflow [{lang}] at {scale}x:\n"
+                            + string.Join("\n", lbIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                    });
+                }
+            });
+        });
+    }
+
+    [Fact]
+    public void CpuAndIgpuBlock_WithActiveProfile_NoTextClippingAcrossAll6DpiScalesAndLanguages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float FontSizePt, float Scale)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f, 1.0f),
+                (new Rectangle(0, 0, 1600, 900), 11.25f, 1.25f),
+                (new Rectangle(0, 0, 1920, 1040), 13.5f, 1.5f),
+                (new Rectangle(0, 0, 2560, 1560), 15.0f, 1.667f),
+                (new Rectangle(0, 0, 2560, 1560), 15.75f, 1.75f),
+                (new Rectangle(0, 0, 3840, 2100), 18.0f, 2.0f)
+            };
+
+            string tempDir = Path.Combine(Path.GetTempPath(), $"mt_cpu_ui_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            var prevDataDir = SystemProfileService.DataDirOverrideForTest;
+            var prevBootFn = SystemProfileService.CurrentBootMinuteUtcOverrideForTest;
+            var prevBackend = GpuController.PowerPlanBackendOverrideForTest;
+            const long bootMinute = 300_000;
+
+            try
+            {
+                SystemProfileService.DataDirOverrideForTest = tempDir;
+                SystemProfileService.CurrentBootMinuteUtcOverrideForTest = () => bootMinute;
+
+                ForAllLanguages(lang =>
+                {
+                    string profName = L.T("Максимум (Работа)", "Maximum (Work)", "高性能办公");
+                    var baseline = new SystemProfileService.SessionBaseline
+                    {
+                        BootMinuteUtc = bootMinute,
+                        RefreshRateHz = 0,
+                        TurboMode = GpuController.CpuTurboMode.Enabled,
+                        IgpuMode = GpuController.IntegratedGpuPowerMode.MaxPerformance,
+                        ActiveSlot = 3
+                    };
+                    File.WriteAllText(
+                        Path.Combine(tempDir, "session_profile_baseline.json"),
+                        System.Text.Json.JsonSerializer.Serialize(baseline));
+                    string profilesPath = Path.Combine(tempDir, "system_profiles.json");
+                    if (File.Exists(profilesPath)) File.Delete(profilesPath);
+
+                    using var profiles = new SystemProfileService(_ => { }, () => { });
+                    Assert.Equal(3, profiles.ActiveSlot);
+                    GpuController.SetSessionOverrides(GpuController.CpuTurboMode.GamingCap, 3600, GpuController.IntegratedGpuPowerMode.MaxPerformance);
+
+                    var fakeHw = new HardwareProfile(
+                        ModelName: "Synthetic Laptop",
+                        BoardName: "Synthetic Board",
+                        CpuName: "Synthetic CPU",
+                        CpuVendor: CpuVendor.Intel,
+                        IgpuVendor: IntegratedGpuVendor.Intel,
+                        HasDiscreteNvidiaGpu: false,
+                        IsHonorDevice: false,
+                        HasHonorWmi: false,
+                        HasGoodixTouchpad: false,
+                        HasSpatialAudioApo: false,
+                        HasMagneticCamera: false,
+                        MinRefreshHz: 60,
+                        MaxRefreshHz: 60,
+                        Archetype: HonorArchetype.GenericWindowsLaptop);
+
+                    foreach (var (wa, fontSize, scale) in configs)
+                    {
+                        WithSimulatedDpiScale(scale, () =>
+                        {
+                            var baseSize = TrayCommandPopup.GetBaseClientSize(PopupTabPosition.Bottom);
+                            var screenWa = Screen.PrimaryScreen?.WorkingArea ?? wa;
+                            int maxHostW = Math.Min(wa.Width - (int)Math.Round(16 * scale), Math.Max(420, screenWa.Width - 24));
+                            int maxHostH = Math.Min(wa.Height - (int)Math.Round(16 * scale), Math.Max(360, screenWa.Height - 24));
+                            var hostSize = new Size(
+                                Math.Min(maxHostW, (int)Math.Round(baseSize.Width * scale)),
+                                Math.Min(maxHostH, (int)Math.Round(baseSize.Height * scale)));
+
+                            using var font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                            using var deckCardForm = TrayCommandPopup.CreateCpuIgpuCardForLayoutTest(
+                                font,
+                                hostSize,
+                                IntegratedGpuVendor.Intel,
+                                profName,
+                                cpuMaxFreqMhz: 3600);
+                            _ = deckCardForm.Handle;
+                            deckCardForm.PerformLayout();
+
+                            var cardIssues = ThemePalette.InspectLayoutOverflow(deckCardForm);
+                            Assert.True(
+                                cardIssues.Count == 0,
+                                $"Deck CPU/iGPU card overflow [{lang}] at {scale}x:\n"
+                                + string.Join("\n", cardIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                            var deckNote = FindLabelByName(deckCardForm, "lblProfileOverrideNote");
+                            Assert.NotNull(deckNote);
+                            Assert.True(ThemePalette.IsSelfVisible(deckNote!), $"Deck CPU/iGPU [{lang}] {scale}x: note label should be visible");
+                            AssertNoteNotVerticallyClipped(deckNote!, $"Deck CPU/iGPU [{lang}] {scale}x");
+
+                            using var perfHub = HubDialogs.BuildPerformanceHubForTest(profiles, fakeHw);
+                            perfHub.Font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                            _ = perfHub.Handle;
+                            ThemePalette.EnsureFormFitsContent(perfHub, workingAreaOverride: wa);
+
+                            var hubIssues = ThemePalette.InspectLayoutOverflow(perfHub);
+                            Assert.True(
+                                hubIssues.Count == 0,
+                                $"PerformanceHub overflow [{lang}] at {scale}x:\n"
+                                + string.Join("\n", hubIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                            var hubNote = FindLabelByName(perfHub, "lblPerfHubProfileOverrideNote");
+                            Assert.NotNull(hubNote);
+                            Assert.True(ThemePalette.IsSelfVisible(hubNote!), $"PerformanceHub CPU/iGPU [{lang}] {scale}x: note label should be visible");
+                            AssertNoteNotVerticallyClipped(hubNote!, $"PerformanceHub CPU/iGPU [{lang}] {scale}x");
+                        });
+                    }
+                });
+            }
+            finally
+            {
+                GpuController.ClearSessionOverrides();
+                GpuController.PowerPlanBackendOverrideForTest = prevBackend;
+                SystemProfileService.DataDirOverrideForTest = prevDataDir;
+                SystemProfileService.CurrentBootMinuteUtcOverrideForTest = prevBootFn;
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        });
+    }
+
+    private static Label? FindLabelByName(Control root, string name)
+    {
+        foreach (Control c in root.Controls)
+        {
+            if (c is Label lbl && lbl.Name == name)
+                return lbl;
+            if (c.HasChildren && FindLabelByName(c, name) is { } found)
+                return found;
+        }
+        return null;
+    }
+
+    private static void AssertNoteNotVerticallyClipped(Label label, string context)
+    {
+        Assert.True(label.Width > 0, $"{context}: note label width must be > 0");
+        var measured = TextRenderer.MeasureText(
+            label.Text,
+            label.Font ?? ThemePalette.SmallFont,
+            new Size(label.Width, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        Assert.True(
+            label.Height >= measured.Height,
+            $"{context}: note label clipped vertically (height {label.Height} < measured {measured.Height}, width {label.Width}, text='{label.Text}')");
+    }
+
+    [Fact]
+    public void PeripheralLists_HoverCardAndControlDeck_NoOverflowOrOverlapWithEightDevicesAcross6DpiAnd3Languages()
+    {
+        RunOnSta(() =>
+        {
+            var configs = new (Rectangle WorkArea, float FontSizePt, float Scale)[]
+            {
+                (new Rectangle(0, 0, 1366, 728), 9.0f, 1.0f),
+                (new Rectangle(0, 0, 1600, 900), 11.25f, 1.25f),
+                (new Rectangle(0, 0, 1920, 1040), 13.5f, 1.5f),
+                (new Rectangle(0, 0, 2560, 1560), 15.0f, 1.667f),
+                (new Rectangle(0, 0, 2560, 1560), 15.75f, 1.75f),
+                (new Rectangle(0, 0, 3840, 2100), 18.0f, 2.0f)
+            };
+
+            var eightDevices = new BluetoothBatteryDevice[]
+            {
+                new("hidpp:046D:C548:s1", "MX Master 3S", 84, BluetoothDeviceKind.Mouse, Brand: PeripheralBrand.Logitech),
+                new("hidbat:1532:0084", "Razer Viper V3", 14, BluetoothDeviceKind.Mouse, Brand: PeripheralBrand.Razer),
+                new("BTHENUM\\DEV_1", "AirPods Pro 2", 62, BluetoothDeviceKind.Headphones, Brand: PeripheralBrand.Apple),
+                new("BTHENUM\\DEV_2", "Sony WH-1000XM5", 19, BluetoothDeviceKind.Headphones, Brand: PeripheralBrand.Sony),
+                new("BTHENUM\\DEV_3", "Galaxy Buds3 Pro", 91, BluetoothDeviceKind.Headphones, IsCharging: true, Brand: PeripheralBrand.Samsung),
+                new("hidbat:0951:16D5", "HyperX Cloud III", 37, BluetoothDeviceKind.Headphones, Brand: PeripheralBrand.HyperX),
+                new("xinput:0", "Xbox Controller", 9, BluetoothDeviceKind.Gamepad, Transport: WirelessDeviceTransport.XInput, Brand: PeripheralBrand.Microsoft),
+                new("BTHLE\\DEV_8", "Keychron K3", 55, BluetoothDeviceKind.Keyboard, Brand: PeripheralBrand.Unknown)
+            };
+
+            ForAllLanguages(lang =>
+            {
+                foreach (var (wa, fontSize, scale) in configs)
+                {
+                    WithSimulatedDpiScale(scale, () =>
+                    {
+                        using var hoverCard = TrayHoverCardPopup.CreateForLayoutTest(
+                            withActiveTimers: true,
+                            bluetoothDevicesOverride: eightDevices);
+                        _ = hoverCard.Handle;
+                        ThemePalette.EnsureFormFitsContent(hoverCard, workingAreaOverride: wa);
+
+                        var hoverIssues = ThemePalette.InspectLayoutOverflow(hoverCard);
+                        Assert.True(
+                            hoverIssues.Count == 0,
+                            $"TrayHoverCardPopup(8 devs) overflow [{lang}] at {scale}x:\n"
+                            + string.Join("\n", hoverIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+                        Assert.True(hoverCard.LastHiddenPeripheralCountForTest > 0, $"[{lang}] {scale}x: expected +N overflow for 8 devices");
+                        Assert.True(hoverCard.LastRenderedPeripheralCountForTest is >= 1 and <= 6);
+                        Assert.True(hoverCard.Width <= wa.Width, $"[{lang}] {scale}x: hoverCard width {hoverCard.Width} exceeded work area {wa.Width}");
+
+                        var baseSize = TrayCommandPopup.GetBaseClientSize(PopupTabPosition.Bottom);
+                        var screenWa = Screen.PrimaryScreen?.WorkingArea ?? wa;
+                        int maxHostW = Math.Min(wa.Width - (int)Math.Round(16 * scale), Math.Max(420, screenWa.Width - 24));
+                        int maxHostH = Math.Min(wa.Height - (int)Math.Round(16 * scale), Math.Max(360, screenWa.Height - 24));
+                        var hostSize = new Size(
+                            Math.Min(maxHostW, (int)Math.Round(baseSize.Width * scale)),
+                            Math.Min(maxHostH, (int)Math.Round(baseSize.Height * scale)));
+
+                        using var font = new Font("Segoe UI", fontSize, FontStyle.Regular);
+                        using var deckForm = TrayCommandPopup.CreatePeripheralListCardForLayoutTest(font, hostSize, eightDevices);
+                        _ = deckForm.Handle;
+                        deckForm.PerformLayout();
+
+                        var deckIssues = ThemePalette.InspectLayoutOverflow(deckForm);
+                        Assert.True(
+                            deckIssues.Count == 0,
+                            $"TrayCommandPopup peripheral card (8 devs) overflow [{lang}] at {scale}x:\n"
+                            + string.Join("\n", deckIssues.Select(i => $"  {i.ControlPath}: {i.Reason}")));
+
+                        var audioCard = FindControlByName(deckForm, "cardAudioPeripherals");
+                        var siblingCard = FindControlByName(deckForm, "cardTouchpadSibling");
+                        var listCtrl = FindControlByName(deckForm, "pnlPeripheralDevicesList");
+                        Assert.NotNull(audioCard);
+                        Assert.NotNull(siblingCard);
+                        Assert.NotNull(listCtrl);
+                        Assert.True(listCtrl!.Height >= (int)Math.Ceiling(22f * scale) * 2, $"[{lang}] {scale}x: expected multi-row height for 8 devices, got {listCtrl.Height}");
+                        Assert.True(audioCard!.Bottom <= siblingCard!.Top + 1, $"[{lang}] {scale}x: peripheral card bottom {audioCard.Bottom} overlaps sibling top {siblingCard.Top}");
+                    });
+                }
+            });
+        });
+    }
+
+    private static Control? FindControlByName(Control root, string name)
+    {
+        foreach (Control c in root.Controls)
+        {
+            if (c.Name == name)
+                return c;
+            if (c.HasChildren && FindControlByName(c, name) is { } found)
+                return found;
+        }
+        return null;
     }
 
     [Fact]

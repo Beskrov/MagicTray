@@ -54,6 +54,9 @@ internal static class TrayMenuVisibility
         new("turbo_boost", "power", "Turbo Boost CPU (4 режима)", "CPU Turbo Boost (4 modes)", "CPU 睿频（4 档模式）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("igpu_mode", "power", "Встроенная графика iGPU (Intel / AMD)", "Integrated GPU power mode (Intel / AMD)", "核显功耗模式 (Intel / AMD)", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("auto_power", "power", "Автоэкономия от батареи", "Auto battery saver", "电池自动省电", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: true),
+        new("battery_saver_toggle", "power", "Экономия батареи (вкл/выкл)", "Battery saver (toggle)", "省电模式（开关）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("battery_card", "power", "Карточка и паспорт батареи...", "Battery Card & Passport...", "电池详情与寿命档案...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("wake_audit", "power", "Аудит пробуждений (Modern Standby)...", "Wake Audit (Modern Standby)...", "唤醒审计（现代待机）...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("app_profiles", "power", "Автопрофили игр и программ (.exe)", "Game & app auto-profiles (.exe)", "游戏与应用自动配置 (.exe)", TrayMenuPlacement.Extra, RequiresBackground: true, RequiresAdmin: false),
         new("charge_turbo", "power", "Быстрая зарядка (Charge Turbo)", "Fast charging (Charge Turbo)", "极速充电 (Charge Turbo)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
         new("remote_work", "power", "Режим удалённой работы (закрытая крышка)", "Remote work mode (lid closed on AC)", "远程工作模式（插电合盖）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
@@ -78,6 +81,11 @@ internal static class TrayMenuVisibility
         new("clipboard_history", "tools", "Буфер обмена Windows (панель и хоткей)", "Windows Clipboard History (flyout & hotkey)", "Windows 剪贴板历史（浮窗与快捷键）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("circle_search", "tools", "Обведи и найди (OCR и поиск с экрана)", "Circle to Search (screen OCR & search)", "画圈搜索（屏幕文字识别与搜索）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("fan_noise_tester", "tools", "Контроль потребления и шума...", "Power & noise control...", "功耗与噪音控制...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("laptop_checkup", "tools", "Мастер проверки ноутбука...", "Laptop Checkup Wizard...", "笔记本验机向导...", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
+        new("open_benchmark", "tools", "Бенчмарк CPU / GPU...", "CPU / GPU Benchmark...", "CPU / GPU 基准测试...", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
+        new("open_leaderboard", "tools", "Онлайн-таблица ноутбуков...", "Online Laptop Leaderboard...", "在线笔记本榜单...", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
+        new("meeting_mode", "tools", "Режим созвона", "Meeting Mode", "会议模式", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("privacy_history", "tools", "Журнал камеры и микрофона...", "Camera & mic access history...", "摄像头与麦克风访问记录...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("live_mini_monitor", "tools", "Мини-монитор (FPS / CPU / GPU)", "Mini-Monitor (FPS / CPU / GPU)", "迷你监控 (FPS / CPU / GPU)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("apps_uninstall", "tools", "Установка и удаление программ", "Programs & Apps (uninstall)", "应用与程序卸载", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("win_quick_tools", "tools", "Система Windows (Диспетчеры / Панель)", "Windows tools (Task / Device Mgr)", "Windows 系统工具", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
@@ -92,6 +100,8 @@ internal static class TrayMenuVisibility
         new("display_als_brightness", "io", "Автояркость экрана по датчику света (ALS)", "Display Adaptive Brightness (ALS)", "屏幕自适应亮度 (ALS)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("display_drr", "io", "Автогерцовка Windows (DRR)", "Windows Dynamic Refresh Rate (DRR)", "Windows 动态刷新率 (DRR)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("mic_mute", "io", "Микрофон: Вкл / Выкл (F7)", "Microphone mute toggle (F7)", "麦克风静音切换 (F7)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("mute_all_mics", "io", "Заглушить все микрофоны", "Mute all microphones", "静音全部麦克风", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
+        new("display_color_tone", "io", "Тон экрана / Автотон", "Screen Color Tone / Auto-Tone", "屏幕色温 / 自动色温", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("camera_mute", "io", "Камера: Шторка приватности (F8)", "Camera privacy toggle (F8)", "摄像头隐私开关 (F8)", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("deck_constructor", "tools", "Конструктор пульта...", "Control Deck constructor...", "控制台布局设置...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
         new("pc_manager_compat", "tools", "Режим совместимости (PC Manager / OSD)...", "Compatibility mode (PC Manager / OSD)...", "兼容模式（电脑管家 / OSD）...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
@@ -375,9 +385,8 @@ internal static class TrayMenuVisibility
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
-            string? rawLayout = key?.GetValue(LayoutValueName) as string;
-            string? legacyHidden = key?.GetValue(LegacyHiddenValueName) as string;
+            string? rawLayout = AppSettingsStore.GetString(LayoutValueName);
+            string? legacyHidden = AppSettingsStore.GetString(LegacyHiddenValueName);
 
             // Первый запуск (пользователь ещё не сохранял раскладку) — подбираем под железо ноутбука.
             if (rawLayout is null && string.IsNullOrWhiteSpace(legacyHidden))
@@ -395,9 +404,8 @@ internal static class TrayMenuVisibility
     {
         try
         {
-            using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
-            key?.SetValue(LayoutValueName, SerializeLayout(layout), RegistryValueKind.String);
-            key?.DeleteValue(LegacyHiddenValueName, throwOnMissingValue: false);
+            AppSettingsStore.SetString(LayoutValueName, SerializeLayout(layout));
+            AppSettingsStore.DeleteValue(LegacyHiddenValueName);
         }
         catch { }
     }
@@ -414,6 +422,12 @@ internal static class TrayMenuVisibility
     internal static bool IsVisible(string sectionId) => GetPlacement(sectionId) != TrayMenuPlacement.Hidden;
 
     internal const int MaxQuickHeaderIcons = 6;
+    internal const int MaxQuickHeaderIconsWithPills = 5;
+
+    internal static int GetEffectiveMaxQuickHeaderIcons(HardwareSettings.TrayHeaderMode mode)
+        => mode == HardwareSettings.TrayHeaderMode.IconsOnly
+            ? MaxQuickHeaderIcons
+            : MaxQuickHeaderIconsWithPills;
 
     internal sealed record QuickHeaderOption(string Id, string Ru, string En, string Zh, bool IsExpandable);
 
@@ -426,6 +440,7 @@ internal static class TrayMenuVisibility
         new("igpu_mode", "Встроенная графика (iGPU)", "Integrated GPU (iGPU)", "核显功耗模式", true),
         new("charge_limit", "Лимит заряда батареи", "Battery Charge Limit", "电池充电上限", true),
         new("auto_power", "Автоэкономия от батареи", "Auto Battery Saver", "电池自动省电", false),
+        new("battery_saver_toggle", "Экономия батареи (вкл/выкл)", "Battery Saver (toggle)", "省电模式（开关）", false),
         new("keyboard", "Подсветка клавиатуры", "Keyboard Backlight", "键盘背光", true),
         new("refresh_rate", "Частота экрана (Гц)", "Display Refresh Rate", "屏幕刷新率", true),
         new("color_profile", "Цветовой профиль экрана", "Display Color Profile", "屏幕色彩配置", true),
@@ -445,6 +460,15 @@ internal static class TrayMenuVisibility
         new("audio_input_cycle", "Переключить микрофон", "Cycle Microphone", "切换麦克风", false),
         new("cleaning_mode", "Режим протирки", "Cleaning Mode", "清洁模式", false),
         new("win_screen_record", "Запись области экрана", "Screen Recording", "区域录屏", false),
+        new("laptop_checkup", "Мастер проверки ноутбука", "Laptop Checkup Wizard", "笔记本验机向导", false),
+        new("open_benchmark", "Бенчмарк CPU / GPU", "CPU / GPU Benchmark", "CPU / GPU 基准测试", false),
+        new("open_leaderboard", "Онлайн-таблица ноутбуков", "Online Laptop Leaderboard", "在线笔记本榜单", false),
+        new("meeting_mode", "Режим созвона", "Meeting Mode", "会议模式", false),
+        new("mute_all_mics", "Заглушить все микрофоны", "Mute all microphones", "静音全部麦克风", false),
+        new("privacy_history", "Журнал камеры и микрофона", "Camera & mic access history", "摄像头与麦克风访问记录", false),
+        new("battery_card", "Карточка и паспорт батареи", "Battery Card & Passport", "电池详情与寿命档案", false),
+        new("wake_audit", "Аудит пробуждений (Modern Standby)", "Wake Audit (Modern Standby)", "唤醒审计（现代待机）", false),
+        new("display_color_tone", "Тон экрана / Автотон", "Screen Color Tone / Auto-Tone", "屏幕色温 / 自动色温", true),
         new("experimental", "Экспериментальные функции", "Experimental Features", "实验性功能", false)
     ];
 
@@ -539,7 +563,10 @@ internal static class TrayMenuVisibility
     private static Form CreateQuickHeaderDialogCore(Action? onSaved)
     {
         var hw = HardwareCapabilities.Current;
+        int effectiveMaxIcons = GetEffectiveMaxQuickHeaderIcons(HardwareSettings.HeaderMode);
         var selectedIds = GetQuickHeaderIds(hw);
+        if (selectedIds.Count > effectiveMaxIcons)
+            selectedIds = selectedIds.Take(effectiveMaxIcons).ToList();
 
         var form = new Form
         {
@@ -565,9 +592,9 @@ internal static class TrayMenuVisibility
         var lblDesc = new Label
         {
             Text = L.T(
-                $"Выберите до {MaxQuickHeaderIcons} быстрых значков и настройте их порядок (слева направо).\nЗначки с [▾] раскрывают подпункты прямо внутри меню трея.",
-                $"Choose up to {MaxQuickHeaderIcons} quick header icons and arrange their left-to-right order.\nItems marked [▾] expand submenus right inside the tray popup.",
-                $"最多选择 {MaxQuickHeaderIcons} 个顶部快捷图标并调整从左到右的顺序。\n带 [▾] 的项会在菜单内部直接展开子菜单。"),
+                $"Выберите до {effectiveMaxIcons} быстрых значков и настройте их порядок (слева направо).\nВ режиме с пилюлей ● N помещается до {MaxQuickHeaderIconsWithPills} значков; 6 значков доступны в режиме «Только значки».\nЗначки с [▾] раскрывают подпункты прямо внутри меню трея.",
+                $"Choose up to {effectiveMaxIcons} quick header icons and arrange their left-to-right order.\nUp to {MaxQuickHeaderIconsWithPills} icons fit with the ● N pill; 6 icons are available in Icons-only mode.\nItems marked [▾] expand submenus right inside the tray popup.",
+                $"最多选择 {effectiveMaxIcons} 个顶部快捷图标并调整从左到右的顺序。\n带 ● N 胶囊模式最多 {MaxQuickHeaderIconsWithPills} 个图标；仅图标模式支持 6 个。\n带 [▾] 的项会在菜单内部直接展开子菜单。"),
             Font = ThemePalette.SmallFont,
             Tag = "muted",
             AutoSize = true,
@@ -678,8 +705,8 @@ internal static class TrayMenuVisibility
                     lstAvailable.Items.Add(new HeaderOptionEntry(opt));
             lstAvailable.EndUpdate();
 
-            lblSelHdr.Text = L.T($"В шапке (порядок: {selectedIds.Count}/{MaxQuickHeaderIcons})", $"In header (order: {selectedIds.Count}/{MaxQuickHeaderIcons})", $"已选顺序 ({selectedIds.Count}/{MaxQuickHeaderIcons})");
-            btnAdd.Enabled = selectedIds.Count < MaxQuickHeaderIcons && lstAvailable.Items.Count > 0;
+            lblSelHdr.Text = L.T($"В шапке (порядок: {selectedIds.Count}/{effectiveMaxIcons})", $"In header (order: {selectedIds.Count}/{effectiveMaxIcons})", $"已选顺序 ({selectedIds.Count}/{effectiveMaxIcons})");
+            btnAdd.Enabled = selectedIds.Count < effectiveMaxIcons && lstAvailable.Items.Count > 0;
             btnUp.Enabled = lstSelected.Items.Count > 1;
             btnDown.Enabled = lstSelected.Items.Count > 1;
             btnRemove.Enabled = lstSelected.Items.Count > 0;
@@ -720,7 +747,7 @@ internal static class TrayMenuVisibility
 
         void AddAvailable()
         {
-            if (selectedIds.Count >= MaxQuickHeaderIcons) return;
+            if (selectedIds.Count >= effectiveMaxIcons) return;
             if (lstAvailable.SelectedItem is not HeaderOptionEntry entry) return;
             string id = entry.Opt.Id;
             if (!selectedIds.Contains(id, StringComparer.OrdinalIgnoreCase))
@@ -758,7 +785,7 @@ internal static class TrayMenuVisibility
         {
             selectedIds.Clear();
             foreach (string defId in DefaultQuickHeaderIds)
-                if (IsQuickHeaderSupported(defId, hw) && selectedIds.Count < MaxQuickHeaderIcons)
+                if (IsQuickHeaderSupported(defId, hw) && selectedIds.Count < effectiveMaxIcons)
                     selectedIds.Add(defId);
             RebuildLists();
         };
@@ -812,11 +839,30 @@ internal static class TrayMenuVisibility
         ProcessEfficiency.TrimWorkingSet();
     }
 
+    private sealed class ZoneEntry(SectionDef def, string? unsupportedReason)
+    {
+        internal SectionDef Def { get; } = def;
+        internal string? UnsupportedReason { get; } = unsupportedReason;
+        internal bool Supported => UnsupportedReason is null;
+        public override string ToString() => L.T(Def.Ru, Def.En, Def.Zh);
+    }
+
     private static Form CreateDialogCore()
     {
         var current = LoadLayout();
         var hwProfile = HardwareCapabilities.Current;
         var support = SupportSnapshot.CaptureCurrent();
+
+        var placements = new Dictionary<string, TrayMenuPlacement>(StringComparer.OrdinalIgnoreCase);
+        var entries = new List<ZoneEntry>(Sections.Length);
+        foreach (var sec in Sections)
+        {
+            string? reason = GetUnsupportedReason(sec.Id, support);
+            entries.Add(new ZoneEntry(sec, reason));
+            placements[sec.Id] = reason is not null
+                ? TrayMenuPlacement.Hidden
+                : current.GetValueOrDefault(sec.Id, sec.DefaultPlacement);
+        }
 
         var form = new Form
         {
@@ -827,14 +873,14 @@ internal static class TrayMenuVisibility
             MinimizeBox = false,
             TopMost = true
         };
-        form.ClientSize = ThemePalette.ScaleSize(form, 820, 640);
-        form.MinimumSize = ThemePalette.ScaleSize(form, 680, 480);
+        form.ClientSize = ThemePalette.ScaleSize(form, 860, 580);
+        form.MinimumSize = ThemePalette.ScaleSize(form, 660, 440);
         form.Padding = ThemePalette.ScalePadding(form, 12);
 
         var outer = new TableLayoutPanel
         {
             ColumnCount = 1,
-            RowCount = 5,
+            RowCount = 6,
             Dock = DockStyle.Fill
         };
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -842,30 +888,30 @@ internal static class TrayMenuVisibility
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var lblHeaderInfo = new Label
         {
             Text = L.T(
                 $"Профиль железа: {HardwareCapabilities.DescribeProfile(hwProfile)}\n" +
-                "Метки: [Фон] — нужен запущенный MagicTray; [Админ] — один раз запросит UAC (создаст задачу), далее работает без прав; [Без фона] — в BIOS/Windows.",
+                "3 зоны: перенесите пункты между «Главное», «Ещё» и «Скрыто». [Фон] — нужен MagicTray; [Админ] — один запрос UAC.",
                 $"Hardware profile: {HardwareCapabilities.DescribeProfile(hwProfile)}\n" +
-                "Badges: [Bg] — requires MagicTray running; [Admin] — asks UAC once (registers task), then runs silently; [No bg] — persists in BIOS/Windows.",
+                "3 zones: move items between Main, Extra, and Hidden. [Bg] — requires MagicTray running; [Admin] — asks UAC once.",
                 $"硬件配置：{HardwareCapabilities.DescribeProfile(hwProfile)}\n" +
-                "标记：[后台] 需保持运行；[管理员] 仅首次请求 UAC（注册任务），之后免提权静默生效；[无需后台] 写入 BIOS/Windows。"),
+                "三区布局：在「主菜单」「更多」「隐藏」之间移动项目。[后台] 需运行；[管理员] 仅首次请求 UAC。"),
             AutoSize = true,
-            MaximumSize = new Size(ThemePalette.Scale(form, 780), 0),
+            MaximumSize = new Size(ThemePalette.Scale(form, 820), 0),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
         };
         outer.Controls.Add(lblHeaderInfo, 0, 0);
 
-        // Панель фильтра
         var filterBar = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
             Dock = DockStyle.Fill,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
         };
         var lblFilter = new Label
         {
@@ -890,15 +936,15 @@ internal static class TrayMenuVisibility
 
         int headerCount = GetQuickHeaderIds(hwProfile).Count;
         string BuildQuickHeaderButtonText() => L.T(
-            $"📌 Значки шапки компактного меню ({headerCount}/{MaxQuickHeaderIcons})...",
-            $"📌 Compact header icons ({headerCount}/{MaxQuickHeaderIcons})...",
-            $"📌 顶部快捷图标 ({headerCount}/{MaxQuickHeaderIcons})...");
+            $"📌 Значки шапки ({headerCount}/{MaxQuickHeaderIcons})...",
+            $"📌 Header icons ({headerCount}/{MaxQuickHeaderIcons})...",
+            $"📌 顶部图标 ({headerCount}/{MaxQuickHeaderIcons})...");
         var btnQuickHeader = new Button
         {
             Text = BuildQuickHeaderButtonText(),
             AutoSize = true,
             Padding = ThemePalette.ScalePadding(form, 8, 2, 8, 2),
-            Margin = ThemePalette.ScalePadding(form, 4, 0, 0, 4)
+            Margin = ThemePalette.ScalePadding(form, 4, 0, 6, 4)
         };
         btnQuickHeader.Click += (_, _) => ShowQuickHeaderDialog(form, () =>
         {
@@ -906,7 +952,14 @@ internal static class TrayMenuVisibility
             btnQuickHeader.Text = BuildQuickHeaderButtonText();
         });
 
-        filterBar.Controls.AddRange([lblFilter, cmbFilter, btnQuickHeader]);
+        var chkShowUnsupported = new CheckBox
+        {
+            Text = L.T("Показать неподдерживаемые", "Show unsupported", "显示不支持项"),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 4, 4, 0, 2)
+        };
+
+        filterBar.Controls.AddRange([lblFilter, cmbFilter, btnQuickHeader, chkShowUnsupported]);
         outer.Controls.Add(filterBar, 0, 1);
 
         var lblSummary = new Label
@@ -914,45 +967,11 @@ internal static class TrayMenuVisibility
             Font = ThemePalette.BoldFont,
             Tag = "accent",
             AutoSize = true,
-            MaximumSize = new Size(ThemePalette.Scale(form, 780), 0),
+            MaximumSize = new Size(ThemePalette.Scale(form, 820), 0),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
         };
         outer.Controls.Add(lblSummary, 0, 2);
 
-        var scroll = new Panel
-        {
-            Dock = DockStyle.Fill,
-            AutoScroll = true,
-            BorderStyle = BorderStyle.None,
-            Tag = "card",
-            Padding = ThemePalette.ScalePadding(form, 10, 8, 10, 8)
-        };
-
-        var grid = new TableLayoutPanel
-        {
-            ColumnCount = 4,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Top,
-            Tag = "card"
-        };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ThemePalette.Scale(form, 22)));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        grid.SuspendLayout();
-
-        string[] placeLabels =
-        [
-            L.T("Основное меню", "Main menu", "主菜单"),
-            L.T("Доп. настройки", "Extra settings", "更多设置"),
-            L.T("Скрыто", "Hidden", "隐藏")
-        ];
-
-        var rows = new List<(SectionDef Def, string? UnsupportedReason, Label Dot, Label Name, Label Badge, ComboBox Combo)>();
-        var groupHeaders = new Dictionary<string, Label>(StringComparer.OrdinalIgnoreCase);
-        bool unsupportedExpanded = false;
-        Button? btnUnsupportedToggle = null;
         var tip = new ToolTip
         {
             AutoPopDelay = 12000,
@@ -966,229 +985,279 @@ internal static class TrayMenuVisibility
             "Configure up to 6 quick header icons and their order in the compact tray menu.",
             "配置紧凑托盘菜单顶部的最多 6 个快捷图标及顺序。"));
 
-        void UpdateSummaryAndDots()
+        var zones = new TableLayoutPanel
         {
-            int cMain = 0, cExtra = 0, cHidden = 0, cBgActive = 0, cUnsupported = 0;
-            var palette = ThemePalette.Current;
-            foreach (var (def, unsupportedReason, dot, name, badge, cmb) in rows)
+            ColumnCount = 3,
+            RowCount = 3,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+        zones.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        zones.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        zones.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
+        zones.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        zones.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        zones.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var lblMainHdr = new Label { Font = ThemePalette.BoldFont, Tag = "accent", AutoSize = true, Margin = ThemePalette.ScalePadding(form, 2, 0, 6, 4) };
+        var lblExtraHdr = new Label { Font = ThemePalette.BoldFont, Tag = "accent", AutoSize = true, Margin = ThemePalette.ScalePadding(form, 6, 0, 6, 4) };
+        var lblHiddenHdr = new Label { Font = ThemePalette.BoldFont, AutoSize = true, Margin = ThemePalette.ScalePadding(form, 6, 0, 2, 4) };
+
+        int rowH = Math.Max(22, ThemePalette.Scale(form, 24));
+        var lblDetail = new Label
+        {
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            UseMnemonic = false,
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 820), 0),
+            Text = L.T(
+                "Выберите пункт для просмотра полного названия и требований. Двойной клик быстро переносит между зонами.",
+                "Select an item to see its full name and requirements. Double-click moves it between zones.",
+                "选择项目查看完整名称与要求，双击可在区域间快速移动。"),
+            Margin = ThemePalette.ScalePadding(form, 2, 6, 2, 0)
+        };
+
+        ListBox MakeZoneList(TrayMenuPlacement zone, Padding margin)
+        {
+            var lb = new ListBox
             {
-                if (unsupportedReason is not null)
-                {
-                    cUnsupported++;
-                    dot.ForeColor = palette.MutedForeground;
-                    name.ForeColor = palette.MutedForeground;
-                    badge.ForeColor = ThemePalette.DangerColor;
-                    continue;
-                }
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = rowH,
+                IntegralHeight = false,
+                SelectionMode = SelectionMode.MultiExtended,
+                BorderStyle = BorderStyle.FixedSingle,
+                Dock = DockStyle.Fill,
+                Margin = margin
+            };
+            lb.DrawItem += (_, e) =>
+            {
+                if (e.Index < 0 || e.Index >= lb.Items.Count)
+                    return;
+                var pal = ThemePalette.Current;
+                bool sel = (e.State & DrawItemState.Selected) != 0;
+                Color bg = sel ? pal.Accent : pal.InputBackground;
+                Color fg = sel ? Color.White : pal.Foreground;
+                using (var br = new SolidBrush(bg))
+                    e.Graphics.FillRectangle(br, e.Bounds);
 
-                var place = (TrayMenuPlacement)cmb.SelectedIndex;
-                switch (place)
+                if (lb.Items[e.Index] is not ZoneEntry entry)
+                    return;
+
+                float scale = ThemePalette.DpiScaleOverrideForTest ?? (form.DeviceDpi / 96f);
+                if (scale <= 0.1f) scale = 1f;
+
+                Color dotColor = !entry.Supported
+                    ? pal.MutedForeground
+                    : zone switch
+                    {
+                        TrayMenuPlacement.Main => ThemePalette.SuccessColor,
+                        TrayMenuPlacement.Extra => pal.Accent,
+                        _ => pal.MutedForeground
+                    };
+                if (sel) dotColor = Color.White;
+
+                int dotSz = Math.Max(6, (int)Math.Round(7f * scale));
+                int dotX = e.Bounds.Left + (int)Math.Round(6f * scale);
+                int dotY = e.Bounds.Top + (e.Bounds.Height - dotSz) / 2;
+                using (var dotBr = new SolidBrush(dotColor))
+                    e.Graphics.FillEllipse(dotBr, dotX, dotY, dotSz, dotSz);
+
+                string shortTag = !entry.Supported
+                    ? L.T("[✕]", "[✕]", "[✕]")
+                    : entry.Def.RequiresBackground && entry.Def.RequiresAdmin
+                        ? L.T("[Ф+А]", "[B+A]", "[后+管]")
+                        : entry.Def.RequiresBackground
+                            ? L.T("[Ф]", "[B]", "[后]")
+                            : entry.Def.RequiresAdmin
+                                ? L.T("[А]", "[A]", "[管]")
+                                : "";
+
+                using var tagFont = new Font("Segoe UI", Math.Max(9f, 10.5f * scale), FontStyle.Regular, GraphicsUnit.Pixel);
+                int tagW = shortTag.Length > 0
+                    ? TextRenderer.MeasureText(e.Graphics, shortTag, tagFont, Size.Empty, TextFormatFlags.NoPadding).Width + (int)Math.Round(8f * scale)
+                    : 0;
+
+                int textX = dotX + dotSz + (int)Math.Round(6f * scale);
+                int textW = Math.Max(20, e.Bounds.Right - textX - tagW - (int)Math.Round(4f * scale));
+                var textRect = new Rectangle(textX, e.Bounds.Top, textW, e.Bounds.Height);
+                Color textColor = !entry.Supported && !sel ? pal.MutedForeground : fg;
+                TextRenderer.DrawText(
+                    e.Graphics,
+                    ShortenSectionTitle(L.T(entry.Def.Ru, entry.Def.En, entry.Def.Zh)),
+                    lb.Font,
+                    textRect,
+                    textColor,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+                if (shortTag.Length > 0)
                 {
-                    case TrayMenuPlacement.Main:
-                        cMain++;
-                        dot.ForeColor = ThemePalette.SuccessColor;
-                        if (def.RequiresBackground) cBgActive++;
-                        break;
-                    case TrayMenuPlacement.Extra:
-                        cExtra++;
-                        dot.ForeColor = palette.Accent;
-                        if (def.RequiresBackground) cBgActive++;
-                        break;
-                    default:
-                        cHidden++;
-                        dot.ForeColor = palette.MutedForeground;
-                        break;
+                    var tagRect = new Rectangle(e.Bounds.Right - tagW - (int)Math.Round(3f * scale), e.Bounds.Top, tagW, e.Bounds.Height);
+                    Color tagColor = sel
+                        ? Color.White
+                        : !entry.Supported
+                            ? ThemePalette.DangerColor
+                            : entry.Def.RequiresBackground
+                                ? ThemePalette.WarningColor
+                                : pal.Accent;
+                    TextRenderer.DrawText(
+                        e.Graphics,
+                        shortTag,
+                        tagFont,
+                        tagRect,
+                        tagColor,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 }
-                badge.ForeColor = def.RequiresBackground
-                    ? ThemePalette.WarningColor
-                    : def.RequiresAdmin
-                        ? palette.Accent
-                        : palette.MutedForeground;
-            }
-            lblSummary.Text = L.T(
-                $"● Основное: {cMain}   •   ● Доп.: {cExtra}   •   ● Скрыто: {cHidden}   •   ⚡ Фоновых активно: {cBgActive}",
-                $"● Main: {cMain}   •   ● Extra: {cExtra}   •   ● Hidden: {cHidden}   •   ⚡ Background shown: {cBgActive}",
-                $"● 主菜单：{cMain}   •   ● 更多：{cExtra}   •   ● 隐藏：{cHidden}   •   ⚡ 已显示后台项：{cBgActive}");
+            };
+            return lb;
         }
 
-        void UpdateUnsupportedHeaderLabel(int visibleUnsupportedCount)
+        var lstMain = MakeZoneList(TrayMenuPlacement.Main, ThemePalette.ScalePadding(form, 0, 0, 5, 4));
+        var lstExtra = MakeZoneList(TrayMenuPlacement.Extra, ThemePalette.ScalePadding(form, 5, 0, 5, 4));
+        var lstHidden = MakeZoneList(TrayMenuPlacement.Hidden, ThemePalette.ScalePadding(form, 5, 0, 0, 4));
+
+        var mainBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Dock = DockStyle.Fill, Margin = ThemePalette.ScalePadding(form, 0, 2, 5, 0) };
+        var btnMainToExtra = new Button { Text = L.T("→ Ещё", "→ Extra", "→ 更多"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(form, 0, 0, 4, 2) };
+        var btnMainToHidden = new Button { Text = L.T("→ Скрыто", "→ Hidden", "→ 隐藏"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 2) };
+        mainBtns.Controls.AddRange([btnMainToExtra, btnMainToHidden]);
+
+        var extraBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Dock = DockStyle.Fill, Margin = ThemePalette.ScalePadding(form, 5, 2, 5, 0) };
+        var btnExtraToMain = new Button { Text = L.T("← Главное", "← Main", "← 主菜单"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(form, 0, 0, 4, 2) };
+        var btnExtraToHidden = new Button { Text = L.T("→ Скрыто", "→ Hidden", "→ 隐藏"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 2) };
+        extraBtns.Controls.AddRange([btnExtraToMain, btnExtraToHidden]);
+
+        var hiddenBtns = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Dock = DockStyle.Fill, Margin = ThemePalette.ScalePadding(form, 5, 2, 0, 0) };
+        var btnHiddenToMain = new Button { Text = L.T("← Главное", "← Main", "← 主菜单"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(form, 0, 0, 4, 2) };
+        var btnHiddenToExtra = new Button { Text = L.T("← Ещё", "← Extra", "← 更多"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 7, 2, 7, 2), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 2) };
+        hiddenBtns.Controls.AddRange([btnHiddenToMain, btnHiddenToExtra]);
+
+        zones.Controls.Add(lblMainHdr, 0, 0);
+        zones.Controls.Add(lblExtraHdr, 1, 0);
+        zones.Controls.Add(lblHiddenHdr, 2, 0);
+        zones.Controls.Add(lstMain, 0, 1);
+        zones.Controls.Add(lstExtra, 1, 1);
+        zones.Controls.Add(lstHidden, 2, 1);
+        zones.Controls.Add(mainBtns, 0, 2);
+        zones.Controls.Add(extraBtns, 1, 2);
+        zones.Controls.Add(hiddenBtns, 2, 2);
+        outer.Controls.Add(zones, 0, 3);
+        outer.Controls.Add(lblDetail, 0, 4);
+
+        void UpdateDetail(ListBox source)
         {
-            if (btnUnsupportedToggle is null)
+            if (source.SelectedItem is not ZoneEntry entry)
                 return;
-            string arrow = unsupportedExpanded ? "▾" : "▸";
-            btnUnsupportedToggle.Text = unsupportedExpanded
-                ? L.T($"{arrow} Не поддерживается на этом ноутбуке ({visibleUnsupportedCount}) — свернуть",
-                      $"{arrow} Not supported on this laptop ({visibleUnsupportedCount}) — collapse",
-                      $"{arrow} 当前机型不支持（{visibleUnsupportedCount}）— 点击收起")
-                : L.T($"{arrow} Не поддерживается на этом ноутбуке ({visibleUnsupportedCount}) — развернуть",
-                      $"{arrow} Not supported on this laptop ({visibleUnsupportedCount}) — expand",
-                      $"{arrow} 当前机型不支持（{visibleUnsupportedCount}）— 点击展开");
+            string req = entry.Supported
+                ? FormatRequirementTags(entry.Def)
+                : L.T($"[Не поддерживается: {entry.UnsupportedReason}]", $"[Unsupported: {entry.UnsupportedReason}]", $"[不支持：{entry.UnsupportedReason}]");
+            lblDetail.Text = $"{L.T(entry.Def.Ru, entry.Def.En, entry.Def.Zh)}  •  {GroupTitle(entry.Def.Group)}  {req}";
         }
 
-        void ApplyFilter()
+        void RefreshZones(string? selectId = null)
         {
             var mode = cmbFilter.SelectedIndex is >= 0 and <= 3
                 ? (ConstructorFilterMode)cmbFilter.SelectedIndex
                 : ConstructorFilterMode.All;
+            bool showUnsupported = chkShowUnsupported.Checked;
 
-            grid.SuspendLayout();
-            var visibleGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int unsupportedMatches = 0;
-            foreach (var (def, unsupportedReason, dot, name, badge, cmb) in rows)
+            int cMain = 0, cExtra = 0, cHidden = 0, cBgActive = 0, cUnsupported = 0;
+            foreach (var entry in entries)
             {
-                bool matches = MatchesFilter(def, mode);
-                if (unsupportedReason is null)
+                if (!entry.Supported) { cUnsupported++; continue; }
+                var p = placements.GetValueOrDefault(entry.Def.Id, entry.Def.DefaultPlacement);
+                switch (p)
                 {
-                    dot.Visible = matches;
-                    name.Visible = matches;
-                    badge.Visible = matches;
-                    cmb.Visible = matches;
-                    if (matches)
-                        visibleGroups.Add(def.Group);
-                }
-                else
-                {
-                    if (matches) unsupportedMatches++;
-                    bool show = matches && unsupportedExpanded;
-                    dot.Visible = show;
-                    name.Visible = show;
-                    badge.Visible = show;
-                    cmb.Visible = show;
+                    case TrayMenuPlacement.Main:
+                        cMain++;
+                        if (entry.Def.RequiresBackground) cBgActive++;
+                        break;
+                    case TrayMenuPlacement.Extra:
+                        cExtra++;
+                        if (entry.Def.RequiresBackground) cBgActive++;
+                        break;
+                    default:
+                        cHidden++;
+                        break;
                 }
             }
-            foreach (var (grpId, hdr) in groupHeaders)
-                hdr.Visible = visibleGroups.Contains(grpId);
-            if (btnUnsupportedToggle is not null)
-            {
-                btnUnsupportedToggle.Visible = unsupportedMatches > 0;
-                UpdateUnsupportedHeaderLabel(unsupportedMatches);
-            }
-            grid.ResumeLayout(true);
-        }
 
-        int rowComboWidth = 0;
-        using (var probeCombo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList })
-        {
-            probeCombo.Items.AddRange(placeLabels);
-            rowComboWidth = ThemePalette.MeasureComboWidth(probeCombo, form, 155);
-        }
+            lblMainHdr.Text = L.T($"● Главное ({cMain})", $"● Main ({cMain})", $"● 主菜单 ({cMain})");
+            lblExtraHdr.Text = L.T($"● Ещё ({cExtra})", $"● Extra ({cExtra})", $"● 更多 ({cExtra})");
+            lblHiddenHdr.Text = L.T($"● Скрыто ({cHidden})", $"● Hidden ({cHidden})", $"● 隐藏 ({cHidden})");
+            lblSummary.Text = L.T(
+                $"Главное: {cMain}   •   Ещё: {cExtra}   •   Скрыто: {cHidden}   •   ⚡ Фоновых активно: {cBgActive}"
+                + (cUnsupported > 0 ? $"   •   Не подд.: {cUnsupported}" : ""),
+                $"Main: {cMain}   •   Extra: {cExtra}   •   Hidden: {cHidden}   •   ⚡ Background shown: {cBgActive}"
+                + (cUnsupported > 0 ? $"   •   Unsupported: {cUnsupported}" : ""),
+                $"主菜单：{cMain}   •   更多：{cExtra}   •   隐藏：{cHidden}   •   ⚡ 已显示后台项：{cBgActive}"
+                + (cUnsupported > 0 ? $"   •   不支持：{cUnsupported}" : ""));
 
-        var supportedSections = new List<SectionDef>();
-        var unsupportedSections = new List<(SectionDef Sec, string Reason)>();
-        foreach (var sec in Sections)
-        {
-            string? reason = GetUnsupportedReason(sec.Id, support);
-            if (reason is null)
-                supportedSections.Add(sec);
-            else
-                unsupportedSections.Add((sec, reason));
-        }
+            chkShowUnsupported.Visible = cUnsupported > 0;
+            chkShowUnsupported.Text = L.T(
+                $"Не подд. ({cUnsupported})",
+                $"Unsupported ({cUnsupported})",
+                $"不支持 ({cUnsupported})");
 
-        string? lastGroup = null;
-        int row = 0;
-
-        void AddSectionRow(SectionDef sec, string? unsupportedReason)
-        {
-            bool supported = unsupportedReason is null;
-            var dot = new Label
+            void Fill(ListBox lb, TrayMenuPlacement target)
             {
-                Text = supported ? "●" : "✕",
-                Tag = "keep-color",
-                AutoSize = true,
-                Anchor = AnchorStyles.Left,
-                Margin = ThemePalette.ScalePadding(form, 4, 5, 0, 4)
-            };
-            var lbl = new Label
-            {
-                Text = L.T(sec.Ru, sec.En, sec.Zh),
-                Tag = supported ? null : "keep-color",
-                UseMnemonic = false,
-                AutoSize = true,
-                Anchor = AnchorStyles.Left,
-                Margin = ThemePalette.ScalePadding(form, 2, 5, 8, 4)
-            };
-            var badge = new Label
-            {
-                Text = unsupportedReason is not null
-                    ? L.T($"[Не подд.: {unsupportedReason}]", $"[Unsupported: {unsupportedReason}]", $"[不支持：{unsupportedReason}]")
-                    : FormatRequirementTags(sec),
-                Font = ThemePalette.SmallFont,
-                Tag = "keep-color",
-                AutoSize = true,
-                Anchor = AnchorStyles.Right,
-                Margin = ThemePalette.ScalePadding(form, 4, 6, 8, 4)
-            };
-            var cmb = new ComboBox
-            {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Width = rowComboWidth,
-                Enabled = supported,
-                Margin = ThemePalette.ScalePadding(form, 4, 2, 4, 2)
-            };
-            cmb.Items.AddRange(placeLabels);
-            cmb.SelectedIndex = supported
-                ? (int)current.GetValueOrDefault(sec.Id, sec.DefaultPlacement)
-                : (int)TrayMenuPlacement.Hidden;
-            cmb.SelectedIndexChanged += (_, _) => UpdateSummaryAndDots();
-            rows.Add((sec, unsupportedReason, dot, lbl, badge, cmb));
-
-            grid.Controls.Add(dot, 0, row);
-            grid.Controls.Add(lbl, 1, row);
-            grid.Controls.Add(badge, 2, row);
-            grid.Controls.Add(cmb, 3, row);
-            row++;
-        }
-
-        foreach (var sec in supportedSections)
-        {
-            if (sec.Group != lastGroup)
-            {
-                lastGroup = sec.Group;
-                var hdr = new Label
+                lb.BeginUpdate();
+                lb.Items.Clear();
+                foreach (var entry in entries)
                 {
-                    Text = GroupTitle(sec.Group),
-                    Font = ThemePalette.BoldFont,
-                    Tag = "accent",
-                    UseMnemonic = false,
-                    AutoSize = true,
-                    Margin = ThemePalette.ScalePadding(form, 2, row == 0 ? 2 : 10, 2, 4)
-                };
-                grid.Controls.Add(hdr, 0, row);
-                grid.SetColumnSpan(hdr, 4);
-                groupHeaders[sec.Group] = hdr;
-                row++;
+                    if (!MatchesFilter(entry.Def, mode))
+                        continue;
+                    if (!entry.Supported && !showUnsupported)
+                        continue;
+                    var p = entry.Supported ? placements.GetValueOrDefault(entry.Def.Id, entry.Def.DefaultPlacement) : TrayMenuPlacement.Hidden;
+                    if (p == target)
+                        lb.Items.Add(entry);
+                }
+                if (!string.IsNullOrEmpty(selectId))
+                {
+                    for (int i = 0; i < lb.Items.Count; i++)
+                    {
+                        if (lb.Items[i] is ZoneEntry ze && string.Equals(ze.Def.Id, selectId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            lb.SelectedIndex = i;
+                            break;
+                        }
+                    }
+                }
+                lb.EndUpdate();
             }
-            AddSectionRow(sec, null);
+
+            Fill(lstMain, TrayMenuPlacement.Main);
+            Fill(lstExtra, TrayMenuPlacement.Extra);
+            Fill(lstHidden, TrayMenuPlacement.Hidden);
         }
 
-        if (unsupportedSections.Count > 0)
+        void MoveSelected(ListBox source, TrayMenuPlacement destination)
         {
-            btnUnsupportedToggle = new Button
-            {
-                TextAlign = ContentAlignment.MiddleLeft,
-                Font = ThemePalette.SmallBoldFont,
-                AutoSize = true,
-                Padding = ThemePalette.ScalePadding(form, 8, 4, 10, 4),
-                Margin = ThemePalette.ScalePadding(form, 2, 12, 2, 4)
-            };
-            btnUnsupportedToggle.Click += (_, _) =>
-            {
-                unsupportedExpanded = !unsupportedExpanded;
-                ApplyFilter();
-            };
-            grid.Controls.Add(btnUnsupportedToggle, 0, row);
-            grid.SetColumnSpan(btnUnsupportedToggle, 4);
-            row++;
-
-            foreach (var (sec, reason) in unsupportedSections)
-                AddSectionRow(sec, reason);
+            var selected = source.SelectedItems.OfType<ZoneEntry>().Where(e => e.Supported).ToList();
+            if (selected.Count == 0)
+                return;
+            foreach (var entry in selected)
+                placements[entry.Def.Id] = destination;
+            RefreshZones(selected[^1].Def.Id);
         }
 
-        cmbFilter.SelectedIndexChanged += (_, _) => ApplyFilter();
+        btnMainToExtra.Click += (_, _) => MoveSelected(lstMain, TrayMenuPlacement.Extra);
+        btnMainToHidden.Click += (_, _) => MoveSelected(lstMain, TrayMenuPlacement.Hidden);
+        btnExtraToMain.Click += (_, _) => MoveSelected(lstExtra, TrayMenuPlacement.Main);
+        btnExtraToHidden.Click += (_, _) => MoveSelected(lstExtra, TrayMenuPlacement.Hidden);
+        btnHiddenToMain.Click += (_, _) => MoveSelected(lstHidden, TrayMenuPlacement.Main);
+        btnHiddenToExtra.Click += (_, _) => MoveSelected(lstHidden, TrayMenuPlacement.Extra);
 
-        grid.ResumeLayout(false);
-        scroll.Controls.Add(grid);
-        outer.Controls.Add(scroll, 0, 3);
+        lstMain.DoubleClick += (_, _) => MoveSelected(lstMain, TrayMenuPlacement.Extra);
+        lstExtra.DoubleClick += (_, _) => MoveSelected(lstExtra, TrayMenuPlacement.Main);
+        lstHidden.DoubleClick += (_, _) => MoveSelected(lstHidden, TrayMenuPlacement.Extra);
+
+        lstMain.SelectedIndexChanged += (_, _) => UpdateDetail(lstMain);
+        lstExtra.SelectedIndexChanged += (_, _) => UpdateDetail(lstExtra);
+        lstHidden.SelectedIndexChanged += (_, _) => UpdateDetail(lstHidden);
+
+        cmbFilter.SelectedIndexChanged += (_, _) => RefreshZones();
+        chkShowUnsupported.CheckedChanged += (_, _) => RefreshZones();
 
         var footer = new TableLayoutPanel
         {
@@ -1215,17 +1284,17 @@ internal static class TrayMenuVisibility
             Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 2)
         };
         tip.SetToolTip(btnHardwarePreset, L.T(
-            "Вернуть стандартную схему меню трея и скрыть неподдерживаемые функции (на моделях без dGPU выносит Turbo Boost и iGPU в основное меню).",
-            "Reset the tray menu to the default scheme and hide unsupported features (on laptops without a dGPU, promotes Turbo Boost and iGPU to the main menu).",
-            "恢复默认托盘菜单布局并隐藏不支持的功能（无独显机型会将睿频与核显移至主菜单）。"));
+            "Вернуть стандартную схему меню трея и скрыть неподдерживаемые функции.",
+            "Reset the tray menu to the default scheme and hide unsupported features.",
+            "恢复默认托盘菜单布局并隐藏不支持的功能。"));
         btnHardwarePreset.Click += (_, _) =>
         {
             var auto = HardwareCapabilities.BuildInitialMenuLayout(hwProfile);
-            foreach (var (def, unsupportedReason, _, _, _, cmb) in rows)
-                cmb.SelectedIndex = unsupportedReason is not null
-                    ? (int)TrayMenuPlacement.Hidden
-                    : (int)auto.GetValueOrDefault(def.Id, def.DefaultPlacement);
-            UpdateSummaryAndDots();
+            foreach (var entry in entries)
+                placements[entry.Def.Id] = entry.Supported
+                    ? auto.GetValueOrDefault(entry.Def.Id, entry.Def.DefaultPlacement)
+                    : TrayMenuPlacement.Hidden;
+            RefreshZones();
         };
         leftBtns.Controls.Add(btnHardwarePreset);
 
@@ -1256,41 +1325,48 @@ internal static class TrayMenuVisibility
 
         footer.Controls.Add(leftBtns, 0, 0);
         footer.Controls.Add(rightBtns, 1, 0);
-        outer.Controls.Add(footer, 0, 4);
+        outer.Controls.Add(footer, 0, 5);
 
         void SyncWrapWidths()
         {
             int outerW = Math.Max(ThemePalette.Scale(form, 320), outer.ClientSize.Width - ThemePalette.Scale(form, 8));
             lblHeaderInfo.MaximumSize = new Size(outerW, 0);
             lblSummary.MaximumSize = new Size(outerW, 0);
-            int scrollW = Math.Max(ThemePalette.Scale(form, 320),
-                scroll.ClientSize.Width - scroll.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - ThemePalette.Scale(form, 16));
-            int colDot = ThemePalette.Scale(form, 24);
-            int maxBadgeW = 0;
-            foreach (var (_, _, _, _, badge, _) in rows)
-                maxBadgeW = Math.Max(maxBadgeW, badge.PreferredSize.Width + badge.Margin.Horizontal);
-            int nameMaxW = Math.Max(ThemePalette.Scale(form, 180), scrollW - colDot - maxBadgeW - rowComboWidth - ThemePalette.Scale(form, 24));
-            foreach (var (_, _, _, lbl, _, _) in rows)
-                lbl.MaximumSize = new Size(nameMaxW, 0);
+            lblDetail.MaximumSize = new Size(outerW, 0);
         }
 
         form.Controls.Add(outer);
         form.AcceptButton = btnSave;
         form.CancelButton = btnCancel;
         ThemePalette.Apply(form);
-        UpdateSummaryAndDots();
-        ApplyFilter();
+        RefreshZones();
         ThemePalette.ClampFormToWorkingArea(form);
-        form.Shown += (_, _) => SyncWrapWidths();
+        form.Shown += (_, _) =>
+        {
+            SyncWrapWidths();
+            ThemePalette.EnsureFormFitsContent(form);
+            ThemePalette.ClampFormToWorkingArea(form);
+        };
         form.Resize += (_, _) => SyncWrapWidths();
+        form.DpiChanged += (_, _) =>
+        {
+            int nextRowH = Math.Max(22, ThemePalette.Scale(form, 24));
+            lstMain.ItemHeight = nextRowH;
+            lstExtra.ItemHeight = nextRowH;
+            lstHidden.ItemHeight = nextRowH;
+            SyncWrapWidths();
+            ThemePalette.Apply(form);
+            ThemePalette.EnsureFormFitsContent(form);
+            ThemePalette.ClampFormToWorkingArea(form);
+        };
 
         form.Tag = (Action)(() =>
         {
             var next = new Dictionary<string, TrayMenuPlacement>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (def, unsupportedReason, _, _, _, cmb) in rows)
-                next[def.Id] = unsupportedReason is not null
-                    ? TrayMenuPlacement.Hidden
-                    : (cmb.SelectedIndex is >= 0 and <= 2 ? (TrayMenuPlacement)cmb.SelectedIndex : def.DefaultPlacement);
+            foreach (var entry in entries)
+                next[entry.Def.Id] = entry.Supported
+                    ? placements.GetValueOrDefault(entry.Def.Id, entry.Def.DefaultPlacement)
+                    : TrayMenuPlacement.Hidden;
 
             SaveLayout(next);
             ExtendedTools.Notify(L.T("Конструктор меню трея сохранён.", "Tray menu layout saved.", "托盘菜单布局已保存。"));

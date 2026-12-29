@@ -10,29 +10,12 @@ namespace MagicTray;
 /// </summary>
 internal static class HubDialogs
 {
-    private const string SettingsPath = @"Software\MagicTray";
     private const string CompactModeValue = "HubCompactMode";
 
     internal static bool IsCompactMode
     {
-        get
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
-                return Convert.ToInt32(key?.GetValue(CompactModeValue, 0)) != 0;
-            }
-            catch { return false; }
-        }
-        set
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
-                key?.SetValue(CompactModeValue, value ? 1 : 0, RegistryValueKind.DWord);
-            }
-            catch { }
-        }
+        get => AppSettingsStore.GetBool(CompactModeValue, false);
+        set => AppSettingsStore.SetBool(CompactModeValue, value);
     }
 
     private sealed class HubBuilder
@@ -42,6 +25,8 @@ internal static class HubDialogs
         private readonly List<Control> _hintControls = [];
         private readonly Button _btnCompact;
         private bool _compact;
+        private Panel? _scroller;
+        private bool _isPrepared;
 
         internal HubBuilder(string windowTitle, string headerTitle)
         {
@@ -154,17 +139,27 @@ internal static class HubDialogs
                 Dock = DockStyle.Fill,
                 Tag = "card"
             };
-            flow.Controls.Add(new Label
+            card.SuspendLayout();
+            flow.SuspendLayout();
+            try
             {
-                Text = title,
-                Font = ThemePalette.BoldFont,
-                Tag = "accent",
-                AutoSize = true,
-                Margin = ThemePalette.ScalePadding(Form, 0, 0, 0, 6)
-            });
-            foreach (var c in controls)
-                flow.Controls.Add(c);
-            card.Controls.Add(flow);
+                flow.Controls.Add(new Label
+                {
+                    Text = title,
+                    Font = ThemePalette.BoldFont,
+                    Tag = "accent",
+                    AutoSize = true,
+                    Margin = ThemePalette.ScalePadding(Form, 0, 0, 0, 6)
+                });
+                foreach (var c in controls)
+                    flow.Controls.Add(c);
+                card.Controls.Add(flow);
+            }
+            finally
+            {
+                flow.ResumeLayout(false);
+                card.ResumeLayout(false);
+            }
             Root.Controls.Add(card);
             return card;
         }
@@ -194,31 +189,52 @@ internal static class HubDialogs
             Form.CancelButton = btnClose;
             Form.ResumeLayout(false);
             ThemePalette.Apply(Form);
+            _isPrepared = true;
+            Form.DpiChanged += (_, _) => ReflowWindowHeight();
             ApplyCompactState();
+            ReflowWindowHeight();
+            return Form;
+        }
+
+        internal void ReflowWindowHeight(Rectangle? workingAreaOverride = null)
+        {
+            if (!_isPrepared)
+                return;
 
             Form.PerformLayout();
-            var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            var wa = workingAreaOverride
+                ?? (Form.IsHandleCreated ? Screen.FromControl(Form).WorkingArea : Screen.FromPoint(Cursor.Position).WorkingArea);
             int maxW = (int)Math.Floor(wa.Width * 0.92);
             int maxH = (int)Math.Floor(wa.Height * 0.88);
             var pref = Root.PreferredSize;
-            int targetW = pref.Width + Form.Padding.Horizontal + (Form.Width - Form.ClientSize.Width);
-            int targetH = pref.Height + Form.Padding.Vertical + (Form.Height - Form.ClientSize.Height);
+            int chromeW = Math.Max(0, Form.Width - Form.ClientSize.Width);
+            int chromeH = Math.Max(0, Form.Height - Form.ClientSize.Height);
+            int targetW = pref.Width + Form.Padding.Horizontal + chromeW;
+            int targetH = pref.Height + Form.Padding.Vertical + chromeH;
             if (targetW > maxW || targetH > maxH)
             {
-                Form.Controls.Remove(Root);
-                Root.Dock = DockStyle.Top;
-                var scroller = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-                scroller.Controls.Add(Root);
-                Form.Controls.Add(scroller);
-                ThemePalette.Apply(scroller);
-                Form.AutoSize = false;
-                Form.FormBorderStyle = FormBorderStyle.Sizable;
+                if (_scroller is null)
+                {
+                    Form.Controls.Remove(Root);
+                    Root.Dock = DockStyle.Top;
+                    _scroller = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+                    _scroller.Controls.Add(Root);
+                    Form.Controls.Add(_scroller);
+                    ThemePalette.Apply(_scroller);
+                    Form.AutoSize = false;
+                    Form.FormBorderStyle = FormBorderStyle.Sizable;
+                }
                 Form.Size = new Size(
                     Math.Min(maxW, targetW + SystemInformation.VerticalScrollBarWidth),
                     Math.Min(maxH, targetH));
             }
+            else if (_scroller is not null)
+            {
+                Form.Size = new Size(
+                    Math.Min(maxW, targetW),
+                    Math.Min(maxH, targetH));
+            }
             ThemePalette.ClampFormToWorkingArea(Form);
-            return Form;
         }
 
         internal void ShowAndCleanup()
@@ -243,6 +259,7 @@ internal static class HubDialogs
                 TextFormatFlags.SingleLine);
             _btnCompact.MinimumSize = new Size(compactSize.Width + _btnCompact.Padding.Horizontal + ThemePalette.Scale(Form, 8), 0);
             Form.ResumeLayout(true);
+            ReflowWindowHeight();
         }
     }
 
@@ -255,14 +272,31 @@ internal static class HubDialogs
         Action updateTrayIcon,
         Action<string> notify)
     {
-        var hw = HardwareCapabilities.Current;
+        var hub = CreatePerformanceHubCore(profiles, updateTrayIcon, notify, hwOverride: null);
+        hub.ShowAndCleanup();
+    }
+
+    internal static Form BuildPerformanceHubForTest(
+        SystemProfileService profiles,
+        HardwareProfile? hwOverride = null)
+        => CreatePerformanceHubCore(profiles, () => { }, _ => { }, hwOverride).PrepareFormForDisplay();
+
+    private static HubBuilder CreatePerformanceHubCore(
+        SystemProfileService profiles,
+        Action updateTrayIcon,
+        Action<string> notify,
+        HardwareProfile? hwOverride)
+    {
+        var hw = hwOverride ?? HardwareCapabilities.Current;
         var hub = new HubBuilder(
             L.T("MagicTray — Центр производительности и графики", "MagicTray — Performance & Graphics Hub", "MagicTray — 性能与图形中心"),
             L.T("Производительность, CPU, GPU и профили", "Performance, CPU, GPU & Profiles", "性能、CPU、GPU 与配置"));
 
+        Action? syncCpuIgpuUi = null;
+
         // --- Быстрые профили (компактный выбор + подсказка при наведении) ---
         var snap = profiles.GetProfilesSnapshot();
-        var profTip = new ToolTip
+        var profTip = new ThemePalette.WrappedToolTip
         {
             AutoPopDelay = 12000,
             InitialDelay = 200,
@@ -330,6 +364,7 @@ internal static class HubDialogs
             {
                 profiles.ApplyProfileSlot(idx);
                 PopulateProfileCombo(idx);
+                syncCpuIgpuUi?.Invoke();
             }
         };
 
@@ -346,6 +381,7 @@ internal static class HubDialogs
             int curIdx = cmbProfiles.SelectedIndex;
             profiles.ResetActiveProfile();
             PopulateProfileCombo(curIdx);
+            syncCpuIgpuUi?.Invoke();
         };
 
         var btnEditProf = new Button
@@ -361,6 +397,7 @@ internal static class HubDialogs
             profiles.ShowManagerDialog();
             snap = profiles.GetProfilesSnapshot();
             PopulateProfileCombo(profiles.ActiveSlot >= 0 ? profiles.ActiveSlot : curIdx);
+            syncCpuIgpuUi?.Invoke();
         };
         profFlow.Controls.AddRange([cmbProfiles, btnApplyProf, btnResetProf, btnEditProf]);
 
@@ -545,7 +582,21 @@ internal static class HubDialogs
         }
 
         // --- Процессор (Turbo Boost) + Встроенная графика (iGPU) ---
-        var cpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 4) };
+        int cpuSectionMaxW = ThemePalette.Scale(hub.Form, 540);
+        bool syncingCpuIgpu = false;
+        var lblPerfProfileNote = new Label
+        {
+            Name = "lblPerfHubProfileOverrideNote",
+            AutoSize = true,
+            UseMnemonic = false,
+            Font = ThemePalette.SmallFont,
+            Tag = "accent",
+            MaximumSize = new Size(cpuSectionMaxW, 0),
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 6),
+            Visible = false
+        };
+
+        var cpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(cpuSectionMaxW, 0), Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 4) };
         cpuRow.Controls.Add(new Label { Text = L.T("CPU Turbo Boost:", "CPU Turbo Boost:", "CPU 睿频："), AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 8, 0) });
         var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         cmbTurbo.Items.AddRange(new object[]
@@ -555,21 +606,23 @@ internal static class HubDialogs
             L.T("Мягкий (Efficient Enabled)", "Efficient Enabled", "高效节能模式"),
             L.T("Отключён (макс. тишина / батарея)", "Disabled (max quiet / battery)", "完全关闭（最静音/续航）")
         });
-        cmbTurbo.Width = ThemePalette.MeasureComboWidth(cmbTurbo, hub.Form, 260);
-        cmbTurbo.SelectedIndex = (int)GpuController.TurboBoostMode;
+        cmbTurbo.Width = Math.Min(ThemePalette.MeasureComboWidth(cmbTurbo, hub.Form, 260), cpuSectionMaxW);
+        cmbTurbo.SelectedIndex = (int)GpuController.CurrentEffectiveTurboBoostMode;
         cmbTurbo.SelectedIndexChanged += (_, _) =>
         {
+            if (syncingCpuIgpu) return;
             if (cmbTurbo.SelectedIndex is >= 0 and <= 3)
             {
                 var mode = (GpuController.CpuTurboMode)cmbTurbo.SelectedIndex;
                 GpuController.TurboBoostMode = mode;
                 GpuController.ApplyTurboBoostPolicy();
                 notify(GpuController.GetTurboBoostModeToast(mode, GpuController.AutoPowerModeEnabled));
+                syncCpuIgpuUi?.Invoke();
             }
         };
         cpuRow.Controls.Add(cmbTurbo);
 
-        var igpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        var igpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(cpuSectionMaxW, 0) };
         igpuRow.Controls.Add(new Label
         {
             Text = hw.IgpuVendor == IntegratedGpuVendor.Amd
@@ -585,10 +638,11 @@ internal static class HubDialogs
             L.T("Сбалансированный", "Balanced", "平衡"),
             L.T("Экономия батареи", "Max battery", "最长续航")
         });
-        cmbIgpu.Width = ThemePalette.MeasureComboWidth(cmbIgpu, hub.Form, 200);
+        cmbIgpu.Width = Math.Min(ThemePalette.MeasureComboWidth(cmbIgpu, hub.Form, 200), cpuSectionMaxW);
         cmbIgpu.SelectedIndex = (int)GpuController.CurrentEffectiveIgpuPowerMode;
         cmbIgpu.SelectedIndexChanged += (_, _) =>
         {
+            if (syncingCpuIgpu) return;
             if (cmbIgpu.SelectedIndex is >= 0 and <= 2)
             {
                 var mode = (GpuController.IntegratedGpuPowerMode)cmbIgpu.SelectedIndex;
@@ -597,11 +651,48 @@ internal static class HubDialogs
                     $"Встроенная графика: {GpuController.GetIgpuModeLabel(mode)}.",
                     $"Integrated GPU: {GpuController.GetIgpuModeLabel(mode)}.",
                     $"核显模式：{GpuController.GetIgpuModeLabel(mode)}。"));
+                syncCpuIgpuUi?.Invoke();
             }
         };
         igpuRow.Controls.Add(cmbIgpu);
 
-        var igpuExtraControls = new List<Control> { cpuRow, igpuRow };
+        syncCpuIgpuUi = () =>
+        {
+            if (hub.Form.IsDisposed) return;
+            syncingCpuIgpu = true;
+            try
+            {
+                int turboIdx = (int)GpuController.CurrentEffectiveTurboBoostMode;
+                if (cmbTurbo.SelectedIndex != turboIdx)
+                    cmbTurbo.SelectedIndex = turboIdx;
+
+                int igpuIdx = (int)GpuController.CurrentEffectiveIgpuPowerMode;
+                if (cmbIgpu.SelectedIndex != igpuIdx)
+                    cmbIgpu.SelectedIndex = igpuIdx;
+
+                int slot = profiles.ActiveSlot;
+                if (slot >= 0)
+                {
+                    var latest = profiles.GetProfilesSnapshot();
+                    string profName = slot < latest.Count ? latest[slot].Name : $"#{slot + 1}";
+                    lblPerfProfileNote.Text = TrayCommandPopup.FormatActiveProfileOverrideNote(profName, GpuController.CurrentEffectiveCpuMaxFreqMhz);
+                    lblPerfProfileNote.Visible = true;
+                    TrayCommandPopup.ApplyWrappedNoteLayout(lblPerfProfileNote, cpuSectionMaxW, ThemePalette.Scale(hub.Form, 2));
+                }
+                else
+                {
+                    lblPerfProfileNote.Visible = false;
+                    TrayCommandPopup.ApplyWrappedNoteLayout(lblPerfProfileNote, cpuSectionMaxW, 0);
+                }
+            }
+            finally
+            {
+                syncingCpuIgpu = false;
+            }
+        };
+        syncCpuIgpuUi();
+
+        var igpuExtraControls = new List<Control> { lblPerfProfileNote, cpuRow, igpuRow };
         string hubIgpuMem = GpuController.FormatIntegratedGpuMemorySummary(GpuController.GetIntegratedGpuMemoryInfo());
         if (!string.IsNullOrEmpty(hubIgpuMem))
             igpuExtraControls.Add(hub.MakeHint(hubIgpuMem));
@@ -617,6 +708,16 @@ internal static class HubDialogs
             btnHubIgpuApp.Click += (_, _) => GpuController.TryLaunchIntegratedGpuControlApp(hubIgpuApp);
             igpuExtraControls.Add(btnHubIgpuApp);
         }
+        var btnHubBench = new Button
+        {
+            Name = "btnPerfHubCpuGpuBenchmark",
+            Text = L.T("🚀 Бенчмарк CPU / GPU…", "🚀 CPU / GPU Benchmark…", "🚀 CPU / GPU 基准测试…"),
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(hub.Form, 8, 3, 8, 3),
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 2, 0, 4)
+        };
+        btnHubBench.Click += (_, _) => LaptopCheckupWizardForm.ShowDialog(hub.Form, notify, initialStep: 4);
+        igpuExtraControls.Add(btnHubBench);
         igpuExtraControls.Add(hub.MakeHint(L.T(
             $"Совет для игр: режим «Игровой (≤{GpuController.CurrentGamingCapGhzLabel} ГГц)» снижает нагрев процессора и отдаёт общий теплопакет видеокарте (как RTX, так и встроенной Intel Arc / AMD Radeon).",
             $"Gaming tip: \"Gaming cap (≤{GpuController.CurrentGamingCapGhzLabel} GHz)\" reduces CPU heat and frees shared TDP for the GPU (both RTX and integrated Intel Arc / AMD Radeon).",
@@ -769,6 +870,14 @@ internal static class HubDialogs
             cbDgpu.Click += async (_, _) =>
             {
                 bool target = cbDgpu.Checked;
+                if (!target && !GpuController.HasActiveIntegratedGpu())
+                {
+                    cbDgpu.Checked = true;
+                    MessageBox.Show(
+                        GpuController.GetNoActiveIntegratedGpuReason(),
+                        "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
                 if (!target && GpuController.HasMonitorOnNvidia())
                 {
                     cbDgpu.Checked = true;
@@ -884,7 +993,106 @@ internal static class HubDialogs
                     "超频不增加电压且重启后自动恢复。若独显已连接外接显示器，将禁止关闭。开启帧生成 (DLSS / FSR FG) 时请勿启用 FPS 上限。")));
         }
 
-        hub.ShowAndCleanup();
+        return hub;
+    }
+
+    internal static void ShowCpuTurboBoostDialog(IWin32Window? owner, Action<string>? notify = null)
+    {
+        var hw = HardwareCapabilities.Current;
+        var hub = new HubBuilder(
+            L.T("MagicTray — Настройки CPU / Turbo Boost", "MagicTray — CPU / Turbo Boost Settings", "MagicTray — CPU / 睿频设置"),
+            L.T("Процессор, режим BIOS и встроенная графика", "Processor, BIOS mode & integrated GPU", "处理器、BIOS 模式与核显"));
+
+        if (hw.SupportsHonorWinModes)
+        {
+            var biosFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+            var active = HardwareSettings.ActiveBiosPowerModeCode;
+            foreach (var (code, label) in new (byte Code, string Label)[]
+            {
+                (0, L.T("Умный", "Smart", "智能")),
+                (1, L.T("Производительный", "Performance", "性能")),
+                (4, "HUNTER")
+            })
+            {
+                byte capCode = code;
+                var b = new Button
+                {
+                    Text = label,
+                    Tag = active == capCode ? "primary" : null,
+                    AutoSize = true,
+                    Padding = ThemePalette.ScalePadding(hub.Form, 10, 3, 10, 3),
+                    Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 6, 3)
+                };
+                b.Click += (_, _) =>
+                {
+                    if (BiosPowerModeController.TrySetRawMode(capCode))
+                        notify?.Invoke(L.T($"Режим BIOS: {label}", $"BIOS mode: {label}", $"BIOS 模式：{label}"));
+                };
+                biosFlow.Controls.Add(b);
+            }
+            hub.AddSection(L.T("Режим мощности BIOS", "BIOS Power Mode", "BIOS 性能模式"), biosFlow);
+        }
+
+        int cpuDlgMaxW = ThemePalette.Scale(hub.Form, 520);
+        var cpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(cpuDlgMaxW, 0), Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 4) };
+        cpuRow.Controls.Add(new Label { Text = "CPU Turbo Boost:", AutoSize = true, Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 8, 0) });
+        var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        cmbTurbo.Items.AddRange(new object[]
+        {
+            L.T("Включён (стандартный)", "Enabled (standard)", "开启（标准）"),
+            L.T($"Игровой (до {GpuController.CurrentGamingCapGhzLabel} ГГц)", $"Gaming cap (≤{GpuController.CurrentGamingCapGhzLabel} GHz)", $"游戏限频（≤{GpuController.CurrentGamingCapGhzLabel} GHz）"),
+            L.T("Мягкий (Efficient Enabled)", "Efficient Enabled", "高效节能"),
+            L.T("Отключён (тишина / батарея)", "Disabled (quiet / battery)", "完全关闭")
+        });
+        cmbTurbo.Width = Math.Min(ThemePalette.MeasureComboWidth(cmbTurbo, hub.Form, 240), cpuDlgMaxW);
+        cmbTurbo.SelectedIndex = (int)GpuController.CurrentEffectiveTurboBoostMode;
+        cmbTurbo.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmbTurbo.SelectedIndex is >= 0 and <= 3)
+            {
+                var mode = (GpuController.CpuTurboMode)cmbTurbo.SelectedIndex;
+                GpuController.TurboBoostMode = mode;
+                GpuController.ApplyTurboBoostPolicy();
+                notify?.Invoke(GpuController.GetTurboBoostModeToast(mode, GpuController.AutoPowerModeEnabled));
+            }
+        };
+        cpuRow.Controls.Add(cmbTurbo);
+
+        var igpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(cpuDlgMaxW, 0) };
+        igpuRow.Controls.Add(new Label
+        {
+            Text = L.T("Встроенная графика (iGPU):", "Integrated GPU (iGPU):", "核显功耗模式："),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 8, 0)
+        });
+        var cmbIgpu = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        cmbIgpu.Items.AddRange(new object[]
+        {
+            L.T("Макс. производительность", "Max performance", "最高性能"),
+            L.T("Сбалансированный", "Balanced", "平衡"),
+            L.T("Экономия батареи", "Max battery", "最长续航")
+        });
+        cmbIgpu.Width = Math.Min(ThemePalette.MeasureComboWidth(cmbIgpu, hub.Form, 200), cpuDlgMaxW);
+        cmbIgpu.SelectedIndex = (int)GpuController.CurrentEffectiveIgpuPowerMode;
+        cmbIgpu.SelectedIndexChanged += (_, _) =>
+        {
+            if (cmbIgpu.SelectedIndex is >= 0 and <= 2)
+            {
+                var mode = (GpuController.IntegratedGpuPowerMode)cmbIgpu.SelectedIndex;
+                GpuController.ApplyIntegratedGpuPowerMode(mode, persist: true);
+                notify?.Invoke(L.T(
+                    $"Встроенная графика: {GpuController.GetIgpuModeLabel(mode)}.",
+                    $"Integrated GPU: {GpuController.GetIgpuModeLabel(mode)}.",
+                    $"核显模式：{GpuController.GetIgpuModeLabel(mode)}。"));
+            }
+        };
+        igpuRow.Controls.Add(cmbIgpu);
+
+        hub.AddSection(L.T("Процессор и графика", "CPU & Integrated GPU", "处理器与核显"), cpuRow, igpuRow);
+        ThemePalette.Apply(hub.Form);
+        ThemePalette.ClampFormToWorkingArea(hub.Form);
+        IWin32Window? safeOwner = ThemePalette.ResolveSafeOwner(owner);
+        _ = ThemePalette.ShowDialogSafe(hub.Form, safeOwner);
     }
 
     // =========================================================================
@@ -1349,7 +1557,18 @@ internal static class HubDialogs
     // 3. Хаб «Экран и цвет»
     // =========================================================================
 
+    internal static Form BuildDisplayHubForTest() => CreateDisplayHubForm(_ => { });
+
     internal static void ShowDisplayHub(Action<string> notify)
+    {
+        var hub = CreateDisplayHubBuilder(notify);
+        hub.ShowAndCleanup();
+    }
+
+    private static Form CreateDisplayHubForm(Action<string> notify)
+        => CreateDisplayHubBuilder(notify).PrepareFormForDisplay();
+
+    private static HubBuilder CreateDisplayHubBuilder(Action<string> notify)
     {
         var hub = new HubBuilder(
             L.T("MagicTray — Центр экрана и цвета", "MagicTray — Display & Color Hub", "MagicTray — 屏幕与色彩中心"),
@@ -1374,6 +1593,8 @@ internal static class HubDialogs
             btn.Click += (_, _) =>
             {
                 int applied = GpuController.SetDisplayRefreshRateExact(target);
+                if (applied > 0)
+                    AppProfileService.NotifyManualRefreshRateSelected(applied);
                 HubBuilder.RefreshGroupHighlight(hzButtons, btn);
                 notify(L.T($"Частота экрана: {applied} Гц.", $"Display refresh rate: {applied} Hz.", $"屏幕刷新率：{applied} Hz。"));
             };
@@ -1529,7 +1750,7 @@ internal static class HubDialogs
                 };
                 btnAddCustom.Click += (_, _) =>
                 {
-                    ExtendedTools.DisplayColorManager.AddCustomProfileInteractive();
+                    ExtendedTools.DisplayColorManager.AddCustomProfileInteractive(hub.Form);
                     RebuildUserColorList();
                 };
                 userColorFlow.Controls.Add(btnAddCustom);
@@ -1552,6 +1773,141 @@ internal static class HubDialogs
                     "sRGB removes oversaturation on wide-gamut panels; DCI-P3 is for movies; Notebookcheck is calibrated for 16\" Honor (LHC90E2). All your custom .icc/.icm profiles are listed below.",
                     "sRGB 适合广色域屏幕防过饱和；DCI-P3 适合影音；Notebookcheck 针对 16 英寸荣耀屏校色。下方列出所有自定义 .icc/.icm 配置。")
                 : panelLabel));
+
+        // --- Тон экрана (цветовая температура) и Автотон ---
+        bool hdrActive = ExtendedTools.DisplayColorManager.IsBuiltInHdrActive();
+        bool alsAvailable = AmbientLightSensor.IsSensorAvailable();
+        int currentKelvin = DisplayColorToneController.EffectiveKelvin;
+        bool autoToneOn = HardwareSettings.DisplayAutoToneEnabled;
+
+        var tonePresetFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        var toneButtons = new List<Button>();
+        var trkKelvin = new TrackBar
+        {
+            Minimum = DisplayColorToneController.MinKelvin,
+            Maximum = DisplayColorToneController.MaxKelvin,
+            TickFrequency = 500,
+            SmallChange = 100,
+            LargeChange = 250,
+            Value = Math.Clamp(currentKelvin, DisplayColorToneController.MinKelvin, DisplayColorToneController.MaxKelvin),
+            Enabled = !hdrActive,
+            AutoSize = false,
+            Size = new Size(ThemePalette.Scale(hub.Form, 260), ThemePalette.Scale(hub.Form, 32)),
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 2, 8, 0)
+        };
+        var lblKelvin = new Label
+        {
+            Text = $"{trkKelvin.Value} K",
+            Font = ThemePalette.BoldFont,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = ThemePalette.ScalePadding(hub.Form, 2, 8, 0, 0)
+        };
+        bool syncingTone = false;
+
+        Button AddTonePresetBtn(string label, int kelvin)
+        {
+            var b = new Button
+            {
+                Text = label,
+                Enabled = !hdrActive,
+                Tag = !autoToneOn && Math.Abs(currentKelvin - kelvin) < 100 ? "primary" : null,
+                AutoSize = true,
+                Padding = new Padding(9, 3, 9, 3),
+                Margin = new Padding(0, 0, 6, 4)
+            };
+            b.Click += (_, _) =>
+            {
+                syncingTone = true;
+                try
+                {
+                    trkKelvin.Value = kelvin;
+                    lblKelvin.Text = $"{kelvin} K";
+                }
+                finally { syncingTone = false; }
+                DisplayColorToneController.SetManualKelvin(kelvin, notify);
+                HubBuilder.RefreshGroupHighlight(toneButtons, b);
+            };
+            toneButtons.Add(b);
+            tonePresetFlow.Controls.Add(b);
+            return b;
+        }
+
+        var btnCool = AddTonePresetBtn(L.T("Холодный (~7500K)", "Cool (~7500K)", "冷色调 (~7500K)"), DisplayColorToneController.CoolKelvin);
+        var btnStd = AddTonePresetBtn(L.T("Стандарт (6500K)", "Standard (6500K)", "标准 (6500K)"), DisplayColorToneController.StandardKelvin);
+        var btnWarm = AddTonePresetBtn(L.T("Тёплый (~5500K)", "Warm (~5500K)", "暖色调 (~5500K)"), DisplayColorToneController.WarmKelvin);
+
+        var cbAutoTone = new CheckBox
+        {
+            Text = L.T("Автотон (по датчику освещённости)", "Auto-Tone (follow ambient light sensor)", "自动色温（跟随环境光传感器）"),
+            Checked = autoToneOn,
+            Enabled = !hdrActive && alsAvailable,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 4, 0, 2)
+        };
+        cbAutoTone.Click += (_, _) =>
+        {
+            bool applied = DisplayColorToneController.Instance.SetAutoToneEnabled(cbAutoTone.Checked, notify);
+            if (!applied)
+                cbAutoTone.Checked = HardwareSettings.DisplayAutoToneEnabled;
+            int eff = DisplayColorToneController.EffectiveKelvin;
+            syncingTone = true;
+            try
+            {
+                trkKelvin.Value = Math.Clamp(eff, trkKelvin.Minimum, trkKelvin.Maximum);
+                lblKelvin.Text = $"{trkKelvin.Value} K";
+            }
+            finally { syncingTone = false; }
+            Button? match = cbAutoTone.Checked ? null : (Math.Abs(eff - DisplayColorToneController.CoolKelvin) < 100 ? btnCool : (Math.Abs(eff - DisplayColorToneController.WarmKelvin) < 100 ? btnWarm : (Math.Abs(eff - DisplayColorToneController.StandardKelvin) < 100 ? btnStd : null)));
+            HubBuilder.RefreshGroupHighlight(toneButtons, match);
+        };
+
+        trkKelvin.Scroll += (_, _) =>
+        {
+            if (syncingTone)
+                return;
+            int k = ((int)Math.Round(trkKelvin.Value / 50.0)) * 50;
+            lblKelvin.Text = $"{k} K";
+            if (cbAutoTone.Checked)
+                cbAutoTone.Checked = false;
+            DisplayColorToneController.SetManualKelvin(k, notify: null, silent: true);
+            Button? match = Math.Abs(k - DisplayColorToneController.CoolKelvin) < 50 ? btnCool
+                : Math.Abs(k - DisplayColorToneController.StandardKelvin) < 50 ? btnStd
+                : Math.Abs(k - DisplayColorToneController.WarmKelvin) < 50 ? btnWarm
+                : null;
+            HubBuilder.RefreshGroupHighlight(toneButtons, match);
+        };
+
+        var toneSliderRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 2, 0, 2)
+        };
+        toneSliderRow.Controls.AddRange([trkKelvin, lblKelvin]);
+
+        string toneHint = hdrActive
+            ? L.T(
+                "На встроенном экране включён HDR — настройка тона работает только в режиме SDR.",
+                "HDR is active on the built-in display — color temperature works in SDR mode only.",
+                "内置屏幕已开启 HDR，色温调节仅支持 SDR 模式。")
+            : alsAvailable
+                ? L.T(
+                    "Регулирует баланс белого встроенного экрана отдельно от цветовых профилей sRGB/DCI-P3. Автотон использует цветной датчик (если поддерживается) или адаптивную кривую по освещённости (lux).",
+                    "Adjusts the built-in panel white balance separately from sRGB/DCI-P3 profiles. Auto-Tone uses a true color sensor when supported, or an adaptive lux curve otherwise.",
+                    "独立于 sRGB/DCI-P3 配置调节内置屏幕白平衡。自动色温支持色温传感器或按环境光（lux）自适应调节。")
+                : L.T(
+                    "Регулирует баланс белого встроенного экрана отдельно от цветовых профилей sRGB/DCI-P3. Датчик освещённости не обнаружен — доступен ручной режим.",
+                    "Adjusts the built-in panel white balance separately from sRGB/DCI-P3 profiles. No ambient light sensor detected — manual mode only.",
+                    "独立于 sRGB/DCI-P3 配置调节内置屏幕白平衡。未检测到环境光传感器，仅支持手动调节。");
+
+        hub.AddSection(
+            L.T("Тон экрана и Автотон", "Color Temperature & Auto-Tone", "屏幕色温与自动色温"),
+            tonePresetFlow,
+            toneSliderRow,
+            cbAutoTone,
+            hub.MakeHint(toneHint));
 
         // --- Комфорт и встроенный экран ---
         var extraFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
@@ -1616,17 +1972,58 @@ internal static class HubDialogs
                 "• “开关内置屏幕”（外接/远程）：连接外接/虚拟屏幕时通过 Windows 关闭笔记本内屏；单屏时自动降级为黑屏遮罩。\n" +
                 "• “黑屏遮罩”：黑色覆盖并将亮度降至 0% 但不休眠（音乐/下载/远程继续）。按任意键或点击鼠标退出（亮度自动恢复）。")));
 
-        hub.ShowAndCleanup();
+        return hub;
     }
 
     // =========================================================================
     // 4. Хаб «Питание, батарея и крышка»
     // =========================================================================
 
+    internal static Form BuildPowerHubForTest(
+        string? autoProcessListOverride = null,
+        bool? expandAutoProcessesOverride = null)
+    {
+        var tempKeepAwake = new KeepAwakeService(
+            notify: null,
+            setExecutionState: _ => { },
+            suspendAction: () => { },
+            getAutoProcessEnabled: () => false,
+            getAutoProcessList: () => autoProcessListOverride ?? "qbittorrent.exe, 7z.exe, ffmpeg.exe",
+            getRunningProcessNames: () => [],
+            isActiveConsoleSession: () => true);
+        var form = CreatePowerAndBatteryHubForm(
+            batteryProtection: null,
+            tempKeepAwake,
+            _ => { },
+            isTestMode: true,
+            autoProcessListOverride: autoProcessListOverride,
+            expandAutoProcessesOverride: expandAutoProcessesOverride);
+        form.Disposed += (_, _) => tempKeepAwake.Dispose();
+        return form;
+    }
+
     internal static void ShowPowerAndBatteryHub(
         BatteryProtectionService batteryProtection,
         KeepAwakeService keepAwake,
-        Action<string> notify)
+        Action<string> notify,
+        bool? expandAutoProcessesOverride = null)
+    {
+        using var form = CreatePowerAndBatteryHubForm(
+            batteryProtection,
+            keepAwake,
+            notify,
+            isTestMode: false,
+            expandAutoProcessesOverride: expandAutoProcessesOverride);
+        form.ShowDialog();
+    }
+
+    private static Form CreatePowerAndBatteryHubForm(
+        BatteryProtectionService? batteryProtection,
+        KeepAwakeService keepAwake,
+        Action<string> notify,
+        bool isTestMode,
+        string? autoProcessListOverride = null,
+        bool? expandAutoProcessesOverride = null)
     {
         var hw = HardwareCapabilities.Current;
         var hub = new HubBuilder(
@@ -1692,6 +2089,16 @@ internal static class HubDialogs
             };
             batFlow.Controls.Add(btnOnce);
 
+            var btnBatCard = new Button
+            {
+                Text = L.T("Карточка батареи…", "Battery card…", "电池详情…"),
+                AutoSize = true,
+                Padding = new Padding(8, 3, 8, 3),
+                Margin = new Padding(6, 0, 0, 4)
+            };
+            btnBatCard.Click += (_, _) => BatteryCardDialog.Show(hub.Form, notify);
+            batFlow.Controls.Add(btnBatCard);
+
             hub.AddSection(
                 L.T("Ограничение заряда аккумулятора (BIOS)", "Battery Charge Limit (BIOS)", "电池充电限制 (BIOS)"),
                 batFlow,
@@ -1749,10 +2156,12 @@ internal static class HubDialogs
 
         var cbRemote = new CheckBox
         {
-            Text = L.T("Режим удалённой работы (не засыпать при закрытии крышки от сети)", "Remote work mode (stay awake when lid closed on AC)", "远程工作模式（插电合盖不休眠）"),
+            Text = ExtendedTools.RemoteWorkMode.IsPausedByBatterySaver
+                ? L.T("Режим удалённой работы (на паузе — автоэкономия от батареи)", "Remote work mode (paused by Auto Battery Saver)", "远程工作模式（自动省电暂停中）")
+                : L.T("Режим удалённой работы (не засыпать при закрытии крышки от сети)", "Remote work mode (stay awake when lid closed on AC)", "远程工作模式（插电合盖不休眠）"),
             Checked = ExtendedTools.RemoteWorkMode.IsEnabled,
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 4)
+            Margin = new Padding(0, 0, 0, 2)
         };
         cbRemote.CheckedChanged += (_, _) =>
         {
@@ -1760,7 +2169,19 @@ internal static class HubDialogs
                 ExtendedTools.RemoteWorkMode.Toggle();
         };
 
-        lidFlow.Controls.AddRange([cbLidWake, cbRemote]);
+        var cbPauseRemoteOnSaver = new CheckBox
+        {
+            Text = L.T("Приостанавливать при автоэкономии от батареи", "Pause during Auto Battery Saver on battery", "电池自动省电期间自动暂停"),
+            Checked = GpuController.AutoPowerPauseRemoteWork,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(hub.Form, 20, 0, 0, 4)
+        };
+        cbPauseRemoteOnSaver.CheckedChanged += (_, _) =>
+        {
+            GpuController.AutoPowerPauseRemoteWork = cbPauseRemoteOnSaver.Checked;
+        };
+
+        lidFlow.Controls.AddRange([cbLidWake, cbRemote, cbPauseRemoteOnSaver]);
 
         if (hw.HasHonorWmi && HardwareSettings.ChargeTurboSupported != false)
         {
@@ -1803,7 +2224,7 @@ internal static class HubDialogs
                 "开盖与快充选项写入 BIOS/Windows，无需后台程序。「远程工作模式」仅在插电时生效（拔掉电源合盖仍会正常休眠）。")));
 
         // --- Уснуть через... ---
-        var sleepFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        var sleepFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
         var sleepButtons = new List<(Button Btn, TimeSpan? Duration, bool IsOff, bool IsCustom)>();
 
         void RefreshSleepButtons()
@@ -1860,18 +2281,231 @@ internal static class HubDialogs
         AddSleepBtn(L.T("Своё время...", "Custom time...", "自定义时间..."), null, isCustom: true);
         RefreshSleepButtons();
 
+        var sleepOpts = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 6, 0, 0) };
+        var cbKeepDisplay = new CheckBox
+        {
+            Text = L.T("Не гасить экран во время таймера", "Keep display on while timer is active", "倒计时期间保持屏幕常亮"),
+            Checked = HardwareSettings.KeepAwakeKeepDisplayOn,
+            AutoSize = true
+        };
+        var cbAllowOffLocked = new CheckBox
+        {
+            Text = L.T("Позволять гасить экран при блокировке Win+L (не усыпляя загрузки)", "Allow display off while locked (Win+L) without sleeping downloads", "Win+L 锁屏时允许熄屏（保持下载与后台运行）"),
+            Checked = HardwareSettings.KeepAwakeAllowDisplayOffWhileLocked,
+            AutoSize = true
+        };
+        cbKeepDisplay.Click += (_, _) =>
+        {
+            HardwareSettings.KeepAwakeKeepDisplayOn = cbKeepDisplay.Checked;
+            keepAwake.RefreshExecutionState();
+        };
+        cbAllowOffLocked.Click += (_, _) =>
+        {
+            HardwareSettings.KeepAwakeAllowDisplayOffWhileLocked = cbAllowOffLocked.Checked;
+            keepAwake.RefreshExecutionState();
+        };
+        var cbWifiSleep = new CheckBox
+        {
+            Text = L.T("Отключать Wi-Fi во сне и включать после пробуждения (не трогать во время игр)", "Auto-disable Wi-Fi during sleep & restore on wake (blocked during active games)", "睡眠时自动关闭 Wi-Fi 并在唤醒后恢复（游戏期间禁止自动切换）"),
+            Checked = isTestMode ? false : HardwareSettings.WifiAutoOffOnSleep,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 4, 0, 0)
+        };
+        cbWifiSleep.CheckedChanged += (_, _) =>
+        {
+            if (isTestMode) return;
+            HardwareSettings.WifiAutoOffOnSleep = cbWifiSleep.Checked;
+            if (!cbWifiSleep.Checked)
+                HardwareSettings.WifiAutoRestorePending = false;
+        };
+
+        string initialAutoProcText = isTestMode
+            ? (autoProcessListOverride ?? "qbittorrent.exe, 7z.exe, ffmpeg.exe")
+            : HardwareSettings.KeepAwakeAutoProcessList;
+        bool autoProcExpanded = expandAutoProcessesOverride
+            ?? (KeepAwakeService.ParseAutoProcessList(initialAutoProcText).Count > 0);
+
+        var btnAutoProcSpoiler = new Button
+        {
+            Name = "btnKeepAwakeAutoProcSpoiler",
+            FlatStyle = FlatStyle.Flat,
+            Font = ThemePalette.BoldFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(hub.Form, 8, 3, 8, 3),
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 6, 0, 2)
+        };
+        var autoProcPanel = new FlowLayoutPanel
+        {
+            Name = "pnlKeepAwakeAutoProcContent",
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Visible = autoProcExpanded,
+            Padding = ThemePalette.ScalePadding(hub.Form, 10, 4, 0, 2),
+            Margin = new Padding(0)
+        };
+
+        var cbAutoProcKeepAwake = new CheckBox
+        {
+            Text = L.T("Автоудержание «Кофеина», пока запущены процессы (.exe):", "Auto keep-awake while these processes are running (.exe):", "以下进程运行时自动保持唤醒 (.exe)："),
+            Checked = isTestMode ? false : HardwareSettings.KeepAwakeAutoProcessesEnabled,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 2, 0, 2)
+        };
+        var autoProcRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 2)
+        };
+        var txtAutoProcs = new TextBox
+        {
+            Width = ThemePalette.Scale(hub.Form, 290),
+            PlaceholderText = "qbittorrent.exe, 7z.exe, ffmpeg.exe",
+            Text = initialAutoProcText,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 1, 6, 2)
+        };
+        var btnSaveAutoProcs = new Button
+        {
+            Text = L.T("Применить", "Apply", "应用"),
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(hub.Form, 9, 2, 9, 2),
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 2)
+        };
+        autoProcRow.Controls.AddRange([txtAutoProcs, btnSaveAutoProcs]);
+
+        var lblAutoProcStatus = new Label
+        {
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 0, 0, 2)
+        };
+
+        void UpdateAutoProcSpoilerHeader()
+        {
+            int count = KeepAwakeService.ParseAutoProcessList(txtAutoProcs.Text).Count;
+            string baseTitle = L.T(
+                "Автоудержание по программам (.exe)",
+                "Auto hold by apps (.exe)",
+                "按程序列表自动防休眠 (.exe)");
+            string badge = count > 0
+                ? (cbAutoProcKeepAwake.Checked
+                    ? L.T($" ({count} актив.)", $" ({count} active)", $"（{count} 已启用）")
+                    : L.T($" ({count})", $" ({count})", $"（{count}）"))
+                : "";
+            btnAutoProcSpoiler.Text = $"{baseTitle}{badge} {(autoProcExpanded ? "▾" : "▸")}";
+        }
+
+        void UpdateAutoProcStatus()
+        {
+            var list = KeepAwakeService.ParseAutoProcessList(txtAutoProcs.Text);
+            if (!cbAutoProcKeepAwake.Checked || list.Count == 0)
+            {
+                lblAutoProcStatus.Text = L.T(
+                    "Опрос выключен (0 таймеров, 0% CPU).",
+                    "Watcher disabled (0 timers, 0% CPU).",
+                    "监听已关闭（零定时器，0% CPU）。");
+            }
+            else if (keepAwake.IsAutoProcessHoldActive && !string.IsNullOrWhiteSpace(keepAwake.MatchedAutoProcessName))
+            {
+                lblAutoProcStatus.Text = L.T(
+                    $"Активно автоудержание: {keepAwake.MatchedAutoProcessName}",
+                    $"Auto hold active: {keepAwake.MatchedAutoProcessName}",
+                    $"自动防休眠生效中：{keepAwake.MatchedAutoProcessName}");
+            }
+            else
+            {
+                lblAutoProcStatus.Text = L.T(
+                    $"Отслеживается процессов: {list.Count} (лёгкая проверка раз в 12 с).",
+                    $"Watching {list.Count} process(es) (light check every 12s).",
+                    $"已监控 {list.Count} 个进程（每 12 秒轻量检测）。");
+            }
+        }
+
+        void ApplyAutoProcSettings()
+        {
+            if (isTestMode)
+            {
+                UpdateAutoProcStatus();
+                UpdateAutoProcSpoilerHeader();
+                return;
+            }
+            string normalized = KeepAwakeService.NormalizeAutoProcessListForStorage(txtAutoProcs.Text);
+            txtAutoProcs.Text = normalized;
+            HardwareSettings.KeepAwakeAutoProcessList = normalized;
+            HardwareSettings.KeepAwakeAutoProcessesEnabled = cbAutoProcKeepAwake.Checked;
+            keepAwake.SyncAutoProcessWatcher();
+            UpdateAutoProcStatus();
+            UpdateAutoProcSpoilerHeader();
+            RefreshSleepButtons();
+        }
+
+        cbAutoProcKeepAwake.CheckedChanged += (_, _) => ApplyAutoProcSettings();
+        btnSaveAutoProcs.Click += (_, _) =>
+        {
+            ApplyAutoProcSettings();
+            if (!isTestMode)
+                notify(L.T("Список автоудержания «Кофеина» обновлён.", "Keep-awake process list updated.", "防休眠进程列表已更新。"));
+        };
+        btnAutoProcSpoiler.Click += (_, _) =>
+        {
+            autoProcExpanded = !autoProcExpanded;
+            hub.Form.SuspendLayout();
+            autoProcPanel.Visible = autoProcExpanded;
+            UpdateAutoProcSpoilerHeader();
+            hub.Form.ResumeLayout(true);
+            hub.ReflowWindowHeight();
+        };
+        UpdateAutoProcStatus();
+        UpdateAutoProcSpoilerHeader();
+
+        autoProcPanel.Controls.AddRange([cbAutoProcKeepAwake, autoProcRow, lblAutoProcStatus]);
+        sleepOpts.Controls.AddRange([cbKeepDisplay, cbAllowOffLocked, cbWifiSleep, btnAutoProcSpoiler, autoProcPanel]);
+
+        var btnWakeAudit = new Button
+        {
+            Text = L.T("Аудит пробуждений (Modern Standby)…", "Wake audit (Modern Standby)…", "唤醒审计（现代待机）…"),
+            AutoSize = true,
+            Padding = new Padding(9, 3, 9, 3),
+            Margin = new Padding(0, 6, 0, 0)
+        };
+        btnWakeAudit.Click += (_, _) => WakeAuditDialog.Show(hub.Form, notify);
+
         hub.AddSection(
             L.T("Таймер «Уснуть через...»", "Sleep Timer (Sleep in...)", "定时休眠"),
             sleepFlow,
+            sleepOpts,
+            btnWakeAudit,
             hub.MakeHint(L.T(
                 "До истечения таймера Windows не сможет автоматически уснуть, а по окончании отсчёта ноутбук перейдёт в спящий режим.",
                 "Windows idle sleep is blocked until the countdown ends, then the laptop automatically enters sleep.",
                 "倒计时结束前阻止 Windows 自动休眠，到时将自动进入睡眠模式。")));
 
+        return hub.PrepareFormForDisplay();
+    }
+
+    internal static Form BuildAutoBatterySaverDialogForTest(
+        int? selectedSlotOverride = null,
+        SystemProfileService.SystemProfile? profileOverride = null,
+        bool? expandAdvancedOverride = null)
+        => BuildAutoBatterySaverHubCore(_ => { }, onAutoPowerDisabled: null, selectedSlotOverride, profileOverride, expandAdvancedOverride).PrepareFormForDisplay();
+
+    internal static void ShowAutoBatterySaverDialog(Action<string> notify, Action? onAutoPowerDisabled = null)
+    {
+        var hub = BuildAutoBatterySaverHubCore(notify, onAutoPowerDisabled, selectedSlotOverride: null, profileOverride: null, expandAdvancedOverride: null);
         hub.ShowAndCleanup();
     }
 
-    internal static void ShowAutoBatterySaverDialog(Action<string> notify)
+    private static HubBuilder BuildAutoBatterySaverHubCore(
+        Action<string> notify,
+        Action? onAutoPowerDisabled,
+        int? selectedSlotOverride,
+        SystemProfileService.SystemProfile? profileOverride,
+        bool? expandAdvancedOverride)
     {
         var hw = HardwareCapabilities.Current;
         bool hasDgpu = hw.HasDiscreteNvidiaGpu;
@@ -1883,7 +2517,11 @@ internal static class HubDialogs
             L.T("MagicTray — Автоэкономия от батареи", "MagicTray — Auto Battery Saver", "MagicTray — 电池自动省电"),
             L.T("Автоэкономия от батареи", "Auto Battery Saver", "电池自动省电"));
 
-        var masterFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+        var tip = new ThemePalette.WrappedToolTip();
+        hub.Form.FormClosed += (_, _) => tip.Dispose();
+        int maxOptW = ThemePalette.Scale(hub.Form, 540);
+
+        var masterFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
         var cbEnabled = new CheckBox
         {
             Text = L.T("Включить автоэкономию от батареи", "Enable Auto battery saver", "开启电池自动省电"),
@@ -1896,6 +2534,8 @@ internal static class HubDialogs
         {
             bool next = cbEnabled.Checked;
             GpuController.AutoPowerModeEnabled = next;
+            if (!next)
+                onAutoPowerDisabled?.Invoke();
             GpuController.ApplyTurboBoostPolicy();
             notify(next
                 ? L.T("Автоэкономия от батареи включена.", "Auto battery saver enabled.", "电池自动省电已开启。")
@@ -1911,7 +2551,7 @@ internal static class HubDialogs
                 "Triggers automatically 10 seconds after unplugging AC power (event-driven with zero background polling).",
                 "拔掉电源 10 秒后自动触发（基于系统事件，零后台轮询）。")));
 
-        var actFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+        var actFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
 
         CheckBox AddOption(string text, bool initialValue, Action<bool> setter, int leftIndent = 0)
         {
@@ -1920,6 +2560,7 @@ internal static class HubDialogs
                 Text = text,
                 Checked = initialValue,
                 AutoSize = true,
+                MaximumSize = new Size(maxOptW - ThemePalette.Scale(hub.Form, leftIndent), 0),
                 Margin = ThemePalette.ScalePadding(hub.Form, leftIndent, 2, 0, 4)
             };
             cb.CheckedChanged += (_, _) => setter(cb.Checked);
@@ -1927,35 +2568,46 @@ internal static class HubDialogs
             return cb;
         }
 
+        CheckBox? cbDisableDgpu = null;
+        string txtDisableDgpu = L.T("Отключать дискретную видеокарту NVIDIA (dGPU, если нет игр)", "Disable discrete NVIDIA GPU (when no games run)", "空闲时关闭 NVIDIA 独立显卡 (dGPU)");
         if (hasDgpu)
         {
-            AddOption(
-                L.T("Отключать дискретную видеокарту NVIDIA (dGPU, если нет игр)", "Disable discrete NVIDIA GPU (when no games run)", "空闲时关闭 NVIDIA 独立显卡 (dGPU)"),
+            cbDisableDgpu = AddOption(
+                txtDisableDgpu,
                 GpuController.AutoPowerDisableDgpu,
                 val => GpuController.AutoPowerDisableDgpu = val);
         }
 
+        CheckBox? cbLowerHz = null;
+        CheckBox? cbPreferDrr = null;
+        string txtLowerHz = L.T($"Снижать частоту экрана до минимума ({hw.MinRefreshHz} Гц)", $"Lower display refresh rate to minimum ({hw.MinRefreshHz} Hz)", $"将屏幕刷新率降至最低 ({hw.MinRefreshHz} Hz)");
+        string txtPreferDrr = L.T("Вместо 60 Гц включать автогерцовку Windows (DRR)", "Enable Windows Dynamic Refresh Rate (DRR) instead of fixed minimum", "改用 Windows 动态刷新率 (DRR) 而非固定最低帧率");
         if (hasMultiHz)
         {
-            var cbLowerHz = AddOption(
-                L.T($"Снижать частоту экрана до минимума ({hw.MinRefreshHz} Гц)", $"Lower display refresh rate to minimum ({hw.MinRefreshHz} Hz)", $"将屏幕刷新率降至最低 ({hw.MinRefreshHz} Hz)"),
+            cbLowerHz = AddOption(
+                txtLowerHz,
                 GpuController.AutoPowerLowerRefreshRate,
                 val => GpuController.AutoPowerLowerRefreshRate = val);
 
             if (supportsDrr)
             {
-                var cbPreferDrr = AddOption(
-                    L.T("Вместо 60 Гц включать автогерцовку Windows (DRR)", "Enable Windows Dynamic Refresh Rate (DRR) instead of fixed minimum", "改用 Windows 动态刷新率 (DRR) 而非固定最低帧率"),
+                cbPreferDrr = AddOption(
+                    txtPreferDrr,
                     GpuController.AutoPowerPreferDrr,
                     val => GpuController.AutoPowerPreferDrr = val,
                     leftIndent: 20);
                 cbPreferDrr.Enabled = cbLowerHz.Checked;
-                cbLowerHz.CheckedChanged += (_, _) => cbPreferDrr.Enabled = cbLowerHz.Checked;
+                cbLowerHz.CheckedChanged += (_, _) =>
+                {
+                    if (cbPreferDrr.Tag is not string)
+                        cbPreferDrr.Enabled = cbLowerHz.Checked;
+                };
             }
         }
 
-        AddOption(
-            L.T("Ограничивать CPU Turbo Boost от батареи (Windows)", "Limit CPU Turbo Boost on battery (Windows)", "使用电池时限制 CPU 睿频 (Windows)"),
+        string txtLimitTurbo = L.T("Ограничивать CPU Turbo Boost от батареи (Windows)", "Limit CPU Turbo Boost on battery (Windows)", "使用电池时限制 CPU 睿频 (Windows)");
+        var cbLimitTurbo = AddOption(
+            txtLimitTurbo,
             GpuController.AutoPowerLimitTurboBoost,
             val =>
             {
@@ -1963,36 +2615,43 @@ internal static class HubDialogs
                 GpuController.ApplyTurboBoostPolicy();
             });
 
-        AddOption(
-            L.T("Переводить встроенную графику iGPU в «Экономию» от батареи", "Switch integrated iGPU to Max Battery while unplugged", "使用电池时将核显切换为省电模式"),
+        string txtLimitIgpu = L.T("Переводить встроенную графику iGPU в «Экономию» от батареи", "Switch integrated iGPU to Max Battery while unplugged", "使用电池时将核显切换为省电模式");
+        var cbLimitIgpu = AddOption(
+            txtLimitIgpu,
             GpuController.AutoPowerLimitIgpu,
             val => GpuController.AutoPowerLimitIgpu = val);
 
+        CheckBox? cbAls = null;
+        string txtAls = L.T("Включать автояркость экрана по датчику света (ALS)", "Enable Adaptive Brightness via ambient light sensor (ALS)", "开启环境光传感器自动亮度 (ALS)");
         if (supportsAls)
         {
-            AddOption(
-                L.T("Включать автояркость экрана по датчику света (ALS)", "Enable Adaptive Brightness via ambient light sensor (ALS)", "开启环境光传感器自动亮度 (ALS)"),
+            cbAls = AddOption(
+                txtAls,
                 GpuController.AutoPowerEnableAdaptiveBrightness,
                 val => GpuController.AutoPowerEnableAdaptiveBrightness = val);
         }
 
+        CheckBox? cbDimBright = null;
+        ComboBox? cmbDrop = null;
+        string txtDimBright = L.T("Снижать яркость экрана от батареи на:", "Lower display brightness on battery by:", "使用电池时将屏幕亮度降低：");
         if (hasBrightness)
         {
             var brightRow = new FlowLayoutPanel
             {
                 FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
+                WrapContents = true,
                 AutoSize = true,
+                MaximumSize = new Size(maxOptW, 0),
                 Margin = new Padding(0, 2, 0, 4)
             };
-            var cbDimBright = new CheckBox
+            cbDimBright = new CheckBox
             {
-                Text = L.T("Снижать яркость экрана от батареи на:", "Lower display brightness on battery by:", "使用电池时将屏幕亮度降低："),
+                Text = txtDimBright,
                 Checked = GpuController.AutoPowerDimBrightness,
                 AutoSize = true,
                 Margin = ThemePalette.ScalePadding(hub.Form, 0, 3, 6, 0)
             };
-            var cmbDrop = new ComboBox
+            cmbDrop = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Enabled = cbDimBright.Checked,
@@ -2009,7 +2668,8 @@ internal static class HubDialogs
             cbDimBright.CheckedChanged += (_, _) =>
             {
                 GpuController.AutoPowerDimBrightness = cbDimBright.Checked;
-                cmbDrop.Enabled = cbDimBright.Checked;
+                if (cbDimBright.Enabled)
+                    cmbDrop.Enabled = cbDimBright.Checked;
             };
             cmbDrop.SelectedIndexChanged += (_, _) =>
             {
@@ -2029,11 +2689,18 @@ internal static class HubDialogs
             actFlow.Controls.Add(brightRow);
         }
 
+        string txtPauseRemote = L.T("Приостанавливать режим удалённой работы при автоэкономии от батареи", "Pause Remote Work mode during Auto Battery Saver on battery", "电池自动省电期间暂停远程工作模式");
+        var cbPauseRemote = AddOption(
+            txtPauseRemote,
+            GpuController.AutoPowerPauseRemoteWork,
+            val => GpuController.AutoPowerPauseRemoteWork = val);
+
         var profRow = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
             AutoSize = true,
+            MaximumSize = new Size(maxOptW, 0),
             Margin = new Padding(0, 4, 0, 2)
         };
         profRow.Controls.Add(new Label
@@ -2051,14 +2718,92 @@ internal static class HubDialogs
         foreach (var (slotIdx, slotName) in SystemProfileService.GetProfileSlotNamesForUi())
             cmbBatteryProfile.Items.Add($"{slotIdx + 1}. {slotName}");
         cmbBatteryProfile.Width = ThemePalette.MeasureComboWidth(cmbBatteryProfile, hub.Form, 190);
-        int curProfSlot = HardwareSettings.AutoBatteryProfileSlot is >= 0 and < 5 ? HardwareSettings.AutoBatteryProfileSlot.Value + 1 : 0;
-        cmbBatteryProfile.SelectedIndex = curProfSlot;
-        cmbBatteryProfile.SelectedIndexChanged += (_, _) =>
-        {
-            HardwareSettings.AutoBatteryProfileSlot = cmbBatteryProfile.SelectedIndex > 0 ? cmbBatteryProfile.SelectedIndex - 1 : null;
-        };
+        int curProfSlot = selectedSlotOverride.HasValue
+            ? (selectedSlotOverride.Value is >= 0 and < 5 ? selectedSlotOverride.Value + 1 : 0)
+            : (HardwareSettings.AutoBatteryProfileSlot is >= 0 and < 5 ? HardwareSettings.AutoBatteryProfileSlot.Value + 1 : 0);
+        cmbBatteryProfile.SelectedIndex = Math.Clamp(curProfSlot, 0, Math.Max(0, cmbBatteryProfile.Items.Count - 1));
         profRow.Controls.Add(cmbBatteryProfile);
         actFlow.Controls.Add(profRow);
+
+        var lblProfileOverlapNote = new Label
+        {
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            Visible = false,
+            MaximumSize = new Size(maxOptW, 0),
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 2, 0, 2)
+        };
+        actFlow.Controls.Add(lblProfileOverlapNote);
+
+        void ApplyControlLock(CheckBox? cb, string baseText, bool locked, bool unlockedEnabled, string? profileName)
+        {
+            if (cb is null)
+                return;
+
+            var palette = ThemePalette.Current;
+            if (locked && !string.IsNullOrWhiteSpace(profileName))
+            {
+                string managedText = L.T($"Управляется профилем «{profileName}»", $"Managed by profile \"{profileName}\"", $"由方案“{profileName}”管理");
+                string shortTag = L.T("из профиля", "from profile", "由方案管理");
+                cb.Enabled = false;
+                cb.Tag = "muted";
+                cb.ForeColor = palette.MutedForeground;
+                cb.Text = $"{baseText} ({shortTag})";
+                tip.SetToolTip(cb, managedText);
+            }
+            else
+            {
+                cb.Enabled = unlockedEnabled;
+                cb.Tag = null;
+                cb.ForeColor = palette.Foreground;
+                cb.Text = baseText;
+                tip.SetToolTip(cb, string.Empty);
+            }
+        }
+
+        void SyncProfileOverrides()
+        {
+            int selectedSlot = cmbBatteryProfile.SelectedIndex > 0 ? cmbBatteryProfile.SelectedIndex - 1 : -1;
+            SystemProfileService.SystemProfile? prof = selectedSlot < 0
+                ? null
+                : (profileOverride is not null && (!selectedSlotOverride.HasValue || selectedSlot == selectedSlotOverride.Value))
+                    ? profileOverride
+                    : SystemProfileService.GetProfileSnapshotForUi(selectedSlot);
+            var ov = SystemProfileService.ComputeAutoPowerOverrides(prof);
+
+            ApplyControlLock(cbDisableDgpu, txtDisableDgpu, ov.ControlsDgpu, unlockedEnabled: true, ov.ProfileName);
+            ApplyControlLock(cbLowerHz, txtLowerHz, ov.ControlsRefreshRate, unlockedEnabled: true, ov.ProfileName);
+            ApplyControlLock(cbPreferDrr, txtPreferDrr, ov.ControlsDrr, unlockedEnabled: cbLowerHz?.Checked == true, ov.ProfileName);
+            ApplyControlLock(cbLimitTurbo, txtLimitTurbo, ov.ControlsTurboBoost, unlockedEnabled: true, ov.ProfileName);
+            ApplyControlLock(cbLimitIgpu, txtLimitIgpu, ov.ControlsIgpu, unlockedEnabled: true, ov.ProfileName);
+            ApplyControlLock(cbAls, txtAls, ov.ControlsAdaptiveBrightness, unlockedEnabled: true, ov.ProfileName);
+            ApplyControlLock(cbDimBright, txtDimBright, ov.ControlsBrightness, unlockedEnabled: true, ov.ProfileName);
+            if (cmbDrop is not null)
+                cmbDrop.Enabled = !ov.ControlsBrightness && cbDimBright?.Checked == true;
+            ApplyControlLock(cbPauseRemote, txtPauseRemote, ov.ControlsRemoteWork, unlockedEnabled: true, ov.ProfileName);
+
+            if (ov.HasAny && !string.IsNullOrWhiteSpace(ov.ProfileName))
+            {
+                lblProfileOverlapNote.Text = L.T(
+                    $"ℹ Пересекающиеся параметры заблокированы: ими управляет профиль «{ov.ProfileName}». Чтобы настроить их здесь, выберите «Не менять профиль».",
+                    $"ℹ Overlapping settings are locked and managed by profile \"{ov.ProfileName}\". Select \"Do not switch profile\" to edit them here.",
+                    $"ℹ 冲突选项已锁定并由方案“{ov.ProfileName}”管理；如需在此调整，请选择“不切换方案”。");
+                lblProfileOverlapNote.Visible = true;
+            }
+            else
+            {
+                lblProfileOverlapNote.Visible = false;
+            }
+        }
+
+        cmbBatteryProfile.SelectedIndexChanged += (_, _) =>
+        {
+            if (!selectedSlotOverride.HasValue)
+                HardwareSettings.AutoBatteryProfileSlot = cmbBatteryProfile.SelectedIndex > 0 ? cmbBatteryProfile.SelectedIndex - 1 : null;
+            SyncProfileOverrides();
+            hub.ReflowWindowHeight();
+        };
 
         hub.AddSection(
             L.T("Что делать через 10 сек после отключения зарядки", "Actions 10s after unplugging charger", "拔掉电源 10 秒后执行"),
@@ -2071,6 +2816,162 @@ internal static class HubDialogs
                 "工作原理：CPU 睿频、核显策略、亮度/自动亮度与刷新率通过 Windows 接口调节（非 BIOS）；仅 NVIDIA 独显使用 BIOS WMI。\n" +
                 "智能恢复：会记住拔电前状态——若独显此前已手动关闭，插电后不会强行开启，并恢复原刷新率、亮度、自适应亮度与核显模式。")));
 
-        hub.ShowAndCleanup();
+        var sysFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+        CheckBox AddSysOptionTo(FlowLayoutPanel target, string text, bool initialValue, Action<bool> setter, string tooltip, int widthLimit)
+        {
+            var cb = new CheckBox
+            {
+                Text = text,
+                Checked = initialValue,
+                AutoSize = true,
+                MaximumSize = new Size(widthLimit, 0),
+                Margin = ThemePalette.ScalePadding(hub.Form, 0, 2, 0, 3)
+            };
+            cb.CheckedChanged += (_, _) => setter(cb.Checked);
+            tip.SetToolTip(cb, tooltip);
+            target.Controls.Add(cb);
+            return cb;
+        }
+
+        AddSysOptionTo(
+            sysFlow,
+            L.T("Включать системную «Экономию заряда» Windows (порог 100%)", "Enable Windows Energy Saver on battery (100% threshold)", "开启 Windows 节电模式（电池阈值 100%）"),
+            GpuController.AutoPowerEnableEnergySaver,
+            val => GpuController.AutoPowerEnableEnergySaver = val,
+            L.T("Тормозит Windows Update, OneDrive и фоновую активность UWP-приложений от батареи; при возврате на сеть возвращает прежний порог.", "Throttles Windows Update, OneDrive, and background UWP apps while unplugged; restores previous threshold on AC.", "拔电时抑制 Windows 更新、OneDrive 与 UWP 后台活动；插电后恢复原阈值。"),
+            maxOptW);
+
+        AddSysOptionTo(
+            sysFlow,
+            L.T("Ставить на паузу «Кофеин» (удержание сна) на батарее", "Pause Keep Awake while on battery", "电池模式下暂停防休眠（咖啡因）"),
+            GpuController.AutoPowerPauseKeepAwake,
+            val => GpuController.AutoPowerPauseKeepAwake = val,
+            L.T("Не срабатывает при ручной экономии от сети; при возврате на сеть возобновляет удержание, если таймер или процесс ещё активны.", "Ignored during manual battery saver on AC; resumes on AC if the timer or watched app is still active.", "插电手动省电时不暂停；恢复供电后若计时或监控程序仍在运行则自动恢复。"),
+            maxOptW);
+
+        bool advancedExpanded = expandAdvancedOverride ?? false;
+        int advMaxW = maxOptW - ThemePalette.Scale(hub.Form, 12);
+
+        var btnAdvancedSys = new Button
+        {
+            Name = "btnAutoBatteryAdvancedSpoiler",
+            FlatStyle = FlatStyle.Flat,
+            Font = ThemePalette.BoldFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(hub.Form, 8, 3, 8, 3),
+            Margin = ThemePalette.ScalePadding(hub.Form, 0, 5, 0, 2)
+        };
+        var advSysPanel = new FlowLayoutPanel
+        {
+            Name = "pnlAutoBatteryAdvancedContent",
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Visible = advancedExpanded,
+            Padding = ThemePalette.ScalePadding(hub.Form, 10, 4, 0, 2),
+            Margin = new Padding(0)
+        };
+
+        var cbSleepBackpack = AddSysOptionTo(
+            advSysPanel,
+            L.T("Защита сна от «горячего рюкзака» (без таймеров, гибернация через 45 мин)", "Sleep backpack guard (no wake timers, hibernate after 45m)", "防包内误唤醒（禁用唤醒计时器，45 分钟后休眠）"),
+            GpuController.AutoPowerSleepBackpackGuard,
+            val => GpuController.AutoPowerSleepBackpackGuard = val,
+            L.T("На DC отключает таймеры пробуждения и задаёт авто-гибернацию через 45 мин (если выключена или больше 45 мин), с откатом на сети.", "On battery, disables wake timers and sets sleep-to-hibernate at 45 min (if off or longer), restoring previous values on AC.", "拔电时禁用唤醒计时器并将自动休眠设为 45 分钟（若原为关闭或更久），插电后恢复原值。"),
+            advMaxW);
+
+        var cbDeepBusSleep = AddSysOptionTo(
+            advSysPanel,
+            L.T("Глубокий сон шины и USB (экономия в простое)", "Deep bus & USB sleep (idle power saving)", "总线与 USB 深度省电（待机节能）"),
+            GpuController.AutoPowerDeepBusSleep,
+            val => GpuController.AutoPowerDeepBusSleep = val,
+            L.T("Осторожно: может вызывать краткую задержку USB-мыши или щелчки USB-аудио. По умолчанию выключено.", "Caution: may cause brief USB mouse lag or USB audio clicks. Off by default.", "注意：可能导致 USB 鼠标短暂延迟或 USB 音频爆音。默认关闭。"),
+            advMaxW);
+
+        advSysPanel.Controls.Add(new Label
+        {
+            Text = L.T("⚠ Может вызывать краткую задержку USB-мыши или щелчки USB-аудио.", "⚠ May cause brief USB mouse lag or USB audio clicks.", "⚠ 可能导致 USB 鼠标短暂延迟或 USB 音频爆音。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(advMaxW - ThemePalette.Scale(hub.Form, 18), 0),
+            Margin = ThemePalette.ScalePadding(hub.Form, 18, 0, 0, 4)
+        });
+
+        var cbPauseHwinfo = AddSysOptionTo(
+            advSysPanel,
+            L.T("Ставить на паузу экспорт датчиков в HWiNFO64", "Pause HWiNFO64 sensor export on battery", "电池模式下暂停 HWiNFO64 传感器导出"),
+            GpuController.AutoPowerPauseHwinfoExport,
+            val => GpuController.AutoPowerPauseHwinfoExport = val,
+            L.T("Срабатывает только если экспорт HWiNFO64 включён; убирает лишние фоновые пробуждения ЦП.", "Applies only when HWiNFO64 export is enabled; removes background CPU wakeups.", "仅在已开启 HWiNFO64 导出时生效，减少后台 CPU 唤醒。"),
+            advMaxW);
+
+        var cbHighDrainAlert = AddSysOptionTo(
+            advSysPanel,
+            L.T("Уведомлять об аномальном разряде от батареи (> 22 Вт)", "Alert on high battery drain (> 22 W)", "电池异常高耗电提醒（> 22 W）"),
+            HardwareSettings.HighBatteryDrainAlertEnabled,
+            val => HardwareSettings.HighBatteryDrainAlertEnabled = val,
+            L.T("Если без 3D-игры разряд держится > 22 Вт около 2,5 мин — покажет тихое кликабельное уведомление (не чаще раза в 50 мин).", "If battery draw stays above 22 W for ~2.5 min with no 3D game running, shows a quiet clickable notice (50 min cooldown).", "非 3D 游戏下若连续约 2.5 分钟功耗超过 22 W，将弹出可点击的提醒（50 分钟冷却）。"),
+            advMaxW);
+
+        var cbWeakChargerAlert = AddSysOptionTo(
+            advSysPanel,
+            L.T("Предупреждать о слабом блоке питания (разряд от сети / USB-C)", "Warn about a weak charger (draining on AC / USB-C)", "弱电源适配器提醒（插电掉电 / USB-C）"),
+            HardwareSettings.WeakChargerAlertEnabled,
+            val => HardwareSettings.WeakChargerAlertEnabled = val,
+            L.T("Показывает уведомление не чаще 1 раза на подключение зарядки, если прошивка сообщает о слабом БП / ошибке USB-C PD или батарея продолжает разряжаться от сети > 1 мин.", "Shows at most one notice per AC connection if firmware reports a weak charger / USB-C PD warning or the battery keeps draining while plugged in for > 1 min.", "每次接入电源最多提醒一次：固件报告低功率电源 / USB-C 供电异常，或插电持续掉电超过 1 分钟时发出通知。"),
+            advMaxW);
+
+        void UpdateAdvancedSpoilerHeader()
+        {
+            int activeCount = (cbSleepBackpack.Checked ? 1 : 0)
+                + (cbDeepBusSleep.Checked ? 1 : 0)
+                + (cbPauseHwinfo.Checked ? 1 : 0)
+                + (cbHighDrainAlert.Checked ? 1 : 0)
+                + (cbWeakChargerAlert.Checked ? 1 : 0);
+            string baseTitle = L.T(
+                "Тонкие настройки системы и сна",
+                "Advanced system & sleep settings",
+                "高级系统与睡眠设置");
+            string badge = cbDeepBusSleep.Checked
+                ? L.T($" ({activeCount}/5 актив., вкл. PCIe/USB)", $" ({activeCount}/5 on, incl. PCIe/USB)", $"（{activeCount}/5 已启，含 PCIe/USB）")
+                : activeCount > 0
+                    ? L.T($" ({activeCount}/5 актив.)", $" ({activeCount}/5 on)", $"（{activeCount}/5 已启）")
+                    : "";
+            btnAdvancedSys.Text = $"{baseTitle}{badge} {(advancedExpanded ? "▾" : "▸")}";
+        }
+
+        cbSleepBackpack.CheckedChanged += (_, _) => UpdateAdvancedSpoilerHeader();
+        cbDeepBusSleep.CheckedChanged += (_, _) => UpdateAdvancedSpoilerHeader();
+        cbPauseHwinfo.CheckedChanged += (_, _) => UpdateAdvancedSpoilerHeader();
+        cbHighDrainAlert.CheckedChanged += (_, _) => UpdateAdvancedSpoilerHeader();
+        cbWeakChargerAlert.CheckedChanged += (_, _) => UpdateAdvancedSpoilerHeader();
+
+        btnAdvancedSys.Click += (_, _) =>
+        {
+            advancedExpanded = !advancedExpanded;
+            hub.Form.SuspendLayout();
+            advSysPanel.Visible = advancedExpanded;
+            UpdateAdvancedSpoilerHeader();
+            hub.Form.ResumeLayout(true);
+            hub.ReflowWindowHeight();
+        };
+
+        UpdateAdvancedSpoilerHeader();
+        sysFlow.Controls.AddRange([btnAdvancedSys, advSysPanel]);
+
+        hub.AddSection(
+            L.T("Система и сон от батареи (независимо от профиля)", "System & Sleep on Battery (independent of profile)", "电池系统与睡眠优化（不受方案锁定）"),
+            sysFlow,
+            hub.MakeHint(L.T(
+                "Эти 5 системных параметров не задаются в обычных профилях, поэтому всегда доступны и автоматически откатываются на сети через нативный powrprof.dll.",
+                "These 5 system settings are not part of regular profiles, so they stay editable and roll back cleanly on AC via native powrprof.dll.",
+                "这 5 项系统参数不包含在常规方案中，因此始终可调，并在恢复供电后通过原生 powrprof.dll 完整回滚。")));
+
+        hub.Form.Shown += (_, _) => SyncProfileOverrides();
+        SyncProfileOverrides();
+
+        return hub;
     }
 }

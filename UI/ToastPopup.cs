@@ -35,6 +35,7 @@ internal enum ToastIconKind
     MediaPlayPause,
     MediaNext,
     MediaPrev,
+    Timer,
     Warning
 }
 
@@ -57,6 +58,7 @@ internal sealed class ToastPopup : Form
     private Color? _accentOverride;
     private int _marqueePhase;
     private bool _emphasizeMarkedLine;
+    private readonly Action? _onClick;
     private int _lockedEmphasizeWidth;
     private readonly List<StyledToastLine> _styledLines = [];
 
@@ -121,12 +123,32 @@ internal sealed class ToastPopup : Form
 
     internal static int ComputeQuickDurationMs(string? text)
     {
-        int len = text?.Length ?? 0;
-        if (len <= 70)
+        if (string.IsNullOrWhiteSpace(text))
             return DefaultQuickDurationMs;
-        if (len <= 140)
-            return 2400;
-        return 3200;
+
+        string trimmed = text.Trim();
+        int len = trimmed.Length;
+        int cjkCount = 0;
+        for (int i = 0; i < len; i++)
+        {
+            char c = trimmed[i];
+            if (c is >= '\u4E00' and <= '\u9FFF')
+                cjkCount++;
+        }
+
+        // CJK conveys roughly twice as many words per character as Cyrillic/Latin.
+        int effectiveLen = (cjkCount * 10 >= len * 3) ? len * 2 : len;
+        if (effectiveLen <= 40)
+            return DefaultQuickDurationMs;
+        if (effectiveLen <= 75)
+            return 2300;
+        if (effectiveLen <= 115)
+            return 3000;
+        if (effectiveLen <= 165)
+            return 3800;
+        if (effectiveLen <= 220)
+            return 4600;
+        return 5200;
     }
 
     internal static bool ShouldShowTitle(string? title, bool isProgressMode)
@@ -216,7 +238,8 @@ internal sealed class ToastPopup : Form
         Color? accentOverride = null,
         ToastIconKind icon = ToastIconKind.None,
         ThemeColors? paletteOverride = null,
-        bool emphasizeMarkedLine = false)
+        bool emphasizeMarkedLine = false,
+        Action? onClick = null)
     {
         _palette = paletteOverride ?? ThemePalette.Current;
         _isDarkTheme = _palette.IsDark;
@@ -227,6 +250,7 @@ internal sealed class ToastPopup : Form
         _progressPercent = progressPercent;
         _accentOverride = accentOverride;
         _emphasizeMarkedLine = emphasizeMarkedLine;
+        _onClick = onClick;
         var colors = ResolveColors(_palette);
         AutoScaleMode = AutoScaleMode.Dpi;
         DoubleBuffered = true;
@@ -243,12 +267,19 @@ internal sealed class ToastPopup : Form
         ShowInTaskbar = false;
         TopMost = true;
         AutoSize = false;
-        Cursor = _isProgressMode ? Cursors.Hand : Cursors.Default;
+        Cursor = (_isProgressMode || _onClick is not null) ? Cursors.Hand : Cursors.Default;
 
         RecalculateLayout();
 
-        if (_isProgressMode)
-            MouseClick += (_, _) => { if (!IsDisposed) Close(); };
+        if (_isProgressMode || _onClick is not null)
+        {
+            MouseClick += (_, _) =>
+            {
+                var cb = _onClick;
+                if (!IsDisposed) Close();
+                cb?.Invoke();
+            };
+        }
 
         _closeTimer = new System.Windows.Forms.Timer { Interval = Math.Max(800, durationMs) };
         _closeTimer.Tick += (_, _) =>
@@ -896,6 +927,19 @@ internal sealed class ToastPopup : Form
                     g.FillPolygon(fillBrush, tri);
                     break;
                 }
+                case ToastIconKind.Timer:
+                {
+                    float r = Math.Min(w, h) * 0.28f;
+                    float cyTimer = y + h * 0.56f;
+                    g.DrawEllipse(pen, cx - r, cyTimer - r, r * 2f, r * 2f);
+                    // Crown button and top stem.
+                    g.DrawLine(pen, cx - r * 0.35f, cyTimer - r - h * 0.12f, cx + r * 0.35f, cyTimer - r - h * 0.12f);
+                    g.DrawLine(pen, cx, cyTimer - r - h * 0.12f, cx, cyTimer - r);
+                    // Hands.
+                    g.DrawLine(pen, cx, cyTimer, cx, cyTimer - r * 0.56f);
+                    g.DrawLine(pen, cx, cyTimer, cx + r * 0.44f, cyTimer + r * 0.20f);
+                    break;
+                }
                 case ToastIconKind.PowerWarning:
                 case ToastIconKind.Warning:
                 default:
@@ -1097,7 +1141,8 @@ internal sealed class ToastPopup : Form
         ToastIconKind icon,
         Color? accentOverride = null,
         int durationMs = DefaultQuickDurationMs,
-        bool emphasizeMarkedLine = false)
+        bool emphasizeMarkedLine = false,
+        Action? onClick = null)
     {
         if (string.IsNullOrWhiteSpace(text) && !ShouldShowTitle(title, isProgressMode: false))
             return;
@@ -1108,7 +1153,8 @@ internal sealed class ToastPopup : Form
             {
                 // При быстрой серии кликов обновляем существующий компактный тост на месте:
                 // без очереди, без мерцания и с моментальным сбросом короткого таймера.
-                if (_current is { IsDisposed: false } existing
+                if (onClick is null
+                    && _current is { IsDisposed: false, _onClick: null } existing
                     && existing._isDarkTheme == ThemePalette.Current.IsDark)
                 {
                     existing.UpdateQuickContent(title, text, icon, accentOverride, durationMs, emphasizeMarkedLine);
@@ -1116,7 +1162,7 @@ internal sealed class ToastPopup : Form
                 }
 
                 _current?.Close();
-                _current = new ToastPopup(title, text, durationMs, isProgressMode: false, progressPercent: null, accentOverride: accentOverride, icon: icon, emphasizeMarkedLine: emphasizeMarkedLine);
+                _current = new ToastPopup(title, text, durationMs, isProgressMode: false, progressPercent: null, accentOverride: accentOverride, icon: icon, emphasizeMarkedLine: emphasizeMarkedLine, onClick: onClick);
                 _current.ShowNoActivate();
             }
             catch { }

@@ -41,10 +41,6 @@ internal sealed class CircleToSearchService : IDisposable
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
-
-    private static readonly Guid FolderIdScreenshots = new("B7BEDE81-DF94-4682-A7D8-57A52620B86F");
     private const uint MonitorDefaultToNearest = 2;
     private const int MdtEffectiveDpi = 0;
     private const uint SwpNoZOrder = 0x0004;
@@ -295,33 +291,7 @@ internal sealed class CircleToSearchService : IDisposable
     }
 
     internal static string GetDefaultScreenshotsDirectory()
-    {
-        if (!string.IsNullOrWhiteSpace(HardwareSettings.CircleSearchScreenshotsDirectory))
-            return HardwareSettings.CircleSearchScreenshotsDirectory;
-
-        IntPtr pPath = IntPtr.Zero;
-        try
-        {
-            Guid guid = FolderIdScreenshots;
-            if (SHGetKnownFolderPath(ref guid, 0, IntPtr.Zero, out pPath) == 0 && pPath != IntPtr.Zero)
-            {
-                string? known = Marshal.PtrToStringUni(pPath);
-                if (!string.IsNullOrWhiteSpace(known))
-                    return known;
-            }
-        }
-        catch { }
-        finally
-        {
-            if (pPath != IntPtr.Zero)
-                Marshal.FreeCoTaskMem(pPath);
-        }
-
-        string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-        if (string.IsNullOrWhiteSpace(pictures))
-            pictures = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        return Path.Combine(pictures, "Screenshots");
-    }
+        => AppPaths.GetDefaultScreenshotsDirectory(HardwareSettings.CircleSearchScreenshotsDirectory);
 
     internal static string? TrySaveBitmapToScreenshots(Bitmap bitmap, string? overrideDirectory = null)
     {
@@ -2830,22 +2800,7 @@ internal sealed class CircleToSearchService : IDisposable
     }
 
     private static bool TrySetClipboardTextSafe(string text)
-    {
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            try
-            {
-                Clipboard.SetText(text);
-                return true;
-            }
-            catch
-            {
-                if (attempt < 2)
-                    Thread.Sleep(25);
-            }
-        }
-        return false;
-    }
+        => ThemePalette.TrySetClipboardText(text);
 
     private static bool TrySetClipboardImageSafe(Image image)
     {

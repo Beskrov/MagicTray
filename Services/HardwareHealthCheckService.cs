@@ -11,7 +11,7 @@ namespace MagicTray;
 /// </summary>
 internal static class HardwareHealthCheckService
 {
-    internal sealed record DiskStatus(string Model, string StatusText, bool Warning, string? Details = null);
+    internal sealed record DiskStatus(string Model, string StatusText, bool Warning, string? Details = null, string? BusType = null, ulong? SizeBytes = null);
     internal sealed record DeviceErrorItem(string Name, int ErrorCode);
 
     internal sealed record HealthCheckReport(
@@ -32,6 +32,7 @@ internal static class HardwareHealthCheckService
     {
         var bat = ExtendedTools.BatteryHealthReader.Read();
         var hasSnap = HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var snap);
+        bool thermalStale = hasSnap && DiagnosticsService.IsThermalSampleStaleAfterResume(snap.SampledAt);
 
         var disks = new List<DiskStatus>();
         try
@@ -55,9 +56,37 @@ internal static class HardwareHealthCheckService
             }
             catch { }
 
+            var busByDiskNumber = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var stScope = new ManagementScope(@"\\.\root\Microsoft\Windows\Storage");
+                stScope.Connect();
+                using var ps = new ManagementObjectSearcher(stScope, new ObjectQuery("SELECT DeviceId, BusType FROM MSFT_PhysicalDisk"));
+                foreach (ManagementBaseObject o in ps.Get())
+                {
+                    using (o)
+                    {
+                        string id = o["DeviceId"]?.ToString()?.Trim() ?? "";
+                        int bt = Convert.ToInt32(o["BusType"] ?? 0);
+                        string? mapped = bt switch
+                        {
+                            17 => "NVMe",
+                            11 => "SATA",
+                            7 => "USB",
+                            8 => "RAID",
+                            10 => "SAS",
+                            _ => null
+                        };
+                        if (!string.IsNullOrWhiteSpace(id) && mapped is not null)
+                            busByDiskNumber[id] = mapped;
+                    }
+                }
+            }
+            catch { }
+
             var ssdHealth = SsdTelemetryService.ReadAllDrivesHealth();
             int driveIdx = 0;
-            using var searcher = new ManagementObjectSearcher("SELECT Model, Status, PNPDeviceID, DeviceID FROM Win32_DiskDrive");
+            using var searcher = new ManagementObjectSearcher("SELECT Model, Status, PNPDeviceID, DeviceID, InterfaceType, Size FROM Win32_DiskDrive");
             foreach (ManagementBaseObject d in searcher.Get())
             {
                 using (d)
@@ -66,10 +95,32 @@ internal static class HardwareHealthCheckService
                     string wmiStatus = d["Status"]?.ToString()?.Trim() ?? "Unknown";
                     string pnp = d["PNPDeviceID"]?.ToString() ?? "";
                     string devId = d["DeviceID"]?.ToString() ?? "";
+                    string iface = d["InterfaceType"]?.ToString() ?? "";
+                    ulong? sizeBytes = null;
+                    try
+                    {
+                        if (d["Size"] is not null && ulong.TryParse(d["Size"]?.ToString(), out ulong sb) && sb > 0)
+                            sizeBytes = sb;
+                    }
+                    catch { }
                     string key = devId.Contains("PhysicalDrive", StringComparison.OrdinalIgnoreCase)
                         ? devId[(devId.LastIndexOf('\\') + 1)..]
                         : $"PhysicalDrive{driveIdx}";
+                    string diskNum = key.StartsWith("PhysicalDrive", StringComparison.OrdinalIgnoreCase)
+                        ? key["PhysicalDrive".Length..]
+                        : driveIdx.ToString();
                     driveIdx++;
+
+                    string? busType = busByDiskNumber.TryGetValue(diskNum, out var btName) ? btName : null;
+                    if (busType is null)
+                    {
+                        if (pnp.Contains("NVME", StringComparison.OrdinalIgnoreCase) || model.Contains("NVMe", StringComparison.OrdinalIgnoreCase))
+                            busType = "NVMe";
+                        else if (pnp.Contains("USBSTOR", StringComparison.OrdinalIgnoreCase) || iface.Equals("USB", StringComparison.OrdinalIgnoreCase))
+                            busType = "USB";
+                        else if (pnp.Contains("SATA", StringComparison.OrdinalIgnoreCase) || pnp.Contains("AHCI", StringComparison.OrdinalIgnoreCase) || iface.Contains("IDE", StringComparison.OrdinalIgnoreCase) || iface.Contains("SATA", StringComparison.OrdinalIgnoreCase))
+                            busType = "SATA";
+                    }
 
                     var health = ssdHealth.FirstOrDefault(x => string.Equals(x.DeviceKey, key, StringComparison.OrdinalIgnoreCase))
                                  ?? ssdHealth.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.DisplayName)
@@ -85,7 +136,7 @@ internal static class HardwareHealthCheckService
                         : wmiStatus;
                     string suffix = health is not null ? SsdTelemetryService.FormatHealthSuffix(health) : "";
                     string text = string.IsNullOrWhiteSpace(suffix) ? baseText : $"{baseText} ({suffix})";
-                    disks.Add(new DiskStatus(model, text, warn, string.IsNullOrWhiteSpace(suffix) ? null : suffix));
+                    disks.Add(new DiskStatus(model, text, warn, string.IsNullOrWhiteSpace(suffix) ? null : suffix, busType, sizeBytes));
                 }
             }
         }
@@ -122,10 +173,10 @@ internal static class HardwareHealthCheckService
         return new HealthCheckReport(
             BatteryHealthPercent: bat?.HealthPercent,
             BatteryCycles: bat?.Cycles,
-            BatteryTempC: hasSnap ? snap.BatteryTemperature : null,
+            BatteryTempC: hasSnap && !thermalStale ? snap.BatteryTemperature : null,
             LastCalibrationUtc: HardwareSettings.LastBatteryFullCalibrationUtc,
-            CpuTempC: hasSnap ? snap.CpuTemperature : null,
-            RamTempC: hasSnap ? snap.RamTemperature : null,
+            CpuTempC: hasSnap && !thermalStale ? snap.CpuTemperature : null,
+            RamTempC: hasSnap && !thermalStale ? snap.RamTemperature : null,
             Fan1Rpm: hasSnap ? snap.Fan1Rpm : null,
             Fan2Rpm: hasSnap ? snap.Fan2Rpm : null,
             FanPwmPercent: hasSnap ? snap.FanPwmDutyPercent : null,
@@ -136,24 +187,28 @@ internal static class HardwareHealthCheckService
 
     internal static string FormatDiskStatusLine(DiskStatus d)
     {
+        string busPrefix = !string.IsNullOrWhiteSpace(d.BusType)
+                           && !d.Model.Contains(d.BusType, StringComparison.OrdinalIgnoreCase)
+            ? $"[{d.BusType}] "
+            : "";
         if (d.Warning)
-            return $"⚠ {d.StatusText}";
+            return $"{busPrefix}⚠ {d.StatusText}";
         string healthy = L.T("исправен (S.M.A.R.T. без ошибок)", "healthy (S.M.A.R.T. OK)", "正常 (S.M.A.R.T. 无异常)");
-        return string.IsNullOrWhiteSpace(d.Details) ? healthy : $"{healthy} — {d.Details}";
+        return string.IsNullOrWhiteSpace(d.Details) ? $"{busPrefix}{healthy}" : $"{busPrefix}{healthy} — {d.Details}";
     }
 
     internal static bool IsBenignDeviceWarning(DeviceErrorItem item)
-        => (item.ErrorCode == 10 && item.Name.Contains("Firmware", StringComparison.OrdinalIgnoreCase))
+        => (item.ErrorCode is 10 or 14 && item.Name.Contains("Firmware", StringComparison.OrdinalIgnoreCase))
            || (item.ErrorCode == 22 && !item.Name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase));
 
     internal static string DescribePnpErrorCode(DeviceErrorItem item)
     {
-        if (item.ErrorCode == 10 && item.Name.Contains("Firmware", StringComparison.OrdinalIgnoreCase))
+        if (item.ErrorCode is 10 or 14 && item.Name.Contains("Firmware", StringComparison.OrdinalIgnoreCase))
         {
             return L.T(
-                "код 10 — системный узел обновления BIOS/UEFI неактивен (обычно после обновлений Windows или подмены SMBIOS; на работу ноутбука не влияет)",
-                "code 10 — UEFI firmware capsule node is inactive (common after Windows updates or SMBIOS spoof; harmless)",
-                "代码 10 — UEFI 固件更新节点未启用（系统更新或 SMBIOS 伪装后常见，不影响使用）");
+                $"код {item.ErrorCode} — системный узел обновления BIOS/UEFI неактивен (обычно после обновлений Windows; на работу ноутбука не влияет, исправлять не требуется)",
+                $"code {item.ErrorCode} — UEFI firmware update capsule node is inactive (common after Windows updates; harmless, no fix needed)",
+                $"代码 {item.ErrorCode} — UEFI 固件更新节点未启用（Windows 更新后常见，不影响使用，无需处理）");
         }
 
         return item.ErrorCode switch
@@ -200,11 +255,13 @@ internal static class HardwareHealthCheckService
 
         var thermParts = new List<string>();
         if (r.CpuTempC.HasValue) thermParts.Add($"CPU {r.CpuTempC.Value}°C");
-        if (r.RamTempC.HasValue) thermParts.Add($"RAM {r.RamTempC.Value}°C");
+        if (r.RamTempC.HasValue) thermParts.Add(L.T($"ОЗУ {r.RamTempC.Value}°C", $"RAM {r.RamTempC.Value}°C", $"内存 {r.RamTempC.Value}°C"));
         if (r.Fan1Rpm.HasValue || r.Fan2Rpm.HasValue)
             thermParts.Add($"{r.Fan1Rpm?.ToString() ?? "?"}/{r.Fan2Rpm?.ToString() ?? "?"} RPM" + (r.FanPwmPercent.HasValue ? $" (PWM {r.FanPwmPercent.Value}%)" : ""));
+        else if (r.FanPwmPercent.HasValue)
+            thermParts.Add($"PWM {r.FanPwmPercent.Value}%");
         string thermSummary = thermParts.Count > 0
-            ? string.Join(" • ", thermParts) + " — " + (r.CpuTempC is >= 80
+            ? string.Join(" • ", thermParts) + " — " + ((r.CpuTempC is >= 80 || r.RamTempC is >= 70)
                 ? L.T("повышенный нагрев", "elevated temp", "温度偏高")
                 : L.T("в норме", "normal", "正常"))
             : L.T("кэш пуст (откройте Пульт)", "cache empty", "暂无缓存");
@@ -299,7 +356,7 @@ internal static class HardwareHealthCheckService
                 ? L.T("⚠ Обнаружены предупреждения — проверьте пункты ниже", "⚠ Warnings detected — review details below", "⚠ 发现警告项 — 请查看下方详情")
                 : hasBenignNotes
                     ? L.T("✓ Критических проблем нет (есть незначительная заметка ниже)", "✓ No critical issues (minor informational note below)", "✓ 无严重问题（下方有一条常规提示）")
-                    : L.T("✓ Все ключевые узлы (батарея, диски, драйверы) в норме", "✓ Core hardware (battery, disks, PnP drivers) looks healthy", "✓ 核心硬件（电池、硬盘、PnP 驱动）状态正常"),
+                    : L.T("✓ Все ключевые узлы (батарея, диски, драйверы) в норме", "✓ Core hardware (battery, disks, drivers) looks healthy", "✓ 核心硬件（电池、硬盘、驱动）状态正常"),
             Font = ThemePalette.BoldFont,
             Tag = hasWarnings ? "warning" : "accent",
             AutoSize = true,
@@ -328,12 +385,21 @@ internal static class HardwareHealthCheckService
         var footer = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, WrapContents = true, AutoSize = true, Dock = DockStyle.Fill };
         var btnClose = new Button { Text = L.T("Закрыть", "Close", "关闭"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3), DialogResult = DialogResult.Cancel };
         var btnCopy = new Button { Text = L.T("Скопировать отчёт", "Copy report", "复制报告"), Tag = "primary", AutoSize = true, Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3), Margin = ThemePalette.ScalePadding(form, 6, 0, 0, 0) };
+        var btnWizard = new Button { Text = L.T("Мастер проверки ноутбука…", "Laptop checkup wizard…", "笔记本验机向导…"), AutoSize = true, Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3), Margin = ThemePalette.ScalePadding(form, 6, 0, 0, 0) };
         btnCopy.Click += (_, _) =>
         {
-            Clipboard.SetText(formatted);
-            notify?.Invoke(L.T("Отчёт диагностики скопирован в буфер.", "Health check report copied.", "硬件体检报告已复制。"));
+            if (ThemePalette.TrySetClipboardText(formatted))
+                notify?.Invoke(L.T("Отчёт диагностики скопирован в буфер.", "Health check report copied.", "硬件体检报告已复制。"));
+            else
+                notify?.Invoke(L.T("Не удалось скопировать отчёт: буфер обмена занят.", "Clipboard is busy — could not copy report.", "剪贴板被占用，无法复制报告。"));
         };
-        footer.Controls.AddRange([btnClose, btnCopy]);
+        btnWizard.Click += (_, _) =>
+        {
+            form.Hide();
+            LaptopCheckupWizardForm.ShowDialog(owner: null, notify);
+            form.Close();
+        };
+        footer.Controls.AddRange([btnClose, btnCopy, btnWizard]);
         root.Controls.Add(footer, 0, 2);
 
         form.Controls.Add(root);
@@ -347,6 +413,17 @@ internal static class HardwareHealthCheckService
         };
         form.DpiChanged += (_, _) =>
         {
+            form.Padding = ThemePalette.ScalePadding(form, 14, 12, 14, 12);
+            lblBadge.MaximumSize = new Size(ThemePalette.Scale(form, 560), 0);
+            lblBadge.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8);
+            card.Padding = ThemePalette.ScalePadding(form, 12, 10, 12, 10);
+            card.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10);
+            lblBody.MaximumSize = new Size(ThemePalette.Scale(form, 560), 0);
+            btnClose.Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3);
+            btnCopy.Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3);
+            btnCopy.Margin = ThemePalette.ScalePadding(form, 6, 0, 0, 0);
+            btnWizard.Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3);
+            btnWizard.Margin = ThemePalette.ScalePadding(form, 6, 0, 0, 0);
             ThemePalette.Apply(form);
             ThemePalette.EnsureFormFitsContent(form);
             ThemePalette.ClampFormToWorkingArea(form);

@@ -42,6 +42,28 @@ internal sealed class StyledTrayMenuPopup : Form
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(Point pt, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    private static float ResolveTargetMonitorDpiScale(Point targetPoint, Control fallbackControl)
+    {
+        if (ThemePalette.DpiScaleOverrideForTest is { } ov && ov > 0.1f)
+            return ov;
+        try
+        {
+            const uint MonitorDefaultToNearest = 2;
+            const int MdtEffectiveDpi = 0;
+            IntPtr hmon = MonitorFromPoint(targetPoint, MonitorDefaultToNearest);
+            if (hmon != IntPtr.Zero && GetDpiForMonitor(hmon, MdtEffectiveDpi, out uint dpiX, out _) == 0 && dpiX >= 72)
+                return Math.Max(1f, dpiX / 96f);
+        }
+        catch { }
+        return fallbackControl.DeviceDpi > 0 ? Math.Max(1f, fallbackControl.DeviceDpi / 96f) : 1f;
+    }
+
     internal sealed record QuickHeaderItem(
         string ActionId,
         string Tooltip,
@@ -68,10 +90,32 @@ internal sealed class StyledTrayMenuPopup : Form
         }
     }
 
+    internal enum TickerPriority
+    {
+        Critical = 0,
+        Warning = 1,
+        Active = 2,
+        Tip = 3
+    }
+
+    internal sealed record StatusPillItem(
+        string Id,
+        string ShortLabel,
+        string Tooltip,
+        Action OnClick,
+        bool IsWarning = false);
+
     internal sealed record TickerItem(
         string Text,
         Action? OnClick = null,
-        bool IsWarning = false);
+        bool IsWarning = false,
+        string? Id = null,
+        TickerPriority Priority = TickerPriority.Active,
+        bool CanDismiss = false,
+        bool SnoozeOnDismiss = false,
+        Action? OnDismiss = null,
+        string? Tooltip = null,
+        bool DismissOnClick = false);
 
     private readonly Action<Action>? _scheduleAction;
     private readonly System.Windows.Forms.Timer _focusTimer;
@@ -79,11 +123,17 @@ internal sealed class StyledTrayMenuPopup : Form
     private readonly System.Windows.Forms.Timer _hoverCloseTimer;
     private readonly long _ignoreDeactivateUntilTick;
     private readonly IReadOnlyList<QuickHeaderItem> _quickItems;
+    private readonly IReadOnlyList<StatusPillItem> _statusPills;
+    private readonly HardwareSettings.TrayHeaderMode _headerMode;
     private readonly IReadOnlyList<CapturedTrayMenuEntry> _entries;
     private readonly List<(string Title, IReadOnlyList<CapturedTrayMenuEntry> Entries)> _navStack = [];
     private readonly List<QuickIconButton> _quickButtons = [];
-    private readonly ToolTip _tip;
+    private readonly ThemePalette.WrappedToolTip _tip;
     private readonly XButtonBackMessageFilter _xButtonFilter;
+    private Panel? _iconsRow;
+    private Panel? _pillsRow;
+    private HeaderPillToggleButton? _pillToggleBtn;
+    private bool _showingPills;
 
     private SubMenuFlyoutForm? _activeFlyout;
     private Control? _activeFlyoutAnchor;
@@ -119,6 +169,16 @@ internal sealed class StyledTrayMenuPopup : Form
     private bool _closed;
 
     internal int QuickButtonDimmedCountForTest => _quickButtons.Count(b => b.IsDimmedForTest);
+    internal HardwareSettings.TrayHeaderMode HeaderModeForTest => _headerMode;
+    internal bool IsShowingPillsForTest => _showingPills;
+    internal bool PillToggleBadgeVisibleForTest => _pillToggleBtn is { Visible: true };
+    internal void ToggleHeaderPillsForTest() => SetHeaderShowingPills(!_showingPills);
+    internal bool TickerVisibleForTest => _tickerBar is { Visible: true };
+    internal string? CurrentTickerTextForTest => _tickerBar?.CurrentItemText;
+    internal int TickerCountForTest => _tickerBar?.ItemCount ?? 0;
+    internal void DismissCurrentTickerForTest() => _tickerBar?.DismissCurrent();
+    internal void ClickCurrentTickerForTest() => _tickerBar?.ClickCurrentForTest();
+    internal void StepTickerForTest(int delta) => _tickerBar?.StepItem(delta);
     internal bool HasSearchTextBoxForTest => Controls.Cast<Control>().Any(ContainsTextBox);
     internal int ListViewportHeightForTest => _scrollFrame?.Height ?? 0;
     internal List<(string Text, bool IsDimmed, bool IsExpanded, int Indent)> GetRowStatesForTest()
@@ -216,7 +276,7 @@ internal sealed class StyledTrayMenuPopup : Form
         {
             new(L.T(
                 "Умный • АКБ 84% • dGPU спит (0 Вт) • v1.6.2",
-                "Balanced • Battery 84% • dGPU D3cold • v1.6.2",
+                "Balanced • Battery 84% • dGPU asleep (0 W) • v1.6.2",
                 "智能 • 电池 84% • 独显休眠 • v1.6.2"),
                 static () => { },
                 IsWarning: false)
@@ -230,7 +290,7 @@ internal sealed class StyledTrayMenuPopup : Form
             new(L.T("Заряд батареи (Офис: 70–90%)", "Battery Charge Limit (Office: 70–90%)", "电池充电上限（办公：70–90%）"), true, true, false, null,
                 [new CapturedTrayMenuEntry(L.T("Офис (70–90%)", "Office (70–90%)", "办公 (70–90%)"), true, true, false, static () => { }, null, null)],
                 null),
-            new(L.T("NVIDIA RTX 4060 (D3cold — спит)", "NVIDIA RTX 4060 (D3cold — sleeping)", "NVIDIA RTX 4060（D3cold 休眠）"), true, false, false, null,
+            new(L.T("NVIDIA RTX 4060 (глубокий сон)", "NVIDIA RTX 4060 (deep sleep)", "NVIDIA RTX 4060（深度休眠）"), true, false, false, null,
                 [new CapturedTrayMenuEntry(L.T("Включить dGPU", "Enable dGPU", "开启独显"), true, false, false, static () => { }, null, null)],
                 null),
             new(L.T("Подсветка и клавиатура", "Keyboard & Backlight", "键盘与背光"), true, false, false, null,
@@ -267,13 +327,18 @@ internal sealed class StyledTrayMenuPopup : Form
         Action onToggleStartup,
         bool startupEnabled,
         Action onExit,
-        Action<Action>? scheduleAction)
+        Action<Action>? scheduleAction,
+        HardwareSettings.TrayHeaderMode headerMode = HardwareSettings.TrayHeaderMode.IconsAndPillsToggle,
+        IReadOnlyList<StatusPillItem>? statusPills = null,
+        Action<TickerItem>? onDismissTicker = null)
     {
         _quickItems = quickItems;
+        _headerMode = headerMode;
+        _statusPills = statusPills ?? [];
         _entries = FlattenEntriesToTwoLevels(entries);
         _scheduleAction = scheduleAction;
         _ignoreDeactivateUntilTick = Environment.TickCount64 + 350;
-        _tip = new ToolTip
+        _tip = new ThemePalette.WrappedToolTip
         {
             AutoPopDelay = 8000,
             InitialDelay = 650,
@@ -328,53 +393,200 @@ internal sealed class StyledTrayMenuPopup : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
         int row = 0;
-        if (_quickItems.Count > 0)
+        int maxHeaderIcons = TrayMenuVisibility.GetEffectiveMaxQuickHeaderIcons(_headerMode);
+        int visibleIconCount = Math.Min(_quickItems.Count, maxHeaderIcons);
+        bool showIconsInHeader = _headerMode is HardwareSettings.TrayHeaderMode.IconsAndPillsToggle or HardwareSettings.TrayHeaderMode.IconsOnly
+            && visibleIconCount > 0;
+        bool showPillsInHeader = (_headerMode == HardwareSettings.TrayHeaderMode.PillsOnly && _statusPills.Count > 0)
+            || (_headerMode == HardwareSettings.TrayHeaderMode.IconsAndPillsToggle && _statusPills.Count > 0);
+        if (showIconsInHeader || showPillsInHeader)
         {
-            var iconStrip = new FlowLayoutPanel
+            int btnSz = ThemePalette.Scale(this, 30);
+            int headerRowH = Math.Max(btnSz + ThemePalette.Scale(this, 2), ThemePalette.Scale(this, 32));
+            var headerHost = new Panel
             {
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = true,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                MaximumSize = new Size(popupW, 0),
+                Size = new Size(popupW, headerRowH),
+                MinimumSize = new Size(popupW, headerRowH),
+                MaximumSize = new Size(popupW, headerRowH),
                 Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
             };
-            int btnSz = ThemePalette.Scale(this, 30);
-            for (int i = 0; i < _quickItems.Count; i++)
+
+            if (showIconsInHeader)
             {
-                int capturedIdx = i;
-                var item = _quickItems[i];
-                bool hasChildren = item.HasChildren;
-                var qBtn = new QuickIconButton(item.ActionId, item.IsActive, hasChildren)
+                var iconsRow = new Panel
                 {
-                    Size = new Size(btnSz, btnSz),
-                    Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2)
+                    Name = "pnlTrayQuickIconsRow",
+                    Size = new Size(popupW, headerRowH),
+                    Location = Point.Empty,
+                    Margin = Padding.Empty
                 };
-                if (!string.IsNullOrWhiteSpace(item.Tooltip))
-                    _tip.SetToolTip(qBtn, item.Tooltip);
-                qBtn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
-                qBtn.Click += (_, _) =>
+
+                HeaderPillToggleButton? toggleBtn = null;
+                if (_headerMode == HardwareSettings.TrayHeaderMode.IconsAndPillsToggle && _statusPills.Count > 0)
                 {
-                    if (hasChildren)
-                        ToggleHeaderView(capturedIdx);
-                    else if (item.OnClick is { } cb)
-                        CloseAndRun(cb);
-                };
-                _quickButtons.Add(qBtn);
-                iconStrip.Controls.Add(qBtn);
+                    bool anyWarn = _statusPills.Any(p => p.IsWarning);
+                    toggleBtn = new HeaderPillToggleButton($"● {_statusPills.Count}", anyWarn, ThemePalette.Scale(this, 24))
+                    {
+                        Name = "btnHeaderPillsToggle"
+                    };
+                    string tipLines = string.Join("\n", _statusPills.Select(p => "• " + p.Tooltip));
+                    _tip.SetToolTip(toggleBtn, L.T("Активные режимы (клик — показать пилюли):\n", "Active modes (click to show pills):\n", "当前活跃模式（点击查看胶囊）：\n") + tipLines);
+                    toggleBtn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
+                    toggleBtn.Click += (_, _) => SetHeaderShowingPills(true);
+                    toggleBtn.Location = new Point(Math.Max(0, popupW - toggleBtn.Width), (headerRowH - toggleBtn.Height) / 2);
+                    _pillToggleBtn = toggleBtn;
+                }
+
+                int sepGap = ThemePalette.Scale(this, 6);
+                int divX = toggleBtn is not null ? toggleBtn.Left - sepGap - 1 : -1;
+                int iconsAreaW = toggleBtn is not null
+                    ? Math.Max(btnSz, divX - sepGap)
+                    : popupW;
+                int iconY = (headerRowH - btnSz) / 2;
+                var tileSlots = ComputeQuickHeaderTileSlots(visibleIconCount, iconsAreaW, ThemePalette.Scale(this, 4));
+
+                if (toggleBtn is not null && divX > 0)
+                {
+                    int capturedDivX = divX;
+                    int divPadY = ThemePalette.Scale(this, 4);
+                    iconsRow.Paint += (_, pe) =>
+                    {
+                        using var pen = new Pen(ThemePalette.Current.Border, 1f);
+                        pe.Graphics.DrawLine(pen, capturedDivX, divPadY, capturedDivX, Math.Max(divPadY + 2, headerRowH - divPadY - 1));
+                    };
+                }
+
+                for (int i = 0; i < visibleIconCount; i++)
+                {
+                    int capturedIdx = i;
+                    var item = _quickItems[i];
+                    bool hasChildren = item.HasChildren;
+                    var slot = tileSlots[i];
+                    var qBtn = new QuickIconButton(item.ActionId, item.IsActive, hasChildren)
+                    {
+                        Size = new Size(slot.Width, btnSz),
+                        Location = new Point(slot.X, iconY)
+                    };
+                    if (!string.IsNullOrWhiteSpace(item.Tooltip))
+                        _tip.SetToolTip(qBtn, item.Tooltip);
+                    qBtn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
+                    qBtn.Click += (_, _) =>
+                    {
+                        if (hasChildren)
+                            ToggleHeaderView(capturedIdx);
+                        else if (item.OnClick is { } cb)
+                            CloseAndRun(cb);
+                    };
+                    _quickButtons.Add(qBtn);
+                    iconsRow.Controls.Add(qBtn);
+                }
+
+                if (toggleBtn is not null)
+                    iconsRow.Controls.Add(toggleBtn);
+
+                _iconsRow = iconsRow;
+                headerHost.Controls.Add(iconsRow);
             }
-            _iconStrip = iconStrip;
+
+            if (showPillsInHeader)
+            {
+                var pillsRow = new Panel
+                {
+                    Name = "pnlTrayStatusPillsRow",
+                    Size = new Size(popupW, headerRowH),
+                    Location = Point.Empty,
+                    Margin = Padding.Empty,
+                    Visible = _headerMode == HardwareSettings.TrayHeaderMode.PillsOnly
+                };
+                int pillH = ThemePalette.Scale(this, 24);
+                int pillY = (headerRowH - pillH) / 2;
+                int gapX = ThemePalette.Scale(this, 4);
+                int curX = 0;
+                if (_headerMode == HardwareSettings.TrayHeaderMode.IconsAndPillsToggle && showIconsInHeader)
+                {
+                    var backBtn = new HeaderPillToggleButton("‹", isWarning: false, pillH)
+                    {
+                        Name = "btnHeaderPillsBack",
+                        Location = new Point(curX, pillY)
+                    };
+                    _tip.SetToolTip(backBtn, L.T("Вернуться к быстрым значкам", "Back to quick icons", "返回快捷图标"));
+                    backBtn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
+                    backBtn.Click += (_, _) => SetHeaderShowingPills(false);
+                    pillsRow.Controls.Add(backBtn);
+                    curX += backBtn.Width + gapX;
+                }
+
+                int reserveMoreW = ThemePalette.Scale(this, 30);
+                var overflowPills = new List<StatusPillItem>();
+                for (int pi = 0; pi < _statusPills.Count; pi++)
+                {
+                    var capturedPill = _statusPills[pi];
+                    var pBtn = new StatusPillButton(capturedPill.ShortLabel, capturedPill.IsWarning, pillH);
+                    bool hasMoreAfter = pi < _statusPills.Count - 1;
+                    int limitW = hasMoreAfter ? popupW - reserveMoreW : popupW;
+                    if (curX > 0 && curX + pBtn.Width > limitW)
+                    {
+                        pBtn.Dispose();
+                        overflowPills.Add(capturedPill);
+                        continue;
+                    }
+                    pBtn.Location = new Point(curX, pillY);
+                    if (!string.IsNullOrWhiteSpace(capturedPill.Tooltip))
+                        _tip.SetToolTip(pBtn, capturedPill.Tooltip);
+                    pBtn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
+                    pBtn.Click += (_, _) => CloseAndRun(capturedPill.OnClick);
+                    pillsRow.Controls.Add(pBtn);
+                    curX += pBtn.Width + gapX;
+                }
+
+                if (overflowPills.Count > 0)
+                {
+                    var firstHidden = overflowPills[0];
+                    var moreBtn = new HeaderPillToggleButton($"+{overflowPills.Count}", overflowPills.Any(p => p.IsWarning), pillH);
+                    moreBtn.Location = new Point(Math.Max(curX, popupW - moreBtn.Width), pillY);
+                    string extraTip = string.Join("\n", overflowPills.Select(p => "• " + p.Tooltip));
+                    _tip.SetToolTip(moreBtn, extraTip);
+                    moreBtn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
+                    moreBtn.Click += (_, _) => CloseAndRun(firstHidden.OnClick);
+                    pillsRow.Controls.Add(moreBtn);
+                }
+
+                _pillsRow = pillsRow;
+                headerHost.Controls.Add(pillsRow);
+                _showingPills = pillsRow.Visible;
+            }
+
+            _iconStrip = headerHost;
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.Controls.Add(iconStrip, 0, row++);
+            root.Controls.Add(headerHost, 0, row++);
         }
 
         if (tickerItems.Count > 0)
         {
-            _tickerBar = new LiveTickerBar(tickerItems, item =>
-            {
-                if (item.OnClick is { } cb)
-                    CloseAndRun(cb);
-            })
+            _tickerBar = new LiveTickerBar(
+                tickerItems,
+                item =>
+                {
+                    if (item.DismissOnClick)
+                    {
+                        onDismissTicker?.Invoke(item);
+                        item.OnDismiss?.Invoke();
+                    }
+                    if (item.OnClick is { } cb)
+                        CloseAndRun(cb);
+                },
+                item =>
+                {
+                    onDismissTicker?.Invoke(item);
+                    item.OnDismiss?.Invoke();
+                },
+                onEmpty: () =>
+                {
+                    if (_tickerBar is { IsDisposed: false } tb)
+                        tb.Visible = false;
+                    FitAndPositionNearCursor(preserveSize: false, preserveLocation: true);
+                },
+                _tip)
             {
                 Width = popupW,
                 Height = ThemePalette.Scale(this, 22),
@@ -471,12 +683,14 @@ internal sealed class StyledTrayMenuPopup : Form
             L.T("Конструктор меню трея", "Tray Menu Constructor", "托盘菜单自定义")), 0, 0);
         footerStrip.Controls.Add(MakeFooterIcon(
             "help_contacts", false, onOpenHelp,
-            L.T("Справка, батарея и контакты", "Help, Battery & Contacts", "帮助、电池与联系")), 1, 0);
+            L.T("Справка и контакты", "Help & Contacts", "帮助与联系")), 1, 0);
         footerStrip.Controls.Add(MakeFooterIcon(
-            "autostart", startupEnabled, onToggleStartup,
-            startupEnabled
-                ? L.T("Автозапуск Windows: Включён (нажмите чтобы отключить)", "Windows Autostart: On (click to disable)", "开机自启：已开启（点击关闭）")
-                : L.T("Автозапуск Windows: Выключен (нажмите чтобы включить)", "Windows Autostart: Off (click to enable)", "开机自启：已关闭（点击开启）")), 2, 0);
+            "autostart", !AppPaths.IsPortable && startupEnabled, onToggleStartup,
+            AppPaths.IsPortable
+                ? StartupManager.PortableStartupBlockedMessage
+                : startupEnabled
+                    ? L.T("Автозапуск Windows: Включён (нажмите чтобы отключить)", "Windows Autostart: On (click to disable)", "开机自启：已开启（点击关闭）")
+                    : L.T("Автозапуск Windows: Выключен (нажмите чтобы включить)", "Windows Autostart: Off (click to enable)", "开机自启：已关闭（点击开启）")), 2, 0);
         footerStrip.Controls.Add(MakeFooterIcon(
             "exit", false, onExit,
             L.T("Выход из MagicTray", "Exit MagicTray", "退出 MagicTray")), 3, 0);
@@ -486,10 +700,18 @@ internal sealed class StyledTrayMenuPopup : Form
         root.Controls.Add(footerStrip, 0, row);
 
         Controls.Add(root);
-        RebuildMenuList();
-        ThemePalette.Apply(this);
-        SyncChromeColors();
-        FitAndPositionNearCursor(preserveSize: false, preserveLocation: false);
+        SuspendLayout();
+        try
+        {
+            RebuildMenuList();
+            ThemePalette.Apply(this);
+            SyncChromeColors();
+            FitAndPositionNearCursor(preserveSize: false, preserveLocation: false);
+        }
+        finally
+        {
+            ResumeLayout(false);
+        }
 
         KeyDown += (_, e) =>
         {
@@ -579,11 +801,91 @@ internal sealed class StyledTrayMenuPopup : Form
         _ = DwmSetWindowAttribute(Handle, DwmwaWindowCornerPreference, ref pref, sizeof(int));
     }
 
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // Re-clamp against the monitor working area after handle/DPI finalization so the footer never dips behind the taskbar.
+        FitAndPositionNearCursor(preserveSize: true, preserveLocation: true);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         using var pen = new Pen(ThemePalette.Current.Border, 1f);
         e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+    }
+
+    internal static (int X, int Width)[] ComputeQuickHeaderTileSlots(int iconCount, int areaWidth, int gap)
+    {
+        if (iconCount <= 0)
+            return [];
+
+        int safeGap = Math.Max(0, gap);
+        int totalGap = safeGap * Math.Max(0, iconCount - 1);
+        int usable = Math.Max(iconCount * 16, areaWidth - totalGap);
+        int baseW = usable / iconCount;
+        int rem = usable - baseW * iconCount;
+
+        var slots = new (int X, int Width)[iconCount];
+        int x = 0;
+        for (int i = 0; i < iconCount; i++)
+        {
+            int w = baseW + (i < rem ? 1 : 0);
+            slots[i] = (x, w);
+            x += w + safeGap;
+        }
+        return slots;
+    }
+
+    internal static int[] ComputeQuickHeaderIconOffsets(int iconCount, int iconSize, int areaWidth, int compactGap, int minGap)
+    {
+        if (iconCount <= 0)
+            return [];
+        var xs = new int[iconCount];
+        if (iconCount == 1)
+        {
+            xs[0] = 0;
+            return xs;
+        }
+
+        int free = areaWidth - (iconCount * iconSize);
+        if (iconCount >= 4)
+        {
+            double gap = Math.Max(minGap, free / (double)(iconCount - 1));
+            for (int i = 0; i < iconCount; i++)
+                xs[i] = (int)Math.Round(i * (iconSize + gap));
+            return xs;
+        }
+
+        // 2–3 icons: keep neatly left-aligned with a comfortable max gap while ● N stays right-aligned.
+        int stepGap = Math.Clamp(free / iconCount, minGap, Math.Max(minGap, compactGap));
+        for (int i = 0; i < iconCount; i++)
+            xs[i] = i * (iconSize + stepGap);
+        return xs;
+    }
+
+    private void SetHeaderShowingPills(bool showPills)
+    {
+        if (_iconsRow is null || _pillsRow is null || _showingPills == showPills)
+            return;
+        _showingPills = showPills;
+        bool redrawLocked = IsHandleCreated && _iconStrip is { IsDisposed: false, IsHandleCreated: true };
+        if (redrawLocked)
+            _ = SendMessage(_iconStrip!.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            _iconsRow.Visible = !showPills;
+            _pillsRow.Visible = showPills;
+        }
+        finally
+        {
+            if (redrawLocked)
+            {
+                _ = SendMessage(_iconStrip!.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
+                _iconStrip!.Invalidate(true);
+                _iconStrip!.Update();
+            }
+        }
     }
 
     private void ToggleHeaderView(int index)
@@ -696,13 +998,29 @@ internal sealed class StyledTrayMenuPopup : Form
         var result = new List<CapturedTrayMenuEntry>(source.Count);
         foreach (var entry in source)
         {
-            if (entry.IsSeparator || entry.Children is not { Count: > 0 })
+            if (entry.IsSeparator)
             {
                 result.Add(entry);
                 continue;
             }
-            var flattenedChildren = FlattenSubEntriesToSingleLevel(entry.Children);
-            result.Add(entry with { Children = flattenedChildren });
+            if (entry.Children is { Count: > 0 })
+            {
+                var flattenedChildren = FlattenSubEntriesToSingleLevel(entry.Children);
+                result.Add(entry with { Children = flattenedChildren });
+                continue;
+            }
+            if (entry.ChildrenFactory is { } lazyFactory)
+            {
+                // Preserve laziness: do not evaluate collapsed submenus when opening the tray popup.
+                var capturedFactory = lazyFactory;
+                result.Add(entry with
+                {
+                    Children = null,
+                    ChildrenFactory = () => FlattenSubEntriesToSingleLevel(capturedFactory())
+                });
+                continue;
+            }
+            result.Add(entry);
         }
         return result;
     }
@@ -957,7 +1275,7 @@ internal sealed class StyledTrayMenuPopup : Form
             if (_viewport is { IsDisposed: false })
             {
                 _viewport.Invalidate(true);
-                if (_viewport.IsHandleCreated)
+                if (_viewport.IsHandleCreated && Visible)
                     _viewport.Update();
             }
         }
@@ -1017,7 +1335,7 @@ internal sealed class StyledTrayMenuPopup : Form
             }
 
             lastWasSep = false;
-            bool hasChildren = entry.Children is { Count: > 0 };
+            bool hasChildren = entry.HasChildren;
             bool isActiveParent = !matchedParent && hasChildren &&
                 (ReferenceEquals(entry.Children, activeFrame.Entries)
                  || string.Equals(entry.Text, activeFrame.Title, StringComparison.Ordinal));
@@ -1052,10 +1370,15 @@ internal sealed class StyledTrayMenuPopup : Form
                 var captured = entry;
                 int replaceFrom = depth;
                 if (entry.Enabled && !rowDimmed)
-                    WireSubMenuHover(btn, captured.Text, captured.Children!);
+                    WireSubMenuHover(btn, captured.Text, () => captured.ResolveChildren());
                 else
                     btn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
-                btn.Click += (_, _) => NavigateIntoSubMenu(captured.Text, captured.Children!, replaceFromDepth: replaceFrom);
+                btn.Click += (_, _) =>
+                {
+                    var kids = captured.ResolveChildren();
+                    if (kids is { Count: > 0 })
+                        NavigateIntoSubMenu(captured.Text, kids, replaceFromDepth: replaceFrom);
+                };
             }
             else
             {
@@ -1142,7 +1465,7 @@ internal sealed class StyledTrayMenuPopup : Form
             }
 
             lastWasSep = false;
-            bool hasChildren = entry.Children is { Count: > 0 };
+            bool hasChildren = entry.HasChildren;
             var btn = new FlatMenuRowButton(
                 entry.Text,
                 entry.Checked,
@@ -1162,10 +1485,15 @@ internal sealed class StyledTrayMenuPopup : Form
             {
                 var captured = entry;
                 if (entry.Enabled && !isDimmed)
-                    WireSubMenuHover(btn, captured.Text, captured.Children!);
+                    WireSubMenuHover(btn, captured.Text, () => captured.ResolveChildren());
                 else
                     btn.MouseEnter += (_, _) => ScheduleCloseHoverFlyout();
-                btn.Click += (_, _) => NavigateIntoSubMenu(captured.Text, captured.Children!);
+                btn.Click += (_, _) =>
+                {
+                    var kids = captured.ResolveChildren();
+                    if (kids is { Count: > 0 })
+                        NavigateIntoSubMenu(captured.Text, kids);
+                };
             }
             else
             {
@@ -1176,6 +1504,23 @@ internal sealed class StyledTrayMenuPopup : Form
 
             _listPanel.Controls.Add(btn);
         }
+    }
+
+    internal static Point ComputePopupLocation(Point anchor, Size popupSize, Rectangle workArea, int marginPx, int gapPx)
+    {
+        int safeMargin = Math.Max(4, marginPx);
+        int safeGap = Math.Max(2, gapPx);
+        int minX = workArea.Left + safeMargin;
+        int maxX = Math.Max(minX, workArea.Right - popupSize.Width - safeMargin);
+        int minY = workArea.Top + safeMargin;
+        int maxY = Math.Max(minY, workArea.Bottom - popupSize.Height - safeMargin);
+
+        int x = Math.Clamp(anchor.X - popupSize.Width / 2, minX, maxX);
+        int y = anchor.Y - popupSize.Height - safeGap;
+        if (y < minY)
+            y = anchor.Y + safeGap;
+        y = Math.Clamp(y, minY, maxY);
+        return new Point(x, y);
     }
 
     private void FitAndPositionNearCursor(bool preserveSize, bool preserveLocation)
@@ -1190,8 +1535,9 @@ internal sealed class StyledTrayMenuPopup : Form
             int nonScrollOverhead = Padding.Vertical + _scrollFrame.Margin.Vertical + ThemePalette.Scale(this, 4);
             if (_iconStrip is { Visible: true } strip)
             {
-                strip.PerformLayout();
-                nonScrollOverhead += Math.Max(strip.Height, strip.PreferredSize.Height) + strip.Margin.Vertical;
+                Control? activeHeaderRow = _pillsRow is { Visible: true } ? _pillsRow : (_iconsRow is { Visible: true } ? _iconsRow : strip);
+                activeHeaderRow.PerformLayout();
+                nonScrollOverhead += Math.Max(activeHeaderRow.Height, activeHeaderRow.PreferredSize.Height) + strip.Margin.Vertical;
             }
             if (_tickerBar is { Visible: true } tb)
                 nonScrollOverhead += tb.Height + tb.Margin.Vertical;
@@ -1216,20 +1562,19 @@ internal sealed class StyledTrayMenuPopup : Form
         UpdateScrollTrack();
 
         var work = Screen.FromPoint(Cursor.Position).WorkingArea;
+        int margin = ThemePalette.Scale(this, 8);
+        int gap = ThemePalette.Scale(this, 8);
         if (!preserveLocation)
         {
-            var pt = Cursor.Position;
-            int x = Math.Clamp(pt.X - Width / 2, work.Left + 8, Math.Max(work.Left + 8, work.Right - Width - 8));
-            int y = pt.Y - Height - ThemePalette.Scale(this, 8);
-            if (y < work.Top + 8)
-                y = Math.Clamp(pt.Y + ThemePalette.Scale(this, 8), work.Top + 8, Math.Max(work.Top + 8, work.Bottom - Height - 8));
-            Location = new Point(x, y);
+            Location = ComputePopupLocation(Cursor.Position, Size, work, margin, gap);
         }
         else
         {
-            int x = Math.Clamp(Left, work.Left + 8, Math.Max(work.Left + 8, work.Right - Width - 8));
-            int y = Math.Clamp(Top, work.Top + 8, Math.Max(work.Top + 8, work.Bottom - Height - 8));
-            Location = new Point(x, y);
+            int minX = work.Left + margin;
+            int maxX = Math.Max(minX, work.Right - Width - margin);
+            int minY = work.Top + margin;
+            int maxY = Math.Max(minY, work.Bottom - Height - margin);
+            Location = new Point(Math.Clamp(Left, minX, maxX), Math.Clamp(Top, minY, maxY));
         }
     }
 
@@ -1267,11 +1612,14 @@ internal sealed class StyledTrayMenuPopup : Form
         }
     }
 
-    private void WireSubMenuHover(Control rowBtn, string title, IReadOnlyList<CapturedTrayMenuEntry> children)
+    private void WireSubMenuHover(Control rowBtn, string title, Func<IReadOnlyList<CapturedTrayMenuEntry>?> childrenFactory)
     {
         rowBtn.MouseEnter += (_, _) =>
         {
-            if (_closed || IsDisposed || children.Count == 0)
+            if (_closed || IsDisposed)
+                return;
+            var children = childrenFactory();
+            if (children is not { Count: > 0 })
                 return;
             _hoverCloseTimer.Stop();
             if (_activeFlyout is { IsDisposed: false, Visible: true } && ReferenceEquals(_activeFlyoutAnchor, rowBtn))
@@ -1355,16 +1703,20 @@ internal sealed class StyledTrayMenuPopup : Form
         var anchorTop = anchorRow.IsHandleCreated
             ? anchorRow.PointToScreen(Point.Empty).Y
             : Top + Padding.Top;
-        var flyout = new SubMenuFlyoutForm(this, entries);
         var wa = Screen.FromControl(this).WorkingArea;
+        var probePoint = new Point(
+            Bounds.Right + 24 <= wa.Right ? Bounds.Right + 24 : Math.Max(wa.Left, Bounds.Left - 24),
+            Math.Clamp(anchorTop, wa.Top, Math.Max(wa.Top, wa.Bottom - 1)));
+        float targetScale = ResolveTargetMonitorDpiScale(probePoint, this);
+        var flyout = new SubMenuFlyoutForm(this, entries, targetScale);
         var bounds = ComputeFlyoutBounds(
             Bounds,
             anchorTop,
             flyout.Size,
             wa,
-            gapPx: ThemePalette.Scale(this, 4),
-            edgePad: ThemePalette.Scale(this, 8),
-            alignPad: ThemePalette.Scale(this, 4));
+            gapPx: (int)Math.Round(4f * targetScale),
+            edgePad: (int)Math.Round(8f * targetScale),
+            alignPad: (int)Math.Round(4f * targetScale));
         flyout.Bounds = bounds;
         flyout.UpdateRowWidths();
         _activeFlyout = flyout;
@@ -1417,7 +1769,7 @@ internal sealed class StyledTrayMenuPopup : Form
         private readonly ViewportPanel _viewport;
         private readonly FlowLayoutPanel _listPanel;
         private readonly ThemedScrollTrack _scrollTrack;
-        private readonly ToolTip _tip;
+        private readonly ThemePalette.WrappedToolTip _tip;
         private int _scrollOffset;
 
         protected override bool ShowWithoutActivation => true;
@@ -1442,10 +1794,10 @@ internal sealed class StyledTrayMenuPopup : Form
             base.WndProc(ref m);
         }
 
-        internal SubMenuFlyoutForm(StyledTrayMenuPopup owner, IReadOnlyList<CapturedTrayMenuEntry> entries)
+        internal SubMenuFlyoutForm(StyledTrayMenuPopup owner, IReadOnlyList<CapturedTrayMenuEntry> entries, float targetScale)
         {
             _owner = owner;
-            _tip = new ToolTip { AutoPopDelay = 8000, InitialDelay = 550, ReshowDelay = 200, ShowAlways = true };
+            _tip = new ThemePalette.WrappedToolTip { AutoPopDelay = 8000, InitialDelay = 550, ReshowDelay = 200, ShowAlways = true };
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
@@ -1454,23 +1806,26 @@ internal sealed class StyledTrayMenuPopup : Form
             var pal = ThemePalette.Current;
             BackColor = pal.Background;
             ForeColor = pal.Foreground;
-            Padding = ThemePalette.ScalePadding(owner, 5);
 
-            float scale = Math.Max(1f, owner.DeviceDpi / 96f);
+            float scale = Math.Max(1f, targetScale);
+            int S(int px) => (int)Math.Round(px * scale);
+            Padding = new Padding(S(5));
+
             var wa = Screen.FromControl(owner).WorkingArea;
-            int minW = ThemePalette.Scale(owner, 210);
-            int maxW = Math.Min(ThemePalette.Scale(owner, 380), Math.Max(minW, wa.Width / 2));
+            int minW = S(210);
+            int maxW = Math.Min(S(380), Math.Max(minW, wa.Width / 2));
             int measuredW = minW;
+            using var measureFont = new Font("Segoe UI", 12f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
             foreach (var e in entries)
             {
                 if (e.IsSeparator || !IsVisibleListEntry(e) || string.IsNullOrWhiteSpace(e.Text))
                     continue;
                 var sz = TextRenderer.MeasureText(
                     e.Text,
-                    ThemePalette.BaseFont,
+                    measureFont,
                     new Size(int.MaxValue, int.MaxValue),
                     TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                int rowW = sz.Width + ThemePalette.Scale(owner, 54);
+                int rowW = sz.Width + S(54);
                 if (rowW > measuredW)
                     measuredW = rowW;
             }
@@ -1489,10 +1844,10 @@ internal sealed class StyledTrayMenuPopup : Form
             };
             _scrollTrack = new ThemedScrollTrack
             {
-                Width = Math.Max(5, ThemePalette.Scale(owner, 7)),
+                Width = Math.Max(5, S(7)),
                 Dock = DockStyle.Right,
                 Visible = false,
-                Margin = ThemePalette.ScalePadding(owner, 2, 0, 0, 0)
+                Margin = new Padding(S(2), 0, 0, 0)
             };
             _scrollTrack.ScrollRequested += ApplyScrollOffset;
 
@@ -1523,7 +1878,7 @@ internal sealed class StyledTrayMenuPopup : Form
                             Width = Math.Max(40, contentW - 8),
                             BackColor = pal.Border,
                             Tag = "keep-color",
-                            Margin = ThemePalette.ScalePadding(owner, 4, 3, 4, 3)
+                            Margin = new Padding(S(4), S(3), S(4), S(3))
                         };
                         WireKeepOpen(sep);
                         _listPanel.Controls.Add(sep);
@@ -1533,7 +1888,7 @@ internal sealed class StyledTrayMenuPopup : Form
                 }
 
                 lastWasSep = false;
-                bool hasChildren = entry.Children is { Count: > 0 };
+                bool hasChildren = entry.HasChildren;
                 var btn = new FlatMenuRowButton(
                     entry.Text,
                     entry.Checked,
@@ -1558,8 +1913,8 @@ internal sealed class StyledTrayMenuPopup : Form
                         if (_owner.IsDisposed || !_owner.IsHandleCreated) return;
                         _owner.BeginInvoke(() =>
                         {
-                            if (!_owner.IsDisposed && !_owner._closed)
-                                _owner.NavigateIntoSubMenu(captured.Text, captured.Children!);
+                            if (!_owner.IsDisposed && !_owner._closed && captured.ResolveChildren() is { Count: > 0 } kids)
+                                _owner.NavigateIntoSubMenu(captured.Text, kids);
                         });
                     };
                 }
@@ -1812,7 +2167,8 @@ internal sealed class StyledTrayMenuPopup : Form
             g.Clear(p.Background);
 
             var box = new RectangleF(1f, 1f, Width - 3f, Height - 3f);
-            float rad = Math.Max(4f, Width * 0.22f);
+            float baseSz = Math.Min(Width, Height);
+            float rad = Math.Max(4f, baseSz * 0.22f);
             Color fillCol = _expanded
                 ? Color.FromArgb(p.IsDark ? 65 : 40, p.Accent)
                 : _hovered
@@ -1837,16 +2193,16 @@ internal sealed class StyledTrayMenuPopup : Form
                 }
             }
 
-            float pad = Width * 0.20f;
-            var glyphRect = new RectangleF(pad, pad, Width - pad * 2f, Height - pad * 2f);
+            float glyphSz = baseSz * 0.60f;
+            var glyphRect = new RectangleF((Width - glyphSz) / 2f, (Height - glyphSz) / 2f, glyphSz, glyphSz);
             TrayIconFactory.DrawQuickActionGlyph(g, glyphRect, _actionId, p.Foreground, p.Accent, _isActive || _expanded);
 
             if (_hasChildren)
             {
-                float s = Math.Max(3.5f, Width * 0.14f);
-                float cx = Width - s * 1.1f;
+                float s = Math.Max(3.5f, baseSz * 0.14f);
+                float cx = Width - s * 1.15f;
                 float cy = Height - s * 1.0f;
-                using var arrowPen = new Pen(_expanded ? p.Accent : p.MutedForeground, Math.Max(1.1f, Width * 0.045f))
+                using var arrowPen = new Pen(_expanded ? p.Accent : p.MutedForeground, Math.Max(1.1f, baseSz * 0.045f))
                 { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
                 g.DrawLines(arrowPen,
                 [
@@ -1917,98 +2273,418 @@ internal sealed class StyledTrayMenuPopup : Form
         }
     }
 
-    private sealed class LiveTickerBar : Control
+    private sealed class HeaderPillToggleButton : Control
     {
-        private readonly IReadOnlyList<TickerItem> _items;
-        private readonly Action<TickerItem> _onClick;
-        private readonly System.Windows.Forms.Timer _animTimer;
-        private int _index;
-        private float _scrollPx;
-        private int _pauseTicks = 35;
+        private readonly string _text;
+        private readonly bool _isWarning;
         private bool _hovered;
-        private string? _cachedMeasureText;
-        private int _cachedMeasureDpi;
-        private float _cachedMeasureWidth;
+        private Font? _cachedFont;
+        private float _cachedScale;
+        private SolidBrush? _bgBrush;
+        private SolidBrush? _fgBrush;
+        private Pen? _borderPen;
+        private Color _cachedBg;
+        private Color _cachedFg;
+        private Color _cachedBorder;
 
-        internal LiveTickerBar(IReadOnlyList<TickerItem> items, Action<TickerItem> onClick)
+        internal HeaderPillToggleButton(string text, bool isWarning, int heightPx)
         {
-            _items = items;
-            _onClick = onClick;
+            _text = text;
+            _isWarning = isWarning;
             Cursor = Cursors.Hand;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-
-            _animTimer = new System.Windows.Forms.Timer { Interval = 35 };
-            _animTimer.Tick += (_, _) => OnTick();
-            _animTimer.Start();
-            Disposed += (_, _) =>
-            {
-                _animTimer.Stop();
-                _animTimer.Dispose();
-            };
+            Height = heightPx;
+            Width = MeasureWidth();
         }
 
-        private float MeasureCurrentTextWidth(string text)
-        {
-            int dpi = DeviceDpi;
-            if (dpi == _cachedMeasureDpi && string.Equals(text, _cachedMeasureText, StringComparison.Ordinal))
-                return _cachedMeasureWidth;
+        private float GetScale() => Math.Max(1f, (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f);
 
-            using var g = CreateGraphics();
-            float scale = Math.Max(1f, dpi / 96f);
-            using var f = new Font("Segoe UI", 11.2f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
-            _cachedMeasureText = text;
-            _cachedMeasureDpi = dpi;
-            _cachedMeasureWidth = g.MeasureString(text, f).Width;
-            return _cachedMeasureWidth;
-        }
-
-        private void OnTick()
+        private void EnsureFont()
         {
-            if (IsDisposed || !Visible || _hovered || _items.Count == 0)
+            float s = GetScale();
+            if (_cachedFont is not null && Math.Abs(_cachedScale - s) < 0.01f)
                 return;
+            _cachedFont?.Dispose();
+            _cachedScale = s;
+            _cachedFont = new Font("Segoe UI", 11f * s, FontStyle.Bold, GraphicsUnit.Pixel);
+        }
 
-            string text = _items[_index].Text;
-            float avail = Math.Max(40f, Width - 14f);
-            float textW = MeasureCurrentTextWidth(text);
+        private int MeasureWidth()
+        {
+            EnsureFont();
+            float s = GetScale();
+            using var g = CreateGraphics();
+            int tw = (int)Math.Ceiling(g.MeasureString(_text, _cachedFont!).Width);
+            return Math.Max((int)Math.Round(24 * s), tw + (int)Math.Round(10 * s));
+        }
 
-            if (textW > avail + 4f)
-            {
-                if (_pauseTicks > 0)
-                {
-                    _pauseTicks--;
-                    return;
-                }
-                _scrollPx += Math.Max(1.0f, DeviceDpi / 96f);
-                if (_scrollPx >= textW - avail + 24f)
-                {
-                    _scrollPx = 0f;
-                    _pauseTicks = 35;
-                    if (_items.Count > 1)
-                        _index = (_index + 1) % _items.Count;
-                }
-                Invalidate();
-            }
-            else if (_items.Count > 1)
-            {
-                _pauseTicks--;
-                if (_pauseTicks <= -75)
-                {
-                    _pauseTicks = 35;
-                    _scrollPx = 0f;
-                    _index = (_index + 1) % _items.Count;
-                    Invalidate();
-                }
-            }
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            Height = (int)Math.Round(24 * GetScale());
+            Width = MeasureWidth();
+            Invalidate();
         }
 
         protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hovered = false; Invalidate(); base.OnMouseLeave(e); }
 
-        protected override void OnClick(EventArgs e)
+        protected override void Dispose(bool disposing)
         {
-            base.OnClick(e);
-            if (_items.Count > 0)
-                _onClick(_items[_index % _items.Count]);
+            if (disposing)
+            {
+                _cachedFont?.Dispose();
+                _bgBrush?.Dispose();
+                _fgBrush?.Dispose();
+                _borderPen?.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            EnsureFont();
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var p = ThemePalette.Current;
+            float s = GetScale();
+
+            Color accent = _isWarning ? ThemePalette.WarningColor : p.Accent;
+            Color bg = _hovered ? p.ButtonHover : Color.FromArgb(p.IsDark ? 48 : 30, accent);
+            Color fg = accent;
+            Color bd = Color.FromArgb(p.IsDark ? 110 : 85, accent);
+            if (_bgBrush is null || _cachedBg != bg) { _bgBrush?.Dispose(); _bgBrush = new SolidBrush(bg); _cachedBg = bg; }
+            if (_fgBrush is null || _cachedFg != fg) { _fgBrush?.Dispose(); _fgBrush = new SolidBrush(fg); _cachedFg = fg; }
+            if (_borderPen is null || _cachedBorder != bd) { _borderPen?.Dispose(); _borderPen = new Pen(bd, 1f); _cachedBorder = bd; }
+
+            g.Clear(p.Background);
+            float rad = Math.Max(4f, Height * 0.45f);
+            float d = rad * 2f;
+            var rf = new RectangleF(0.5f, 0.5f, Math.Max(2f, Width - 2f), Math.Max(2f, Height - 2f));
+            using var gp = new GraphicsPath();
+            gp.AddArc(rf.X, rf.Y, d, d, 180, 90);
+            gp.AddArc(rf.Right - d, rf.Y, d, d, 270, 90);
+            gp.AddArc(rf.Right - d, rf.Bottom - d, d, d, 0, 90);
+            gp.AddArc(rf.X, rf.Bottom - d, d, d, 90, 90);
+            gp.CloseFigure();
+            g.FillPath(_bgBrush, gp);
+            g.DrawPath(_borderPen, gp);
+
+            var sz = g.MeasureString(_text, _cachedFont!);
+            g.DrawString(_text, _cachedFont!, _fgBrush, (Width - sz.Width) * 0.5f, (Height - sz.Height) * 0.5f - 0.5f * s);
+        }
+    }
+
+    private sealed class StatusPillButton : Control
+    {
+        private readonly string _text;
+        private readonly bool _isWarning;
+        private bool _hovered;
+        private Font? _cachedFont;
+        private float _cachedScale;
+        private SolidBrush? _bgBrush;
+        private SolidBrush? _fgBrush;
+        private Pen? _borderPen;
+        private Color _cachedBg;
+        private Color _cachedFg;
+        private Color _cachedBorder;
+
+        internal StatusPillButton(string text, bool isWarning, int heightPx)
+        {
+            _text = text;
+            _isWarning = isWarning;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Height = heightPx;
+            Width = MeasureWidth();
+        }
+
+        private float GetScale() => Math.Max(1f, (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f);
+
+        private void EnsureFont()
+        {
+            float s = GetScale();
+            if (_cachedFont is not null && Math.Abs(_cachedScale - s) < 0.01f)
+                return;
+            _cachedFont?.Dispose();
+            _cachedScale = s;
+            _cachedFont = new Font("Segoe UI", 10.6f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        private int MeasureWidth()
+        {
+            EnsureFont();
+            float s = GetScale();
+            using var g = CreateGraphics();
+            int tw = (int)Math.Ceiling(g.MeasureString(_text, _cachedFont!).Width);
+            return Math.Min((int)Math.Round(160 * s), Math.Max((int)Math.Round(34 * s), tw + (int)Math.Round(12 * s)));
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            Height = (int)Math.Round(24 * GetScale());
+            Width = MeasureWidth();
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _cachedFont?.Dispose();
+                _bgBrush?.Dispose();
+                _fgBrush?.Dispose();
+                _borderPen?.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            EnsureFont();
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var p = ThemePalette.Current;
+            float s = GetScale();
+
+            Color accent = _isWarning ? ThemePalette.WarningColor : p.Accent;
+            Color bg = _hovered ? p.ButtonHover : Color.FromArgb(p.IsDark ? 42 : 24, accent);
+            Color fg = _isWarning ? ThemePalette.WarningColor : p.Foreground;
+            Color bd = Color.FromArgb(p.IsDark ? 95 : 70, accent);
+            if (_bgBrush is null || _cachedBg != bg) { _bgBrush?.Dispose(); _bgBrush = new SolidBrush(bg); _cachedBg = bg; }
+            if (_fgBrush is null || _cachedFg != fg) { _fgBrush?.Dispose(); _fgBrush = new SolidBrush(fg); _cachedFg = fg; }
+            if (_borderPen is null || _cachedBorder != bd) { _borderPen?.Dispose(); _borderPen = new Pen(bd, 1f); _cachedBorder = bd; }
+
+            g.Clear(p.Background);
+            float rad = Math.Max(4f, Height * 0.45f);
+            float d = rad * 2f;
+            var rf = new RectangleF(0.5f, 0.5f, Math.Max(2f, Width - 2f), Math.Max(2f, Height - 2f));
+            using var gp = new GraphicsPath();
+            gp.AddArc(rf.X, rf.Y, d, d, 180, 90);
+            gp.AddArc(rf.Right - d, rf.Y, d, d, 270, 90);
+            gp.AddArc(rf.Right - d, rf.Bottom - d, d, d, 0, 90);
+            gp.AddArc(rf.X, rf.Bottom - d, d, d, 90, 90);
+            gp.CloseFigure();
+            g.FillPath(_bgBrush, gp);
+            g.DrawPath(_borderPen, gp);
+
+            var rect = new RectangleF(5f * s, 0f, Math.Max(8f, Width - 10f * s), Height);
+            using var sf = new StringFormat
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center,
+                Trimming = StringTrimming.EllipsisCharacter,
+                FormatFlags = StringFormatFlags.NoWrap
+            };
+            g.DrawString(_text, _cachedFont!, _fgBrush, rect, sf);
+        }
+    }
+
+    private sealed class LiveTickerBar : Control
+    {
+        private readonly List<TickerItem> _items;
+        private readonly Action<TickerItem> _onClick;
+        private readonly Action<TickerItem>? _onDismiss;
+        private readonly Action? _onEmpty;
+        private readonly ToolTip? _tip;
+        private readonly System.Windows.Forms.Timer _rotateTimer;
+        private readonly StringFormat _ellipsisFormat = new()
+        {
+            Alignment = StringAlignment.Near,
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter,
+            FormatFlags = StringFormatFlags.NoWrap
+        };
+        private readonly StringFormat _centerFormat = new()
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            FormatFlags = StringFormatFlags.NoWrap
+        };
+        private int _index;
+        private bool _hovered;
+        private string? _lastTipText;
+        private Font? _cachedFontRegular;
+        private Font? _cachedFontBold;
+        private Font? _cachedFontSmall;
+        private float _cachedScale;
+        private SolidBrush? _bgBrush;
+        private SolidBrush? _dotBrush;
+        private SolidBrush? _textBrush;
+        private SolidBrush? _mutedBrush;
+        private Color _cachedBg;
+        private Color _cachedDot;
+        private Color _cachedText;
+        private Color _cachedMuted;
+        private RectangleF _prevRect;
+        private RectangleF _nextRect;
+        private RectangleF _dismissRect;
+
+        internal int ItemCount => _items.Count;
+        internal string? CurrentItemText => _items.Count > 0 ? _items[_index % _items.Count].Text : null;
+
+        internal LiveTickerBar(
+            IReadOnlyList<TickerItem> items,
+            Action<TickerItem> onClick,
+            Action<TickerItem>? onDismiss = null,
+            Action? onEmpty = null,
+            ToolTip? tip = null)
+        {
+            _items = items.ToList();
+            _onClick = onClick;
+            _onDismiss = onDismiss;
+            _onEmpty = onEmpty;
+            _tip = tip;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+
+            _rotateTimer = new System.Windows.Forms.Timer { Interval = 5500 };
+            _rotateTimer.Tick += (_, _) => OnRotateTick();
+            if (_items.Count > 1)
+                _rotateTimer.Start();
+            Disposed += (_, _) =>
+            {
+                _rotateTimer.Stop();
+                _rotateTimer.Dispose();
+                _cachedFontRegular?.Dispose();
+                _cachedFontBold?.Dispose();
+                _cachedFontSmall?.Dispose();
+                _bgBrush?.Dispose();
+                _dotBrush?.Dispose();
+                _textBrush?.Dispose();
+                _mutedBrush?.Dispose();
+                _ellipsisFormat.Dispose();
+                _centerFormat.Dispose();
+            };
+            SyncTooltip();
+        }
+
+        private float GetScale() => Math.Max(1f, (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f);
+
+        private void EnsureFonts()
+        {
+            float s = GetScale();
+            if (_cachedFontRegular is not null && Math.Abs(_cachedScale - s) < 0.01f)
+                return;
+            _cachedFontRegular?.Dispose();
+            _cachedFontBold?.Dispose();
+            _cachedFontSmall?.Dispose();
+            _cachedScale = s;
+            _cachedFontRegular = new Font("Segoe UI", 11.0f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            _cachedFontBold = new Font("Segoe UI", 11.0f * s, FontStyle.Bold, GraphicsUnit.Pixel);
+            _cachedFontSmall = new Font("Segoe UI", 10.2f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        private void SyncTooltip()
+        {
+            if (_tip is null || IsDisposed || _items.Count == 0)
+                return;
+            var item = _items[_index % _items.Count];
+            string tipText = string.IsNullOrWhiteSpace(item.Tooltip) ? item.Text : item.Tooltip!;
+            if (_items.Count > 1)
+                tipText += $"\n({(_index % _items.Count) + 1}/{_items.Count} — ‹ › / {L.T("колесо мыши", "wheel", "滚轮")})";
+            if (!string.Equals(_lastTipText, tipText, StringComparison.Ordinal))
+            {
+                _lastTipText = tipText;
+                _tip.SetToolTip(this, tipText);
+            }
+        }
+
+        private void OnRotateTick()
+        {
+            if (IsDisposed || !Visible || _hovered || _items.Count <= 1)
+                return;
+            var cur = _items[_index % _items.Count];
+            if (cur.Priority == TickerPriority.Critical)
+                return;
+            _index = (_index + 1) % _items.Count;
+            SyncTooltip();
+            Invalidate();
+        }
+
+        internal void StepItem(int delta)
+        {
+            if (_items.Count <= 1)
+                return;
+            _index = ((_index + delta) % _items.Count + _items.Count) % _items.Count;
+            SyncTooltip();
+            Invalidate();
+        }
+
+        internal void DismissCurrent()
+        {
+            if (_items.Count == 0)
+                return;
+            int idx = _index % _items.Count;
+            var item = _items[idx];
+            if (!item.CanDismiss)
+                return;
+            _items.RemoveAt(idx);
+            _onDismiss?.Invoke(item);
+            if (_items.Count == 0)
+            {
+                _rotateTimer.Stop();
+                _onEmpty?.Invoke();
+                return;
+            }
+            if (_index >= _items.Count)
+                _index = 0;
+            if (_items.Count <= 1)
+                _rotateTimer.Stop();
+            SyncTooltip();
+            Invalidate();
+        }
+
+        internal void ClickCurrentForTest()
+        {
+            if (_items.Count == 0)
+                return;
+            _onClick(_items[_index % _items.Count]);
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            EnsureFonts();
+            Invalidate();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (_items.Count > 1 && e.Delta != 0)
+                StepItem(e.Delta > 0 ? -1 : 1);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (_items.Count == 0 || e.Button != MouseButtons.Left)
+                return;
+            var pt = e.Location;
+            if (!_dismissRect.IsEmpty && _dismissRect.Contains(pt))
+            {
+                DismissCurrent();
+                return;
+            }
+            if (!_prevRect.IsEmpty && _prevRect.Contains(pt))
+            {
+                StepItem(-1);
+                return;
+            }
+            if (!_nextRect.IsEmpty && _nextRect.Contains(pt))
+            {
+                StepItem(+1);
+                return;
+            }
+            _onClick(_items[_index % _items.Count]);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -2016,20 +2692,45 @@ internal sealed class StyledTrayMenuPopup : Form
             if (_items.Count == 0)
                 return;
 
+            EnsureFonts();
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var p = ThemePalette.Current;
             var item = _items[_index % _items.Count];
-            float scale = Math.Max(1f, DeviceDpi / 96f);
+            float scale = GetScale();
 
-            Color tint = item.IsWarning
-                ? Color.FromArgb(p.IsDark ? 48 : 30, ThemePalette.WarningColor)
-                : Color.FromArgb(p.IsDark ? 36 : 22, p.Accent);
+            bool isCrit = item.Priority == TickerPriority.Critical;
+            bool isWarn = item.IsWarning || item.Priority == TickerPriority.Warning;
+            bool isTip = item.Priority == TickerPriority.Tip;
+
+            Color dotColor = isCrit
+                ? Color.FromArgb(239, 68, 68)
+                : isWarn
+                    ? ThemePalette.WarningColor
+                    : isTip
+                        ? p.MutedForeground
+                        : p.Accent;
+
+            Color tint = isCrit
+                ? Color.FromArgb(p.IsDark ? 56 : 34, dotColor)
+                : isWarn
+                    ? Color.FromArgb(p.IsDark ? 48 : 30, dotColor)
+                    : isTip
+                        ? Color.FromArgb(p.IsDark ? 28 : 16, p.MutedForeground)
+                        : Color.FromArgb(p.IsDark ? 36 : 22, p.Accent);
             if (_hovered)
                 tint = p.ButtonHover;
 
+            Color txtCol = isCrit ? dotColor : (isWarn ? ThemePalette.WarningColor : (isTip ? p.Foreground : p.Accent));
+            Color mutedCol = p.MutedForeground;
+
+            if (_bgBrush is null || _cachedBg != tint) { _bgBrush?.Dispose(); _bgBrush = new SolidBrush(tint); _cachedBg = tint; }
+            if (_dotBrush is null || _cachedDot != dotColor) { _dotBrush?.Dispose(); _dotBrush = new SolidBrush(dotColor); _cachedDot = dotColor; }
+            if (_textBrush is null || _cachedText != txtCol) { _textBrush?.Dispose(); _textBrush = new SolidBrush(txtCol); _cachedText = txtCol; }
+            if (_mutedBrush is null || _cachedMuted != mutedCol) { _mutedBrush?.Dispose(); _mutedBrush = new SolidBrush(mutedCol); _cachedMuted = mutedCol; }
+
             g.Clear(p.Background);
-            var box = new RectangleF(0f, 0f, Width - 1f, Height - 1f);
+            var box = new RectangleF(0f, 0f, Math.Max(2f, Width - 1f), Math.Max(2f, Height - 1f));
             float rad = 4f * scale;
             using (var gp = new GraphicsPath())
             {
@@ -2039,23 +2740,57 @@ internal sealed class StyledTrayMenuPopup : Form
                 gp.AddArc(box.Right - d, box.Bottom - d, d, d, 0, 90);
                 gp.AddArc(box.X, box.Bottom - d, d, d, 90, 90);
                 gp.CloseFigure();
-                using var br = new SolidBrush(tint);
-                g.FillPath(br, gp);
+                g.FillPath(_bgBrush, gp);
             }
 
-            float padX = 7f * scale;
-            var clipRect = new RectangleF(padX, 0f, Math.Max(10f, Width - padX * 2f), Height);
-            var gState = g.Save();
-            g.SetClip(clipRect);
+            float rightCursor = Width - 3f * scale;
+            if (item.CanDismiss)
+            {
+                float dw = 15f * scale;
+                _dismissRect = new RectangleF(rightCursor - dw, 0f, dw, Height);
+                g.DrawString("×", _cachedFontSmall!, _hovered ? _textBrush : _mutedBrush, _dismissRect, _centerFormat);
+                rightCursor -= dw;
+            }
+            else
+            {
+                _dismissRect = RectangleF.Empty;
+            }
 
-            using var f = new Font("Segoe UI", 11.2f * scale, item.IsWarning ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
-            Color txtCol = item.IsWarning ? ThemePalette.WarningColor : p.Accent;
-            using var txtBr = new SolidBrush(txtCol);
-            float txtH = g.MeasureString(item.Text, f).Height;
-            float y = Math.Max(0f, (Height - txtH) * 0.5f);
-            g.DrawString(item.Text, f, txtBr, padX - _scrollPx, y);
+            if (_items.Count > 1)
+            {
+                float aw = 12f * scale;
+                _nextRect = new RectangleF(rightCursor - aw, 0f, aw, Height);
+                g.DrawString("›", _cachedFontSmall!, _hovered ? _textBrush : _mutedBrush, _nextRect, _centerFormat);
+                rightCursor -= aw;
 
-            g.Restore(gState);
+                if (_hovered)
+                {
+                    string cnt = $"{(_index % _items.Count) + 1}/{_items.Count}";
+                    float cw = 20f * scale;
+                    var cntRect = new RectangleF(rightCursor - cw, 0f, cw, Height);
+                    g.DrawString(cnt, _cachedFontSmall!, _mutedBrush, cntRect, _centerFormat);
+                    rightCursor -= cw;
+                }
+
+                _prevRect = new RectangleF(rightCursor - aw, 0f, aw, Height);
+                g.DrawString("‹", _cachedFontSmall!, _hovered ? _textBrush : _mutedBrush, _prevRect, _centerFormat);
+                rightCursor -= aw;
+            }
+            else
+            {
+                _prevRect = RectangleF.Empty;
+                _nextRect = RectangleF.Empty;
+            }
+
+            float dotSz = 6f * scale;
+            float dotX = 7f * scale;
+            float dotY = (Height - dotSz) * 0.5f;
+            g.FillEllipse(_dotBrush, dotX, dotY, dotSz, dotSz);
+
+            float textX = dotX + dotSz + 5f * scale;
+            float textW = Math.Max(12f, rightCursor - textX - 2f * scale);
+            var textRect = new RectangleF(textX, 0f, textW, Height);
+            g.DrawString(item.Text, (isCrit || isWarn) ? _cachedFontBold! : _cachedFontRegular!, _textBrush, textRect, _ellipsisFormat);
         }
     }
 

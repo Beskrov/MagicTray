@@ -373,6 +373,8 @@ internal static class CustomHotkeyManager
         new("profile_4", L.T("Профиль 4 (применить до перезагрузки)", "Profile 4 (apply for session)", "配置 4（本次会话生效）")),
         new("profile_5", L.T("Профиль 5 (применить до перезагрузки)", "Profile 5 (apply for session)", "配置 5（本次会话生效）")),
         new("profile_reset", L.T("Профили: Сбросить активный профиль в сток", "Profiles: Reset active profile to baseline", "配置：重置当前配置为默认")),
+        new("profile_next", L.T("Профили: Следующий профиль", "Profiles: Next profile", "配置：下一个配置")),
+        new("profile_prev", L.T("Профили: Предыдущий профиль", "Profiles: Previous profile", "配置：上一个配置")),
 
         // --- Питание, батарея и производительность ---
         new("perf_mode_toggle", L.T("Производительный режим / Fn+P (вкл/выкл)", "Performance mode / Fn+P (toggle)", "性能模式 / Fn+P（开关）")),
@@ -387,6 +389,7 @@ internal static class CustomHotkeyManager
         new("charge_limit_cycle", L.T("Батарея: Сменить лимит заряда (Дом / Офис / Дорога / Выкл)", "Battery: Cycle charge limit (Home / Office / Travel / Off)", "电池：循环切换充电上限")),
         new("charge_turbo_toggle", L.T("Быстрая зарядка (Charge Turbo)", "Fast charge (Charge Turbo)", "超级快充 (Charge Turbo)")),
         new("auto_power_toggle", L.T("Автоэкономия от батареи", "Auto battery saver", "电池自动省电")),
+        new("battery_saver_toggle", L.T("Экономия батареи сейчас (вкл/выкл)", "Battery saver now (toggle)", "省电模式（立即开关）")),
         new("fan_dust_clean", L.T("Охлаждение: Продувка вентиляторов от пыли (вкл/выкл)", "Cooling: Fan dust cleaning (toggle)", "散热：风扇除尘模式（开关）")),
         new("lid_power_on_toggle", L.T("BIOS: Включение при открытии крышки (вкл/выкл)", "BIOS: Power on by opening lid (toggle)", "BIOS：开盖自动开机（开关）")),
         new("lid_wake_toggle", L.T("Крышка: Пробуждение из сна при открытии (вкл/выкл)", "Lid: Wake from sleep on open (toggle)", "屏幕盖：开盖唤醒（开关）")),
@@ -403,6 +406,8 @@ internal static class CustomHotkeyManager
         new("spatial_audio_toggle", L.T("Звук: Пространственный звук Honor (вкл/выкл)", "Audio: Honor Spatial Audio (toggle)", "音频：荣耀空间音频（开关）")),
         new("audio_output_cycle", L.T("Звук: Переключить устройство вывода (цикл + OSD)", "Audio: Switch output device (cycle + OSD)", "音频：循环切换输出设备（含屏幕提示）")),
         new("audio_input_cycle", L.T("Звук: Переключить микрофон (цикл + OSD)", "Audio: Switch microphone input (cycle + OSD)", "音频：循环切换麦克风输入（含屏幕提示）")),
+        new("mute_all_mics", L.T("Звук: Заглушить все микрофоны", "Audio: Mute all microphones", "音频：静音所有麦克风")),
+        new("meeting_mode", L.T("Звук: Режим созвона (вкл/выкл)", "Audio: Meeting Mode (toggle)", "音频：会议模式（开关）")),
         new("cleaning_mode", L.T("Сервис: Режим протирки экрана и клавиатуры", "Tools: Screen & keyboard cleaning mode", "工具：屏幕与键盘清洁模式")),
         new("media_play_pause", L.T("Медиа: Воспроизведение / Пауза", "Media: Play / Pause", "媒体：播放 / 暂停")),
         new("media_next_track", L.T("Медиа: Следующий трек", "Media: Next track", "媒体：下一曲")),
@@ -419,6 +424,9 @@ internal static class CustomHotkeyManager
 
         // --- Инструменты и окна MagicTray ---
         new("open_dashboard", L.T("Открыть: Пульт MagicTray", "Open: MagicTray Control Deck", "打开：MagicTray 控制台")),
+        new("laptop_checkup", L.T("Открыть: Мастер проверки и диагностики ноутбука", "Open: Laptop Checkup & Hardware Diagnostics", "打开：笔记本验机与硬件诊断")),
+        new("open_benchmark", L.T("Открыть бенчмарк CPU / GPU", "Open CPU / GPU Benchmark", "打开 CPU / GPU 基准测试")),
+        new("open_leaderboard", L.T("Открыть: Онлайн-таблица ноутбуков", "Open: Online Laptop Leaderboard", "打开：在线笔记本榜单")),
         new("theme_toggle", L.T("MagicTray: Переключить Светлую / Тёмную тему", "MagicTray: Toggle Light / Dark theme", "MagicTray：切换浅色/深色主题")),
         new("keep_awake_toggle", L.T("Уснуть через 1 час (вкл/выкл таймера сна)", "Sleep in 1 hour (toggle sleep timer)", "1 小时后休眠（开关定时休眠）")),
         new("remote_work_toggle", L.T("Режим удалённой работы (вкл/выкл)", "Remote work mode (toggle)", "远程工作模式（开关）")),
@@ -443,15 +451,15 @@ internal static class CustomHotkeyManager
         new("driver_backup", L.T("Инструмент: Бэкап драйверов и калибровки (.zip)", "Tool: Backup drivers & calibration (.zip)", "工具：备份驱动与校色文件 (.zip)")),
         new("office_license_fix", L.T("Инструмент: Исправить лицензию Office (OEM)", "Tool: Repair Office license (OEM)", "工具：修复 Office (OEM) 许可证")),
         new("experimental_dialog", L.T("Открыть: Экспериментальное", "Open: Experimental", "打开：实验性功能")),
-        new("exp_kvm_toggle", L.T("[⚠ Эксперим.] Системник / KVM-станция (без S4 от сети, вкл/выкл)", "[⚠ Exp.] Desktop / KVM Station (keep S0 on AC, toggle)", "[⚠ 实验性] 桌面 / KVM 工作站（开关）")),
+        new("exp_kvm_toggle", L.T("[⚠ Эксперим.] Системник / KVM-станция (без гибернации от сети)", "[⚠ Exp.] Desktop / KVM Station (no hibernate on AC)", "[⚠ 实验性] 桌面 / KVM 工作站（插电不休眠）")),
         new("exp_touchpad_auto_toggle", L.T("[⚠ Эксперим.] Автоотключение тачпада при внешней мыши (вкл/выкл)", "[⚠ Exp.] Auto-disable touchpad on external mouse (toggle)", "[⚠ 实验性] 外接鼠标时自动禁用触控板（开关）")),
         new("exp_touchscreen_toggle", L.T("[⚠ Эксперим.] Сенсорный экран HID (вкл/выкл)", "[⚠ Exp.] Touchscreen HID toggle", "[⚠ 实验性] 触摸屏 HID（开关）")),
         new("exp_fan_full_speed_toggle", L.T("[⚠ Эксперим.] Турбо-обдув вентиляторов 100% (вкл/выкл)", "[⚠ Exp.] Full-speed 100% fan override (toggle)", "[⚠ 实验性] 强制全速风扇 100%（开关）")),
         new("exp_fan_curve_balanced", L.T("[⚠ Эксперим.] Кривая вентиляторов BIOS: Баланс", "[⚠ Exp.] BIOS fan curve: Balanced", "[⚠ 实验性] BIOS 风扇曲线：均衡")),
         new("exp_fan_curve_gaming", L.T("[⚠ Эксперим.] Кривая вентиляторов BIOS: Игровой", "[⚠ Exp.] BIOS fan curve: Gaming", "[⚠ 实验性] BIOS 风扇曲线：游戏")),
         new("exp_camera_bios_spoof_toggle", L.T("[⚠ Эксперим.] Подмена модели BIOS для камеры при Fn+F8 (вкл/выкл)", "[⚠ Exp.] Temporary camera BIOS model spoof on Fn+F8 (toggle)", "[⚠ 实验性] 关闭摄像头时临时切换 BIOS 机型名（开关）")),
-        new("exp_bios_brightness_down", L.T("[⚠ Эксперим.] Яркость экрана BIOS WMI (0x06 0x35): − шаг", "[⚠ Exp.] BIOS WMI brightness step − (0x06 0x35)", "[⚠ 实验性] BIOS WMI 亮度减一格 (0x06 0x35)")),
-        new("exp_bios_brightness_up", L.T("[⚠ Эксперим.] Яркость экрана BIOS WMI (0x06 0x35): + шаг", "[⚠ Exp.] BIOS WMI brightness step + (0x06 0x35)", "[⚠ 实验性] BIOS WMI 亮度加一格 (0x06 0x35)")),
+        new("exp_bios_brightness_down", L.T("[⚠ Эксперим.] Яркость экрана через BIOS: − шаг", "[⚠ Exp.] BIOS screen brightness: − step", "[⚠ 实验性] BIOS 屏幕亮度：减一格")),
+        new("exp_bios_brightness_up", L.T("[⚠ Эксперим.] Яркость экрана через BIOS: + шаг", "[⚠ Exp.] BIOS screen brightness: + step", "[⚠ 实验性] BIOS 屏幕亮度：加一格")),
         new("exp_legacy_backlight_toggle", L.T("[⚠ Эксперим.] Старые WMI-коды подсветки клавиатуры (вкл/выкл)", "[⚠ Exp.] Legacy keyboard backlight WMI codes (toggle)", "[⚠ 实验性] 旧版键盘背光扩展 WMI（开关）")),
 
         // --- Быстрые действия Windows и запуск ---
@@ -625,16 +633,16 @@ internal static class CustomHotkeyManager
 
     internal static readonly HashSet<string> CuratedHotkeyActionIds = new(StringComparer.OrdinalIgnoreCase)
     {
-        "profile_1", "profile_2", "profile_3", "profile_4", "profile_5", "profile_reset",
+        "profile_1", "profile_2", "profile_3", "profile_4", "profile_5", "profile_reset", "profile_next", "profile_prev",
         "perf_mode_toggle", "hunter_toggle", "bios_mode_cycle",
         "dgpu_toggle", "gpu_oc_gaming", "gpu_oc_reset", "turbo_toggle", "igpu_mode_cycle",
-        "charge_once_100", "charge_limit_cycle", "charge_turbo_toggle",
+        "charge_once_100", "battery_saver_toggle", "charge_limit_cycle", "charge_turbo_toggle",
         "kb_backlight_cycle", "kb_als_toggle", "fn_lock_toggle",
         "touchpad_haptics_cycle", "mic_mute_toggle", "camera_mute_toggle", "spatial_audio_toggle",
-        "audio_output_cycle", "audio_input_cycle", "cleaning_mode", "media_play_pause", "media_next_track", "media_prev_track",
+        "audio_output_cycle", "audio_input_cycle", "mute_all_mics", "meeting_mode", "cleaning_mode", "media_play_pause", "media_next_track", "media_prev_track",
         "refresh_rate_cycle", "color_cycle", "comfort_display_cycle", "shadow_boost_cycle",
         "toggle_builtin_display", "screen_off", "display_als_brightness_toggle", "display_drr_toggle",
-        "open_dashboard", "keep_awake_toggle", "remote_work_toggle",
+        "open_dashboard", "laptop_checkup", "open_benchmark", "open_leaderboard", "keep_awake_toggle", "remote_work_toggle",
         "clipboard_history", "circle_search", "text_layout_convert", "text_case_cycle",
         "live_mini_monitor", "exp_fan_full_speed_toggle",
         "win_snip", "win_screen_record", "win_screenshot_clip", "win_sleep", "win_hibernate",
@@ -1209,7 +1217,21 @@ internal static class CustomHotkeyManager
         };
         list.Columns.Add(L.T("Сочетание", "Shortcut", "快捷键"), ThemePalette.Scale(form, 175));
         list.Columns.Add(L.T("Действие", "Action", "操作"), ThemePalette.Scale(form, 370));
-        list.Columns.Add(L.T("Статус", "Status", "状态"), ThemePalette.Scale(form, 95));
+        list.Columns.Add(L.T("Статус", "Status", "状态"), ThemePalette.Scale(form, 110));
+        ThemePalette.ApplyDarkListViewHeader(list);
+        void SyncListCols()
+        {
+            if (list.IsDisposed || list.Columns.Count < 3) return;
+            int avail = list.ClientSize.Width - 4;
+            if (avail <= 0) return;
+            int c0 = ThemePalette.Scale(form, 180);
+            int c2 = ThemePalette.Scale(form, 115);
+            int c1 = Math.Max(ThemePalette.Scale(form, 220), avail - c0 - c2);
+            list.Columns[0].Width = c0;
+            list.Columns[1].Width = c1;
+            list.Columns[2].Width = c2;
+        }
+        list.Resize += (_, _) => SyncListCols();
 
         void RefreshList()
         {
@@ -1520,9 +1542,9 @@ internal static class CustomHotkeyManager
         var lblHint = new Label
         {
             Text = L.T(
-                "Работает через Win32 RegisterHotKey (0% нагрузки CPU, безопасно для античитов).",
-                "Uses Win32 RegisterHotKey (0% CPU overhead, anti-cheat safe).",
-                "使用 Win32 RegisterHotKey（零 CPU 占用，对反作弊安全）。"),
+                "Системные горячие клавиши Windows (0% нагрузки CPU, безопасно для античитов).",
+                "Native Windows system hotkeys (0% CPU overhead, anti-cheat safe).",
+                "使用系统级快捷键（零 CPU 占用，对反作弊安全）。"),
             AutoSize = true,
             Font = ThemePalette.SmallFont,
             Tag = "muted"
@@ -1537,9 +1559,18 @@ internal static class CustomHotkeyManager
         form.CancelButton = btnClose;
         ThemePalette.Apply(form);
         RefreshList();
+        SyncListCols();
         ThemePalette.ClampFormToWorkingArea(form);
-        form.Shown += (_, _) => ThemePalette.EnsureFormFitsContent(form);
-        form.DpiChanged += (_, _) => ThemePalette.EnsureFormFitsContent(form);
+        form.Shown += (_, _) =>
+        {
+            ThemePalette.EnsureFormFitsContent(form);
+            SyncListCols();
+        };
+        form.DpiChanged += (_, _) =>
+        {
+            ThemePalette.EnsureFormFitsContent(form);
+            SyncListCols();
+        };
         return form;
     }
 }

@@ -71,7 +71,10 @@ internal sealed record SelfCheckSnapshot(
     string DisplayDetails = "",
     string CameraSummary = "",
     string PrivilegedTaskStatus = "",
-    uint? DgpuProblemCode = null);
+    uint? DgpuProblemCode = null,
+    string UsbWirelessBatterySources = "",
+    string BiosVersion = "",
+    int? RamGb = null);
 
 /// <summary>
 /// Пассивная CLI-самодиагностика без создания окна/иконки трея, захвата SingleInstance,
@@ -268,6 +271,13 @@ internal static class SelfCheckService
         bool yieldFn = PcManagerCompatService.ShouldYieldForMode(compatMode, competing.Detected);
         string cameraSummary = Probe("Camera.Status", errors, "", CameraMuteController.GetCameraDiagnosticSummary);
         string privTaskStatus = Probe("App.PrivilegedTask", errors, "Unknown", PrivilegedHardware.GetTaskDiagnosticStatus);
+        string usbBatterySources = Probe("Peripherals.UsbBatterySources", errors, "unavailable", UsbWirelessBatteryService.BuildDiagnosticSummary);
+        string biosVersion = Probe("Hardware.BiosVersion", errors, "", () => HardwarePassportCollector.FormatShortBiosVersion(HardwareSettings.ReadCurrentBiosVersion(), null) ?? "");
+        int? ramGb = Probe<int?>("Hardware.RamGb", errors, null, () =>
+        {
+            double availGb = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024.0 * 1024.0 * 1024.0);
+            return availGb > 0.5 ? LaptopCheckupService.NormalizeNominalRamGb(availGb) : null;
+        });
 
         sw.Stop();
 
@@ -332,7 +342,10 @@ internal static class SelfCheckService
             DisplayDetails: displayDetails,
             CameraSummary: cameraSummary,
             PrivilegedTaskStatus: privTaskStatus,
-            DgpuProblemCode: dgpuProblemCode);
+            DgpuProblemCode: dgpuProblemCode,
+            UsbWirelessBatterySources: usbBatterySources,
+            BiosVersion: biosVersion,
+            RamGb: ramGb);
     }
 
     internal static string FormatReport(SelfCheckSnapshot s)
@@ -360,7 +373,11 @@ internal static class SelfCheckService
         sb.AppendLine("[Hardware]");
         sb.AppendLine($"Model={s.ModelName}");
         sb.AppendLine($"Board={s.BoardName}");
+        if (!string.IsNullOrWhiteSpace(s.BiosVersion))
+            sb.AppendLine($"BiosVersion={s.BiosVersion}");
         sb.AppendLine($"Cpu={s.CpuName}");
+        if (s.RamGb is > 0)
+            sb.AppendLine($"RamGb={s.RamGb.Value}");
         sb.AppendLine($"CpuVendor={s.CpuVendor}");
         sb.AppendLine($"IgpuVendor={s.IgpuVendor}");
         sb.AppendLine($"Archetype={s.Archetype}");
@@ -373,6 +390,7 @@ internal static class SelfCheckService
         sb.AppendLine($"HasMagneticCamera={s.HasMagneticCamera}");
         if (!string.IsNullOrWhiteSpace(s.CameraSummary))
             sb.AppendLine($"Camera={s.CameraSummary}");
+        sb.AppendLine($"UsbBatterySources={(string.IsNullOrWhiteSpace(s.UsbWirelessBatterySources) ? "none" : s.UsbWirelessBatterySources)}");
         sb.AppendLine($"RefreshHz=Current:{s.CurrentRefreshHz}, Range:{s.MinRefreshHz}-{s.MaxRefreshHz}, Supported:[{s.SupportedRefreshRatesText}]");
 
         sb.AppendLine();

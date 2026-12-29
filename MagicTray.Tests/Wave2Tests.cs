@@ -223,8 +223,8 @@ public class Wave2Tests
         var findings = FanNoiseDiagnosticsService.EvaluateFindings(snap);
         var ok = Assert.Single(findings);
         Assert.Equal(FanFindingSeverity.Ok, ok.Severity);
-        Assert.Contains(L.T("пыл", "dust", "灰尘"), ok.Details, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(L.T("термоинтерфейс", "thermal interface", "导热界面"), ok.Details, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("open_cooling_check", ok.SuggestedActionId);
+        Assert.Contains(L.T("охлаждени", "cooling", "散热"), ok.Details, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(L.T("администратора", "admin", "管理员"), ok.Details, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -802,7 +802,7 @@ public class Wave2Tests
     {
         Assert.Equal(11, GpuController.ResolveFnKeyAction("F10", null));
         Assert.Equal(10, GpuController.ResolveFnKeyAction("F11", null));
-        Assert.Equal(2, GpuController.ResolveFnKeyAction("F12", null));
+        Assert.Equal(1, GpuController.ResolveFnKeyAction("F12", null));
         Assert.Equal(0, GpuController.ResolveFnKeyAction("F9", null));
 
         // Явный 0 («Выкл») и сохранённые действия пользователя при обновлении сохраняются.
@@ -811,7 +811,7 @@ public class Wave2Tests
         Assert.Equal(0, GpuController.ResolveFnKeyAction("F12", 0));
         Assert.Equal(5, GpuController.ResolveFnKeyAction("F10", 5));
         Assert.Equal(3, GpuController.ResolveFnKeyAction("F11", 3));
-        Assert.Equal(1, GpuController.ResolveFnKeyAction("F12", 1));
+        Assert.Equal(2, GpuController.ResolveFnKeyAction("F12", 2));
         Assert.Equal(11, GpuController.ResolveFnKeyAction("F11", 11));
     }
 
@@ -2552,8 +2552,6 @@ public class Wave2Tests
             "exp_fan_curve_balanced",
             "exp_fan_curve_gaming",
             "exp_camera_bios_spoof_toggle",
-            "exp_bios_brightness_down",
-            "exp_bios_brightness_up",
             "exp_legacy_backlight_toggle",
             "fan_dust_clean",
             "office_license_fix"
@@ -2566,9 +2564,15 @@ public class Wave2Tests
             Assert.Contains("⚠", act.Label);
         }
 
+        // Brightness step actions remain marked experimental in Hotkeys, but are excluded from the Control Deck list.
+        Assert.True(DeckLayoutSettings.IsExperimentalAction("exp_bios_brightness_down"));
+        Assert.True(DeckLayoutSettings.IsExperimentalAction("exp_bios_brightness_up"));
+        Assert.False(byId.ContainsKey("exp_bios_brightness_down"));
+        Assert.False(byId.ContainsKey("exp_bios_brightness_up"));
+
         Assert.False(DeckLayoutSettings.IsExperimentalAction("camera_mute_toggle"));
         Assert.False(DeckLayoutSettings.IsExperimentalAction("win_devmgmt"));
-        Assert.Equal(100, CustomHotkeyManager.BuildLocalizedActions().Length);
+        Assert.Equal(108, CustomHotkeyManager.BuildLocalizedActions().Length);
 
         var bareSupport = new DeckLayoutSettings.DeckSupportSnapshot(
             HasHonorWmi: false,
@@ -2646,7 +2650,7 @@ public class Wave2Tests
 
         Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["HwOSD.exe"]));
         Assert.True(PcManagerCompatService.DetectBackgroundOsdFromProcessNames(["OSDMainService"]));
-        Assert.Equal(58, TrayMenuVisibility.Sections.Length);
+        Assert.Equal(68, TrayMenuVisibility.Sections.Length);
     }
 
     [Fact]

@@ -13,6 +13,25 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.7.0",
+            "2026-12-29",
+            () => L.T(
+                "• Мастер проверки ноутбука (покупка и продажа): единая 6-шаговая диагностика для любого Windows-ноутбука с карточками статусов («Норма» / «Внимание» / «Риск») — батарея (износ, циклы, косвенный поиск раскалибровки), SSD (SMART и тест чтения), ОЗУ (каналы, слоты и тест памяти), качество Wi-Fi без имени сети, скрытые риски (сбои за 30 дней, BitLocker, Secure Boot, корпоративный MDM/Autopilot), 11-режимный тест экрана (битые пиксели, засветы и плавность 60–360 Гц с VSync), клавиатура с детектором дребезга, тачпад, динамики, 3-секундная запись микрофона и осмотр корпуса с детектором USB-портов. Экспорт очищенного HTML-отчёта и PNG-паспорта без серийных номеров, а также полностью изолированная портативная флешка с опцией автозапуска проверки.\r\n" +
+                "• Бенчмарк CPU / GPU / Охлаждения и Онлайн-таблица ноутбуков: инженерные пресеты с прогревом, исключённым из оценки и эталона («Стандарт» 60+120+20 с и «Глубокий» 90+300+30 с), «Комбо-тест по очереди» (CPU → dGPU/iGPU → CPU+GPU), двойная оценка (производительность + охлаждение 0–100), энергоэффективность (б/Вт), 3-слотовый эталон с перекрёстной диагностикой термопасты и пыли, История прогонов (фильтры, сравнение строк в %, заметки, экспорт .csv/.html), безопасные датчики NVIDIA, AMD и Intel без драйверов ядра, а также интеграция с открытой онлайн-таблицей ноутбуков (медианы по моделям, условия прогона, частоты, °C, Вт и б/Вт).\r\n" +
+                "• Тон экрана, колесо трея, звук, периферия и приватность: ручной Тон экрана и Автотон с защитой HDR, колесо мыши над треем (яркость, громкость или ступенчатый таймер-напоминалка с отсчётом), «Режим созвона» в 1 клик с возвратом настроек, «Заглушить все микрофоны», заряд беспроводной периферии прямо в карточке трея (Bluetooth, Logitech Bolt/Unifying/Lightspeed, USB HID Battery, геймпады Xbox — без прав админа, конфликтов и пробуждения, уведомление <20%) и журнал доступа к камере и микрофону без прав администратора.\r\n" +
+                "• Батарея, автономность, Wi-Fi и конструкторы: Карточка и «Паспорт батареи» (время работы экрана, энергоёмкие процессы, график износа и прогноз до 80%), «Тихий страж» высокого разряда (> 22 Вт), Аудит пробуждений, анализ долгой загрузки Windows, гашение экрана при Win+L, автоудержание «Кофеина» по списку программ, расширенная автоэкономия с защитой от конфликтов с профилями, нативное переключение Wi-Fi (автоотключение во сне и защита игр), 3-зонный Конструктор меню трея, умная строка событий и окно «Что нового» после обновления.\r\n" +
+                "• Скорость интерфейса и надёжность: значительно ускорено открытие Пульта и переключение вкладок, улучшены адаптивные вкладки Мастера и тёмные таблицы; повышена стабильность видеокарты, датчиков, резервных копий и горячих клавиш после сна, смены мониторов и быстрого переключения подсветки клавиатуры, сокращены лишние запросы прав администратора.",
+                "• Laptop Checkup Wizard (Buy / Sell): unified 6-step diagnostics for any Windows laptop with visual status cards (OK / Attention / Risk) — battery (wear, cycles & indirect gauge miscalibration check), SSD (SMART & quick read test), RAM (channels, slots & memory test), Wi-Fi link quality without network name, hidden risks (30-day crashes, BitLocker, Secure Boot, corporate MDM/Autopilot), 11-mode display test (dead pixels, uniformity & 60–360 Hz VSync motion tests), keyboard bounce & touchpad test, speakers, 3-second mic recording, and chassis checklist with a live USB port detector. Sanitized HTML/PNG passport export (no serials) plus an isolated portable USB copy that can open straight into the wizard.\r\n" +
+                "• CPU / GPU / Cooling Benchmark & Online Leaderboard: heat-soak presets with warm-up excluded from scores and baselines (Standard 60+120+20 s & Deep 90+300+30 s), Sequential Combo Test (CPU → dGPU/iGPU → CPU+GPU), dual scoring (Performance + Cooling 0–100), efficiency (pts/W), 3-slot cross-thermal baseline for dust vs thermal paste hints, Run History (filters, % row comparison, notes, .csv/.html export), safe user-mode sensors for NVIDIA, AMD, and Intel without kernel drivers, and 1-click submission to the open Online Laptop Leaderboard (per-model medians, clocks, °C, W & pts/W).\r\n" +
+                "• Display Tone, Tray Wheel, Audio, Peripherals & Privacy: manual Display Tone and Auto-Tone with HDR protection, mouse wheel over tray icon (brightness, volume, or stepped reminder timer with countdown), 1-click Meeting Mode with automatic restore, Mute All Microphones, wireless peripheral batteries in the tray hover card (Bluetooth, Logitech Bolt/Unifying/Lightspeed, USB HID Battery, Xbox gamepads — admin-free, conflict-free, no wake, <20% alert), and admin-free camera/mic access history.\r\n" +
+                "• Battery Passport, Endurance, Wi-Fi & Constructors: Battery Card & Passport (screen-on time, top power apps, wear chart & 80% forecast), quiet > 22 W drain guard, Wake Audit, slow Windows boot analysis, Win+L screen-off, app-based Keep-Awake auto-hold, enhanced Auto Battery Saver with profile-conflict locking, native Wi-Fi toggle (sleep auto-off & game-safe), 3-zone Tray Menu Constructor, smart status ticker, and a What's New dialog after updates.\r\n" +
+                "• Faster UI & Reliability: noticeably faster Control Deck and Wizard tab switching, responsive single-row wizard tabs and cleaner dark tables; improved stability of graphics, sensors, backups, and hotkeys after sleep, display switches, and rapid keyboard backlight toggles, with fewer unnecessary admin prompts.",
+                "• 笔记本买卖验机向导：面向任意 Windows 笔记本的统一 6 步检测，配备彩色状态卡片（正常 / 注意 / 风险）——电池（损耗、循环与电量计失准间接检测）、SSD（SMART 与快速读取测速）、内存（通道/插槽与快速测试）、隐藏网络名的 Wi-Fi 信号与速率、潜在风险（近 30 天崩溃、BitLocker、安全启动、企业 MDM/Autopilot）、11 模式屏幕检测（坏点/漏光及 60–360 Hz 垂直同步动态测试）、键盘连击与触控板、扬声器与 3 秒麦克风录音，以及带实时 USB 接口检测的外观检查。支持脱敏 HTML/PNG 验机卡导出与启动即进入验机的完全隔离 U 盘便携版。\r\n" +
+                "• CPU / GPU / 散热基准测试与在线榜单：预热不计入成绩与基准的工程预设（标准 60+120+20 秒与深度 90+300+30 秒）、顺序组合测试（CPU → dGPU/iGPU → CPU+GPU）、性能 + 散热 0–100 双评分、能效（分/瓦）、3 槽交叉温度基准（自动区分清灰与硅脂问题）、测试历史（筛选、百分比对比、备注、.csv/.html 导出）、无内核驱动的 NVIDIA/AMD/Intel 安全传感器，以及一键提交至开源在线笔记本榜单（按机型中位数、频率、°C、W 与分/瓦）。\r\n" +
+                "• 屏幕色温、托盘滚轮、音频、外设与隐私：手动屏幕色温与 HDR 保护的自动色调、托盘滚轮调节（亮度、音量或倒计时提醒）、一键会议模式并自动恢复、静音全部麦克风、托盘悬浮卡无线外设电量（蓝牙、Logitech Bolt/Unifying/Lightspeed、USB HID Battery、Xbox 手柄，免权限无冲突不唤醒，<20% 提醒），以及免管理员权限的摄像头/麦克风访问记录。\r\n" +
+                "• 电池护照、续航、Wi-Fi 与自定义器：电池详情卡与电池护照（亮屏时间、高耗电进程、损耗曲线与 80% 预测）、> 22 W 异常耗电提醒、唤醒审计、Windows 启动耗时分析、Win+L 熄屏、按程序列表防休眠、防冲突自动省电、游戏保护的内置 Wi-Fi 休眠开关、3 区托盘菜单自定义器、智能状态条及更新后“新版本亮点”弹窗。\r\n" +
+                "• 界面提速与稳定性：显著加快控制台打开与分页切换速度，优化单行自适应验机分页与深色表格；提升睡眠唤醒、切换显示器与快速切换键盘背光时的显卡、传感器、备份恢复与快捷键稳定性，减少多余管理员授权弹窗。")),
+        new(
             "1.6.8",
             "2026-12-20",
             () => L.T(
@@ -674,6 +693,12 @@ internal static class AppChangelog
 
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
+        form.Shown += (_, _) =>
+        {
+            box.SelectionStart = 0;
+            box.SelectionLength = 0;
+            btnClose.Focus();
+        };
         return form;
     }
 }

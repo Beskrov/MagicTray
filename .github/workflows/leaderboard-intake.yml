@@ -1,0 +1,188 @@
+name: Leaderboard Submission Intake
+
+on:
+  issues:
+    types: [opened, edited, labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: leaderboard-intake
+  cancel-in-progress: false
+
+jobs:
+  process-submission:
+    if: >-
+      contains(github.event.issue.labels.*.name, 'leaderboard') &&
+      (
+        github.event.action == 'opened' ||
+        (github.event.action == 'edited' && !contains(github.event.issue.labels.*.name, 'verified')) ||
+        (github.event.action == 'labeled' && github.event.label.name == 'approve-leaderboard')
+      )
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check maintainer approval permission
+        id: approval
+        uses: actions/github-script@v7
+        with:
+          script: |
+            let manualApproved = false;
+            if (context.payload.action === 'labeled' && context.payload.label?.name === 'approve-leaderboard') {
+              try {
+                const perm = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  username: context.actor,
+                });
+                const level = perm.data?.permission;
+                manualApproved = level === 'admin' || level === 'write' || level === 'maintain';
+              } catch {
+                manualApproved = false;
+              }
+            }
+            core.setOutput('manual_approved', manualApproved ? 'true' : 'false');
+
+      - name: Validate, verify HMAC & update entries.json
+        id: verify
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          MANUAL_APPROVED: ${{ steps.approval.outputs.manual_approved }}
+          MAGIC_TRAY_LEADERBOARD_HMAC_KEY: ${{ secrets.MAGIC_TRAY_LEADERBOARD_HMAC_KEY }}
+          LEADERBOARD_DATA_PATH: leaderboard/data/entries.json
+          RESULT_JSON_PATH: /tmp/leaderboard_result.json
+        run: |
+          node scripts/leaderboard-verify.mjs ingest
+
+      - name: Commit updated leaderboard data
+        id: commit
+        run: |
+          DECISION=$(node -e "const r = JSON.parse(require('fs').readFileSync('/tmp/leaderboard_result.json','utf8')); console.log(r.decision || 'invalid');")
+          echo "decision=$DECISION" >> "$GITHUB_OUTPUT"
+          if [ "$DECISION" = "accepted" ] && [ -n "$(git status --porcelain leaderboard/data/entries.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add leaderboard/data/entries.json
+            git commit -m "leaderboard: add submission #${{ github.event.issue.number }}"
+            git pull --rebase origin main
+            git push origin main
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Comment, label & finalize issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const res = JSON.parse(fs.readFileSync('/tmp/leaderboard_result.json', 'utf8'));
+            const issue_number = context.issue.number;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const lbUrl = `https://${owner.toLowerCase()}.github.io/${repo}/`;
+
+            const addLabels = async (labels) => {
+              if (!labels.length) return;
+              await github.rest.issues.addLabels({ owner, repo, issue_number, labels });
+            };
+            const removeLabelQuiet = async (name) => {
+              try {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number, name });
+              } catch {}
+            };
+
+            if (res.decision === 'accepted') {
+              await removeLabelQuiet('needs-review');
+              await removeLabelQuiet('invalid-submission');
+              await addLabels([res.verified ? 'verified' : 'community-approved']);
+
+              const badge = res.verified
+                ? '✅ **Verified** (HMAC-SHA256 signature matched official MagicTray release)'
+                : '☑️ **Approved by maintainer** (unsigned build)';
+              const scores = [
+                res.comboScore ? `Combo: **${res.comboScore}**` : null,
+                res.cpuSingleScore ? `CPU SC: **${res.cpuSingleScore}**` : null,
+                res.cpuMultiScore ? `CPU MC: **${res.cpuMultiScore}**` : null,
+                res.gpuScore ? `GPU: **${res.gpuScore}**` : null,
+                res.coolingScore !== null && res.coolingScore !== undefined ? `Cooling: **${res.coolingScore}/100**` : null,
+              ].filter(Boolean).join(' · ');
+
+              const body = [
+                `### 🏆 Result Published to MagicTray Leaderboard`,
+                '',
+                `${badge}`,
+                `- **Laptop:** \`${res.laptopModel}\` (${res.gpuType})`,
+                `- **Scores:** ${scores || 'Recorded'}`,
+                `- **Entry ID:** \`${res.entryId}\``,
+                '',
+                `View live table: ${lbUrl}`,
+                '',
+                `---`,
+                `*Результат опубликован в онлайн-таблице ноутбуков MagicTray (${lbUrl}). Спасибо за участие!*`,
+              ].join('\n');
+
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: 'completed' });
+            } else if (res.decision === 'duplicate') {
+              const body = [
+                `ℹ️ This exact benchmark result is already recorded on the leaderboard (\`${res.entryId}\`).`,
+                '',
+                `View live table: ${lbUrl}`,
+              ].join('\n');
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: 'completed' });
+            } else if (res.decision === 'needs_review') {
+              await removeLabelQuiet('invalid-submission');
+              await addLabels(['needs-review']);
+              const body = [
+                `### 🕒 Queued for Maintainer Review`,
+                '',
+                `Your JSON payload passed schema validation, but does **not** include an official release signature (typical for local/source builds).`,
+                `A maintainer can approve it by adding the \`approve-leaderboard\` label, or you can re-submit using an official release from [GitHub Releases](https://github.com/${owner}/${repo}/releases/latest) for instant automatic publication.`,
+                '',
+                `---`,
+                `*JSON корректен, но без подписи официальной релизной сборки. Заявка поставлена в очередь на ручную проверку.*`,
+              ].join('\n');
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            } else {
+              await addLabels(['invalid-submission']);
+              const errLines = (res.errors || ['Unknown validation error.']).map((e) => `- ${e}`).join('\n');
+              const body = [
+                `### ⚠️ Submission Could Not Be Accepted`,
+                '',
+                errLines,
+                '',
+                `Please open **MagicTray → Laptop Checkup → Step 5 → 🏆 Submit to Leaderboard** and submit the unmodified JSON.`,
+                '',
+                `---`,
+                `*Заявка не прошла проверку. Отправьте неизменённый JSON из официальной сборки MagicTray.*`,
+              ].join('\n');
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+  deploy-pages:
+    needs: process-submission
+    if: needs.process-submission.outputs.changed == 'true'
+    uses: ./.github/workflows/leaderboard-pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

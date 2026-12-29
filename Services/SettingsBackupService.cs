@@ -145,7 +145,6 @@ internal static partial class SettingsBackupService
         }));
     }
 
-    private const string RegistryPath = @"Software\MagicTray";
     internal const string GitHubNewIssueUrl = "https://github.com/Beskrov/MagicTray/issues/new";
 
     [GeneratedRegex(@"[A-Za-z]:\\Users\\[^\\/\s""'<>|]+", RegexOptions.IgnoreCase)]
@@ -269,6 +268,8 @@ internal static partial class SettingsBackupService
         public string? AppProfilesJson { get; set; }
         public string? SystemProfilesJson { get; set; }
         public List<string> CustomColorProfiles { get; set; } = [];
+        public bool OfferCheckupOnPortableStart { get; set; }
+        public bool AutoOpenCheckupOnPortableStart { get; set; }
     }
 
     internal static string SerializeBackup(SettingsBackupDto dto)
@@ -287,34 +288,25 @@ internal static partial class SettingsBackupService
 
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RegistryPath);
-            if (key is not null)
+            foreach (var (name, (kind, raw)) in AppSettingsStore.EnumerateValues())
             {
-                foreach (var name in key.GetValueNames())
+                if (IsExcludedRegistryValue(name))
+                    continue;
+
+                if (kind is RegistryValueKind.String or RegistryValueKind.ExpandString
+                    or RegistryValueKind.DWord or RegistryValueKind.QWord)
                 {
-                    if (IsExcludedRegistryValue(name))
-                        continue;
-
-                    var kind = key.GetValueKind(name);
-                    var raw = key.GetValue(name);
-                    if (raw is null)
-                        continue;
-
-                    if (kind is RegistryValueKind.String or RegistryValueKind.ExpandString
-                        or RegistryValueKind.DWord or RegistryValueKind.QWord)
+                    dto.RegistryValues[name] = new RegistryEntryDto
                     {
-                        dto.RegistryValues[name] = new RegistryEntryDto
-                        {
-                            Kind = kind.ToString(),
-                            Value = Convert.ToString(raw, System.Globalization.CultureInfo.InvariantCulture) ?? ""
-                        };
-                    }
+                        Kind = kind.ToString(),
+                        Value = Convert.ToString(raw, System.Globalization.CultureInfo.InvariantCulture) ?? ""
+                    };
                 }
             }
         }
         catch (Exception ex)
         {
-            AppLog.Error("Settings export registry read failed", ex);
+            AppLog.Error("Settings export read failed", ex);
         }
 
         try
@@ -344,55 +336,158 @@ internal static partial class SettingsBackupService
         return dto;
     }
 
+    private const int MaxBackupStringLength = 65_536;
+
+    private static readonly Dictionary<string, (int Min, int Max)> NumericDwordBounds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["BatteryChargeStart"] = (20, 99),
+        ["BatteryChargeEnd"] = (30, 100),
+        ["AutoBatteryBrightnessPercent"] = (5, 100),
+        ["GpuOcCoreMhz"] = (-500, 400),
+        ["GpuOcMemMhz"] = (-500, 1500),
+        ["GpuClockLimitMhz"] = (0, 4000),
+        ["KeyboardBacklightTimeout"] = (0, 3600),
+        ["TrayHeaderMode"] = (0, 10),
+        ["AppLanguage"] = (0, 10),
+        ["ThemeMode"] = (0, 10),
+        ["PcManagerCompatMode"] = (0, 10),
+        ["PopupTabPosition"] = (0, 10),
+        ["HoverCardStyle"] = (0, 10),
+        ["TrayIconStyle"] = (0, 20),
+        ["SmartBacklightLuxThreshold"] = (0, 5000),
+        ["SmartBacklightTimeoutSeconds"] = (5, 3600)
+    };
+
+    internal static bool TryValidateBackupRegistryEntry(
+        string name,
+        RegistryEntryDto? entry,
+        out object? validatedValue,
+        out RegistryValueKind kind)
+    {
+        validatedValue = null;
+        kind = RegistryValueKind.String;
+
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 256 || IsExcludedRegistryValue(name) || entry is null)
+            return false;
+
+        string raw = entry.Value ?? string.Empty;
+        if (raw.Length > MaxBackupStringLength)
+            return false;
+
+        switch (entry.Kind)
+        {
+            case nameof(RegistryValueKind.DWord):
+                if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int i))
+                    return false;
+                if (NumericDwordBounds.TryGetValue(name, out var bounds) && (i < bounds.Min || i > bounds.Max))
+                    return false;
+                validatedValue = i;
+                kind = RegistryValueKind.DWord;
+                return true;
+
+            case nameof(RegistryValueKind.QWord):
+                if (!long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l))
+                    return false;
+                validatedValue = l;
+                kind = RegistryValueKind.QWord;
+                return true;
+
+            case nameof(RegistryValueKind.ExpandString):
+                validatedValue = raw;
+                kind = RegistryValueKind.ExpandString;
+                return true;
+
+            case nameof(RegistryValueKind.String):
+            case null:
+            case "":
+                validatedValue = raw;
+                kind = RegistryValueKind.String;
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsValidJsonPayload(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json.Length > 2 * 1024 * 1024)
+            return false;
+        try
+        {
+            using var _ = JsonDocument.Parse(json);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     internal static void ApplyBackup(SettingsBackupDto dto)
     {
-        using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
+        int skipped = 0;
+        if (dto.RegistryValues is not null)
         {
-            if (key is not null)
+            foreach (var (name, entry) in dto.RegistryValues)
             {
-                foreach (var (name, entry) in dto.RegistryValues)
+                if (!TryValidateBackupRegistryEntry(name, entry, out var validatedValue, out var kind) || validatedValue is null)
                 {
-                    if (IsExcludedRegistryValue(name))
-                        continue;
-
-                    switch (entry.Kind)
-                    {
-                        case nameof(RegistryValueKind.DWord) when int.TryParse(entry.Value, out int i):
-                            key.SetValue(name, i, RegistryValueKind.DWord);
-                            break;
-                        case nameof(RegistryValueKind.QWord) when long.TryParse(entry.Value, out long l):
-                            key.SetValue(name, l, RegistryValueKind.QWord);
-                            break;
-                        case nameof(RegistryValueKind.ExpandString):
-                            key.SetValue(name, entry.Value, RegistryValueKind.ExpandString);
-                            break;
-                        default:
-                            key.SetValue(name, entry.Value, RegistryValueKind.String);
-                            break;
-                    }
+                    if (!IsExcludedRegistryValue(name))
+                        skipped++;
+                    continue;
                 }
+
+                AppSettingsStore.SetValue(name, validatedValue, kind);
             }
         }
 
         Directory.CreateDirectory(AppDataDir);
         if (dto.CustomHotkeysJson is not null)
         {
-            AtomicFileWriter.WriteAllTextAtomic(Path.Combine(AppDataDir, "custom_hotkeys.json"), dto.CustomHotkeysJson);
-            CustomHotkeyManager.ReloadFromDisk();
+            if (IsValidJsonPayload(dto.CustomHotkeysJson))
+            {
+                AtomicFileWriter.WriteAllTextAtomic(Path.Combine(AppDataDir, "custom_hotkeys.json"), dto.CustomHotkeysJson);
+                CustomHotkeyManager.ReloadFromDisk();
+            }
+            else
+            {
+                skipped++;
+            }
         }
 
         if (dto.AppProfilesJson is not null)
-            AtomicFileWriter.WriteAllTextAtomic(Path.Combine(AppDataDir, "app_profiles.json"), dto.AppProfilesJson);
+        {
+            if (IsValidJsonPayload(dto.AppProfilesJson))
+                AtomicFileWriter.WriteAllTextAtomic(Path.Combine(AppDataDir, "app_profiles.json"), dto.AppProfilesJson);
+            else
+                skipped++;
+        }
 
         if (dto.SystemProfilesJson is not null)
-            AtomicFileWriter.WriteAllTextAtomic(SystemProfileService.ConfigPath, dto.SystemProfilesJson);
+        {
+            if (IsValidJsonPayload(dto.SystemProfilesJson))
+                AtomicFileWriter.WriteAllTextAtomic(SystemProfileService.ConfigPath, dto.SystemProfilesJson);
+            else
+                skipped++;
+        }
 
         if (dto.CustomColorProfiles is { Count: > 0 })
         {
-            AtomicFileWriter.WriteAllTextAtomic(
-                Path.Combine(AppDataDir, "custom_color_profiles.txt"),
-                string.Join(Environment.NewLine, dto.CustomColorProfiles.Distinct(StringComparer.OrdinalIgnoreCase)));
+            var validProfiles = dto.CustomColorProfiles
+                .Where(p => !string.IsNullOrWhiteSpace(p) && p.Length <= 260 && !p.Contains('\r') && !p.Contains('\n'))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (validProfiles.Length > 0)
+            {
+                AtomicFileWriter.WriteAllTextAtomic(
+                    Path.Combine(AppDataDir, "custom_color_profiles.txt"),
+                    string.Join(Environment.NewLine, validProfiles));
+            }
         }
+
+        if (skipped > 0)
+            AppLog.Info($"SettingsBackupService.ApplyBackup skipped {skipped} invalid or out-of-range entry(ies).");
 
         GpuController.ApplyTurboBoostPolicy();
     }
@@ -726,12 +821,7 @@ internal static partial class SettingsBackupService
             return string.Empty;
 
         string clean = WindowsUserPathRegex().Replace(line.Trim(), @"C:\Users\<user>");
-        string user = Environment.UserName;
-        if (!string.IsNullOrWhiteSpace(user) && user.Length >= 3)
-        {
-            clean = clean.Replace($@"\{user}\", @"\<user>\", StringComparison.OrdinalIgnoreCase);
-            clean = clean.Replace($"/{user}/", "/<user>/", StringComparison.OrdinalIgnoreCase);
-        }
+        clean = LaptopCheckupService.SanitizeReportText(clean);
 
         const int maxLen = 200;
         return clean.Length > maxLen ? clean[..maxLen] + "..." : clean;
@@ -777,7 +867,8 @@ internal static partial class SettingsBackupService
             || line.Contains("PowerMode", StringComparison.Ordinal)
             || line.Contains("ChangeDisplaySettingsEx", StringComparison.Ordinal)
             || line.Contains("NvidiaService", StringComparison.Ordinal)
-            || line.Contains("NVAPI SetPstates20", StringComparison.Ordinal);
+            || line.Contains("NVAPI SetPstates20", StringComparison.Ordinal)
+            || line.Contains("Unhandled HONOR WMI event", StringComparison.Ordinal);
     }
 
     private static string DescribeProfilesSummary()
@@ -863,7 +954,7 @@ internal static partial class SettingsBackupService
             cVersion = SafeReadRegString(@"HKEY_LOCAL_MACHINE\SOFTWARE\Huawei\BIOS", "CVersion", "none");
 
         var uiCulture = CultureInfo.CurrentUICulture;
-        sb.AppendLine($"MagicTray: v{version} (Admin={ExtendedTools.IsAdmin()}, DiagMode={(adminModeActive ? "Admin" : "Standard")}, Lang={L.Detect(uiCulture)}/{uiCulture.Name}, Theme={ThemePalette.Mode}/Dark={ThemePalette.Current.IsDark}, Startup={StartupManager.IsEnabled}, StartupMatchesExe={StartupManager.IsRegisteredForCurrentPath()})");
+        sb.AppendLine($"MagicTray: v{version} (Admin={ExtendedTools.IsAdmin()}, DiagMode={(adminModeActive ? "Admin" : "Standard")}, Portable={AppPaths.IsPortable}, SafeMode={SafeModeService.IsSafeMode}, ShiftSafe={SafeModeService.IsShiftSafeStartup}, Lang={L.Detect(uiCulture)}/{uiCulture.Name}, Theme={ThemePalette.Mode}/Dark={ThemePalette.Current.IsDark}, Startup={StartupManager.IsEnabled}, StartupMatchesExe={StartupManager.IsRegisteredForCurrentPath()})");
         sb.AppendLine($"Runtime: {RuntimeInformation.FrameworkDescription} | OS: {Environment.OSVersion.VersionString}");
         sb.AppendLine($"Model: {product} | Board: {board} | BIOS: {biosVer} | SKU: {sku}");
         sb.AppendLine($"HonorBiosIds: DeviceTypeEx={deviceTypeEx}, CVersion={cVersion}");
@@ -881,6 +972,7 @@ internal static partial class SettingsBackupService
 
         sb.AppendLine($"CPU: {cpuName}");
 
+        bool externalDisplayPresent = false;
         try
         {
             var displays = CaptureDisplayMetrics();
@@ -894,6 +986,7 @@ internal static partial class SettingsBackupService
             int curHz = GpuController.GetCurrentRefreshRate();
             var hw = HardwareCapabilities.Current;
             var colorInfo = ExtendedTools.DisplayColorManager.GetSelfCheckInfo();
+            externalDisplayPresent = displayCount >= 2 || (displayCount == 1 && !colorInfo.PanelActive);
             bool drrSupp = GpuController.IsDynamicRefreshRateSupported();
             bool drrOn = drrSupp && GpuController.IsDynamicRefreshRateEnabled();
             bool alsBrightSupp = GpuController.IsAdaptiveBrightnessSupported();
@@ -933,7 +1026,8 @@ internal static partial class SettingsBackupService
         {
             string pendingRaw = HardwareSettings.SerializeAutoBatteryRestore(HardwareSettings.AutoBatteryRestore);
             string pendingText = string.IsNullOrEmpty(pendingRaw) ? "none" : pendingRaw;
-            sb.AppendLine($"AutoPower: Enabled={GpuController.AutoPowerModeEnabled}, DisableDgpu={GpuController.AutoPowerDisableDgpu}, LowerHz={GpuController.AutoPowerLowerRefreshRate}, PreferDrr={GpuController.AutoPowerPreferDrr}, LimitTurbo={GpuController.AutoPowerLimitTurboBoost}, LimitIgpu={GpuController.AutoPowerLimitIgpu}, AlsBright={GpuController.AutoPowerEnableAdaptiveBrightness}, DimBright={GpuController.AutoPowerDimBrightness} (-{GpuController.AutoPowerBrightnessDropPercent}%), IgpuMode={GpuController.CurrentEffectiveIgpuPowerMode}, PendingRestore={pendingText}");
+            string autoProfSlot = HardwareSettings.AutoBatteryProfileSlot?.ToString() ?? "none";
+            sb.AppendLine($"AutoPower: Enabled={GpuController.AutoPowerModeEnabled}, DisableDgpu={GpuController.AutoPowerDisableDgpu}, LowerHz={GpuController.AutoPowerLowerRefreshRate}, PreferDrr={GpuController.AutoPowerPreferDrr}, LimitTurbo={GpuController.AutoPowerLimitTurboBoost}, LimitIgpu={GpuController.AutoPowerLimitIgpu}, AlsBright={GpuController.AutoPowerEnableAdaptiveBrightness}, DimBright={GpuController.AutoPowerDimBrightness} (-{GpuController.AutoPowerBrightnessDropPercent}%), AutoProfileSlot={autoProfSlot}, EnergySaver={GpuController.AutoPowerEnableEnergySaver}, BackpackGuard={GpuController.AutoPowerSleepBackpackGuard}, DeepBusSleep={GpuController.AutoPowerDeepBusSleep}, PauseRemote={GpuController.AutoPowerPauseRemoteWork}, PauseKeepAwake={GpuController.AutoPowerPauseKeepAwake}, PauseHwinfo={GpuController.AutoPowerPauseHwinfoExport}, IgpuMode={GpuController.CurrentEffectiveIgpuPowerMode}, PendingRestore={pendingText}");
         }
         catch
         {
@@ -942,7 +1036,16 @@ internal static partial class SettingsBackupService
 
         string powerMaskText = HardwareSettings.PowerModeMask is int mask ? $"0x{mask:X}" : "?";
         string winScheme = ClassifyWindowsPowerScheme(GpuController.GetActivePowerSchemeGuid());
-        sb.AppendLine($"Power: WinScheme={winScheme}, TurboBoost={GpuController.TurboBoostMode}, Performance={HardwareSettings.PerformanceModeActive}, HUNTER={HardwareSettings.HunterModeActive}, PowerModeMask={powerMaskText}, ActiveBiosMode={HardwareSettings.ActiveBiosPowerModeCode?.ToString() ?? "?"}");
+        string overlayLabel = GpuController.GetActivePowerOverlayLabel();
+        string turboAuditText = "unavailable";
+        try
+        {
+            bool onAcNow = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+            var audit = GpuController.ReadCpuPowerAuditState(onAcNow);
+            turboAuditText = $"Boost={audit.BoostMode?.ToString() ?? "?"},MaxFreq={audit.MaxFreqMhz?.ToString() ?? "?"}MHz,MaxPct={audit.MaxThrottlePercent?.ToString() ?? "?"}%";
+        }
+        catch { }
+        sb.AppendLine($"Power: WinScheme={winScheme}, Overlay={overlayLabel}, TurboBoost={GpuController.TurboBoostMode}, TurboAudit=({turboAuditText}), WeakChargerAlert={HardwareSettings.WeakChargerAlertEnabled}, Performance={HardwareSettings.PerformanceModeActive}, HUNTER={HardwareSettings.HunterModeActive}, PowerModeMask={powerMaskText}, ActiveBiosMode={HardwareSettings.ActiveBiosPowerModeCode?.ToString() ?? "?"}");
         sb.AppendLine($"BatteryLimit: {HardwareSettings.BatteryProtection?.ToString() ?? "?"} (Preferred={HardwareSettings.PreferredBatteryProtection?.ToString() ?? "?"}, ChargeOnceReturn={HardwareSettings.ChargeOnceReturnMode?.ToString() ?? "none"}) | ChargeTurbo: Supported={HardwareSettings.ChargeTurboSupported?.ToString() ?? "?"}, Proto={HardwareSettings.ChargeTurboProtocol?.ToString() ?? "?"}, Enabled={HardwareSettings.ChargeTurboEnabled?.ToString() ?? "?"}");
         sb.AppendLine($"Keyboard: Level={HardwareSettings.KeyboardBacklight?.ToString() ?? "?"}, Timeout={HardwareSettings.KeyboardBacklightTimeout}s, MouseWake={HardwareSettings.SmartBacklightMouseWake}, OffOnLock={HardwareSettings.SmartBacklightOffOnLock}, OffLowBat={HardwareSettings.SmartBacklightOffLowBattery}, Als={HardwareSettings.SmartBacklightAlsEnabled}, StartupLevel={HardwareSettings.SmartBacklightStartupLevel?.ToString() ?? "unchanged"}, Schedule={HardwareSettings.BacklightScheduleEnabled} ({HardwareSettings.BacklightOnHour}:00..{HardwareSettings.BacklightOffHour}:00/{HardwareSettings.BacklightScheduleLevel})");
         string layoutStatus = HardwareSettings.TextLayoutHotkeyKey == 0
@@ -973,7 +1076,43 @@ internal static partial class SettingsBackupService
         string colorPresetLabel = ExtendedTools.DisplayColorManager.SupportsBuiltInPresets()
             ? ExtendedTools.DisplayColorManager.CurrentPreset.ToString()
             : "Hidden (non-LHC90E2)";
-        sb.AppendLine($"Color: Preset={colorPresetLabel}, Custom={ExtendedTools.DisplayColorManager.CurrentCustomProfile ?? "none"}, ACM={ExtendedTools.DisplayColorManager.IsWindowsAcmEnabled()}, ShadowBoost={DisplayShadowBoostController.CurrentLevel}");
+        sb.AppendLine($"Color: Preset={colorPresetLabel}, Custom={ExtendedTools.DisplayColorManager.CurrentCustomProfile ?? "none"}, ACM={ExtendedTools.DisplayColorManager.IsWindowsAcmEnabled()}, ShadowBoost={DisplayShadowBoostController.CurrentLevel}, Tone={HardwareSettings.DisplayColorTempKelvin}K (Eff={DisplayColorToneController.EffectiveKelvin}K), AutoTone={HardwareSettings.DisplayAutoToneEnabled} (Running={DisplayColorToneController.Instance.IsRunning})");
+
+        try
+        {
+            int autoExeCount = KeepAwakeService.ParseAutoProcessList(HardwareSettings.KeepAwakeAutoProcessList).Count;
+            sb.AppendLine($"Services: KeepAwake(KeepDisplay={HardwareSettings.KeepAwakeKeepDisplayOn}, OffWhileLocked={HardwareSettings.KeepAwakeAllowDisplayOffWhileLocked}, AutoExe={HardwareSettings.KeepAwakeAutoProcessesEnabled}/{autoExeCount}), Meeting(Quiet={HardwareSettings.MeetingUseQuietProfile}, Dnd={HardwareSettings.MeetingEnableDnd}, MicOverlay={HardwareSettings.MeetingShowMicOverlay}), WifiAutoOffOnSleep={HardwareSettings.WifiAutoOffOnSleep}, PrivacyAlerts={HardwareSettings.PrivacyAccessAlertsEnabled}, Tray(Header={HardwareSettings.HeaderMode}, MidClick={HardwareSettings.TrayMiddleClickAction}, Wheel={HardwareSettings.TrayWheelAction})");
+        }
+        catch
+        {
+            sb.AppendLine("Services: unavailable");
+        }
+
+        try
+        {
+            sb.AppendLine($"Experimental: RestoreProfileGpuTuning={HardwareSettings.ExperimentalRestoreProfileGpuTuning}, ClamshellAc={HardwareSettings.ExperimentalClamshellAcEnabled} (DisableFp={HardwareSettings.ExperimentalClamshellDisableFingerprint}), ExternalDisplay={externalDisplayPresent}, GpuUnderclock={HardwareSettings.ExperimentalGpuUnderclockEnabled}, ExtendedGpuOc={HardwareSettings.ExperimentalExtendedGpuOc}, ManualDgpuDisabled={HardwareSettings.ManualDgpuDisabled}, HwinfoExport={HardwareSettings.ExperimentalHwinfoExportEnabled}");
+        }
+        catch
+        {
+            sb.AppendLine("Experimental: unavailable");
+        }
+
+        try
+        {
+            var baseStore = LaptopCheckupService.LoadThermalBaselineStore();
+            var slots = new List<string>(3);
+            if (baseStore.Cpu is not null) slots.Add($"CPU(v{baseStore.Cpu.BenchVersion})");
+            if (baseStore.Gpu is not null) slots.Add($"GPU(v{baseStore.Gpu.BenchVersion})");
+            if (baseStore.CpuAndGpu is not null) slots.Add($"Combo(v{baseStore.CpuAndGpu.BenchVersion})");
+            string baseModel = baseStore.Cpu?.ModelHint ?? baseStore.Gpu?.ModelHint ?? baseStore.CpuAndGpu?.ModelHint ?? "none";
+            string safeBaseModel = LaptopCheckupService.SanitizeReportText(baseModel);
+            int histCount = LaptopCheckupService.LoadBenchmarkHistory().Count;
+            sb.AppendLine($"Benchmark: BenchVer={LaptopCheckupService.CurrentBenchVersion}, Baselines={(slots.Count > 0 ? string.Join("/", slots) : "none")}, BaselineModel={safeBaseModel}, HistoryCount={histCount}");
+        }
+        catch
+        {
+            sb.AppendLine($"Benchmark: BenchVer={LaptopCheckupService.CurrentBenchVersion}, Baselines=unavailable");
+        }
 
         var health = ExtendedTools.BatteryHealthReader.Read();
         var live = ExtendedTools.BatteryHealthReader.ReadLiveStatus();
@@ -989,6 +1128,15 @@ internal static partial class SettingsBackupService
         else
         {
             sb.AppendLine("CachedSensors: none");
+        }
+
+        try
+        {
+            sb.AppendLine($"UsbBatterySources: {UsbWirelessBatteryService.BuildDiagnosticSummary()}");
+        }
+        catch
+        {
+            sb.AppendLine("UsbBatterySources: unavailable");
         }
 
         if (adminModeActive)
@@ -1028,6 +1176,14 @@ internal static partial class SettingsBackupService
             sb.AppendLine($"NvidiaService: {GpuController.GetNvidiaServiceDiagnosticStatus()}");
             sb.AppendLine($"TouchpadHid: {TouchpadVendorLink.BuildTouchpadHidDiagnosticDump()}");
         }
+
+        try
+        {
+            var unhandledWmi = PowerModeEventService.GetObservedUnhandledWmiCodes();
+            if (unhandledWmi.Count > 0)
+                sb.AppendLine($"UnhandledWmiEvents: {string.Join(", ", unhandledWmi.Select(c => $"0x{c:X}"))}");
+        }
+        catch { }
 
         try
         {
@@ -1082,15 +1238,42 @@ internal static partial class SettingsBackupService
         return sb.ToString().TrimEnd();
     }
 
-    internal static int RunAdminDiagnosticsCli(string? outputPath)
+    internal static bool IsSafeAdminDiagnosticsOutputPath(string? outputPath, string? tempRootOverride = null)
     {
         if (string.IsNullOrWhiteSpace(outputPath))
+            return false;
+        try
+        {
+            string fullPath = Path.GetFullPath(outputPath);
+            string tempRoot = Path.GetFullPath(tempRootOverride ?? Path.GetTempPath())
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            if (!fullPath.StartsWith(tempRoot, StringComparison.OrdinalIgnoreCase))
+                return false;
+            string name = Path.GetFileName(fullPath);
+            return name.StartsWith("magictray-diag-", StringComparison.OrdinalIgnoreCase)
+                && name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
+                && fullPath.Length > tempRoot.Length
+                && string.Equals(Path.GetDirectoryName(fullPath)?.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, tempRoot, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static int RunAdminDiagnosticsCli(string? outputPath)
+    {
+        if (!IsSafeAdminDiagnosticsOutputPath(outputPath))
             return 2;
 
         try
         {
+            string fullPath = Path.GetFullPath(outputPath!);
             string report = BuildDiagnosticsReport(includeAdminData: ExtendedTools.IsAdmin());
-            File.WriteAllText(outputPath, report, Encoding.UTF8);
+            using var fs = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var writer = new StreamWriter(fs, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            writer.Write(report);
             return 0;
         }
         catch (Exception ex)
@@ -1138,7 +1321,8 @@ internal static partial class SettingsBackupService
                 try
                 {
                     string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
-                    var psi = new ProcessStartInfo(exePath, $"--collect-admin-diagnostics \"{outPath}\"")
+                    string cliArgs = AppPaths.AppendPortableArg($"--collect-admin-diagnostics \"{outPath}\"");
+                    var psi = new ProcessStartInfo(exePath, cliArgs)
                     {
                         UseShellExecute = true,
                         Verb = "runas",
@@ -1193,7 +1377,14 @@ internal static partial class SettingsBackupService
 
     private static void FinishCopyDiagnostics(string report, bool includedAdminData, IWin32Window? owner, bool offerOpenIssues)
     {
-        Clipboard.SetText(report);
+        if (!ThemePalette.TrySetClipboardText(report))
+        {
+            ExtendedTools.Notify(L.T(
+                "Не удалось скопировать диагностику: буфер обмена занят другим приложением.",
+                "Could not copy diagnostics: clipboard is busy.",
+                "无法复制诊断信息：剪贴板正被其他应用占用。"));
+            return;
+        }
         if (!offerOpenIssues)
         {
             ExtendedTools.Notify(includedAdminData

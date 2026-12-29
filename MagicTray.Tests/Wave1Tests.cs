@@ -88,7 +88,8 @@ public class Wave1Tests
             notify: msg => notifications.Add(msg),
             utcNow: () => now,
             setExecutionState: flags => execStates.Add(flags),
-            suspendAction: () => suspendCount++);
+            suspendAction: () => suspendCount++,
+            isOtherSystemHoldActive: () => false);
 
         svc.Start(TimeSpan.FromMinutes(10));
         Assert.True(svc.IsActive);
@@ -137,7 +138,8 @@ public class Wave1Tests
             notify: _ => { },
             utcNow: () => now,
             setExecutionState: flags => execStates.Add(flags),
-            suspendAction: () => suspendCount++);
+            suspendAction: () => suspendCount++,
+            isOtherSystemHoldActive: () => false);
 
         svc.Start(TimeSpan.FromMinutes(30));
         Assert.True(svc.IsActive);

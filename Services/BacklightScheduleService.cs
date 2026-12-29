@@ -5,21 +5,44 @@ internal sealed class BacklightScheduleService : IDisposable
     private readonly SemaphoreSlim _applyLock = new(1, 1);
     private readonly System.Threading.Timer _timer;
     private readonly Action<int>? _suppressFirmwareBacklightFeedback;
+    private readonly Func<bool>? _isSessionLockedProvider;
     private DateTime? _manualOverrideUntil;
     private volatile bool _isLidClosed;
     private int _resumeRestoreInFlight;
     private bool _disposed;
 
-    internal BacklightScheduleService(Action<int>? suppressFirmwareBacklightFeedback = null)
+    internal BacklightScheduleService(
+        Action<int>? suppressFirmwareBacklightFeedback = null,
+        Func<bool>? isSessionLockedProvider = null)
     {
         _suppressFirmwareBacklightFeedback = suppressFirmwareBacklightFeedback;
+        _isSessionLockedProvider = isSessionLockedProvider;
         _timer = new System.Threading.Timer(OnTimer, null, Timeout.Infinite, Timeout.Infinite);
     }
 
     internal void Start() => _ = ApplyIfNeededAsync();
 
-    internal static KeyboardBacklightLevel ResolveEffectiveLevel(KeyboardBacklightLevel desired, bool isLidClosed)
-        => isLidClosed ? KeyboardBacklightLevel.Off : desired;
+    internal bool HasActiveManualOverride => _manualOverrideUntil is { } until && DateTime.Now < until;
+
+    internal static KeyboardBacklightLevel ResolveEffectiveLevel(
+        KeyboardBacklightLevel desired,
+        bool isLidClosed,
+        bool isSessionLocked = false,
+        bool isLowBattery = false)
+        => (isLidClosed || isSessionLocked || isLowBattery) ? KeyboardBacklightLevel.Off : desired;
+
+    private bool IsLockConstraintActive()
+        => HardwareSettings.SmartBacklightOffOnLock
+            && (_isSessionLockedProvider?.Invoke() ?? SmartBacklightService.IsCurrentSessionLocked());
+
+    private static bool IsLowBatteryConstraintActive()
+    {
+        var ps = SystemInformation.PowerStatus;
+        return SmartBacklightService.ShouldTurnOffForLowBattery(
+            ps.PowerLineStatus == PowerLineStatus.Online,
+            (int)Math.Round(ps.BatteryLifePercent * 100f),
+            HardwareSettings.SmartBacklightOffLowBattery);
+    }
 
     internal void SetLidClosed(bool isClosed)
     {
@@ -38,7 +61,7 @@ internal sealed class BacklightScheduleService : IDisposable
         {
             // Resume events from the firmware must not count as a manual override.
             _manualOverrideUntil = null;
-            var level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed);
+            var level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed, IsLockConstraintActive(), IsLowBatteryConstraintActive());
 
             // The firmware may reset the backlight a few times while the machine
             // finishes waking, so re-apply the target level several times.
@@ -52,7 +75,7 @@ internal sealed class BacklightScheduleService : IDisposable
                 if (_disposed)
                     return;
 
-                level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed);
+                level = ResolveEffectiveLevel(DesiredLevel(DateTime.Now), _isLidClosed, IsLockConstraintActive(), IsLowBatteryConstraintActive());
                 if (!HardwareSettings.BacklightScheduleEnabled && level != KeyboardBacklightLevel.Off)
                 {
                     var ps = SystemInformation.PowerStatus;
@@ -172,7 +195,9 @@ internal sealed class BacklightScheduleService : IDisposable
                 ShouldBeOn(now)
                     ? HardwareSettings.BacklightScheduleLevel
                     : KeyboardBacklightLevel.Off,
-                _isLidClosed);
+                _isLidClosed,
+                IsLockConstraintActive(),
+                IsLowBatteryConstraintActive());
 
             try
             {

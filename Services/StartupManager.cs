@@ -23,7 +23,16 @@ internal static class StartupManager
     private const string ValueName = "MagicTray";
     private const string ElevatedStartupTaskName = "MagicTray Elevated Startup";
     private const string BuiltinUsersGroupSid = "S-1-5-32-545";
-    // Strict SEC-30 ACL blocking is deferred to v1.7.0 (Inno Setup installer in Program Files).
+    internal const int TaskLogonInteractiveToken = 3;
+    internal const int TaskLogonGroup = 4;
+
+    internal static (string? GroupId, string? UserId, int? PrincipalLogonType, int RegisterLogonType) ResolveElevatedTaskPrincipal(
+        bool useSharedUsersGroup,
+        string currentUserName)
+        => useSharedUsersGroup
+            ? (BuiltinUsersGroupSid, null, null, TaskLogonGroup)
+            : (null, currentUserName, TaskLogonInteractiveToken, TaskLogonInteractiveToken);
+    // Strict SEC-30 ACL blocking is deferred to v1.9.0 (Inno Setup installer in Program Files).
     internal const bool EnforceElevatedTaskAcl = false;
 
     private const string AuthenticatedUsersSid = "S-1-5-11";
@@ -40,14 +49,54 @@ internal static class StartupManager
 
     internal static bool IsInteractiveDesktopPresent() => FindWindowW("Shell_TrayWnd", null) != IntPtr.Zero;
 
-    internal static bool IsEnabled
+    internal static bool IsBlockedByPortableMode(bool? isPortableOverride = null)
+        => isPortableOverride ?? AppPaths.IsPortable;
+
+    internal static string PortableStartupBlockedMessage => L.T(
+        "В портативном режиме с флешки автозапуск и фоновая задача отключены, чтобы не оставлять следов в системе.",
+        "In portable USB mode, autostart and the background task are disabled to leave no traces on the PC.",
+        "在 U 盘便携模式下，开机自启与后台任务已禁用，以免在系统留下痕迹。");
+
+    internal static bool IsEnabledForMode(bool? isPortableOverride = null)
+    {
+        if (IsBlockedByPortableMode(isPortableOverride))
+            return false;
+
+        using var key = Registry.CurrentUser.OpenSubKey(RegistryPath);
+        return key?.GetValue(ValueName) is string
+            || File.Exists(LegacyShortcutPath)
+            || IsElevatedStartupTaskInstalled();
+    }
+
+    internal static bool IsEnabled => IsEnabledForMode();
+
+    private static int _elevatedTaskRefreshInFlight;
+
+    /// <summary>Неблокирующая проверка автозапуска для UI: COM Task Scheduler обновляется только в фоне.</summary>
+    internal static bool IsEnabledCached
     {
         get
         {
+            if (IsBlockedByPortableMode())
+                return false;
+
             using var key = Registry.CurrentUser.OpenSubKey(RegistryPath);
-            return key?.GetValue(ValueName) is string
-                || File.Exists(LegacyShortcutPath)
-                || IsElevatedStartupTaskInstalled();
+            if (key?.GetValue(ValueName) is string || File.Exists(LegacyShortcutPath))
+                return true;
+
+            long now = Environment.TickCount64;
+            long cachedAt = Interlocked.Read(ref _elevatedTaskCacheTick);
+            if ((cachedAt == 0 || (now - cachedAt) >= ElevatedTaskCacheTtlMs)
+                && Interlocked.CompareExchange(ref _elevatedTaskRefreshInFlight, 1, 0) == 0)
+            {
+                _ = Task.Run(() =>
+                {
+                    try { _ = IsElevatedStartupTaskInstalled(); }
+                    catch { }
+                    finally { Interlocked.Exchange(ref _elevatedTaskRefreshInFlight, 0); }
+                });
+            }
+            return _elevatedTaskCached;
         }
     }
 
@@ -62,6 +111,9 @@ internal static class StartupManager
 
     internal static bool IsElevatedStartupTaskInstalled()
     {
+        if (IsBlockedByPortableMode())
+            return false;
+
         long now = Environment.TickCount64;
         long cachedAt = Interlocked.Read(ref _elevatedTaskCacheTick);
         if (cachedAt != 0 && (now - cachedAt) < ElevatedTaskCacheTtlMs)
@@ -102,6 +154,12 @@ internal static class StartupManager
 
     internal static bool SetElevatedStartupTask(bool enabled, bool restoreNormalRun)
     {
+        if (IsBlockedByPortableMode())
+        {
+            AppLog.Info("StartupManager.SetElevatedStartupTask blocked in portable mode.");
+            return false;
+        }
+
         dynamic? service = null;
         dynamic? folder = null;
         dynamic? definition = null;
@@ -135,7 +193,7 @@ internal static class StartupManager
                     if (!string.IsNullOrWhiteSpace(exe) && !IsTemporaryOrDownloadsPath(exe))
                     {
                         using var key = Registry.CurrentUser.CreateSubKey(RegistryPath, true);
-                        key?.SetValue(ValueName, AppPaths.IsPortable ? $"\"{exe}\" {AppPaths.PortableArg}" : $"\"{exe}\"");
+                        key?.SetValue(ValueName, $"\"{exe}\"");
                     }
                 }
                 return true;
@@ -143,26 +201,29 @@ internal static class StartupManager
 
             string executable = Environment.ProcessPath
                 ?? throw new InvalidOperationException("Could not determine MagicTray.exe path.");
-            // Strict SEC-30 ACL blocking is deferred to v1.7.0 (Inno Setup installer in Program Files).
+            // Strict SEC-30 ACL blocking is deferred to v1.9.0 (Inno Setup installer in Program Files).
 
             bool useSharedUsersGroup = IsSharedNonUserProfilePath(executable);
             definition = service.NewTask(0);
             definition.RegistrationInfo.Description = "MagicTray elevated autostart without UAC";
-            if (useSharedUsersGroup)
+            var principal = ResolveElevatedTaskPrincipal(useSharedUsersGroup, WindowsIdentity.GetCurrent().Name);
+            if (principal.GroupId is not null)
             {
-                definition.Principal.GroupId = BuiltinUsersGroupSid;
+                definition.Principal.GroupId = principal.GroupId;
             }
             else
             {
-                definition.Principal.UserId = WindowsIdentity.GetCurrent().Name;
+                definition.Principal.UserId = principal.UserId;
+                if (principal.PrincipalLogonType is { } lt)
+                    definition.Principal.LogonType = lt;
             }
-            definition.Principal.LogonType = 3; // InteractiveToken
             definition.Principal.RunLevel = 1;  // Highest
             definition.Settings.Enabled = true;
             definition.Settings.AllowDemandStart = true;
             definition.Settings.DisallowStartIfOnBatteries = false;
             definition.Settings.StopIfGoingOnBatteries = false;
             definition.Settings.ExecutionTimeLimit = "PT0S";
+            definition.Settings.Priority = 5; // Normal (Task Scheduler default is 7 = Below Normal)
             definition.Settings.MultipleInstances = 2; // IgnoreNew
             definition.Settings.RestartCount = 3;
             definition.Settings.RestartInterval = "PT1M";
@@ -173,9 +234,9 @@ internal static class StartupManager
 
             action = definition.Actions.Create(0);
             action.Path = executable;
-            action.Arguments = AppPaths.IsPortable ? AppPaths.PortableArg : string.Empty;
+            action.Arguments = string.Empty;
 
-            folder.RegisterTaskDefinition(ElevatedStartupTaskName, definition, 6, null, null, 3, null);
+            folder.RegisterTaskDefinition(ElevatedStartupTaskName, definition, 6, null, null, principal.RegisterLogonType, null);
             HardwareSettings.ElevatedStartupTaskEnabled = true;
             InvalidateElevatedTaskCache();
 
@@ -446,6 +507,9 @@ internal static class StartupManager
 
     internal static string? GetRegisteredPath()
     {
+        if (IsBlockedByPortableMode())
+            return null;
+
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RegistryPath);
@@ -554,8 +618,14 @@ internal static class StartupManager
         return StartupSyncAction.PromptDuplicateSameVersion;
     }
 
-    internal static void SetEnabled(bool enabled)
+    internal static bool TrySetEnabled(bool enabled, bool? isPortableOverride = null)
     {
+        if (IsBlockedByPortableMode(isPortableOverride))
+        {
+            AppLog.Info("StartupManager.TrySetEnabled blocked in portable mode.");
+            return false;
+        }
+
         using var key = Registry.CurrentUser.CreateSubKey(RegistryPath, true);
         if (enabled)
         {
@@ -568,10 +638,10 @@ internal static class StartupManager
                 if (SetElevatedStartupTask(true, restoreNormalRun: false))
                 {
                     key.DeleteValue(ValueName, false);
-                    return;
+                    return true;
                 }
             }
-            string runCmd = AppPaths.IsPortable ? $"\"{executable}\" {AppPaths.PortableArg}" : $"\"{executable}\"";
+            string runCmd = $"\"{executable}\"";
             key.SetValue(ValueName, runCmd);
         }
         else
@@ -582,10 +652,17 @@ internal static class StartupManager
                 SetElevatedStartupTask(false, restoreNormalRun: false);
             InvalidateElevatedTaskCache();
         }
+        return true;
     }
+
+    internal static void SetEnabled(bool enabled)
+        => _ = TrySetEnabled(enabled);
 
     internal static void ReconcileOnStartup(Action<string>? notify, Action? requestExit)
     {
+        if (IsBlockedByPortableMode())
+            return;
+
         try
         {
             if (!IsEnabled)
@@ -919,7 +996,13 @@ internal static class StartupManager
     }
 
     internal static bool TryPromoteCurrentTrayIcon()
+        => TryPromoteCurrentTrayIcon(isPortableOverride: null);
+
+    internal static bool TryPromoteCurrentTrayIcon(bool? isPortableOverride)
     {
+        if (IsBlockedByPortableMode(isPortableOverride))
+            return false;
+
         string? currentPath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(currentPath))
             return false;

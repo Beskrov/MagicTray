@@ -34,9 +34,10 @@ internal static class SafeModeService
         bool lastCrashDetected,
         bool previousSessionInProgress,
         bool anyExperimentalEnabled,
-        bool forceSafeModeArg)
+        bool forceSafeModeArg,
+        bool isPortable = false)
     {
-        if (forceSafeModeArg)
+        if (forceSafeModeArg || isPortable)
             return false;
         return lastCrashDetected || (previousSessionInProgress && anyExperimentalEnabled);
     }
@@ -57,7 +58,7 @@ internal static class SafeModeService
             bool crash = HardwareSettings.LastCrashDetected;
             bool unclean = HardwareSettings.SessionInProgress;
             bool expActive = HardwareSettings.HasAnyExperimentalFeatureEnabled();
-            if (ResolveShouldOfferSafeMode(crash, unclean, expActive, forceSafeModeArg: false))
+            if (ResolveShouldOfferSafeMode(crash, unclean, expActive, forceSafeModeArg: false, isPortable: AppPaths.IsPortable))
             {
                 string? detail = HardwareSettings.LastCrashSummary;
                 string detailBlock = string.IsNullOrWhiteSpace(detail)
@@ -156,6 +157,20 @@ internal static class SafeModeService
         }
     }
 
+    internal static void HandleUnobservedTaskException(
+        UnobservedTaskExceptionEventArgs e,
+        Action<string, Exception>? logError = null)
+    {
+        try
+        {
+            (logError ?? AppLog.Error)("Unobserved background task exception", e.Exception);
+        }
+        catch
+        {
+        }
+        e.SetObserved();
+    }
+
     private static void InstallHooks()
     {
         if (_hooksInstalled)
@@ -180,6 +195,7 @@ internal static class SafeModeService
         {
             RecordCrash(e.ExceptionObject as Exception);
         };
+        TaskScheduler.UnobservedTaskException += (_, e) => HandleUnobservedTaskException(e);
         SystemEvents.SessionEnding += (_, _) => MarkCleanShutdown();
         Application.ApplicationExit += (_, _) => MarkCleanShutdown();
     }

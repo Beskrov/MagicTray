@@ -23,7 +23,28 @@ internal sealed record CapturedTrayMenuEntry(
     Action? Callback,
     IReadOnlyList<CapturedTrayMenuEntry>? Children,
     string? Tooltip,
-    TrayMenuEntryRole Role = TrayMenuEntryRole.Standard);
+    TrayMenuEntryRole Role = TrayMenuEntryRole.Standard,
+    Func<IReadOnlyList<CapturedTrayMenuEntry>>? ChildrenFactory = null)
+{
+    private IReadOnlyList<CapturedTrayMenuEntry>? _resolvedChildren;
+    private bool _childrenResolved;
+
+    internal bool HasChildren => (Children is { Count: > 0 }) || ChildrenFactory is not null;
+
+    internal IReadOnlyList<CapturedTrayMenuEntry>? ResolveChildren()
+    {
+        if (Children is { Count: > 0 })
+            return Children;
+        if (ChildrenFactory is null)
+            return null;
+        if (!_childrenResolved)
+        {
+            _resolvedChildren = ChildrenFactory();
+            _childrenResolved = true;
+        }
+        return _resolvedChildren;
+    }
+}
 
 internal sealed class NativePopupMenu : IDisposable
 {
@@ -81,6 +102,24 @@ internal sealed class NativePopupMenu : IDisposable
         _entries.Add(new CapturedTrayMenuEntry(text, true, false, false, null, subMenu._entries, tooltip, role));
         if (tooltip is not null)
             _state.SubMenuTooltips[(Handle, index)] = tooltip;
+    }
+
+    internal void AddLazySubMenuEntry(
+        string text,
+        Func<IReadOnlyList<CapturedTrayMenuEntry>> childrenFactory,
+        string? tooltip = null,
+        TrayMenuEntryRole role = TrayMenuEntryRole.Standard)
+    {
+        _entries.Add(new CapturedTrayMenuEntry(
+            text,
+            Enabled: true,
+            Checked: false,
+            IsSeparator: false,
+            Callback: null,
+            Children: null,
+            Tooltip: tooltip,
+            Role: role,
+            ChildrenFactory: childrenFactory));
     }
 
     internal NativePopupMenu AddSubMenu(string text, string? tooltip = null, TrayMenuEntryRole role = TrayMenuEntryRole.Standard)

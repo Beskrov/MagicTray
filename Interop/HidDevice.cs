@@ -6,7 +6,7 @@ namespace MagicTray;
 
 internal sealed record HidDeviceInfo(
     string Path, ushort VendorId, ushort ProductId, ushort UsagePage, ushort Usage,
-    ushort InputReportLength, ushort OutputReportLength = 0)
+    ushort InputReportLength, ushort OutputReportLength = 0, ushort FeatureReportLength = 0)
 {
     internal SafeFileHandle OpenForReading() => NativeMethods.CreateFile(
         Path, NativeMethods.GenericRead,
@@ -51,7 +51,7 @@ internal static class HidDevice
                 if (!NativeMethods.HidD_GetAttributes(handle, ref attributes))
                     continue;
 
-                ushort usagePage = 0, usage = 0, inputLength = 64, outputLength = 0;
+                ushort usagePage = 0, usage = 0, inputLength = 64, outputLength = 0, featureLength = 0;
                 if (NativeMethods.HidD_GetPreparsedData(handle, out var preparsed))
                 {
                     try
@@ -62,6 +62,7 @@ internal static class HidDevice
                             usage = caps.Usage;
                             inputLength = caps.InputReportByteLength;
                             outputLength = caps.OutputReportByteLength;
+                            featureLength = caps.FeatureReportByteLength;
                         }
                     }
                     finally
@@ -71,7 +72,7 @@ internal static class HidDevice
                 }
 
                 devices.Add(new HidDeviceInfo(path, attributes.VendorId, attributes.ProductId,
-                    usagePage, usage, inputLength, outputLength));
+                    usagePage, usage, inputLength, outputLength, featureLength));
             }
         }
         finally

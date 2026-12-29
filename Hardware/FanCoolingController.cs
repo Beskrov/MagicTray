@@ -163,6 +163,135 @@ internal static class FanCoolingController
         HardwareSettings.FanCurveExperimentalEnabled = true;
     }
 
+    internal const int SafeResumeHoldSpeedPercent = 100;
+    private static bool _awaitingFreshTempAfterResume;
+    private static bool _resumeSafeHoldActive;
+    private static readonly Lock ResumeHoldGate = new();
+
+    internal static bool IsAwaitingFreshTempAfterResume
+    {
+        get { lock (ResumeHoldGate) return _awaitingFreshTempAfterResume; }
+    }
+
+    internal static bool IsResumeSafeHoldActive
+    {
+        get { lock (ResumeHoldGate) return _resumeSafeHoldActive; }
+    }
+
+    internal static (bool UseSafeHold, int TargetSpeedPercent) EvaluateResumeFanTarget(
+        IReadOnlyList<FanCurvePoint>? activeCurve,
+        int? liveCpuTempC,
+        int? liveGpuTempC,
+        bool awaitingFreshReadingAfterResume)
+    {
+        if (awaitingFreshReadingAfterResume || (!liveCpuTempC.HasValue && !liveGpuTempC.HasValue))
+            return (true, SafeResumeHoldSpeedPercent);
+
+        int peak = Math.Max(liveCpuTempC ?? 0, liveGpuTempC ?? 0);
+        var safe = EnforceSafetyFloor(activeCurve ?? BalancedPreset);
+        int floor = GetMinimumSafeSpeedPercent(peak);
+
+        int interpolated;
+        if (peak <= safe[0].TemperatureC)
+        {
+            interpolated = safe[0].SpeedPercent;
+        }
+        else if (peak >= safe[^1].TemperatureC)
+        {
+            interpolated = safe[^1].SpeedPercent;
+        }
+        else
+        {
+            interpolated = safe[^1].SpeedPercent;
+            for (int i = 1; i < safe.Length; i++)
+            {
+                if (peak <= safe[i].TemperatureC)
+                {
+                    var lo = safe[i - 1];
+                    var hi = safe[i];
+                    double t = (peak - lo.TemperatureC) / (double)(hi.TemperatureC - lo.TemperatureC);
+                    interpolated = (int)Math.Round(lo.SpeedPercent + (hi.SpeedPercent - lo.SpeedPercent) * t);
+                    break;
+                }
+            }
+        }
+
+        return (false, Math.Clamp(Math.Max(interpolated, floor), 0, 100));
+    }
+
+    internal static void EngageResumeSafeHoldIfNeeded(Action<bool>? setFullSpeedOverride = null)
+    {
+        lock (ResumeHoldGate)
+        {
+            _awaitingFreshTempAfterResume = true;
+            if (!HardwareSettings.FanCurveExperimentalEnabled)
+                return;
+
+            if (setFullSpeedOverride is not null)
+            {
+                setFullSpeedOverride(true);
+                _resumeSafeHoldActive = true;
+                return;
+            }
+
+            if (IsCustomCurveFeatureAvailable() && ExtendedTools.IsAdmin())
+            {
+                try
+                {
+                    SetFullSpeedEnabled(true);
+                    _resumeSafeHoldActive = true;
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("FanCoolingController resume safe hold failed", ex);
+                }
+            }
+        }
+    }
+
+    internal static void ReleaseResumeSafeHoldIfNeeded(
+        int? liveCpuTempC,
+        int? liveGpuTempC,
+        Action<bool>? setFullSpeedOverride = null,
+        Action<IReadOnlyList<FanCurvePoint>>? reapplyCurveOverride = null)
+    {
+        if (!liveCpuTempC.HasValue && !liveGpuTempC.HasValue)
+            return;
+
+        bool wasSafeHold;
+        lock (ResumeHoldGate)
+        {
+            _awaitingFreshTempAfterResume = false;
+            wasSafeHold = _resumeSafeHoldActive;
+            _resumeSafeHoldActive = false;
+        }
+
+        if (!wasSafeHold)
+            return;
+
+        if (setFullSpeedOverride is not null)
+        {
+            setFullSpeedOverride(false);
+            if (reapplyCurveOverride is not null)
+                reapplyCurveOverride(ParseCurve(HardwareSettings.FanCustomCurvePointsRaw));
+            return;
+        }
+
+        try
+        {
+            if (IsCustomCurveFeatureAvailable() && ExtendedTools.IsAdmin())
+            {
+                SetFullSpeedEnabled(false);
+                if (HardwareSettings.FanCurveExperimentalEnabled)
+                    SetCustomCurve(ParseCurve(HardwareSettings.FanCustomCurvePointsRaw));
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("FanCoolingController resume safe hold release failed", ex);
+        }
+    }
+
     internal static void SetFullSpeedEnabled(bool enabled)
     {
         if (!IsCustomCurveFeatureAvailable())

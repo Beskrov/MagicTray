@@ -24,6 +24,7 @@ internal enum SafeModeFeature
     // RiskyExperiments: suspended in Safe Mode and Shift safe startup.
     GpuOverclock,
     GpuUnderclock,
+    RestoreProfileGpuTuning,
     FnTriggers,
     FnMultimediaHook,
     HwinfoExport,
@@ -40,7 +41,13 @@ internal enum SafeModeFeature
     BiosBrightnessFallback,
     CameraMftChainFix,
     EcoQoSOptOut,
-    FnPOverride
+    FnPOverride,
+    AudioDeviceWatcher,
+    BluetoothBatteryMonitor,
+    PrivacyAccessWatcher,
+    DisplayColorTone,
+    KeepAwakeAutoProcesses,
+    BatteryPassportSnapshot
 }
 
 /// <summary>
@@ -99,6 +106,7 @@ internal static class SafeModePolicy
            || HardwareSettings.ExperimentalCameraMftChainFixEnabled
            || HardwareSettings.ExperimentalExtendedGpuOc
            || HardwareSettings.ExperimentalGpuUnderclockEnabled
+           || HardwareSettings.ExperimentalRestoreProfileGpuTuning
            || HardwareSettings.ExperimentalFnTriggersEnabled
            || HardwareSettings.ExperimentalFnMultimediaHookEnabled
            || HardwareSettings.ExperimentalClamshellAcEnabled

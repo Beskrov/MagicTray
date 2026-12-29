@@ -41,8 +41,10 @@ internal sealed class HonorWmiSession : IDisposable
         try
         {
             var scope = new ManagementScope(@"\\.\root\wmi");
+            scope.Options.Timeout = TimeSpan.FromSeconds(10);
             scope.Connect();
-            using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT InstanceName FROM OemWMIMethod"));
+            var enumOptions = new System.Management.EnumerationOptions { Timeout = TimeSpan.FromSeconds(10) };
+            using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT InstanceName FROM OemWMIMethod"), enumOptions);
             using var instances = searcher.Get();
             return instances.Count > 0;
         }
@@ -101,6 +103,12 @@ internal sealed class HonorWmiSession : IDisposable
                 "未找到 HONOR BIOS WMI 接口。"));
     }
 
+    internal static bool IsAccessDeniedError(ManagementException exception)
+        => exception.ErrorCode == ManagementStatus.AccessDenied;
+
+    internal static bool IsTimeoutError(ManagementException exception)
+        => exception.ErrorCode == ManagementStatus.Timedout;
+
     internal byte[] Call(ulong command, bool silentOnRejected = false)
     {
         _ = ProcessEfficiency.OptWmiThreadOutOfEfficiencyMode();
@@ -109,6 +117,7 @@ internal sealed class HonorWmiSession : IDisposable
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
+            bool invokeStarted = false;
             try
             {
                 var instance = GetInstance();
@@ -117,6 +126,7 @@ internal sealed class HonorWmiSession : IDisposable
                 BitConverter.GetBytes(command).CopyTo(input, 0);
                 parameters["u8Input"] = input;
                 var invokeOptions = new InvokeMethodOptions(null, TimeSpan.FromSeconds(10));
+                invokeStarted = true;
                 using var result = instance.InvokeMethod("OemWMIfun", parameters, invokeOptions);
                 var output = (byte[]?)result?["u8Output"]
                     ?? throw new InvalidOperationException(L.T(
@@ -142,6 +152,13 @@ internal sealed class HonorWmiSession : IDisposable
                     "Administrator privileges are required to access HONOR BIOS.",
                     "访问 HONOR BIOS 需要管理员权限。"), exception);
             }
+            catch (ManagementException exception) when (IsAccessDeniedError(exception))
+            {
+                throw new InvalidOperationException(L.T(
+                    "Для обращения к HONOR BIOS нужны права администратора.",
+                    "Administrator privileges are required to access HONOR BIOS.",
+                    "访问 HONOR BIOS 需要管理员权限。"), exception);
+            }
             catch (ManagementException exception)
             {
                 lastError = new InvalidOperationException(L.T(
@@ -151,6 +168,9 @@ internal sealed class HonorWmiSession : IDisposable
                 // Drop the cached instance so the next attempt reconnects.
                 _instance?.Dispose();
                 _instance = null;
+                // Do not retry InvokeMethod timeout: BIOS write may already have taken effect.
+                if (invokeStarted && IsTimeoutError(exception))
+                    break;
             }
         }
 

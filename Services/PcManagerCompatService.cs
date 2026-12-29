@@ -83,7 +83,11 @@ internal static class PcManagerCompatService
     private static readonly Lock Gate = new();
     private static CompetingSoftwareInfo _cached;
     private static bool _cachedBackgroundOsdRunning;
+    private static bool _hasEverCachedLive;
     private static long _cachedTick = -CacheTtlMilliseconds;
+    private static int _liveProbeInFlight;
+    private static int _officialInstalledProbeInFlight;
+    private static int _osdInstalledProbeInFlight;
     private static bool _dialogOpen;
 
     private const uint ScManagerConnect = 0x0001;
@@ -450,13 +454,38 @@ internal static class PcManagerCompatService
             return true;
 
         long now = Environment.TickCount64;
-        if (!bypassCache && _cachedOsdInstalledOrRunning is { } cached && now - _cachedOsdInstalledOrRunningTick < 30_000)
+        if (!bypassCache && _cachedOsdInstalledOrRunning is { } cached)
+        {
+            if (now - _cachedOsdInstalledOrRunningTick >= 30_000)
+                TriggerAsyncOsdInstalledProbe();
             return cached;
+        }
 
         bool result = ProbeConflictingOsdInstalled();
         _cachedOsdInstalledOrRunning = result;
-        _cachedOsdInstalledOrRunningTick = Environment.TickCount64;
+        _cachedOsdInstalledOrRunningTick = now;
         return result;
+    }
+
+    private static void TriggerAsyncOsdInstalledProbe()
+    {
+        if (Interlocked.CompareExchange(ref _osdInstalledProbeInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                bool result = ProbeConflictingOsdInstalled();
+                _cachedOsdInstalledOrRunning = result;
+                _cachedOsdInstalledOrRunningTick = Environment.TickCount64;
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _osdInstalledProbeInFlight, 0);
+            }
+        });
     }
 
     private static bool ProbeConflictingOsdInstalled()
@@ -508,13 +537,39 @@ internal static class PcManagerCompatService
 
     internal static bool IsOfficialManagerInstalled(bool bypassCache = false)
     {
-        if (!bypassCache && _cachedOfficialManagerInstalled is { } cached && Environment.TickCount64 - _cachedOfficialManagerInstalledTick < 30_000)
+        long now = Environment.TickCount64;
+        if (!bypassCache && _cachedOfficialManagerInstalled is { } cached)
+        {
+            if (now - _cachedOfficialManagerInstalledTick >= 30_000)
+                TriggerAsyncOfficialManagerProbe();
             return cached;
+        }
 
         bool result = ProbeOfficialManagerInstalled();
         _cachedOfficialManagerInstalled = result;
-        _cachedOfficialManagerInstalledTick = Environment.TickCount64;
+        _cachedOfficialManagerInstalledTick = now;
         return result;
+    }
+
+    private static void TriggerAsyncOfficialManagerProbe()
+    {
+        if (Interlocked.CompareExchange(ref _officialInstalledProbeInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                bool result = ProbeOfficialManagerInstalled();
+                _cachedOfficialManagerInstalled = result;
+                _cachedOfficialManagerInstalledTick = Environment.TickCount64;
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _officialInstalledProbeInFlight, 0);
+            }
+        });
     }
 
     private static bool ProbeOfficialManagerInstalled()
@@ -653,10 +708,49 @@ internal static class PcManagerCompatService
         long now = Environment.TickCount64;
         lock (Gate)
         {
-            if (!bypassCache && now - _cachedTick < CacheTtlMilliseconds)
+            if (!bypassCache && _hasEverCachedLive)
+            {
+                if (now - _cachedTick >= CacheTtlMilliseconds)
+                    TriggerAsyncDetectLive();
                 return _cached;
+            }
         }
 
+        return ProbeLiveAndCache();
+    }
+
+    internal static void WarmupCaches()
+    {
+        try
+        {
+            _ = ProbeLiveAndCache();
+            _ = IsOfficialManagerInstalled(bypassCache: true);
+            _ = IsConflictingOsdInstalledOrRunning(bypassCache: true);
+        }
+        catch { }
+    }
+
+    private static void TriggerAsyncDetectLive()
+    {
+        if (Interlocked.CompareExchange(ref _liveProbeInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _ = ProbeLiveAndCache();
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _liveProbeInFlight, 0);
+            }
+        });
+    }
+
+    private static CompetingSoftwareInfo ProbeLiveAndCache()
+    {
         var names = new List<string>();
         Process[]? processes = null;
         try
@@ -693,6 +787,7 @@ internal static class PcManagerCompatService
         {
             _cached = result;
             _cachedBackgroundOsdRunning = backgroundOsdRunning;
+            _hasEverCachedLive = true;
             _cachedTick = Environment.TickCount64;
         }
         return result;
@@ -702,6 +797,7 @@ internal static class PcManagerCompatService
     {
         lock (Gate)
         {
+            _hasEverCachedLive = false;
             _cachedTick = -CacheTtlMilliseconds;
         }
         _cachedOfficialManagerInstalled = null;

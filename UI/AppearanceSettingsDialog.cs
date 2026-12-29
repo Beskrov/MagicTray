@@ -11,8 +11,87 @@ namespace MagicTray;
 /// </summary>
 internal static class AppearanceSettingsDialog
 {
+    private static Form? _activePopup;
+
+    internal static bool ShouldCloseOnDeactivate(
+        bool childDialogOpen,
+        bool anyDropdownOpen,
+        long openedTickMs,
+        long nowTickMs)
+    {
+        if (childDialogOpen || anyDropdownOpen)
+            return false;
+        return (nowTickMs - openedTickMs) >= 150;
+    }
+
     internal static Form BuildDialogForTest(bool? includeAllStylesForTest = null)
-        => CreateDialogCore(onUpdateTrayIcon: null, notify: null, onThemeOrStyleChanged: null, includeAllStylesForTest: includeAllStylesForTest);
+        => CreateDialogCore(onUpdateTrayIcon: null, notify: null, onThemeOrStyleChanged: null, includeAllStylesForTest: includeAllStylesForTest, out _);
+
+    internal static void ShowPopup(
+        Form? ownerDeck,
+        Action? onUpdateTrayIcon = null,
+        Action<string>? notify = null,
+        Action? onThemeOrStyleChanged = null,
+        Action? onClosed = null)
+    {
+        if (_activePopup is { IsDisposed: false, Disposing: false } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var form = CreateDialogCore(onUpdateTrayIcon, notify, onThemeOrStyleChanged, includeAllStylesForTest: null, out var isChildOrDropdownOpen);
+        _activePopup = form;
+
+        if (ownerDeck is { IsDisposed: false, Visible: true })
+        {
+            form.StartPosition = FormStartPosition.Manual;
+            var ownerBounds = ownerDeck.Bounds;
+            int x = ownerBounds.Left + (ownerBounds.Width - form.Width) / 2;
+            int y = ownerBounds.Top + (ownerBounds.Height - form.Height) / 2;
+            form.Location = new Point(x, y);
+        }
+        else
+        {
+            form.StartPosition = FormStartPosition.CenterScreen;
+        }
+
+        long openedTickMs = 0;
+        form.Shown += (_, _) =>
+        {
+            openedTickMs = Environment.TickCount64;
+            ThemePalette.ClampFormToWorkingArea(form);
+            form.Activate();
+        };
+        form.Deactivate += (_, _) =>
+        {
+            if (form.IsDisposed || form.Disposing)
+                return;
+            if (!ShouldCloseOnDeactivate(isChildOrDropdownOpen().ChildOpen, isChildOrDropdownOpen().DropdownOpen, openedTickMs, Environment.TickCount64))
+                return;
+            try
+            {
+                form.BeginInvoke(() =>
+                {
+                    if (!form.IsDisposed && !form.Disposing && !form.Focused && !isChildOrDropdownOpen().ChildOpen && !isChildOrDropdownOpen().DropdownOpen)
+                        form.Close();
+                });
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        };
+        form.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_activePopup, form))
+                _activePopup = null;
+            form.Dispose();
+            onClosed?.Invoke();
+            ProcessEfficiency.TrimWorkingSet();
+        };
+
+        form.Show();
+        form.Activate();
+    }
 
     internal static void ShowModal(
         IWin32Window? owner,
@@ -20,7 +99,7 @@ internal static class AppearanceSettingsDialog
         Action<string>? notify = null,
         Action? onThemeOrStyleChanged = null)
     {
-        using var form = CreateDialogCore(onUpdateTrayIcon, notify, onThemeOrStyleChanged, includeAllStylesForTest: null);
+        using var form = CreateDialogCore(onUpdateTrayIcon, notify, onThemeOrStyleChanged, includeAllStylesForTest: null, out _);
         _ = ThemePalette.ShowDialogSafe(form, owner);
         ProcessEfficiency.TrimWorkingSet();
     }
@@ -29,7 +108,8 @@ internal static class AppearanceSettingsDialog
         Action? onUpdateTrayIcon,
         Action<string>? notify,
         Action? onThemeOrStyleChanged,
-        bool? includeAllStylesForTest)
+        bool? includeAllStylesForTest,
+        out Func<(bool ChildOpen, bool DropdownOpen)> getGuardState)
     {
         var form = new Form
         {
@@ -39,13 +119,15 @@ internal static class AppearanceSettingsDialog
             MaximizeBox = false,
             MinimizeBox = false,
             ShowInTaskbar = false,
-            TopMost = true,
+            TopMost = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
+        bool childDialogOpen = false;
+        form.SuspendLayout();
         form.Padding = ThemePalette.ScalePadding(form, 12);
 
-        var tip = new ToolTip
+        var tip = new ThemePalette.WrappedToolTip
         {
             AutoPopDelay = 12000,
             InitialDelay = 250,
@@ -64,6 +146,8 @@ internal static class AppearanceSettingsDialog
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
+        var cardMaxWidthLabels = new List<Label>();
+        var cardPanels = new List<Panel>();
         int cardInnerMaxW = ThemePalette.Scale(form, 460);
 
         Panel MakeCard(string title, params Control[] controls)
@@ -77,6 +161,7 @@ internal static class AppearanceSettingsDialog
                 Padding = ThemePalette.ScalePadding(form, 12, 8, 12, 10),
                 Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
             };
+            cardPanels.Add(card);
             var flow = new FlowLayoutPanel
             {
                 FlowDirection = FlowDirection.TopDown,
@@ -86,18 +171,30 @@ internal static class AppearanceSettingsDialog
                 Dock = DockStyle.Fill,
                 Tag = "card"
             };
-            flow.Controls.Add(new Label
+            card.SuspendLayout();
+            flow.SuspendLayout();
+            try
             {
-                Text = title,
-                Font = ThemePalette.BoldFont,
-                Tag = "accent",
-                AutoSize = true,
-                MaximumSize = new Size(cardInnerMaxW, 0),
-                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
-            });
-            foreach (var c in controls)
-                flow.Controls.Add(c);
-            card.Controls.Add(flow);
+                var lblTitle = new Label
+                {
+                    Text = title,
+                    Font = ThemePalette.BoldFont,
+                    Tag = "accent",
+                    AutoSize = true,
+                    MaximumSize = new Size(cardInnerMaxW, 0),
+                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+                };
+                cardMaxWidthLabels.Add(lblTitle);
+                flow.Controls.Add(lblTitle);
+                foreach (var c in controls)
+                    flow.Controls.Add(c);
+                card.Controls.Add(flow);
+            }
+            finally
+            {
+                flow.ResumeLayout(false);
+                card.ResumeLayout(false);
+            }
             return card;
         }
 
@@ -335,13 +432,56 @@ internal static class AppearanceSettingsDialog
         ]);
 
         // --- Карточка 3: Меню трея (ПКМ) и индикаторы ---
+        HardwareSettings.TrayHeaderMode[] headerModes =
+        [
+            HardwareSettings.TrayHeaderMode.IconsAndPillsToggle,
+            HardwareSettings.TrayHeaderMode.IconsOnly,
+            HardwareSettings.TrayHeaderMode.PillsOnly,
+            HardwareSettings.TrayHeaderMode.Hidden
+        ];
+        var headerModeRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
+        };
+        var cmbHeaderMode = new ComboBox
+        {
+            Name = "cmbTrayHeaderMode",
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Margin = ThemePalette.ScalePadding(form, 0, 1, 0, 0)
+        };
+        cmbHeaderMode.Items.AddRange(new object[]
+        {
+            L.T("Значки + пилюли (● N)", "Icons + pills (● N)", "图标 + 状态胶囊 (● N)"),
+            L.T("Только значки", "Icons only", "仅快捷图标"),
+            L.T("Только пилюли режимов", "Active pills only", "仅活跃状态胶囊"),
+            L.T("Скрыть шапку", "Hide header", "隐藏顶部栏")
+        });
+        cmbHeaderMode.Width = ThemePalette.MeasureComboWidth(cmbHeaderMode, form, 200);
+        int curHeaderModeIdx = Array.IndexOf(headerModes, HardwareSettings.HeaderMode);
+        cmbHeaderMode.SelectedIndex = curHeaderModeIdx >= 0 ? curHeaderModeIdx : 0;
+        tip.SetToolTip(cmbHeaderMode, L.T(
+            "«Значки + пилюли (● N)» сохраняет 5 быстрых значков и при активных режимах показывает справа счётчик ● N (клик переключает ряд на пилюли). «Только пилюли» схлопывается, когда всё спокойно.",
+            "\"Icons + pills (● N)\" keeps quick icons and shows a ● N counter when modes are active (click swaps the row to pills). \"Active pills only\" collapses when idle.",
+            "“图标 + 状态胶囊 (● N)”保留快捷图标并在有活跃模式时显示 ● N 计数（点击可在同一行切换）。“仅活跃状态胶囊”在空闲时自动收起。"));
+        headerModeRow.Controls.AddRange([
+            new Label { Text = L.T("Шапка компактного меню:", "Compact menu header:", "托盘菜单顶部栏："), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 5, 8, 0) },
+            cmbHeaderMode
+        ]);
+
         var cbTrayTicker = new CheckBox
         {
-            Text = L.T("Живая бегущая строка событий и подсказок в шапке", "Live scrolling status & tips ticker in header", "菜单顶部显示实时状态与建议滚动条"),
+            Text = L.T("Умная строка событий и подсказок под шапкой", "Smart event & tips bar under header", "顶部栏下方显示智能事件与提示条"),
             Checked = HardwareSettings.ExperimentalStyledTrayTickerEnabled,
             AutoSize = true,
-            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 6)
         };
+        tip.SetToolTip(cbTrayTicker, L.T(
+            "Компактная строка без бегущей прокрутки: важное закрепляется первым, переключение кнопками ‹ › или колесом мыши, кнопка × скрывает совет.",
+            "Compact non-scrolling bar: critical notices pin first, switch with ‹ › or mouse wheel, × hides or snoozes tips.",
+            "紧凑静态提示条（无滚动）：关键提醒置顶，可用 ‹ › 或滚轮切换，点 × 可隐藏或延后。"));
 
         string BuildHeaderBtnText() => L.T(
             $"📌 Значки шапки компактного меню ({TrayMenuVisibility.GetQuickHeaderIds().Count}/{TrayMenuVisibility.MaxQuickHeaderIcons})...",
@@ -360,6 +500,26 @@ internal static class AppearanceSettingsDialog
             "Настроить до 6 быстрых значков и их порядок в верхней шапке компактного меню трея.",
             "Configure up to 6 quick header icons and their order for the compact styled tray menu.",
             "配置紧凑托盘菜单顶部最多 6 个快捷图标及显示顺序。"));
+        var lblQuickHeaderDisabledNote = new Label
+        {
+            Text = L.T(
+                "Значки не показываются в выбранном режиме шапки.",
+                "Icons are hidden in the selected header mode.",
+                "当前顶部栏模式下不显示快捷图标。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(cardInnerMaxW, 0),
+            Margin = ThemePalette.ScalePadding(form, 2, 2, 0, 2)
+        };
+        void SyncQuickHeaderAvailability()
+        {
+            var mode = HardwareSettings.HeaderMode;
+            bool usesIcons = mode is HardwareSettings.TrayHeaderMode.IconsAndPillsToggle or HardwareSettings.TrayHeaderMode.IconsOnly;
+            btnQuickHeader.Enabled = usesIcons;
+            lblQuickHeaderDisabledNote.Visible = !usesIcons;
+        }
+        SyncQuickHeaderAvailability();
 
         var cbAdminBadges = new CheckBox
         {
@@ -375,6 +535,21 @@ internal static class AppearanceSettingsDialog
             "Если MagicTray запущен без прав администратора и без фоновой задачи, показывает крошечный щит на кнопках Пульта и значок «A» в редакторах профилей и сценариев.",
             "When running unelevated without a helper task, displays a tiny shield on Control Deck buttons and an 'A' badge in profile and scenario editors.",
             "在未以管理员权限运行且无后台任务时，于控制台按钮右上角显示小盾牌，并在配置/场景编辑器中显示“A”标记。"));
+
+        bool isElevatedOrTaskReady = ExtendedTools.IsAdmin() || PrivilegedHardware.AreTasksAvailable();
+        var lblAdminBadgesNote = new Label
+        {
+            Text = L.T(
+                "Сейчас щиты скрыты, так как права администратора или фоновая задача уже активны.",
+                "Shields are currently hidden because administrator rights or the helper task are already active.",
+                "当前已具备管理员权限或后台任务，因此盾牌标记暂不显示。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(cardInnerMaxW, 0),
+            Margin = ThemePalette.ScalePadding(form, 18, 2, 0, 2),
+            Visible = cbAdminBadges.Checked && isElevatedOrTaskReady
+        };
 
         var middleClickRow = new FlowLayoutPanel
         {
@@ -397,7 +572,8 @@ internal static class AppearanceSettingsDialog
             TrayMiddleClickAction.AudioOutputCycle,
             TrayMiddleClickAction.ToggleKeepAwake,
             TrayMiddleClickAction.ScreenOff,
-            TrayMiddleClickAction.CleaningMode
+            TrayMiddleClickAction.CleaningMode,
+            TrayMiddleClickAction.ToggleBatterySaver
         ];
         cmbMiddleClick.Items.AddRange(new object[]
         {
@@ -408,7 +584,8 @@ internal static class AppearanceSettingsDialog
             L.T("Цикл аудиовыходов", "Cycle audio outputs", "切换音频输出"),
             L.T("Не спать (1 ч)", "Keep awake (1 h)", "防休眠 (1 小时)"),
             L.T("Отключение экрана", "Turn off display", "关闭屏幕"),
-            L.T("Режим протирки", "Cleaning mode", "清洁模式")
+            L.T("Режим протирки", "Cleaning mode", "清洁模式"),
+            L.T("Экономия батареи (вкл/выкл)", "Battery saver (toggle)", "省电模式（开关）")
         });
         cmbMiddleClick.Width = ThemePalette.MeasureComboWidth(cmbMiddleClick, form, 200);
         int curMiddleIdx = Array.IndexOf(middleActions, HardwareSettings.TrayMiddleClickAction);
@@ -418,7 +595,45 @@ internal static class AppearanceSettingsDialog
             cmbMiddleClick
         ]);
 
-        var trayMenuControls = new List<Control> { cbTrayTicker, btnQuickHeader, cbAdminBadges, middleClickRow };
+        var wheelRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 4, 0, 2)
+        };
+        var cmbWheel = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Margin = ThemePalette.ScalePadding(form, 0, 1, 0, 0)
+        };
+        TrayWheelAction[] wheelActions =
+        [
+            TrayWheelAction.Off,
+            TrayWheelAction.Brightness,
+            TrayWheelAction.Volume,
+            TrayWheelAction.ReminderTimer
+        ];
+        cmbWheel.Items.AddRange(new object[]
+        {
+            L.T("Выкл", "Off", "关闭"),
+            L.T("Яркость экрана", "Display brightness", "屏幕亮度"),
+            L.T("Громкость звука", "System volume", "系统音量"),
+            L.T("Таймер-напоминалка", "Reminder timer", "倒计时提醒")
+        });
+        cmbWheel.Width = ThemePalette.MeasureComboWidth(cmbWheel, form, 200);
+        int curWheelIdx = Array.IndexOf(wheelActions, HardwareSettings.TrayWheelAction);
+        cmbWheel.SelectedIndex = curWheelIdx >= 0 ? curWheelIdx : 0;
+        tip.SetToolTip(cmbWheel, L.T(
+            "Действие при прокрутке колеса мыши прямо над значком MagicTray в трее (по умолчанию выключено).",
+            "Action when scrolling the mouse wheel directly over the MagicTray tray icon (disabled by default).",
+            "将鼠标悬停在托盘图标上滚动滚轮时的操作（默认关闭）。"));
+        wheelRow.Controls.AddRange([
+            new Label { Text = L.T("Колесо на иконке:", "Icon mouse wheel:", "托盘图标滚轮："), AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 5, 8, 0) },
+            cmbWheel
+        ]);
+
+        var trayMenuControls = new List<Control> { headerModeRow, cbTrayTicker, btnQuickHeader, lblQuickHeaderDisabledNote, cbAdminBadges, lblAdminBadgesNote, middleClickRow, wheelRow };
 
         // --- Нижняя панель кнопок ---
         var footer = new FlowLayoutPanel
@@ -446,9 +661,9 @@ internal static class AppearanceSettingsDialog
             Margin = new Padding(0)
         };
         tip.SetToolTip(btnResetDefaults, L.T(
-            "Вернуть тему «Авто», стандартные цвета, значок «M», бегущую строку, 5 значков шапки и быструю панель профилей на средний клик.",
-            "Reset theme to Auto, classic colors, \"M\" icon, header ticker, 5 default header icons, and quick profile strip on middle-click.",
-            "恢复主题为自动、经典配色、默认图标 M、顶部滚动条、5 个默认快捷图标以及中键快捷配置条。"));
+            "Вернуть тему «Авто», стандартные цвета, значок «M», шапку «Значки + пилюли», умную строку событий, 5 значков шапки, быструю панель профилей на средний клик и выключить колесо на иконке.",
+            "Reset theme to Auto, classic colors, \"M\" icon, \"Icons + pills\" header, smart event bar, 5 default header icons, quick profile strip on middle-click, and icon mouse wheel Off.",
+            "恢复主题为自动、经典配色、默认图标 M、“图标 + 状态胶囊”顶部栏、智能事件条、5 个默认快捷图标、中键快捷配置条并关闭滚轮操作。"));
         footer.Controls.AddRange([btnClose, btnResetDefaults]);
 
         bool syncingUi = false;
@@ -484,6 +699,16 @@ internal static class AppearanceSettingsDialog
             ExperimentalFeaturesForm.NotifyAppearanceOrBehaviorChanged();
             onUpdateTrayIcon?.Invoke();
         };
+        cmbHeaderMode.SelectedIndexChanged += (_, _) =>
+        {
+            if (syncingUi || form.IsDisposed || form.Disposing || cmbHeaderMode.SelectedIndex < 0 || cmbHeaderMode.SelectedIndex >= headerModes.Length)
+                return;
+            HardwareSettings.HeaderMode = headerModes[cmbHeaderMode.SelectedIndex];
+            SyncQuickHeaderAvailability();
+            ThemePalette.EnsureFormFitsContent(form);
+            ThemePalette.ClampFormToWorkingArea(form);
+            ExperimentalFeaturesForm.NotifyAppearanceOrBehaviorChanged();
+        };
         cbTrayTicker.CheckedChanged += (_, _) =>
         {
             if (syncingUi || form.IsDisposed || form.Disposing)
@@ -496,6 +721,10 @@ internal static class AppearanceSettingsDialog
             if (syncingUi || form.IsDisposed || form.Disposing)
                 return;
             HardwareSettings.ShowAdminBadges = cbAdminBadges.Checked;
+            lblAdminBadgesNote.Visible = cbAdminBadges.Checked && isElevatedOrTaskReady;
+            ThemePalette.EnsureFormFitsContent(form);
+            ThemePalette.ClampFormToWorkingArea(form);
+            AdminBadgePainter.RefreshAttachedShields();
             onThemeOrStyleChanged?.Invoke();
             ExperimentalFeaturesForm.NotifyAppearanceOrBehaviorChanged();
         };
@@ -505,13 +734,28 @@ internal static class AppearanceSettingsDialog
                 return;
             HardwareSettings.TrayMiddleClickAction = middleActions[cmbMiddleClick.SelectedIndex];
         };
+        cmbWheel.SelectedIndexChanged += (_, _) =>
+        {
+            if (syncingUi || form.IsDisposed || form.Disposing || cmbWheel.SelectedIndex < 0 || cmbWheel.SelectedIndex >= wheelActions.Length)
+                return;
+            HardwareSettings.TrayWheelAction = wheelActions[cmbWheel.SelectedIndex];
+            ExperimentalFeaturesForm.NotifyAppearanceOrBehaviorChanged();
+        };
         btnQuickHeader.Click += (_, _) =>
         {
-            TrayMenuVisibility.ShowQuickHeaderDialog(form, () =>
+            childDialogOpen = true;
+            try
             {
-                if (!btnQuickHeader.IsDisposed)
-                    btnQuickHeader.Text = BuildHeaderBtnText();
-            });
+                TrayMenuVisibility.ShowQuickHeaderDialog(form, () =>
+                {
+                    if (!btnQuickHeader.IsDisposed)
+                        btnQuickHeader.Text = BuildHeaderBtnText();
+                });
+            }
+            finally
+            {
+                childDialogOpen = false;
+            }
         };
         btnResetDefaults.Click += (_, _) =>
         {
@@ -524,16 +768,22 @@ internal static class AppearanceSettingsDialog
                 HardwareSettings.ExperimentalAppStylePreset = AppStylePreset.Classic;
                 HardwareSettings.ExperimentalTrayIconStyle = TrayIconStyle.ClassicM;
                 HardwareSettings.ExperimentalStyledTrayTickerEnabled = true;
+                HardwareSettings.HeaderMode = HardwareSettings.TrayHeaderMode.IconsAndPillsToggle;
                 HardwareSettings.ShowAdminBadges = false;
                 HardwareSettings.TrayMiddleClickAction = TrayMiddleClickAction.ProfilePicker;
+                HardwareSettings.TrayWheelAction = TrayWheelAction.Off;
                 HardwareSettings.TrayQuickHeaderIds = null;
                 btnQuickHeader.Text = BuildHeaderBtnText();
 
                 cmbTheme.SelectedIndex = 0;
                 cmbStyle.SelectedIndex = 0;
                 cmbIcon.SelectedIndex = 0;
+                cmbHeaderMode.SelectedIndex = 0;
+                SyncQuickHeaderAvailability();
                 cbAdminBadges.Checked = false;
+                lblAdminBadgesNote.Visible = false;
                 cmbMiddleClick.SelectedIndex = Array.IndexOf(middleActions, TrayMiddleClickAction.ProfilePicker);
+                cmbWheel.SelectedIndex = Array.IndexOf(wheelActions, TrayWheelAction.Off);
                 cbTrayTicker.Checked = true;
                 RefreshIconPreviews(TrayIconStyle.ClassicM);
             }
@@ -542,6 +792,9 @@ internal static class AppearanceSettingsDialog
                 syncingUi = false;
             }
             ThemePalette.Apply(form);
+            AdminBadgePainter.RefreshAttachedShields();
+            ThemePalette.EnsureFormFitsContent(form);
+            ThemePalette.ClampFormToWorkingArea(form);
             onThemeOrStyleChanged?.Invoke();
             ExperimentalFeaturesForm.NotifyAppearanceOrBehaviorChanged();
             onUpdateTrayIcon?.Invoke();
@@ -559,8 +812,45 @@ internal static class AppearanceSettingsDialog
         form.Controls.Add(root);
         form.AcceptButton = btnClose;
         form.CancelButton = btnClose;
+        btnClose.Click += (_, _) =>
+        {
+            if (!form.Modal && !form.IsDisposed && !form.Disposing)
+                form.Close();
+        };
+        form.ResumeLayout(false);
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
+
+        form.DpiChanged += (_, _) =>
+        {
+            if (form.IsDisposed || form.Disposing)
+                return;
+            int scaledMaxW = ThemePalette.Scale(form, 460);
+            form.Padding = ThemePalette.ScalePadding(form, 12);
+            foreach (var cp in cardPanels)
+            {
+                if (!cp.IsDisposed)
+                {
+                    cp.Padding = ThemePalette.ScalePadding(form, 12, 8, 12, 10);
+                    cp.Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8);
+                }
+            }
+            foreach (var lbl in cardMaxWidthLabels)
+            {
+                if (!lbl.IsDisposed)
+                    lbl.MaximumSize = new Size(scaledMaxW, 0);
+            }
+            if (!lblQuickHeaderDisabledNote.IsDisposed)
+                lblQuickHeaderDisabledNote.MaximumSize = new Size(scaledMaxW, 0);
+            if (!lblAdminBadgesNote.IsDisposed)
+                lblAdminBadgesNote.MaximumSize = new Size(scaledMaxW, 0);
+            ThemePalette.Apply(form);
+            ThemePalette.EnsureFormFitsContent(form);
+        };
+
+        getGuardState = () => (
+            childDialogOpen,
+            cmbTheme.DroppedDown || cmbStyle.DroppedDown || cmbIcon.DroppedDown || cmbHeaderMode.DroppedDown || cmbMiddleClick.DroppedDown || cmbWheel.DroppedDown);
         return form;
     }
 }

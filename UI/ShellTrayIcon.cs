@@ -5,9 +5,9 @@ using System.Windows.Forms;
 namespace MagicTray;
 
 /// <summary>
-/// Нативная обёртка над Win32 Shell_NotifyIconW (NOTIFYICON_VERSION_4), заменяющая WinForms NotifyIcon.
-/// Главное преимущество: когда включена кастомная карточка телеметрии, флаг NIF_SHOWTIP полностью исключается
-/// из uFlags — это гарантированно убирает пустую системную мини-подсказку Windows 11 поверх нашей карточки.
+/// Нативная обёртка над Win32 Shell_NotifyIconW, заменяющая WinForms NotifyIcon.
+/// Короткая подпись "MagicTray" (NIF_TIP) не даёт XAML-панели задач Windows 11 рисовать пустой микро-квадрат
+/// поверх карточки телеметрии TrayHoverCardPopup.
 /// </summary>
 internal sealed class ShellTrayIcon : IDisposable
 {
@@ -21,21 +21,40 @@ internal sealed class ShellTrayIcon : IDisposable
     private const uint NimAdd = 0x00000000;
     private const uint NimModify = 0x00000001;
     private const uint NimDelete = 0x00000002;
-    private const uint NimSetVersion = 0x00000004;
 
     private const uint NifMessage = 0x00000001;
     private const uint NifIcon = 0x00000002;
     private const uint NifTip = 0x00000004;
-    private const uint NifShowTip = 0x00000080;
+    internal const string NativeTooltipLabel = "MagicTray";
 
     private const uint NinPopupOpen = 0x0406;
     private const uint NinPopupClose = 0x0407;
-    private const uint NotifyIconVersion4 = 4;
     private const uint TrayIconId = 1;
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Shell_NotifyIconW(uint dwMessage, ref NOTIFYICONDATAW lpData);
+
+    [DllImport("shell32.dll")]
+    private static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconLocation);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NOTIFYICONIDENTIFIER
+    {
+        public uint cbSize;
+        public IntPtr hWnd;
+        public uint uID;
+        public Guid guidItem;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     internal struct NOTIFYICONDATAW
@@ -103,10 +122,8 @@ internal sealed class ShellTrayIcon : IDisposable
 
     private readonly TrayCallbackWindow _window;
     private Icon? _icon;
-    private string _text = string.Empty;
     private bool _visible;
     private bool _added;
-    private bool _useNativeTooltip;
     private bool _disposed;
 
     internal event MouseEventHandler? MouseMove;
@@ -130,38 +147,23 @@ internal sealed class ShellTrayIcon : IDisposable
         }
     }
 
-    internal string Text
+    internal Rectangle? TryGetIconRect()
     {
-        get => _text;
-        set
-        {
-            string normalized = value ?? string.Empty;
-            if (normalized.Length > 127)
-                normalized = normalized[..127];
-            if (string.Equals(_text, normalized, StringComparison.Ordinal))
-                return;
-            _text = normalized;
-            if (_added && _useNativeTooltip)
-                ModifyIcon(NifTip | NifShowTip);
-        }
-    }
+        if (_disposed || !_added || _window.Handle == IntPtr.Zero)
+            return null;
 
-    internal bool UseNativeTooltip
-    {
-        get => _useNativeTooltip;
-        set
+        var id = new NOTIFYICONIDENTIFIER
         {
-            if (_useNativeTooltip == value)
-                return;
-            _useNativeTooltip = value;
-            if (_added)
-            {
-                // Перерегистрация сбрасывает закэшированный в Explorer Windows 11 флаг NIF_SHOWTIP,
-                // чтобы пустая системная подсказка не «залипала» после переключения режима.
-                DeleteIcon();
-                AddIcon();
-            }
-        }
+            cbSize = (uint)Marshal.SizeOf<NOTIFYICONIDENTIFIER>(),
+            hWnd = _window.Handle,
+            uID = TrayIconId
+        };
+        if (Shell_NotifyIconGetRect(ref id, out var rc) != 0)
+            return null;
+
+        int w = rc.Right - rc.Left;
+        int h = rc.Bottom - rc.Top;
+        return w > 0 && h > 0 ? new Rectangle(rc.Left, rc.Top, w, h) : null;
     }
 
     internal bool Visible
@@ -235,20 +237,20 @@ internal sealed class ShellTrayIcon : IDisposable
         uFlags = flags,
         uCallbackMessage = WmTrayIcon,
         hIcon = _icon?.Handle ?? IntPtr.Zero,
-        szTip = _useNativeTooltip ? _text : string.Empty,
+        szTip = NativeTooltipLabel,
         szInfo = string.Empty,
         szInfoTitle = string.Empty
     };
+
+    internal static (uint Flags, string Tip) GetAddIconTooltipConfig(bool hasIcon) =>
+        (NifMessage | NifTip | (hasIcon ? NifIcon : 0u), NativeTooltipLabel);
 
     private void AddIcon()
     {
         if (_disposed || _window.Handle == IntPtr.Zero)
             return;
 
-        uint flags = NifMessage | (_icon is not null ? NifIcon : 0u);
-        if (_useNativeTooltip)
-            flags |= NifTip | NifShowTip;
-
+        uint flags = NifMessage | NifTip | (_icon is not null ? NifIcon : 0u);
         var data = BuildData(flags);
         if (Shell_NotifyIconW(NimAdd, ref data))
         {

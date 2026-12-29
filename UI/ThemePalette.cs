@@ -58,9 +58,13 @@ internal static class ThemePalette
     private const int DwmwaUseImmersiveDarkModeLegacy = 19;
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwcpRound = 2;
+    private const int WmSetRedraw = 0x000B;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     private static extern int SetWindowTheme(IntPtr hwnd, string? subAppName, string? subIdList);
@@ -108,12 +112,103 @@ internal static class ThemePalette
     private static readonly Color DangerLight = Color.FromArgb(210, 44, 44);
     private static readonly Color DangerDark = Color.FromArgb(222, 114, 114);
 
+    /// <summary>
+    /// Переносит длинные однострочные всплывающие подсказки по словам (~62 симв. для RU/EN, ~34 для CJK),
+    /// сохраняя существующие переносы строк и не разрывая URL.
+    /// </summary>
+    internal static string WrapTooltipText(string? text, int maxLineChars = 62)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return string.Empty;
+
+        int cjkCount = 0;
+        foreach (char ch in text)
+        {
+            if (ch >= '\u4E00' && ch <= '\u9FFF')
+                cjkCount++;
+        }
+        int limit = cjkCount >= Math.Max(6, text.Length / 4)
+            ? Math.Max(22, Math.Min(34, maxLineChars / 2 + 3))
+            : Math.Max(36, maxLineChars);
+
+        string normalized = text.Replace("\r\n", "\n");
+        string[] paragraphs = normalized.Split('\n');
+        var result = new System.Text.StringBuilder(text.Length + 16);
+
+        for (int pIdx = 0; pIdx < paragraphs.Length; pIdx++)
+        {
+            if (pIdx > 0)
+                result.Append('\n');
+
+            string para = paragraphs[pIdx];
+            if (para.Length <= limit)
+            {
+                result.Append(para);
+                continue;
+            }
+
+            // CJK text without spaces: wrap by character budget
+            if (cjkCount >= Math.Max(6, para.Length / 3) && !para.Contains(' '))
+            {
+                for (int i = 0; i < para.Length; i += limit)
+                {
+                    if (i > 0) result.Append('\n');
+                    int len = Math.Min(limit, para.Length - i);
+                    result.Append(para, i, len);
+                }
+                continue;
+            }
+
+            string[] words = para.Split(' ');
+            int curLen = 0;
+            for (int wIdx = 0; wIdx < words.Length; wIdx++)
+            {
+                string w = words[wIdx];
+                if (curLen == 0)
+                {
+                    result.Append(w);
+                    curLen = w.Length;
+                }
+                else if (curLen + 1 + w.Length <= limit)
+                {
+                    result.Append(' ').Append(w);
+                    curLen += 1 + w.Length;
+                }
+                else
+                {
+                    result.Append('\n').Append(w);
+                    curLen = w.Length;
+                }
+            }
+        }
+
+        return result.ToString();
+    }
+
+    internal static void SetToolTip(ToolTip tip, Control control, string? text, int maxLineChars = 62)
+    {
+        if (tip is null || control is null || control.IsDisposed)
+            return;
+        tip.SetToolTip(control, WrapTooltipText(text, maxLineChars));
+    }
+
+    internal sealed class WrappedToolTip : ToolTip
+    {
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal int MaxLineChars { get; set; } = 62;
+
+        public new void SetToolTip(Control control, string? caption)
+            => base.SetToolTip(control, WrapTooltipText(caption, MaxLineChars));
+    }
+
     internal static Color SuccessColor => IsDarkActive ? SuccessDark : SuccessLight;
     internal static Color WarningColor => IsDarkActive ? WarningDark : WarningLight;
     internal static Color DangerColor => IsDarkActive ? DangerDark : DangerLight;
 
     internal static Font BaseFont { get; } = new("Segoe UI", 9f, FontStyle.Regular);
     internal static Font TitleFont { get; } = new("Segoe UI", 10.5f, FontStyle.Bold);
+    internal static Font HeroScoreFont { get; } = new("Segoe UI", 16f, FontStyle.Bold);
+    internal static Font HeroMetricFont { get; } = new("Segoe UI", 14.5f, FontStyle.Bold);
     internal static Font BoldFont { get; } = new("Segoe UI", 9f, FontStyle.Bold);
     internal static Font SmallFont { get; } = new("Segoe UI", 8.5f, FontStyle.Regular);
     internal static Font SmallBoldFont { get; } = new("Segoe UI", 8.5f, FontStyle.Bold);
@@ -289,7 +384,7 @@ internal static class ThemePalette
         typeof(Control).GetMethod("GetState", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly object[] StateVisibleArg = [2]; // Control.STATE_VISIBLE
 
-    private static bool IsSelfVisible(Control c)
+    internal static bool IsSelfVisible(Control c)
     {
         if (c.Visible)
             return true;
@@ -399,7 +494,7 @@ internal static class ThemePalette
         double maxHeightRatio = 0.90,
         Rectangle? workingAreaOverride = null)
     {
-        if (form.IsDisposed || form.WindowState == FormWindowState.Minimized)
+        if (form.IsDisposed || form.WindowState is FormWindowState.Minimized or FormWindowState.Maximized)
             return;
 
         var wa = workingAreaOverride
@@ -587,6 +682,27 @@ internal static class ThemePalette
             ? dialog.ShowDialog(safeOwner)
             : dialog.ShowDialog();
 
+    internal static bool TrySetClipboardText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return false;
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                Clipboard.SetText(text);
+                return true;
+            }
+            catch
+            {
+                if (attempt < 2)
+                    Thread.Sleep(25);
+            }
+        }
+        return false;
+    }
+
     private const long SystemThemeCacheTtlMs = 1000;
     private static readonly Lock ThemeCacheLock = new();
     private static AppThemeMode? _cachedMode;
@@ -634,8 +750,7 @@ internal static class ThemePalette
             AppThemeMode resolved = AppThemeMode.Auto;
             try
             {
-                using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
-                if (key?.GetValue(ThemeValueName) is { } raw)
+                if (AppSettingsStore.GetValue(ThemeValueName) is { } raw)
                 {
                     int val = Convert.ToInt32(raw);
                     if (Enum.IsDefined(typeof(AppThemeMode), val))
@@ -652,14 +767,15 @@ internal static class ThemePalette
         {
             lock (ThemeCacheLock)
                 _cachedMode = value;
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
-                key?.SetValue(ThemeValueName, (int)value, RegistryValueKind.DWord);
-            }
-            catch { }
+            AppSettingsStore.SetInt(ThemeValueName, (int)value);
             ApplyProcessMenuTheme();
         }
+    }
+
+    internal static void ResetModeCacheForTest()
+    {
+        lock (ThemeCacheLock)
+            _cachedMode = null;
     }
 
     internal static bool IsSystemAppsDark()
@@ -715,23 +831,79 @@ internal static class ThemePalette
         catch { }
     }
 
+    private static readonly ConditionalWeakTable<Form, object> TitleBarHookedForms = new();
+    private static readonly ConditionalWeakTable<Control, StrongBox<bool>> AppliedExplorerDarkTheme = new();
+
+    internal static void SuspendLayoutRecursive(Control root)
+    {
+        root.SuspendLayout();
+        if (!root.HasChildren)
+            return;
+        foreach (Control c in root.Controls)
+        {
+            if (!c.IsDisposed && !c.Disposing && c.HasChildren)
+                SuspendLayoutRecursive(c);
+        }
+    }
+
+    internal static void ResumeLayoutRecursive(Control root, bool performLayout)
+    {
+        if (root.HasChildren)
+        {
+            foreach (Control c in root.Controls)
+            {
+                if (!c.IsDisposed && !c.Disposing && c.HasChildren)
+                    ResumeLayoutRecursive(c, false);
+            }
+        }
+        root.ResumeLayout(performLayout);
+    }
+
     internal static void Apply(Form form)
     {
+        if (form is null || form.IsDisposed || form.Disposing)
+            return;
         var palette = Current;
-        form.AutoScaleMode = AutoScaleMode.Dpi;
+        if (form.AutoScaleMode != AutoScaleMode.Dpi)
+            form.AutoScaleMode = AutoScaleMode.Dpi;
         if (form.Font.Name != "Segoe UI")
             form.Font = BaseFont;
 
-        form.BackColor = palette.Background;
-        form.ForeColor = palette.Foreground;
+        bool freezeRedraw = form.IsHandleCreated && form.Visible && form.HasChildren;
+        if (freezeRedraw)
+            _ = SendMessage(form.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
 
-        if (form.IsHandleCreated)
-            ApplyTitleBar(form.Handle, palette.IsDark);
-        else
-            form.HandleCreated += (_, _) => ApplyTitleBar(form.Handle, Current.IsDark);
+        SuspendLayoutRecursive(form);
+        bool layoutAffected = false;
+        try
+        {
+            if (form.BackColor != palette.Background)
+                form.BackColor = palette.Background;
+            if (form.ForeColor != palette.Foreground)
+                form.ForeColor = palette.Foreground;
 
-        ApplyRecursive(form, palette);
-        if (form.IsHandleCreated)
+            if (form.IsHandleCreated)
+                ApplyTitleBar(form.Handle, palette.IsDark);
+            else if (!TitleBarHookedForms.TryGetValue(form, out _))
+            {
+                TitleBarHookedForms.Add(form, new object());
+                form.HandleCreated += static (sender, _) =>
+                {
+                    if (sender is Form f && !f.IsDisposed)
+                        ApplyTitleBar(f.Handle, Current.IsDark);
+                };
+            }
+
+            ApplyRecursive(form, palette, ref layoutAffected);
+        }
+        finally
+        {
+            ResumeLayoutRecursive(form, performLayout: layoutAffected && form.IsHandleCreated);
+            if (freezeRedraw && !form.IsDisposed && form.IsHandleCreated)
+                _ = SendMessage(form.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
+        }
+
+        if (form.IsHandleCreated && !form.IsDisposed)
             form.Invalidate(true);
     }
 
@@ -740,22 +912,46 @@ internal static class ThemePalette
         if (control is null || control.IsDisposed || control.Disposing)
             return;
         var palette = Current;
-        ApplySingle(control, palette);
-        if (control.HasChildren)
-            ApplyRecursive(control, palette);
+        if (!control.HasChildren)
+        {
+            bool singleLayout = false;
+            ApplySingle(control, palette, ref singleLayout);
+            if (control.IsHandleCreated && !control.IsDisposed)
+                control.Invalidate(false);
+            return;
+        }
+
+        bool freezeRedraw = control.IsHandleCreated && control.Visible;
+        if (freezeRedraw)
+            _ = SendMessage(control.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
+
+        SuspendLayoutRecursive(control);
+        bool layoutAffected = false;
+        try
+        {
+            ApplySingle(control, palette, ref layoutAffected);
+            ApplyRecursive(control, palette, ref layoutAffected);
+        }
+        finally
+        {
+            ResumeLayoutRecursive(control, performLayout: layoutAffected && control.IsHandleCreated);
+            if (freezeRedraw && !control.IsDisposed && control.IsHandleCreated)
+                _ = SendMessage(control.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
+        }
+
         if (control.IsHandleCreated && !control.IsDisposed)
             control.Invalidate(true);
     }
 
-    private static void ApplyRecursive(Control parent, ThemeColors palette)
+    private static void ApplyRecursive(Control parent, ThemeColors palette, ref bool layoutAffected)
     {
         foreach (Control c in parent.Controls)
         {
             if (c.IsDisposed || c.Disposing)
                 continue;
-            ApplySingle(c, palette);
+            ApplySingle(c, palette, ref layoutAffected);
             if (c.HasChildren)
-                ApplyRecursive(c, palette);
+                ApplyRecursive(c, palette, ref layoutAffected);
         }
     }
 
@@ -769,145 +965,216 @@ internal static class ThemePalette
         return false;
     }
 
-    private static void ApplySingle(Control c, ThemeColors palette)
+    private static void ApplySingle(Control c, ThemeColors palette, ref bool layoutAffected)
     {
         bool keepColor = string.Equals(c.Tag as string, "keep-color", StringComparison.Ordinal);
 
         switch (c)
             {
                 case GroupBox gb:
-                    gb.BackColor = palette.Surface;
-                    gb.ForeColor = palette.Foreground;
+                    if (gb.BackColor != palette.Surface) gb.BackColor = palette.Surface;
+                    if (gb.ForeColor != palette.Foreground) gb.ForeColor = palette.Foreground;
                     break;
                 case LinkLabel ll:
-                    ll.BackColor = Color.Transparent;
+                    if (ll.BackColor != Color.Transparent) ll.BackColor = Color.Transparent;
                     if (!keepColor)
                     {
-                        ll.LinkColor = palette.Link;
-                        ll.ActiveLinkColor = palette.ActiveLink;
-                        ll.VisitedLinkColor = palette.Link;
+                        if (ll.LinkColor != palette.Link) ll.LinkColor = palette.Link;
+                        if (ll.ActiveLinkColor != palette.ActiveLink) ll.ActiveLinkColor = palette.ActiveLink;
+                        if (ll.VisitedLinkColor != palette.Link) ll.VisitedLinkColor = palette.Link;
                     }
-                    ll.ForeColor = palette.Foreground;
+                    if (ll.ForeColor != palette.Foreground) ll.ForeColor = palette.Foreground;
                     break;
                 case Button btn:
-                    btn.FlatStyle = FlatStyle.Flat;
-                    btn.Cursor = Cursors.Hand;
+                    if (btn.FlatStyle != FlatStyle.Flat)
+                    {
+                        btn.FlatStyle = FlatStyle.Flat;
+                        layoutAffected = true;
+                    }
+                    if (btn.Cursor != Cursors.Hand)
+                        btn.Cursor = Cursors.Hand;
                     if (string.Equals(btn.Tag as string, "primary", StringComparison.Ordinal))
                     {
-                        btn.FlatAppearance.BorderSize = 0;
-                        btn.BackColor = palette.Accent;
-                        btn.ForeColor = Color.White;
-                        btn.FlatAppearance.MouseOverBackColor = ControlPaint.Light(palette.Accent, 0.10f);
+                        if (btn.FlatAppearance.BorderSize != 0)
+                        {
+                            btn.FlatAppearance.BorderSize = 0;
+                            layoutAffected = true;
+                        }
+                        if (btn.BackColor != palette.Accent) btn.BackColor = palette.Accent;
+                        if (btn.ForeColor != Color.White) btn.ForeColor = Color.White;
+                        var hover = ControlPaint.Light(palette.Accent, 0.10f);
+                        if (btn.FlatAppearance.MouseOverBackColor != hover) btn.FlatAppearance.MouseOverBackColor = hover;
                     }
                     else if (string.Equals(btn.Tag as string, "update", StringComparison.Ordinal))
                     {
-                        btn.FlatAppearance.BorderSize = 0;
-                        btn.BackColor = Color.FromArgb(234, 88, 12);
-                        btn.ForeColor = Color.White;
-                        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(249, 115, 22);
+                        if (btn.FlatAppearance.BorderSize != 0)
+                        {
+                            btn.FlatAppearance.BorderSize = 0;
+                            layoutAffected = true;
+                        }
+                        var updBack = Color.FromArgb(234, 88, 12);
+                        var updHover = Color.FromArgb(249, 115, 22);
+                        if (btn.BackColor != updBack) btn.BackColor = updBack;
+                        if (btn.ForeColor != Color.White) btn.ForeColor = Color.White;
+                        if (btn.FlatAppearance.MouseOverBackColor != updHover) btn.FlatAppearance.MouseOverBackColor = updHover;
                     }
                     else if (string.Equals(btn.Tag as string, "danger", StringComparison.Ordinal))
                     {
                         if (palette.IsDark)
                         {
-                            btn.FlatAppearance.BorderSize = 0;
-                            btn.BackColor = Color.FromArgb(68, 44, 48);
-                            btn.ForeColor = DangerDark;
-                            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(84, 52, 57);
+                            if (btn.FlatAppearance.BorderSize != 0) { btn.FlatAppearance.BorderSize = 0; layoutAffected = true; }
+                            var bk = Color.FromArgb(68, 44, 48);
+                            var hv = Color.FromArgb(84, 52, 57);
+                            if (btn.BackColor != bk) btn.BackColor = bk;
+                            if (btn.ForeColor != DangerDark) btn.ForeColor = DangerDark;
+                            if (btn.FlatAppearance.MouseOverBackColor != hv) btn.FlatAppearance.MouseOverBackColor = hv;
                         }
                         else
                         {
-                            btn.FlatAppearance.BorderSize = 1;
-                            btn.BackColor = Color.FromArgb(248, 236, 236);
-                            btn.ForeColor = DangerLight;
-                            btn.FlatAppearance.BorderColor = Color.FromArgb(228, 180, 180);
-                            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(242, 222, 222);
+                            if (btn.FlatAppearance.BorderSize != 1) { btn.FlatAppearance.BorderSize = 1; layoutAffected = true; }
+                            var bk = Color.FromArgb(248, 236, 236);
+                            var brd = Color.FromArgb(228, 180, 180);
+                            var hv = Color.FromArgb(242, 222, 222);
+                            if (btn.BackColor != bk) btn.BackColor = bk;
+                            if (btn.ForeColor != DangerLight) btn.ForeColor = DangerLight;
+                            if (btn.FlatAppearance.BorderColor != brd) btn.FlatAppearance.BorderColor = brd;
+                            if (btn.FlatAppearance.MouseOverBackColor != hv) btn.FlatAppearance.MouseOverBackColor = hv;
                         }
                     }
                     else if (string.Equals(btn.Tag as string, "warning", StringComparison.Ordinal))
                     {
                         if (palette.IsDark)
                         {
-                            btn.FlatAppearance.BorderSize = 0;
-                            btn.BackColor = Color.FromArgb(68, 58, 40);
-                            btn.ForeColor = WarningDark;
-                            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(82, 70, 48);
+                            if (btn.FlatAppearance.BorderSize != 0) { btn.FlatAppearance.BorderSize = 0; layoutAffected = true; }
+                            var bk = Color.FromArgb(68, 58, 40);
+                            var hv = Color.FromArgb(82, 70, 48);
+                            if (btn.BackColor != bk) btn.BackColor = bk;
+                            if (btn.ForeColor != WarningDark) btn.ForeColor = WarningDark;
+                            if (btn.FlatAppearance.MouseOverBackColor != hv) btn.FlatAppearance.MouseOverBackColor = hv;
                         }
                         else
                         {
-                            btn.FlatAppearance.BorderSize = 1;
-                            btn.BackColor = Color.FromArgb(254, 246, 230);
-                            btn.ForeColor = WarningLight;
-                            btn.FlatAppearance.BorderColor = Color.FromArgb(232, 196, 130);
-                            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(249, 236, 210);
+                            if (btn.FlatAppearance.BorderSize != 1) { btn.FlatAppearance.BorderSize = 1; layoutAffected = true; }
+                            var bk = Color.FromArgb(254, 246, 230);
+                            var brd = Color.FromArgb(232, 196, 130);
+                            var hv = Color.FromArgb(249, 236, 210);
+                            if (btn.BackColor != bk) btn.BackColor = bk;
+                            if (btn.ForeColor != WarningLight) btn.ForeColor = WarningLight;
+                            if (btn.FlatAppearance.BorderColor != brd) btn.FlatAppearance.BorderColor = brd;
+                            if (btn.FlatAppearance.MouseOverBackColor != hv) btn.FlatAppearance.MouseOverBackColor = hv;
                         }
                     }
                     else if (string.Equals(btn.Tag as string, "info", StringComparison.Ordinal))
                     {
-                        btn.FlatAppearance.BorderSize = 1;
+                        if (btn.FlatAppearance.BorderSize != 1) { btn.FlatAppearance.BorderSize = 1; layoutAffected = true; }
                         if (palette.IsDark)
                         {
-                            btn.BackColor = Color.FromArgb(40, 56, 78);
-                            btn.ForeColor = Color.FromArgb(148, 198, 250);
-                            btn.FlatAppearance.BorderColor = Color.FromArgb(64, 96, 142);
-                            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(50, 70, 98);
+                            var bk = Color.FromArgb(40, 56, 78);
+                            var fg = Color.FromArgb(148, 198, 250);
+                            var brd = Color.FromArgb(64, 96, 142);
+                            var hv = Color.FromArgb(50, 70, 98);
+                            if (btn.BackColor != bk) btn.BackColor = bk;
+                            if (btn.ForeColor != fg) btn.ForeColor = fg;
+                            if (btn.FlatAppearance.BorderColor != brd) btn.FlatAppearance.BorderColor = brd;
+                            if (btn.FlatAppearance.MouseOverBackColor != hv) btn.FlatAppearance.MouseOverBackColor = hv;
                         }
                         else
                         {
-                            btn.BackColor = Color.FromArgb(234, 243, 254);
-                            btn.ForeColor = Color.FromArgb(14, 94, 178);
-                            btn.FlatAppearance.BorderColor = Color.FromArgb(178, 208, 242);
-                            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(220, 235, 252);
+                            var bk = Color.FromArgb(234, 243, 254);
+                            var fg = Color.FromArgb(14, 94, 178);
+                            var brd = Color.FromArgb(178, 208, 242);
+                            var hv = Color.FromArgb(220, 235, 252);
+                            if (btn.BackColor != bk) btn.BackColor = bk;
+                            if (btn.ForeColor != fg) btn.ForeColor = fg;
+                            if (btn.FlatAppearance.BorderColor != brd) btn.FlatAppearance.BorderColor = brd;
+                            if (btn.FlatAppearance.MouseOverBackColor != hv) btn.FlatAppearance.MouseOverBackColor = hv;
                         }
                     }
                     else
                     {
-                        btn.FlatAppearance.BorderSize = palette.IsDark ? 0 : 1;
-                        btn.BackColor = palette.ButtonBack;
-                        btn.ForeColor = palette.Foreground;
-                        if (!palette.IsDark)
+                        int wantBorder = palette.IsDark ? 0 : 1;
+                        if (btn.FlatAppearance.BorderSize != wantBorder) { btn.FlatAppearance.BorderSize = wantBorder; layoutAffected = true; }
+                        if (btn.BackColor != palette.ButtonBack) btn.BackColor = palette.ButtonBack;
+                        if (btn.ForeColor != palette.Foreground) btn.ForeColor = palette.Foreground;
+                        if (!palette.IsDark && btn.FlatAppearance.BorderColor != palette.Border)
                             btn.FlatAppearance.BorderColor = palette.Border;
-                        btn.FlatAppearance.MouseOverBackColor = palette.ButtonHover;
+                        if (btn.FlatAppearance.MouseOverBackColor != palette.ButtonHover) btn.FlatAppearance.MouseOverBackColor = palette.ButtonHover;
                     }
                     break;
                 case NumericUpDown nud:
-                    nud.BackColor = palette.InputBackground;
-                    nud.ForeColor = palette.Foreground;
-                    nud.BorderStyle = BorderStyle.FixedSingle;
+                    if (nud.BackColor != palette.InputBackground) nud.BackColor = palette.InputBackground;
+                    if (nud.ForeColor != palette.Foreground) nud.ForeColor = palette.Foreground;
+                    if (nud.BorderStyle != BorderStyle.FixedSingle) { nud.BorderStyle = BorderStyle.FixedSingle; layoutAffected = true; }
                     break;
                 case TextBox tb:
-                    tb.BackColor = palette.InputBackground;
-                    tb.ForeColor = palette.Foreground;
-                    tb.BorderStyle = BorderStyle.FixedSingle;
+                    if (tb.BackColor != palette.InputBackground) tb.BackColor = palette.InputBackground;
+                    if (tb.ForeColor != palette.Foreground) tb.ForeColor = palette.Foreground;
+                    if (tb.BorderStyle != BorderStyle.FixedSingle) { tb.BorderStyle = BorderStyle.FixedSingle; layoutAffected = true; }
+                    TrySetExplorerTheme(tb, palette.IsDark);
+                    break;
+                case RichTextBox rtb:
+                    if (rtb.BackColor != palette.InputBackground) rtb.BackColor = palette.InputBackground;
+                    if (!keepColor && rtb.ForeColor != palette.Foreground)
+                        rtb.ForeColor = palette.Foreground;
+                    if (rtb.BorderStyle != BorderStyle.FixedSingle) { rtb.BorderStyle = BorderStyle.FixedSingle; layoutAffected = true; }
+                    TrySetExplorerTheme(rtb, palette.IsDark);
                     break;
                 case ComboBox cb:
-                    cb.BackColor = palette.InputBackground;
-                    cb.ForeColor = palette.Foreground;
-                    cb.FlatStyle = palette.IsDark ? FlatStyle.Flat : FlatStyle.Standard;
+                    if (cb.BackColor != palette.InputBackground) cb.BackColor = palette.InputBackground;
+                    if (cb.ForeColor != palette.Foreground) cb.ForeColor = palette.Foreground;
+                    var wantComboFlat = palette.IsDark ? FlatStyle.Flat : FlatStyle.Standard;
+                    if (cb.FlatStyle != wantComboFlat) { cb.FlatStyle = wantComboFlat; layoutAffected = true; }
                     break;
                 case ListBox lb:
-                    lb.BackColor = palette.InputBackground;
-                    lb.ForeColor = palette.Foreground;
-                    lb.BorderStyle = BorderStyle.FixedSingle;
+                    if (lb.BackColor != palette.InputBackground) lb.BackColor = palette.InputBackground;
+                    if (lb.ForeColor != palette.Foreground) lb.ForeColor = palette.Foreground;
+                    if (lb.BorderStyle != BorderStyle.FixedSingle) { lb.BorderStyle = BorderStyle.FixedSingle; layoutAffected = true; }
                     TrySetExplorerTheme(lb, palette.IsDark);
                     break;
                 case ListView lv:
-                    lv.BackColor = palette.InputBackground;
-                    lv.ForeColor = palette.Foreground;
+                    if (lv.BackColor != palette.InputBackground) lv.BackColor = palette.InputBackground;
+                    if (lv.ForeColor != palette.Foreground) lv.ForeColor = palette.Foreground;
                     TrySetExplorerTheme(lv, palette.IsDark);
                     break;
+                case DataGridView dgv:
+                    if (dgv.EnableHeadersVisualStyles) dgv.EnableHeadersVisualStyles = false;
+                    if (dgv.BackgroundColor != palette.Surface) dgv.BackgroundColor = palette.Surface;
+                    if (dgv.GridColor != palette.Border) dgv.GridColor = palette.Border;
+                    if (dgv.BorderStyle != BorderStyle.FixedSingle) { dgv.BorderStyle = BorderStyle.FixedSingle; layoutAffected = true; }
+                    dgv.DefaultCellStyle.BackColor = palette.Surface;
+                    dgv.DefaultCellStyle.ForeColor = palette.Foreground;
+                    dgv.DefaultCellStyle.SelectionBackColor = palette.Accent;
+                    dgv.DefaultCellStyle.SelectionForeColor = Color.White;
+                    dgv.AlternatingRowsDefaultCellStyle.BackColor = palette.IsDark
+                        ? Color.FromArgb(30, 35, 44)
+                        : Color.FromArgb(244, 247, 251);
+                    dgv.AlternatingRowsDefaultCellStyle.ForeColor = palette.Foreground;
+                    dgv.AlternatingRowsDefaultCellStyle.SelectionBackColor = palette.Accent;
+                    dgv.AlternatingRowsDefaultCellStyle.SelectionForeColor = Color.White;
+                    dgv.ColumnHeadersDefaultCellStyle.BackColor = palette.IsDark
+                        ? Color.FromArgb(36, 42, 54)
+                        : Color.FromArgb(234, 239, 246);
+                    dgv.ColumnHeadersDefaultCellStyle.ForeColor = palette.Foreground;
+                    dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = palette.IsDark
+                        ? Color.FromArgb(44, 51, 65)
+                        : Color.FromArgb(224, 232, 242);
+                    dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = palette.Foreground;
+                    TrySetExplorerTheme(dgv, palette.IsDark);
+                    break;
                 case CheckBox ch:
-                    ch.BackColor = Color.Transparent;
-                    ch.ForeColor = palette.Foreground;
+                    if (ch.BackColor != Color.Transparent) ch.BackColor = Color.Transparent;
+                    if (!keepColor && ch.ForeColor != palette.Foreground)
+                        ch.ForeColor = palette.Foreground;
                     break;
                 case TrackBar tr:
-                    tr.BackColor = IsInsideCard(tr) ? palette.Surface : palette.Background;
+                    var wantTrBack = IsInsideCard(tr) ? palette.Surface : palette.Background;
+                    if (tr.BackColor != wantTrBack) tr.BackColor = wantTrBack;
                     break;
                 case Label lbl:
-                    lbl.BackColor = Color.Transparent;
+                    if (lbl.BackColor != Color.Transparent) lbl.BackColor = Color.Transparent;
                     if (!keepColor)
                     {
-                        lbl.ForeColor = (lbl.Tag as string) switch
+                        var wantFg = (lbl.Tag as string) switch
                         {
                             "muted" => palette.MutedForeground,
                             "accent" => palette.Accent,
@@ -916,6 +1183,7 @@ internal static class ThemePalette
                             "danger" => palette.IsDark ? DangerDark : DangerLight,
                             _ => palette.Foreground
                         };
+                        if (lbl.ForeColor != wantFg) lbl.ForeColor = wantFg;
                     }
                     break;
             case Panel or FlowLayoutPanel or TableLayoutPanel:
@@ -923,16 +1191,16 @@ internal static class ThemePalette
                     TrySetExplorerTheme(autoScroller, palette.IsDark);
                 if (string.Equals(c.Tag as string, "deck-card", StringComparison.Ordinal))
                 {
-                    c.BackColor = palette.Background;
-                    c.ForeColor = palette.Foreground;
+                    if (c.BackColor != palette.Background) c.BackColor = palette.Background;
+                    if (c.ForeColor != palette.Foreground) c.ForeColor = palette.Foreground;
                     c.Invalidate();
                     break;
                 }
-                if (string.Equals(c.Tag as string, "card", StringComparison.Ordinal) || IsInsideCard(c))
-                    c.BackColor = palette.Surface;
-                else
-                    c.BackColor = palette.Background;
-                c.ForeColor = palette.Foreground;
+                var wantPanelBack = (string.Equals(c.Tag as string, "card", StringComparison.Ordinal) || IsInsideCard(c))
+                    ? palette.Surface
+                    : palette.Background;
+                if (c.BackColor != wantPanelBack) c.BackColor = wantPanelBack;
+                if (c.ForeColor != palette.Foreground) c.ForeColor = palette.Foreground;
                 break;
         }
     }
@@ -945,9 +1213,15 @@ internal static class ThemePalette
         {
             if (!ctrl.IsHandleCreated || ctrl.IsDisposed)
                 return;
+            if (AppliedExplorerDarkTheme.TryGetValue(ctrl, out var box) && box.Value == isDark)
+                return;
             try
             {
                 _ = SetWindowTheme(ctrl.Handle, isDark ? "DarkMode_Explorer" : "Explorer", null);
+                if (box is not null)
+                    box.Value = isDark;
+                else
+                    AppliedExplorerDarkTheme.Add(ctrl, new StrongBox<bool>(isDark));
             }
             catch
             {
@@ -970,5 +1244,38 @@ internal static class ThemePalette
             if (sender is Control ctrl)
                 ApplyHandle(ctrl, Current.IsDark);
         };
+    }
+
+    private static readonly ConditionalWeakTable<ListView, object> DarkHeaderListViews = new();
+
+    /// <summary>
+    /// Paints themed column headers for Details-mode WinForms ListView so dark mode never shows
+    /// a bright white native header strip while preserving standard item/subitem rendering.
+    /// </summary>
+    internal static void ApplyDarkListViewHeader(ListView lv)
+    {
+        if (DarkHeaderListViews.TryGetValue(lv, out _))
+            return;
+        DarkHeaderListViews.Add(lv, new object());
+        lv.OwnerDraw = true;
+        lv.DrawColumnHeader += static (sender, e) =>
+        {
+            var pal = Current;
+            using var bg = new SolidBrush(pal.Surface);
+            using var border = new Pen(pal.Border, 1f);
+            e.Graphics.FillRectangle(bg, e.Bounds);
+            e.Graphics.DrawLine(border, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+            e.Graphics.DrawLine(border, e.Bounds.Right - 1, e.Bounds.Top + 3, e.Bounds.Right - 1, e.Bounds.Bottom - 4);
+            var textRect = new Rectangle(e.Bounds.Left + 8, e.Bounds.Top, Math.Max(0, e.Bounds.Width - 12), e.Bounds.Height);
+            TextRenderer.DrawText(
+                e.Graphics,
+                e.Header?.Text ?? "",
+                SmallBoldFont,
+                textRect,
+                pal.Foreground,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
+        lv.DrawItem += static (_, e) => e.DrawDefault = true;
+        lv.DrawSubItem += static (_, e) => e.DrawDefault = true;
     }
 }

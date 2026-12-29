@@ -3,6 +3,8 @@ obj/
 publish/
 dist/
 out/
+TestResults/
+MagicTray.Tests/TestResults/
 .vs/
 *.user
 *.suo
@@ -10,6 +12,7 @@ out/
 *.tmp
 
 # Local session & agent planning docs (excluded from public Git repo)
+AGENT_REPORT.md
 GEMINI.md
 HARDWARE_TEST_PLAN.md
 PROJECT_CONTEXT.md
@@ -17,3 +20,4 @@ ROADMAP.md
 docs/TESTING_CHECKLIST.md
 docs/NEXT_PATCH_PLAN.md
 docs/archive/
+bench/

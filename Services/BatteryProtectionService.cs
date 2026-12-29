@@ -1,4 +1,16 @@
+using System.Runtime.InteropServices;
+
 namespace MagicTray;
+
+internal enum BatteryChargePresentationState
+{
+    Unknown = 0,
+    Discharging = 1,
+    Charging = 2,
+    FullOnAc = 3,
+    PausedByLimit = 4,
+    CalibrationHold = 5
+}
 
 /// <summary>
 /// Пределы заряда живут в контроллере батареи, и после пробуждения - в первую
@@ -11,26 +23,208 @@ namespace MagicTray;
 /// </summary>
 internal sealed class BatteryProtectionService : IDisposable
 {
+    internal const uint EsContinuous = 0x80000000;
+    internal const uint EsSystemRequired = 0x00000001;
+
     private const int CheckDelayMilliseconds = 3000;
     private const int CheckCount = 3;
     private readonly SemaphoreSlim _restoreLock = new(1, 1);
-    private readonly System.Threading.Timer _chargeOnceTimer;
+    private readonly System.Threading.Timer? _chargeOnceTimer;
+    private readonly Lock _calibrationLock = new();
+    private readonly ThreadExecutionStateCoordinator? _executionCoordinator;
+    private readonly Action<uint> _setExecutionState;
+    private readonly Func<bool> _isOtherAwakeHoldActive;
     private Action<string>? _notify;
+    private Action? _onPeriodicBatteryTick;
     private BatteryProtectionMode? _thermalPausedPreviousMode;
+    private bool _calibrationSleepBlocked;
     private bool _calibrationReminderShown;
     private bool _disposed;
 
-    internal BatteryProtectionService()
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint esFlags);
+
+    internal BatteryProtectionService(
+        Action<uint>? setExecutionState = null,
+        Func<bool>? isOtherAwakeHoldActive = null,
+        bool startTimer = true,
+        ThreadExecutionStateCoordinator? executionCoordinator = null)
     {
-        // Лёгкая проверка раз в минуту: при неактивных опциях сразу выходит без обращений к железу.
-        _chargeOnceTimer = new System.Threading.Timer(
-            _ => _ = RunPeriodicChecksAsync(),
-            null,
-            TimeSpan.FromSeconds(45),
-            TimeSpan.FromSeconds(60));
+        _setExecutionState = setExecutionState ?? (flags => _ = SetThreadExecutionState(flags));
+        _isOtherAwakeHoldActive = isOtherAwakeHoldActive ?? (() => false);
+        _executionCoordinator = executionCoordinator;
+        BatteryProtectionMenu.ProtectionStateChanged += OnProtectionStateChanged;
+        if (startTimer)
+        {
+            // Лёгкая проверка раз в минуту: при неактивных опциях сразу выходит без обращений к железу.
+            _chargeOnceTimer = new System.Threading.Timer(
+                _ => _ = RunPeriodicChecksAsync(),
+                null,
+                TimeSpan.FromSeconds(45),
+                TimeSpan.FromSeconds(60));
+        }
+        SyncCalibrationSleepBlock();
     }
 
+    internal bool IsCalibrationSleepBlocked
+    {
+        get
+        {
+            lock (_calibrationLock)
+                return _calibrationSleepBlocked;
+        }
+    }
+
+    private void OnProtectionStateChanged()
+    {
+        if (!_disposed)
+            SyncCalibrationSleepBlock();
+    }
+
+    internal static bool ShouldInhibitSleepForCalibration(
+        BatteryProtectionMode? chargeOnceReturnMode,
+        bool onAc,
+        DateTime? fullReachedUtc)
+        => chargeOnceReturnMode.HasValue && onAc;
+
+    internal void SyncCalibrationSleepBlock(
+        bool? onAcOverride = null,
+        BatteryProtectionMode? chargeOnceReturnOverride = null,
+        bool useOverride = false)
+    {
+        if (_disposed)
+            return;
+
+        bool onAc = onAcOverride ?? (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online);
+        var returnMode = useOverride ? chargeOnceReturnOverride : HardwareSettings.ChargeOnceReturnMode;
+        bool wantBlock = ShouldInhibitSleepForCalibration(returnMode, onAc, HardwareSettings.ChargeOnceFullReachedUtc);
+
+        bool engage = false;
+        bool release = false;
+        lock (_calibrationLock)
+        {
+            if (wantBlock && !_calibrationSleepBlocked)
+            {
+                _calibrationSleepBlocked = true;
+                engage = true;
+            }
+            else if (!wantBlock && _calibrationSleepBlocked)
+            {
+                release = true;
+            }
+        }
+
+        if (engage)
+        {
+            if (_executionCoordinator is not null)
+                _executionCoordinator.SetHold("battery_calibration", EsSystemRequired);
+            else
+                _setExecutionState(EsContinuous | EsSystemRequired);
+            AppLog.Info("Battery calibration sleep guard enabled (ES_SYSTEM_REQUIRED).");
+        }
+        else if (release)
+        {
+            ReleaseCalibrationSleepBlock();
+        }
+    }
+
+    private void ReleaseCalibrationSleepBlock()
+    {
+        lock (_calibrationLock)
+        {
+            if (!_calibrationSleepBlocked)
+                return;
+            _calibrationSleepBlocked = false;
+        }
+
+        if (_executionCoordinator is not null)
+            _executionCoordinator.ClearHold("battery_calibration");
+        else
+            _setExecutionState(_isOtherAwakeHoldActive() ? (EsContinuous | EsSystemRequired) : EsContinuous);
+        AppLog.Info("Battery calibration sleep guard released.");
+    }
+
+    internal static BatteryChargePresentationState EvaluateChargePresentationState(
+        bool onAc,
+        bool isCharging,
+        bool isDischarging,
+        int? batteryPercent,
+        double? batteryWatts,
+        BatteryProtectionMode? activeMode,
+        int? ecChargeStart,
+        int? ecChargeEnd,
+        bool chargeOnceActive,
+        bool inCalibrationHold)
+    {
+        if (!onAc)
+            return BatteryChargePresentationState.Discharging;
+        if (chargeOnceActive && inCalibrationHold)
+            return BatteryChargePresentationState.CalibrationHold;
+
+        int start = 0;
+        int end = 100;
+        if (ecChargeStart.HasValue && ecChargeEnd.HasValue && !(ecChargeStart.Value == 0 && ecChargeEnd.Value == 0))
+        {
+            start = ecChargeStart.Value;
+            end = ecChargeEnd.Value;
+        }
+        else if (activeMode.HasValue)
+        {
+            (start, end) = BatteryProtectionController.Thresholds(activeMode.Value);
+        }
+
+        bool hasLimit = !chargeOnceActive && (start > 0 || end < 100);
+        if (isCharging || batteryWatts is > 0.35)
+            return BatteryChargePresentationState.Charging;
+        if (isDischarging || batteryWatts is < -0.35)
+            return BatteryChargePresentationState.Discharging;
+        if (hasLimit && (!batteryPercent.HasValue || batteryPercent.Value >= start))
+            return BatteryChargePresentationState.PausedByLimit;
+        return BatteryChargePresentationState.FullOnAc;
+    }
+
+    internal static string FormatChargePresentationBanner(
+        BatteryChargePresentationState state,
+        int? start,
+        int? end) => state switch
+    {
+        BatteryChargePresentationState.PausedByLimit => start.HasValue && end.HasValue && (start.Value > 0 || end.Value < 100)
+            ? L.T(
+                $"Питание от сети, зарядка на паузе (лимит {start.Value}–{end.Value}%)",
+                $"On AC, charging paused ({start.Value}–{end.Value}% limit)",
+                $"已接通电源，充电已暂停（{start.Value}–{end.Value}% 限制）")
+            : L.T(
+                "Питание от сети, зарядка на паузе",
+                "On AC, charging paused",
+                "已接通电源，充电已暂停"),
+        BatteryChargePresentationState.CalibrationHold => L.T(
+            "Калибровка батареи: удержание 100% от сети (сон временно запрещён)",
+            "Battery calibration: holding 100% on AC (sleep temporarily blocked)",
+            "电池校准中：插电保持 100%（已临时阻止休眠）"),
+        BatteryChargePresentationState.Charging => L.T(
+            "Питание от сети, идёт зарядка",
+            "On AC, charging",
+            "已接通电源，正在充电"),
+        BatteryChargePresentationState.FullOnAc => L.T(
+            "Питание от сети, батарея заряжена",
+            "On AC, fully charged",
+            "已接通电源，电量已满"),
+        BatteryChargePresentationState.Discharging => L.T(
+            "Работа от батареи",
+            "Running on battery",
+            "正在使用电池"),
+        _ => L.T("Состояние питания неизвестно", "Power state unknown", "电源状态未知")
+    };
+
+    internal static string? FormatCompactHoverBatteryStatus(BatteryChargePresentationState state) => state switch
+    {
+        BatteryChargePresentationState.PausedByLimit => L.T("0 Вт (покой)", "0 W (idle)", "0 W（未充放电）"),
+        BatteryChargePresentationState.CalibrationHold => L.T("калибровка 100%", "calibrating 100%", "校准 100%"),
+        _ => null
+    };
+
     internal void SetNotifier(Action<string> notify) => _notify = notify;
+    internal void SetPeriodicBatteryTickCallback(Action? callback) => _onPeriodicBatteryTick = callback;
 
     /// <summary>
     /// Выдержка на 100% от сети (25 мин — середина рекомендуемых 20–30 мин),
@@ -120,6 +314,13 @@ internal sealed class BatteryProtectionService : IDisposable
             return;
 
         await CheckChargeOnceAsync();
+        if (_disposed)
+            return;
+
+        if (SessionContext.IsActiveConsoleSession())
+        {
+            try { _onPeriodicBatteryTick?.Invoke(); } catch { }
+        }
         if (_disposed)
             return;
 
@@ -233,7 +434,10 @@ internal sealed class BatteryProtectionService : IDisposable
 
     internal async Task CheckChargeOnceAsync()
     {
-        if (_disposed || HardwareSettings.ChargeOnceReturnMode is not { } returnMode)
+        if (_disposed)
+            return;
+        SyncCalibrationSleepBlock();
+        if (HardwareSettings.ChargeOnceReturnMode is not { } returnMode)
             return;
 
         var status = SystemInformation.PowerStatus;
@@ -288,6 +492,7 @@ internal sealed class BatteryProtectionService : IDisposable
                 HardwareSettings.ChargeOnceReturnMode = null;
                 HardwareSettings.BatteryProtection = targetMode;
                 HardwareSettings.PreferredBatteryProtection = targetMode;
+                SyncCalibrationSleepBlock();
                 BatteryProtectionMenu.NotifyProtectionStateChanged();
                 _notify?.Invoke(L.T(
                     $"Зарядка завершена — возвращён лимит: {BatteryProtectionMenu.ModeName(targetMode)}.",
@@ -330,13 +535,18 @@ internal sealed class BatteryProtectionService : IDisposable
 
                 try
                 {
-                    if (await ReadThresholdsAsync() == expected)
+                    var actual = await ReadThresholdsAsync();
+                    bool unsafeLowCeiling = BatteryProtectionController.IsUnsafeLowChargeCeiling(actual.Start, actual.End);
+                    if (!unsafeLowCeiling && actual == expected)
                         continue;
 
                     if (HardwareSettings.PreferredBatteryProtection != currentPreferred || HardwareSettings.ChargeOnceReturnMode.HasValue)
                         return;
 
-                    AppLog.Info($"Charge thresholds were lost after resume, restoring {currentPreferred}");
+                    if (unsafeLowCeiling)
+                        AppLog.Info($"Unsafe low charge ceiling ({actual.Start}-{actual.End}%) detected after resume; restoring safe mode {currentPreferred}");
+                    else
+                        AppLog.Info($"Charge thresholds were lost after resume, restoring {currentPreferred}");
                     if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(currentPreferred))
                     {
                         HardwareSettings.BatteryProtection = currentPreferred;
@@ -371,7 +581,9 @@ internal sealed class BatteryProtectionService : IDisposable
     public void Dispose()
     {
         _disposed = true;
-        _chargeOnceTimer.Dispose();
+        BatteryProtectionMenu.ProtectionStateChanged -= OnProtectionStateChanged;
+        ReleaseCalibrationSleepBlock();
+        _chargeOnceTimer?.Dispose();
         // Не вызываем _restoreLock.Dispose(): SemaphoreSlim без AvailableWaitHandle не держит
         // дескрипторы ядра ОС, а синхронный Dispose во время активного await вызывает ObjectDisposedException.
     }

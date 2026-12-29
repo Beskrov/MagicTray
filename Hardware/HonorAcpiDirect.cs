@@ -51,8 +51,24 @@ internal static class HonorAcpiDirect
             {
                 return CallCore(group, command, value);
             }
-            catch (Exception)
+            catch (Exception firstException)
             {
+                if (IsAccessDenied(firstException))
+                {
+                    _accessDenied = true;
+                    RequestAccessOnce();
+                    return false;
+                }
+
+                if (firstException is ManagementException mex && mex.ErrorCode == ManagementStatus.Timedout)
+                {
+                    Reset();
+                    AppLog.Error(
+                        $"Honor ACPI direct command {group:X2} {command:X2} timed out",
+                        firstException);
+                    return false;
+                }
+
                 // Кэш мог устареть (перезапуск WMI) - одна повторная попытка с нуля.
                 Reset();
                 try
@@ -61,16 +77,27 @@ internal static class HonorAcpiDirect
                 }
                 catch (Exception retryException)
                 {
-                    _accessDenied = true;
+                    if (IsAccessDenied(retryException))
+                    {
+                        _accessDenied = true;
+                        RequestAccessOnce();
+                    }
+                    else
+                    {
+                        Reset();
+                    }
                     AppLog.Error(
                         $"Honor ACPI direct command {group:X2} {command:X2} unavailable",
                         retryException);
-                    RequestAccessOnce();
                     return false;
                 }
             }
         }
     }
+
+    private static bool IsAccessDenied(Exception ex)
+        => ex is UnauthorizedAccessException
+            || (ex is ManagementException mex && mex.ErrorCode == ManagementStatus.AccessDenied);
 
     private static bool CallCore(byte group, byte command, byte value)
     {
@@ -134,19 +161,59 @@ internal static class HonorAcpiDirect
         });
     }
 
+    private const int UserDirectAccessMask = 0x2001f;
+
+    internal static byte[] MergeDirectAccessDescriptor(byte[]? existingBinary, SecurityIdentifier userSid)
+    {
+        CommonSecurityDescriptor csd;
+        if (existingBinary is { Length: > 0 })
+        {
+            try
+            {
+                csd = new CommonSecurityDescriptor(isContainer: false, isDS: false, existingBinary, 0);
+                if (!csd.IsDiscretionaryAclCanonical)
+                    csd = CreateDefaultAdminDescriptor();
+            }
+            catch
+            {
+                csd = CreateDefaultAdminDescriptor();
+            }
+        }
+        else
+        {
+            csd = CreateDefaultAdminDescriptor();
+        }
+
+        try
+        {
+            csd.DiscretionaryAcl ??= new DiscretionaryAcl(isContainer: false, isDS: false, capacity: 4);
+            csd.DiscretionaryAcl.AddAccess(AccessControlType.Allow, userSid, UserDirectAccessMask, InheritanceFlags.None, PropagationFlags.None);
+        }
+        catch
+        {
+            csd = CreateDefaultAdminDescriptor();
+            csd.DiscretionaryAcl!.AddAccess(AccessControlType.Allow, userSid, UserDirectAccessMask, InheritanceFlags.None, PropagationFlags.None);
+        }
+
+        var binary = new byte[csd.BinaryLength];
+        csd.GetBinaryForm(binary, 0);
+        return binary;
+    }
+
+    private static CommonSecurityDescriptor CreateDefaultAdminDescriptor()
+        => new(isContainer: false, isDS: false, "O:BAG:BAD:(A;;0x1fffff;;;SY)(A;;0x1fffff;;;BA)");
+
     // Выполняется в привилегированном экземпляре приложения.
     internal static void GrantAccess()
     {
         var sid = WindowsIdentity.GetCurrent().User
             ?? throw new InvalidOperationException(L.T("Не удалось определить SID пользователя.", "Could not determine user SID.", "无法获取当前用户 SID。"));
 
-        var descriptor = new RawSecurityDescriptor(
-            $"O:BAG:BAD:(A;;0x1fffff;;;SY)(A;;0x1fffff;;;BA)(A;;0x2001f;;;{sid.Value})");
-        var binary = new byte[descriptor.BinaryLength];
-        descriptor.GetBinaryForm(binary, 0);
-
         using var key = Registry.LocalMachine.CreateSubKey(SecurityKeyPath, true)
             ?? throw new InvalidOperationException(L.T("Не удалось открыть ветку безопасности WMI.", "Could not open the WMI security registry key.", "无法打开 WMI 安全注册表项。"));
+
+        var existing = key.GetValue(DataBlockGuid) as byte[];
+        var binary = MergeDirectAccessDescriptor(existing, sid);
         key.SetValue(DataBlockGuid, binary, RegistryValueKind.Binary);
     }
 }

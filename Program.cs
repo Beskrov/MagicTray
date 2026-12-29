@@ -30,7 +30,8 @@ internal static class Program
         if (args.Length == 0 || args.All(a =>
             string.Equals(a, SafeModeService.SafeModeArg, StringComparison.OrdinalIgnoreCase)
             || string.Equals(a, AppPaths.PortableArg, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(a, "--open-mini-monitor", StringComparison.OrdinalIgnoreCase)))
+            || string.Equals(a, "--open-mini-monitor", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(a, OpenBenchmarkArg, StringComparison.OrdinalIgnoreCase)))
             return RunTray(args);
 
         var filteredArgs = args
@@ -48,8 +49,19 @@ internal static class Program
         // Pin working directory to the system folder in CLI/elevated modes to block cwd hijacking.
         try { Environment.CurrentDirectory = Environment.SystemDirectory; } catch { }
 
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception ex)
+                AppLog.Error($"Unhandled CLI exception ({cliArgs[0]})", ex);
+            else
+                AppLog.Error($"Unhandled non-Exception CLI termination ({cliArgs[0]}): {e.ExceptionObject}");
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) => SafeModeService.HandleUnobservedTaskException(e);
+
         var value = cliArgs.Length > 1 ? cliArgs[1] : null;
-        return cliArgs[0] switch
+        try
+        {
+            return cliArgs[0] switch
         {
             "--set-battery-mode" => Interactive(AlsoRegister(SetBatteryMode), value),
             "--set-power-unlock" => Interactive(AlsoRegister(SetPowerUnlock), value),
@@ -125,8 +137,12 @@ internal static class Program
 
             // Дочерний процесс окна драйверов: работает молча, результат
             // передаёт файлом, поэтому обёртки с MessageBox ему не нужны.
-            "--export-drivers" => AppPaths.TryResolveRootedCliPath(value, out var exportPath) ? DriverTransferService.Export(exportPath) : 2,
-            "--import-drivers" => AppPaths.TryResolveRootedCliPath(value, out var importPath) ? DriverTransferService.Import(importPath) : 2,
+            "--export-drivers" => AppPaths.TryResolveRootedCliPath(value, out var exportPath)
+                ? DriverTransferService.Export(exportPath, cliArgs.Length > 2 ? cliArgs[2] : null)
+                : 2,
+            "--import-drivers" => AppPaths.TryResolveRootedCliPath(value, out var importPath)
+                ? DriverTransferService.Import(importPath, cliArgs.Length > 2 ? cliArgs[2] : null)
+                : 2,
 
             "--install-privileged-tasks" => Interactive(InstallPrivilegedTasks, value),
             "--uninstall-privileged-tasks" => Interactive(UninstallPrivilegedTasks, value),
@@ -139,6 +155,12 @@ internal static class Program
 
             _ => RunTray(args)
         };
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"Unhandled CLI exception ({cliArgs[0]})", ex);
+            return 1;
+        }
     }
 
     /// <summary>
@@ -163,10 +185,49 @@ internal static class Program
         return RunTray(args);
     }
 
-    internal const string SingleInstanceMutexName = "MagicTray.SingleInstance";
+    internal static void EnsureNormalProcessPriority()
+    {
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            if (proc.PriorityClass is ProcessPriorityClass.BelowNormal or ProcessPriorityClass.Idle)
+                proc.PriorityClass = ProcessPriorityClass.Normal;
+        }
+        catch { }
+    }
 
-    internal static bool ShouldTakeOverSingleInstance(bool currentIsAdmin, bool otherNonAdminRunning)
-        => currentIsAdmin && otherNonAdminRunning;
+    internal const string SingleInstanceMutexName = "MagicTray.SingleInstance";
+    internal const string OpenBenchmarkArg = "--open-benchmark";
+    internal const string JustUpdatedArg = "--just-updated";
+
+    internal static bool ShouldOpenBenchmarkOnStart(string[]? args)
+        => args?.Any(a => string.Equals(a, OpenBenchmarkArg, StringComparison.OrdinalIgnoreCase)) == true;
+
+    internal static bool ShouldShowWhatsNewOnStart(string[]? args)
+        => args?.Any(a => string.Equals(a, JustUpdatedArg, StringComparison.OrdinalIgnoreCase)) == true;
+
+    internal enum SingleInstanceConflictAction
+    {
+        TakeOverElevated = 0,
+        ActivateExisting = 1,
+        ShowPortableAlreadyRunningNotice = 2
+    }
+
+    internal static bool ShouldTakeOverSingleInstance(bool currentIsAdmin, bool otherNonAdminRunning, bool isPortable = false)
+        => !isPortable && currentIsAdmin && otherNonAdminRunning;
+
+    internal static SingleInstanceConflictAction ResolveSingleInstanceConflict(
+        bool isPortable,
+        bool currentIsAdmin,
+        bool otherNonAdminRunning)
+    {
+        if (isPortable)
+            return SingleInstanceConflictAction.ShowPortableAlreadyRunningNotice;
+
+        return ShouldTakeOverSingleInstance(currentIsAdmin, otherNonAdminRunning, isPortable: false)
+            ? SingleInstanceConflictAction.TakeOverElevated
+            : SingleInstanceConflictAction.ActivateExisting;
+    }
 
     private static bool HasOtherNonAdminMagicTrayProcess()
     {
@@ -229,7 +290,27 @@ internal static class Program
         {
             if (!createdNew)
             {
-                if (ShouldTakeOverSingleInstance(ExtendedTools.IsAdmin(), HasOtherNonAdminMagicTrayProcess()))
+                var conflictAction = ResolveSingleInstanceConflict(
+                    AppPaths.IsPortable,
+                    ExtendedTools.IsAdmin(),
+                    HasOtherNonAdminMagicTrayProcess());
+
+                if (conflictAction == SingleInstanceConflictAction.ShowPortableAlreadyRunningNotice)
+                {
+                    AppSettingsStore.EnsurePortableLoaded();
+                    ApplicationConfiguration.Initialize();
+                    System.Windows.Forms.MessageBox.Show(
+                        L.T(
+                            "MagicTray уже запущен на этом ПК. Закройте текущую копию, если хотите запустить портативную версию с флешки.",
+                            "MagicTray is already running on this PC. Close the running instance if you want to launch the portable copy from USB.",
+                            "此电脑上已运行 MagicTray。如需从 U 盘运行便携版，请先关闭当前实例。"),
+                        "MagicTray",
+                        System.Windows.Forms.MessageBoxButtons.OK,
+                        System.Windows.Forms.MessageBoxIcon.Information);
+                    return 0;
+                }
+
+                if (conflictAction == SingleInstanceConflictAction.TakeOverElevated)
                 {
                     // Освобождаем собственный дескриптор до ожидания: в Windows именованный
                     // mutex существует, пока открыт хотя бы один его дескриптор.
@@ -257,13 +338,18 @@ internal static class Program
             }
 
             ownSession = true;
-            // Auto-update disabled
+            EnsureNormalProcessPriority();
             ApplicationConfiguration.Initialize();
             SafeModeService.InitializeForTrayStartup(args ?? []);
+            DeckLayoutSettings.EnsureDefaultBenchmarkPinnedOnce();
             bool openMiniMonitor = args?.Any(a => string.Equals(a, "--open-mini-monitor", StringComparison.OrdinalIgnoreCase)) == true;
+            bool openBenchmark = ShouldOpenBenchmarkOnStart(args);
+            bool justUpdated = ShouldShowWhatsNewOnStart(args);
             Application.Run(new MagicTrayContext(
                 launchCircleSearchOnStart: launchCircleSearchOnStart,
-                openMiniMonitorOnStart: openMiniMonitor));
+                openMiniMonitorOnStart: openMiniMonitor,
+                openBenchmarkOnStart: openBenchmark,
+                justUpdated: justUpdated));
             SafeModeService.MarkCleanShutdown();
             return 0;
         }
@@ -574,6 +660,9 @@ internal static class Program
 
     private static bool InstallPrivilegedTasks(string? _)
     {
+        if (PrivilegedHardware.IsTaskRegistrationBlockedByPortableMode())
+            return false;
+
         PrivilegedHardware.EnsureRegistered();
         return true;
     }

@@ -27,9 +27,11 @@ jobs:
 
       - name: Build Standalone & Lite
         shell: pwsh
+        env:
+          MAGIC_TRAY_LEADERBOARD_HMAC_KEY: ${{ secrets.MAGIC_TRAY_LEADERBOARD_HMAC_KEY }}
         run: |
           ./build.ps1
-          dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o publish
+          dotnet publish MagicTray.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
           Copy-Item publish/MagicTray.exe dist/MagicTray-lite-net10.exe -Force
           $h1 = (Get-FileHash dist/MagicTray.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $h2 = (Get-FileHash dist/MagicTray-lite-net10.exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -74,6 +76,95 @@ jobs:
             dist/MagicTray-lite-net10.exe
             dist/SHA256SUMS.txt
 
+      - name: Prepare Release Notes & VirusTotal Verification
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          VT_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseNotes = if (Test-Path 'docs/RELEASE_NOTES.md') { Get-Content 'docs/RELEASE_NOTES.md' -Raw -Encoding UTF8 } else { '' }
+          $assets = @(
+            @{ Name = 'MagicTray.exe'; Path = 'dist/MagicTray.exe' },
+            @{ Name = 'MagicTray-lite-net10.exe'; Path = 'dist/MagicTray-lite-net10.exe' }
+          )
+
+          $rows = [System.Collections.Generic.List[string]]::new()
+          for ($idx = 0; $idx -lt $assets.Count; $idx++) {
+            $a = $assets[$idx]
+            $sha = (Get-FileHash $a.Path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sizeMb = [Math]::Round((Get-Item $a.Path).Length / 1MB, 2)
+            $vtUrl = "https://www.virustotal.com/gui/file/$sha"
+            $vtCell = "[VirusTotal (SHA-256)]($vtUrl)"
+
+            if (-not [string]::IsNullOrWhiteSpace($env:VT_API_KEY)) {
+              if ($idx -gt 0) { Start-Sleep -Seconds 16 }
+              $headers = @{ 'x-apikey' = $env:VT_API_KEY }
+              try {
+                $existing = $null
+                try {
+                  $existing = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/files/$sha" -Headers $headers -Method Get -TimeoutSec 30
+                } catch {
+                  $existing = $null
+                }
+
+                $stats = $existing.data.attributes.last_analysis_stats
+                if ($null -eq $stats) {
+                  $fileBytes = (Get-Item $a.Path).Length
+                  $uploadEndpoint = 'https://www.virustotal.com/api/v3/files'
+                  if ($fileBytes -gt 32MB) {
+                    $uResp = Invoke-RestMethod -Uri 'https://www.virustotal.com/api/v3/files/upload_url' -Headers $headers -Method Get -TimeoutSec 30
+                    $uploadEndpoint = $uResp.data
+                  }
+                  $form = @{ file = Get-Item $a.Path }
+                  $upResp = Invoke-RestMethod -Uri $uploadEndpoint -Headers $headers -Method Post -Form $form -TimeoutSec 180
+                  $analysisId = $upResp.data.id
+                  if (-not [string]::IsNullOrWhiteSpace($analysisId)) {
+                    for ($attempt = 0; $attempt -lt 6; $attempt++) {
+                      Start-Sleep -Seconds 20
+                      $anResp = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/analyses/$analysisId" -Headers $headers -Method Get -TimeoutSec 30
+                      if ($anResp.data.attributes.status -eq 'completed') {
+                        $stats = $anResp.data.attributes.stats
+                        break
+                      }
+                    }
+                  }
+                }
+
+                if ($null -ne $stats) {
+                  $mal = [int]$stats.malicious
+                  $susp = [int]$stats.suspicious
+                  $total = $mal + $susp + [int]$stats.undetected + [int]$stats.harmless
+                  if ($total -gt 0) {
+                    $vtCell = "[${mal}/${total} on VirusTotal]($vtUrl)"
+                    if ($mal -ge 5) {
+                      Write-Warning "VirusTotal reported ${mal}/${total} detections for $($a.Name) ($vtUrl)"
+                    }
+                  }
+                } else {
+                  $vtCell = "[Submitted to VirusTotal]($vtUrl)"
+                }
+              } catch {
+                Write-Warning "VirusTotal scan skipped for $($a.Name): $($_.Exception.Message)"
+              }
+            }
+
+            $rows.Add('| `' + $a.Name + '` | ' + $sizeMb + ' MB | `' + $sha + '` | ' + $vtCell + ' |')
+          }
+
+          $secBlock = @(
+            '',
+            '---',
+            '### Verification & Security / Проверка и безопасность',
+            '- **Windows Defender CI scan:** Passed (`0` threats detected).',
+            '- **GitHub Build Provenance (`SLSA`):** `gh attestation verify MagicTray.exe -R Beskrov/MagicTray`',
+            '',
+            '| File | Size | SHA-256 | VirusTotal |',
+            '| --- | ---: | --- | --- |'
+          ) + $rows
+
+          ($baseNotes.TrimEnd() + "`n" + ($secBlock -join "`n") + "`n") | Set-Content -Path 'dist/RELEASE_NOTES_GENERATED.md' -Encoding UTF8
+
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -82,4 +173,4 @@ jobs:
             dist/MagicTray.exe
             dist/MagicTray-lite-net10.exe
             dist/SHA256SUMS.txt
-          body_path: docs/RELEASE_NOTES.md
+          body_path: dist/RELEASE_NOTES_GENERATED.md

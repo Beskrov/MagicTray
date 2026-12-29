@@ -399,7 +399,8 @@ internal sealed class ExperimentalFeaturesForm : Form
         }
         HardwareSettings.ExperimentalExtendedGpuOc = false;
         HardwareSettings.ExperimentalGpuUnderclockEnabled = false;
-        HardwareSettings.ExperimentalUseClassicTrayTooltip = false;
+        HardwareSettings.ExperimentalRestoreProfileGpuTuning = false;
+        HardwareSettings.LastProfileGpuTuningSlot = -1;
         HardwareSettings.ExperimentalClamshellAcEnabled = false;
         HardwareSettings.ExperimentalClamshellDisableFingerprint = false;
         ClamshellService.Sync();
@@ -466,6 +467,7 @@ internal sealed class ExperimentalFeaturesForm : Form
                     {
                         BuildExtendedGpuOcCard();
                         BuildGpuUnderclockCard();
+                        BuildRestoreProfileGpuTuningCard();
                     }
                     break;
                 case "cooling_sensors":
@@ -506,8 +508,8 @@ internal sealed class ExperimentalFeaturesForm : Form
                     break;
                 }
                 case "interface_system":
-                    BuildClassicTrayTooltipCard();
                     BuildWindowLayoutProtectionCard();
+                    BuildPortableUsbCard();
                     BuildDeckConstructorCard();
                     BuildVbsHvciCard();
                     BuildOfficeCard();
@@ -566,43 +568,53 @@ internal sealed class ExperimentalFeaturesForm : Form
             Margin = new Padding(0)
         };
 
-        flow.Controls.Add(new Label
+        card.SuspendLayout();
+        flow.SuspendLayout();
+        try
         {
-            Text = title,
-            Font = ThemePalette.BoldFont,
-            AutoSize = true,
-            MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
-        });
-        flow.Controls.Add(new Label
-        {
-            Text = statusText,
-            Font = ThemePalette.SmallBoldFont,
-            Tag = statusTag,
-            AutoSize = true,
-            MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
-        });
-        flow.Controls.Add(new Label
-        {
-            Text = L.T("Как это работает: ", "How it works: ", "工作原理：") + hintText,
-            Font = ThemePalette.SmallFont,
-            Tag = "muted",
-            AutoSize = true,
-            MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
-        });
-        flow.Controls.Add(new Label
-        {
-            Text = L.T("Риски: ", "Risks: ", "风险：") + riskText,
-            Font = ThemePalette.SmallFont,
-            Tag = "danger",
-            AutoSize = true,
-            MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 8)
-        });
+            flow.Controls.Add(new Label
+            {
+                Text = title,
+                Font = ThemePalette.BoldFont,
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
+            });
+            flow.Controls.Add(new Label
+            {
+                Text = statusText,
+                Font = ThemePalette.SmallBoldFont,
+                Tag = statusTag,
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 6)
+            });
+            flow.Controls.Add(new Label
+            {
+                Text = L.T("Как это работает: ", "How it works: ", "工作原理：") + hintText,
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5)
+            });
+            flow.Controls.Add(new Label
+            {
+                Text = L.T("Риски: ", "Risks: ", "风险：") + riskText,
+                Font = ThemePalette.SmallFont,
+                Tag = "danger",
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 8)
+            });
 
-        card.Controls.Add(flow);
+            card.Controls.Add(flow);
+        }
+        finally
+        {
+            flow.ResumeLayout(false);
+            card.ResumeLayout(false);
+        }
         _rightContent.Controls.Add(card);
         return flow;
     }
@@ -1804,7 +1816,7 @@ internal sealed class ExperimentalFeaturesForm : Form
 
         var cbThrottleUi = new CheckBox
         {
-            Text = L.T("Принудительно включить EcoQoS для окон UI (отключить ускоренный интерфейс)", "Force EcoQoS throttling on UI windows (disable fast UI)", "对 UI 窗口强制开启 EcoQoS（关闭界面加速）"),
+            Text = L.T("Включить EcoQoS для окон UI (отключить ускорение)", "Force EcoQoS on UI windows (disable fast UI)", "对 UI 窗口强制开启 EcoQoS（关闭界面加速）"),
             Checked = throttleUi,
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 4)
@@ -1820,7 +1832,7 @@ internal sealed class ExperimentalFeaturesForm : Form
 
         var cbThrottleWmi = new CheckBox
         {
-            Text = L.T("Принудительно включить EcoQoS для потоков WMI / Fn и понизить приоритет задачи", "Force EcoQoS throttling on WMI / Fn threads & lower task priority", "对 WMI / Fn 线程强制开启 EcoQoS 并降低任务优先级"),
+            Text = L.T("Включить EcoQoS для WMI / Fn и снизить приоритет", "Force EcoQoS on WMI / Fn & lower task priority", "对 WMI / Fn 强制开启 EcoQoS 并降低优先级"),
             Checked = throttleWmi,
             AutoSize = true
         };
@@ -1950,12 +1962,10 @@ internal sealed class ExperimentalFeaturesForm : Form
         var officeCtx = new ContextMenuStrip();
         officeCtx.Items.Add(L.T("Копировать ссылку", "Copy link", "复制链接"), null, (_, _) =>
         {
-            try
-            {
-                Clipboard.SetText(officeIsoUrl);
+            if (ThemePalette.TrySetClipboardText(officeIsoUrl))
                 _notify(L.T("Ссылка скопирована в буфер обмена.", "Link copied to clipboard.", "链接已复制到剪贴板。"));
-            }
-            catch { }
+            else
+                _notify(L.T("Не удалось скопировать: буфер обмена занят.", "Clipboard is busy — could not copy.", "剪贴板被占用，无法复制。"));
         });
         lnkOfficeIso.ContextMenuStrip = officeCtx;
         var officeTip = new ToolTip();
@@ -1971,6 +1981,27 @@ internal sealed class ExperimentalFeaturesForm : Form
             officeTip.Dispose();
         };
         flow.Controls.Add(lnkOfficeIso);
+    }
+
+    private void BuildPortableUsbCard()
+    {
+        var card = CreateFeatureCard(
+            L.T("Портативная версия (на флешку)", "Portable USB Copy", "便携版（写入 U 盘）"),
+            L.T("Готово: создаёт переносимую копию с очищенным конфигом (без следов и привязки к текущему ПК).", "Ready: creates a portable copy with a sanitized config (no personal data or hardware bindings).", "就绪：创建含脱敏配置的便携版（不含隐私数据与本机硬件绑定）。"),
+            "accent",
+            L.T("переносит язык, тему, стандартный стиль трея и безопасные общие настройки; вырезает BIOS/PowerModeMask, кэш Гц/.icc, разгон/ID dGPU, камеру/MFT, пути .exe, историю буфера, автозапуск и задачи Планировщика.", "copies language, theme, standard tray style, and safe options; strips BIOS/PowerModeMask, Hz/.icc caches, dGPU OC/ID, camera/MFT caches, .exe paths, clipboard history, startup, and scheduled tasks.", "仅迁移语言、主题、标准托盘样式与安全选项；自动剔除 BIOS/掩码、刷新率/.icc 缓存、显卡超频/ID、摄像头缓存、.exe 路径、剪贴板历史、自启与计划任务。"),
+            L.T("минимальный — существующие файлы на флешке не удаляются, перезаписывается только MagicTray.exe.", "minimal — existing drive files are untouched; only MagicTray.exe is updated.", "极低 — 不会删除目标文件夹中的其他文件，仅覆盖 MagicTray.exe。"));
+
+        var btn = new Button
+        {
+            Text = L.T("Создать портативную версию (на флешку)...", "Create portable version (USB)...", "创建便携版（写入 U 盘）..."),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 10, 3, 10, 3),
+            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 0)
+        };
+        btn.Click += (_, _) => PortableExportService.ShowCreatePortableInteractive(this, _notify);
+        card.Controls.Add(btn);
     }
 
     private void BuildDeckConstructorCard()
@@ -2044,43 +2075,56 @@ internal sealed class ExperimentalFeaturesForm : Form
         flow.Controls.Add(cbUnderclock);
     }
 
-    private void BuildClassicTrayTooltipCard()
+    private void BuildRestoreProfileGpuTuningCard()
     {
-        bool enabled = HardwareSettings.ExperimentalUseClassicTrayTooltip;
-        string status = enabled
-            ? L.T("ВКЛЮЧЕНО: используется классическая системная подсказка Windows (до 127 символов).",
-                "ENABLED: using the classic Windows tray tooltip (up to 127 characters).",
-                "已启用：使用传统 Windows 托盘文本提示（最多 127 字符）。")
-            : L.T("Выключено (по умолчанию): при наведении на значок в трее открывается обновлённая карточка датчиков.",
-                "Disabled (default): hovering the tray icon shows the modern sensors card.",
-                "已关闭（默认）：悬停托盘图标时显示新版传感器悬浮卡片。");
+        bool hasNvidia = HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
+        string gpuName = GpuOverclockController.GetEffectiveGpuName();
+        if (string.IsNullOrWhiteSpace(gpuName))
+            gpuName = "NVIDIA dGPU";
+
+        bool enabled = HardwareSettings.ExperimentalRestoreProfileGpuTuning && !SafeModeService.IsSafeMode;
+        string status = !hasNvidia
+            ? L.T("Дискретная видеокарта NVIDIA не обнаружена на этом ноутбуке.", "No discrete NVIDIA GPU detected on this laptop.", "此机型未检测到 NVIDIA 独立显卡。")
+            : enabled
+                ? L.T($"ВКЛЮЧЕНО ({gpuName}): после запуска, выхода из сна (+10 с) или пробуждения dGPU автоматически восстановит разгон / потолок МГц активного профиля (без пробуждения спящей dGPU).",
+                    $"ENABLED ({gpuName}): automatically restores the active profile's dGPU OC / clock cap after boot, wake (+10s), or when dGPU wakes (never wakes a sleeping dGPU).",
+                    $"已启用 ({gpuName})：开机、唤醒（+10 秒）或独显唤醒时自动恢复活动方案的独显超频/锁频（绝不主动唤醒休眠独显）。")
+                : L.T($"Выключено ({gpuName}): после сна, перезагрузки или выключения dGPU драйвер NVIDIA сбрасывает частоты к заводским до повторного выбора профиля.",
+                    $"Disabled ({gpuName}): after sleep, reboot, or dGPU off/on, the NVIDIA driver resets clocks to stock until you re-apply a profile.",
+                    $"已关闭 ({gpuName})：休眠、重启或开关独显后，NVIDIA 驱动会恢复默认频率，需手动重新应用方案。");
 
         var flow = CreateFeatureCard(
-            L.T("Классическая подсказка трея (Windows 127 символов)", "Classic Windows Tray Tooltip (127 chars)", "经典系统托盘文本提示（127 字符）"),
+            L.T("Восстанавливать разгон / лимит dGPU профиля", "Restore profile dGPU OC / clock limit", "自动恢复方案的独显超频/锁频"),
             status,
-            enabled ? "accent" : "muted",
-            L.T("возвращает стандартный системный тултип Windows (до 127 символов) вместо новой карточки датчиков с иконками.",
-                "switches back to the standard OS text tooltip (127-char limit) instead of the new icon sensors card.",
-                "切换回操作系统原生纯文本气泡提示（限 127 字符），替代带图标的传感器悬浮卡片。"),
-            L.T("длинные названия режимов и профилей в классическом тултипе автоматически сокращаются из-за лимита Windows.",
-                "longer mode/profile names are abbreviated in the classic tooltip due to Windows' 127-char limit.",
-                "由于 Windows 127 字符长度限制，经典提示中的名称会被自动精简。"));
+            !hasNvidia ? "muted" : (enabled ? "accent" : "muted"),
+            L.T("если в профиле заданы сдвиги частот (+Core/+Mem или андерклок) либо потолок МГц ядра, MagicTray тихо переприменит их после перезагрузки, сна или включения dGPU (если карта спит — дождётся, пока она проснётся сама).",
+                "when a profile sets clock offsets (OC/underclock) or a core MHz cap, MagicTray quietly re-applies them after reboot, sleep, or dGPU re-enable (if dGPU is asleep, waits until it wakes naturally).",
+                "当方案设置了频率偏移（超频/降频）或核心频率上限时，MagicTray 会在重启、睡眠唤醒或重新启用独显后静默重新应用（若独显休眠则等待其自然唤醒）。"),
+            L.T("при нестабильном разгоне возможно зависание драйвера при пробуждении dGPU; для обхода при запуске удерживайте Shift (Безопасный старт).",
+                "an unstable overclock may cause a driver reset when dGPU wakes; hold Shift on startup (Safe Startup) to skip automatic re-application.",
+                "若超频参数不稳定，独显唤醒时可能触发驱动重置；启动时按住 Shift（安全启动）可跳过自动恢复。"));
 
-        var cbHover = new CheckBox
+        if (!hasNvidia)
+            return;
+
+        var cbRestore = new CheckBox
         {
-            Text = L.T("Использовать классическую текстовую подсказку Windows вместо карточки", "Use classic Windows text tooltip instead of the hover card", "使用经典 Windows 文本提示替代悬浮卡片"),
+            Name = "cbExperimentalRestoreProfileGpuTuning",
+            Text = L.T("Автоматически восстанавливать разгон или ограничение частоты dGPU профиля", "Automatically restore profile dGPU OC or clock limit", "自动恢复方案中的独显超频或频率上限"),
             Checked = enabled,
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 2)
         };
-        cbHover.Click += (_, _) =>
+        cbRestore.Click += (_, _) =>
         {
-            HardwareSettings.ExperimentalUseClassicTrayTooltip = cbHover.Checked;
+            HardwareSettings.ExperimentalRestoreProfileGpuTuning = cbRestore.Checked;
+            if (!cbRestore.Checked)
+                HardwareSettings.LastProfileGpuTuningSlot = -1;
             _onChanged?.Invoke();
             RenderCurrentGroup();
             ThemePalette.Apply(_rightHost);
         };
-        flow.Controls.Add(cbHover);
+        flow.Controls.Add(cbRestore);
     }
 
     private void BuildWindowLayoutProtectionCard()
@@ -2166,11 +2210,33 @@ internal sealed class ExperimentalFeaturesForm : Form
         {
             HardwareSettings.ExperimentalClamshellAcEnabled = cbClamshell.Checked;
             ClamshellService.Sync();
+            ClamshellService.SyncFingerprintWake(ClamshellService.IsLastLidClosed);
             _onChanged?.Invoke();
             RenderCurrentGroup();
             ThemePalette.Apply(_rightHost);
         };
-        cbDisableFp.Click += (_, _) => HardwareSettings.ExperimentalClamshellDisableFingerprint = cbDisableFp.Checked;
+        cbDisableFp.Click += (_, _) =>
+        {
+            HardwareSettings.ExperimentalClamshellDisableFingerprint = cbDisableFp.Checked;
+            ClamshellService.SyncFingerprintWake(ClamshellService.IsLastLidClosed);
+            RenderCurrentGroup();
+            ThemePalette.Apply(_rightHost);
+        };
+        if (enabled && HardwareSettings.ExperimentalClamshellDisableFingerprint && !ExtendedTools.IsAdmin())
+        {
+            flow.Controls.Add(new Label
+            {
+                Text = L.T(
+                    "Подавление пробуждения от сканера отпечатка требует запуска от имени администратора.",
+                    "Suppressing fingerprint wake requires running as Administrator.",
+                    "抑制指纹传感器误唤醒需要以管理员身份运行。"),
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(ThemePalette.Scale(this, 480), 0),
+                Margin = ThemePalette.ScalePadding(this, 16, 2, 0, 2)
+            });
+        }
         flow.Controls.AddRange([cbClamshell, cbDisableFp]);
     }
 

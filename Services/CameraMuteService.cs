@@ -26,11 +26,29 @@ internal sealed class CameraMuteService
     /// не связывает. Поэтому без зарегистрированной фоновой задачи подготовка
     /// молча пропускается, и права выдаются по первому нажатию, как раньше.
     /// </summary>
+    internal static bool ShouldAttemptAsVidGrant(
+        bool hasAsVidDriver,
+        bool hardPnpEnabled,
+        bool hasCameraPnpDevice,
+        bool biosSpoofEnabled)
+    {
+        if (hardPnpEnabled && hasCameraPnpDevice)
+            return false;
+        return hasAsVidDriver || biosSpoofEnabled;
+    }
+
     internal void Prepare()
     {
         lock (_gate)
         {
             if (_accessRequested || CameraMuteController.IsWriteAllowed())
+                return;
+
+            if (!ShouldAttemptAsVidGrant(
+                    CameraMuteController.HasHonorCameraMftDriver(),
+                    CameraMuteController.ShouldUseHardPnpDisable(),
+                    CameraMuteController.TryGetCameraPnpDisabledState().HasValue,
+                    CameraMuteController.ShouldUseCameraBiosSpoof()))
                 return;
 
             if (!PrivilegedHardware.AreTasksAvailable())
@@ -83,6 +101,16 @@ internal sealed class CameraMuteService
             // разрешаем один новый запрос прав доступа вместо блокировки флагом _accessRequested.
             if (_accessRequested && CameraMuteController.ShouldUseCameraBiosSpoof() && !CameraMuteController.CanWriteBiosProductName())
                 _accessRequested = false;
+
+            if (!ShouldAttemptAsVidGrant(
+                    CameraMuteController.HasHonorCameraMftDriver(),
+                    hardPnpEnabled: false,
+                    hasCameraPnpDevice: false,
+                    CameraMuteController.ShouldUseCameraBiosSpoof()))
+            {
+                AppLog.Info("Camera switch unavailable: no ASvidDMFT driver key and hard PnP is off.");
+                return false;
+            }
 
             // Права на ветку реестра ещё не выданы: выдаём один раз и пишем напрямую.
             if (GrantAccessOnce(Elevation.Interactive) && CameraMuteController.TrySetCameraOff(off))

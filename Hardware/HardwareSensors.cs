@@ -17,6 +17,9 @@ internal readonly record struct HardwareSensorSnapshot(
 {
     internal bool IsFresh => DateTime.UtcNow - SampledAt < TimeSpan.FromSeconds(30);
 
+    internal HardwareSensorSnapshot WithoutThermalReadings()
+        => this with { CpuTemperature = null, BatteryTemperature = null, RamTemperature = null };
+
     internal string Serialize(string requestId)
         => string.Join('|', requestId, SampledAt.Ticks, Fan1Rpm, Fan2Rpm, CpuTemperature,
             BatteryTemperature, KeyboardBacklightMode, ChargeStart, ChargeEnd,
@@ -99,6 +102,8 @@ internal static class HardwareSensorController
             ReadOptionalRamTemperature(session),
             ReadFanPwmDuty(session));
         HardwareSettings.SensorSnapshot = snapshot.Serialize(requestId);
+        if (snapshot.CpuTemperature.HasValue)
+            FanCoolingController.ReleaseResumeSafeHoldIfNeeded(snapshot.CpuTemperature, null);
 
         if (performanceMode is SmartMode or PerformanceMode or HunterMode or SilentPerformanceMode or CustomBiosMode)
         {
@@ -209,6 +214,22 @@ internal static class HardwareSensorController
         }
     }
 
+    internal static int? ParseRamTemperatureResponse(byte[]? output)
+    {
+        if (output is null || output.Length < 3)
+            return null;
+        int temp = output[2];
+        return temp is >= 5 and <= 125 ? temp : null;
+    }
+
+    internal static int? ParseFanPwmDutyResponse(byte[]? output)
+    {
+        if (output is null || output.Length < 2)
+            return null;
+        int duty = output[1];
+        return duty is >= 0 and <= 100 ? duty : null;
+    }
+
     private static int? ReadOptionalRamTemperature(HonorWmiSession session)
     {
         if (HardwareSettings.RamTempSupported == false)
@@ -216,8 +237,8 @@ internal static class HardwareSensorController
         try
         {
             var output = session.Call(TemperatureGetCommand | (0x0BUL << 16), silentOnRejected: true);
-            int? temp = output.Length >= 3 ? output[2] : null;
-            if (temp is >= 5 and <= 125)
+            int? temp = ParseRamTemperatureResponse(output);
+            if (temp.HasValue)
             {
                 HardwareSettings.RamTempSupported = true;
                 return temp;
@@ -242,14 +263,11 @@ internal static class HardwareSensorController
         try
         {
             var output = session.Call(FanPwmDutyGetCommand, silentOnRejected: true);
-            if (output.Length >= 2)
+            int? duty = ParseFanPwmDutyResponse(output);
+            if (duty.HasValue)
             {
-                int duty = output[1];
-                if (duty is >= 0 and <= 100)
-                {
-                    HardwareSettings.FanPwmSupported = true;
-                    return duty;
-                }
+                HardwareSettings.FanPwmSupported = true;
+                return duty;
             }
             return null;
         }

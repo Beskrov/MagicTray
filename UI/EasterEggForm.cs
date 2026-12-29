@@ -45,9 +45,36 @@ internal sealed class RetroLeverControl : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
             | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
         SetStyle(ControlStyles.StandardDoubleClick, false);
-        Size = new Size(21, 34);
+        ApplyDpiScale();
         Cursor = Cursors.Hand;
         BackColor = Color.Transparent;
+    }
+
+    private float GetDpiScale()
+        => ThemePalette.DpiScaleOverrideForTest ?? Math.Max(1f, (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f);
+
+    internal void RefreshDpiScale()
+    {
+        ApplyDpiScale();
+        Invalidate();
+    }
+
+    private void ApplyDpiScale()
+    {
+        float s = GetDpiScale();
+        Size = new Size(Math.Max(16, (int)Math.Round(21f * s)), Math.Max(26, (int)Math.Round(34f * s)));
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyDpiScale();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        RefreshDpiScale();
     }
 
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
@@ -65,9 +92,12 @@ internal sealed class RetroLeverControl : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         bool dark = ThemePalette.IsDarkActive;
+        float s = GetDpiScale();
 
         // Плашка корпуса тумблера.
-        var plate = new Rectangle(1, 1, Width - 3, Height - 3);
+        float ins = Math.Max(1f, 1f * s);
+        var plate = new RectangleF(ins, ins, Math.Max(2f, Width - ins * 2f - 1f), Math.Max(2f, Height - ins * 2f - 1f));
+        float penW = Math.Max(1f, 1f * s);
         using var plateBrush = new LinearGradientBrush(
             plate,
             dark ? Color.FromArgb(56, 62, 74) : Color.FromArgb(228, 232, 238),
@@ -75,16 +105,18 @@ internal sealed class RetroLeverControl : Control
             90f);
         using var platePen = new Pen(_hovered
             ? (dark ? Color.FromArgb(115, 175, 245) : Color.FromArgb(65, 130, 210))
-            : (dark ? Color.FromArgb(84, 92, 108) : Color.FromArgb(158, 166, 178)), 1f);
-        g.FillRoundedRectangleSafe(plateBrush, plate.X, plate.Y, plate.Width, plate.Height, 4f);
-        g.DrawRoundedRectangleSafe(platePen, plate.X, plate.Y, plate.Width, plate.Height, 4f);
+            : (dark ? Color.FromArgb(84, 92, 108) : Color.FromArgb(158, 166, 178)), penW);
+        g.FillRoundedRectangleSafe(plateBrush, plate.X, plate.Y, plate.Width, plate.Height, 4f * s);
+        g.DrawRoundedRectangleSafe(platePen, plate.X, plate.Y, plate.Width, plate.Height, 4f * s);
 
         // Крошечный LED-индикатор сверху.
-        var ledRect = new RectangleF(Width / 2f - 2.5f, 4f, 5f, 5f);
+        float ledSz = 5f * s;
+        var ledRect = new RectangleF((Width - ledSz) * 0.5f, 4f * s, ledSz, ledSz);
         if (_isUp)
         {
+            float pad = 2f * s;
             using var glow = new SolidBrush(Color.FromArgb(90, 52, 211, 153));
-            g.FillEllipse(glow, ledRect.X - 2f, ledRect.Y - 2f, ledRect.Width + 4f, ledRect.Height + 4f);
+            g.FillEllipse(glow, ledRect.X - pad, ledRect.Y - pad, ledRect.Width + pad * 2f, ledRect.Height + pad * 2f);
             using var ledOn = new SolidBrush(Color.FromArgb(52, 211, 153));
             g.FillEllipse(ledOn, ledRect);
         }
@@ -95,21 +127,25 @@ internal sealed class RetroLeverControl : Control
         }
 
         // Прорезь хода рычажка.
-        var slot = new Rectangle(Width / 2 - 3, 12, 6, 17);
+        float slotW = 6f * s;
+        float slotH = 17f * s;
+        var slot = new RectangleF((Width - slotW) * 0.5f, 12f * s, slotW, slotH);
         using var slotBrush = new SolidBrush(dark ? Color.FromArgb(18, 20, 24) : Color.FromArgb(115, 122, 132));
-        g.FillRoundedRectangleSafe(slotBrush, slot.X, slot.Y, slot.Width, slot.Height, 2.5f);
+        g.FillRoundedRectangleSafe(slotBrush, slot.X, slot.Y, slot.Width, slot.Height, 2.5f * s);
 
         // Металлическая рукоятка тумблера (вверх или вниз).
-        int knobY = _isUp ? 12 : 21;
-        var knob = new Rectangle(Width / 2 - 5, knobY, 10, 8);
+        float knobW = 10f * s;
+        float knobH = 8f * s;
+        float knobY = (_isUp ? 12f : 21f) * s;
+        var knob = new RectangleF((Width - knobW) * 0.5f, knobY, knobW, knobH);
         using var knobBrush = new LinearGradientBrush(
             knob,
             Color.FromArgb(242, 246, 250),
             Color.FromArgb(148, 158, 172),
             90f);
-        using var knobPen = new Pen(Color.FromArgb(88, 96, 110), 1f);
-        g.FillRoundedRectangleSafe(knobBrush, knob.X, knob.Y, knob.Width, knob.Height, 3f);
-        g.DrawRoundedRectangleSafe(knobPen, knob.X, knob.Y, knob.Width, knob.Height, 3f);
+        using var knobPen = new Pen(Color.FromArgb(88, 96, 110), penW);
+        g.FillRoundedRectangleSafe(knobBrush, knob.X, knob.Y, knob.Width, knob.Height, 3f * s);
+        g.DrawRoundedRectangleSafe(knobPen, knob.X, knob.Y, knob.Width, knob.Height, 3f * s);
     }
 }
 
@@ -135,9 +171,36 @@ internal sealed class RetroLatchButton : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
             | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
-        Size = new Size(36, 34);
+        ApplyDpiScale();
         Cursor = Cursors.Hand;
         BackColor = Color.Transparent;
+    }
+
+    private float GetDpiScale()
+        => ThemePalette.DpiScaleOverrideForTest ?? Math.Max(1f, (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f);
+
+    internal void RefreshDpiScale()
+    {
+        ApplyDpiScale();
+        Invalidate();
+    }
+
+    private void ApplyDpiScale()
+    {
+        float s = GetDpiScale();
+        Size = new Size(Math.Max(28, (int)Math.Round(36f * s)), Math.Max(26, (int)Math.Round(34f * s)));
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyDpiScale();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        RefreshDpiScale();
     }
 
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
@@ -150,8 +213,11 @@ internal sealed class RetroLatchButton : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         bool dark = ThemePalette.IsDarkActive;
+        float s = GetDpiScale();
 
-        var plate = new Rectangle(1, 1, Width - 3, Height - 3);
+        float ins = Math.Max(1f, 1f * s);
+        float penW = Math.Max(1f, 1f * s);
+        var plate = new RectangleF(ins, ins, Math.Max(2f, Width - ins * 2f - 1f), Math.Max(2f, Height - ins * 2f - 1f));
         using var plateBrush = new LinearGradientBrush(
             plate,
             dark ? Color.FromArgb(56, 62, 74) : Color.FromArgb(228, 232, 238),
@@ -159,33 +225,35 @@ internal sealed class RetroLatchButton : Control
             90f);
         using var platePen = new Pen(_hovered
             ? (dark ? Color.FromArgb(245, 158, 11) : Color.FromArgb(215, 110, 20))
-            : (dark ? Color.FromArgb(84, 92, 108) : Color.FromArgb(158, 166, 178)), 1f);
-        g.FillRoundedRectangleSafe(plateBrush, plate.X, plate.Y, plate.Width, plate.Height, 4f);
-        g.DrawRoundedRectangleSafe(platePen, plate.X, plate.Y, plate.Width, plate.Height, 4f);
+            : (dark ? Color.FromArgb(84, 92, 108) : Color.FromArgb(158, 166, 178)), penW);
+        g.FillRoundedRectangleSafe(plateBrush, plate.X, plate.Y, plate.Width, plate.Height, 4f * s);
+        g.DrawRoundedRectangleSafe(platePen, plate.X, plate.Y, plate.Width, plate.Height, 4f * s);
 
         // Три миниатюрных светодиода прогресса этапов (I, II, III) сверху.
-        float[] ledXs = [7f, 15.75f, 24.5f];
+        float ledSz = 4.5f * s;
+        float ledGlowPad = 1.5f * s;
+        float[] ledXs = [7f * s, 15.75f * s, 24.5f * s];
         for (int i = 0; i < 3; i++)
         {
-            var led = new RectangleF(ledXs[i], 4.5f, 4.5f, 4.5f);
+            var led = new RectangleF(ledXs[i], 4.5f * s, ledSz, ledSz);
             if (_stage == -1)
             {
                 using var errGlow = new SolidBrush(Color.FromArgb(85, 239, 68, 68));
-                g.FillEllipse(errGlow, led.X - 1.5f, led.Y - 1.5f, led.Width + 3f, led.Height + 3f);
+                g.FillEllipse(errGlow, led.X - ledGlowPad, led.Y - ledGlowPad, led.Width + ledGlowPad * 2f, led.Height + ledGlowPad * 2f);
                 using var err = new SolidBrush(Color.FromArgb(239, 68, 68));
                 g.FillEllipse(err, led);
             }
             else if (_stage >= 3)
             {
                 using var okGlow = new SolidBrush(Color.FromArgb(100, 52, 211, 153));
-                g.FillEllipse(okGlow, led.X - 1.5f, led.Y - 1.5f, led.Width + 3f, led.Height + 3f);
+                g.FillEllipse(okGlow, led.X - ledGlowPad, led.Y - ledGlowPad, led.Width + ledGlowPad * 2f, led.Height + ledGlowPad * 2f);
                 using var ok = new SolidBrush(Color.FromArgb(52, 211, 153));
                 g.FillEllipse(ok, led);
             }
             else if (i < _stage)
             {
                 using var ambGlow = new SolidBrush(Color.FromArgb(95, 245, 158, 11));
-                g.FillEllipse(ambGlow, led.X - 1.5f, led.Y - 1.5f, led.Width + 3f, led.Height + 3f);
+                g.FillEllipse(ambGlow, led.X - ledGlowPad, led.Y - ledGlowPad, led.Width + ledGlowPad * 2f, led.Height + ledGlowPad * 2f);
                 using var amber = new SolidBrush(Color.FromArgb(245, 180, 30));
                 g.FillEllipse(amber, led);
             }
@@ -197,14 +265,14 @@ internal sealed class RetroLatchButton : Control
         }
 
         // Круглая красная ретро-кнопка ввода регистра.
-        float btnSize = _pressed ? 12.5f : 14.5f;
-        var cap = new RectangleF((Width - btnSize) / 2f, 13.5f + (_pressed ? 1f : 0f), btnSize, btnSize);
+        float btnSize = (_pressed ? 12.5f : 14.5f) * s;
+        var cap = new RectangleF((Width - btnSize) * 0.5f, (13.5f + (_pressed ? 1f : 0f)) * s, btnSize, btnSize);
         using var capBrush = new LinearGradientBrush(
             cap,
             Color.FromArgb(235, 76, 66),
             Color.FromArgb(165, 28, 28),
             90f);
-        using var capPen = new Pen(Color.FromArgb(95, 22, 22), 1f);
+        using var capPen = new Pen(Color.FromArgb(95, 22, 22), penW);
         g.FillEllipse(capBrush, cap);
         g.DrawEllipse(capPen, cap);
     }
@@ -328,37 +396,15 @@ internal sealed class EasterEggForm : Form
 
     internal static bool IsUnlockedForCurrentPuzzle()
     {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
-            string? saved = key?.GetValue(UnlockTokenValueName) as string;
-            return string.Equals(saved, CurrentPuzzleEditionId, StringComparison.Ordinal);
-        }
-        catch
-        {
-            return false;
-        }
+        string? saved = AppSettingsStore.GetString(UnlockTokenValueName);
+        return string.Equals(saved, CurrentPuzzleEditionId, StringComparison.Ordinal);
     }
 
     internal static void MarkUnlockedForCurrentPuzzle()
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
-            key.SetValue(UnlockTokenValueName, CurrentPuzzleEditionId, RegistryValueKind.String);
-        }
-        catch { }
-    }
+        => AppSettingsStore.SetString(UnlockTokenValueName, CurrentPuzzleEditionId);
 
     internal static void ClearUnlock()
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(SettingsPath, writable: true);
-            key?.DeleteValue(UnlockTokenValueName, throwOnMissingValue: false);
-        }
-        catch { }
-    }
+        => AppSettingsStore.DeleteValue(UnlockTokenValueName);
 
     internal static string GetLockedSwitchHint() => "AUX-8";
 

@@ -163,31 +163,42 @@ internal static class GpuOverclockController
             return LastKnownMaxGraphicsClockMhz > 0;
         }
 
-        bool initialized = false;
-        try
+        if (DiagnosticsService.IsNvmlPaused())
+            return LastKnownMaxGraphicsClockMhz > 0;
+
+        lock (DiagnosticsService.NvmlGate)
         {
-            if (NvmlInit() != 0)
-                return false;
-            initialized = true;
+            if (DiagnosticsService.IsNvmlPaused())
+                return LastKnownMaxGraphicsClockMhz > 0;
+            if (GpuController.GetDgpuPowerState(bypassCache: true) != GpuController.DgpuPowerState.Active)
+                return LastKnownMaxGraphicsClockMhz > 0;
 
-            if (NvmlDeviceGetHandleByIndex(0, out IntPtr dev) != 0 || dev == IntPtr.Zero)
-                return false;
-
-            if (NvmlDeviceGetMaxClockInfo(dev, 0u /* NVML_CLOCK_GRAPHICS */, out uint maxClock) == 0
-                && maxClock is >= 1200 and <= 3600)
+            bool initialized = false;
+            try
             {
-                LastKnownMaxGraphicsClockMhz = (int)maxClock;
-                return true;
+                if (NvmlInit() != 0)
+                    return false;
+                initialized = true;
+
+                if (NvmlDeviceGetHandleByIndex(0, out IntPtr dev) != 0 || dev == IntPtr.Zero)
+                    return false;
+
+                if (NvmlDeviceGetMaxClockInfo(dev, 0u /* NVML_CLOCK_GRAPHICS */, out uint maxClock) == 0
+                    && maxClock is >= 1200 and <= 3600)
+                {
+                    LastKnownMaxGraphicsClockMhz = (int)maxClock;
+                    return true;
+                }
             }
-        }
-        catch
-        {
-        }
-        finally
-        {
-            if (initialized)
+            catch
             {
-                try { _ = NvmlShutdown(); } catch { }
+            }
+            finally
+            {
+                if (initialized)
+                {
+                    try { _ = NvmlShutdown(); } catch { }
+                }
             }
         }
         return LastKnownMaxGraphicsClockMhz > 0;
@@ -968,44 +979,47 @@ internal static class GpuOverclockController
     {
         status = -1;
         int clamped = ClampGpuClockLimitMhz(maxClockMhz);
-        bool initialized = false;
-        try
+        lock (DiagnosticsService.NvmlGate)
         {
-            status = NvmlInit();
-            if (status != 0)
-                return false;
-            initialized = true;
-
-            status = NvmlDeviceGetHandleByIndex(0, out IntPtr dev);
-            if (status != 0 || dev == IntPtr.Zero)
-                return false;
-
-            status = clamped == 0
-                ? NvmlDeviceResetGpuLockedClocks(dev)
-                : NvmlDeviceSetGpuLockedClocks(dev, 0u, (uint)clamped);
-
-            if (status == 0)
+            bool initialized = false;
+            try
             {
-                UpdateCachedClockLimit(clamped);
-                AppLog.Info(clamped == 0
-                    ? "NVML ResetGpuLockedClocks: OK"
-                    : $"NVML SetGpuLockedClocks(0, {clamped} MHz): OK");
-                return true;
+                status = NvmlInit();
+                if (status != 0)
+                    return false;
+                initialized = true;
+
+                status = NvmlDeviceGetHandleByIndex(0, out IntPtr dev);
+                if (status != 0 || dev == IntPtr.Zero)
+                    return false;
+
+                status = clamped == 0
+                    ? NvmlDeviceResetGpuLockedClocks(dev)
+                    : NvmlDeviceSetGpuLockedClocks(dev, 0u, (uint)clamped);
+
+                if (status == 0)
+                {
+                    UpdateCachedClockLimit(clamped);
+                    AppLog.Info(clamped == 0
+                        ? "NVML ResetGpuLockedClocks: OK"
+                        : $"NVML SetGpuLockedClocks(0, {clamped} MHz): OK");
+                    return true;
+                }
+
+                AppLog.Info($"NVML GPU clock limit ({clamped} MHz) failed: status={status}");
+                return false;
             }
-
-            AppLog.Info($"NVML GPU clock limit ({clamped} MHz) failed: status={status}");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error($"NVML TrySetGpuClockLimitDirect({clamped}) error", ex);
-            return false;
-        }
-        finally
-        {
-            if (initialized)
+            catch (Exception ex)
             {
-                try { _ = NvmlShutdown(); } catch { }
+                AppLog.Error($"NVML TrySetGpuClockLimitDirect({clamped}) error", ex);
+                return false;
+            }
+            finally
+            {
+                if (initialized)
+                {
+                    try { _ = NvmlShutdown(); } catch { }
+                }
             }
         }
     }

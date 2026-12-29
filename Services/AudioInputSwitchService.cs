@@ -33,6 +33,130 @@ internal static class AudioInputSwitchService
 
     internal static Action? AfterDefaultInputChanged;
 
+    internal static IReadOnlyList<AudioInputEndpoint> ListActiveCaptureEndpoints(out string? defaultId)
+    {
+        defaultId = null;
+        var (sorted, _, err) = ProbeCaptureEndpoints(out defaultId);
+        return err is null ? sorted : [];
+    }
+
+    internal static bool TrySetDefaultCaptureById(string endpointId)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return false;
+        CoreAudio.IPolicyConfig? policy = null;
+        try
+        {
+            policy = CoreAudio.CreatePolicyConfig();
+            int c = policy.SetDefaultEndpoint(endpointId, CoreAudio.RoleConsole);
+            int m = policy.SetDefaultEndpoint(endpointId, CoreAudio.RoleMultimedia);
+            int cm = policy.SetDefaultEndpoint(endpointId, CoreAudio.RoleCommunications);
+            if (!CoreAudio.IsComSuccess(c) && !CoreAudio.IsComSuccess(m) && !CoreAudio.IsComSuccess(cm))
+                return false;
+            try { AfterDefaultInputChanged?.Invoke(); } catch { }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("TrySetDefaultCaptureById failed", ex);
+            return false;
+        }
+        finally
+        {
+            ReleaseCom(policy);
+        }
+    }
+
+    /// <summary>
+    /// Toggles mute across every active capture endpoint in Windows without waking a sleeping dGPU.
+    /// If at least one microphone is unmuted, mutes all; otherwise unmutes all.
+    /// </summary>
+    internal static (int TotalCount, bool MutedNow) ToggleMuteAllCaptureEndpoints(Action<string>? onError = null)
+    {
+        var endpoints = ListActiveCaptureEndpoints(out _);
+        if (endpoints.Count == 0)
+        {
+            onError?.Invoke(L.T("Активные микрофоны не найдены.", "No active microphone devices found.", "未检测到可用的麦克风设备。"));
+            return (0, false);
+        }
+
+        bool targetMute = endpoints.Any(e => !e.IsMuted);
+        int changed = SetAllCaptureMuted(targetMute, out int total);
+        if (changed == 0 && total == 0)
+        {
+            onError?.Invoke(L.T("Не удалось изменить состояние микрофонов.", "Could not change microphone mute state.", "无法切换麦克风静音状态。"));
+            return (0, false);
+        }
+
+        return (total, targetMute);
+    }
+
+    internal static int SetAllCaptureMuted(bool mute, out int totalCount)
+    {
+        totalCount = 0;
+        int changed = 0;
+        CoreAudio.IMMDeviceEnumerator? enumerator = null;
+        IntPtr collectionPtr = IntPtr.Zero;
+        CoreAudio.IMMDeviceCollection? collection = null;
+        try
+        {
+            enumerator = CoreAudio.CreateEnumerator();
+            int hr = enumerator.EnumAudioEndpoints(CoreAudio.DataFlowCapture, CoreAudio.DeviceStateActive, out collectionPtr);
+            if (!CoreAudio.IsComSuccess(hr) || collectionPtr == IntPtr.Zero)
+                return 0;
+
+            collection = Marshal.GetObjectForIUnknown(collectionPtr) as CoreAudio.IMMDeviceCollection;
+            if (collection is null || !CoreAudio.IsComSuccess(collection.GetCount(out uint count)))
+                return 0;
+
+            totalCount = (int)count;
+            for (uint i = 0; i < count; i++)
+            {
+                CoreAudio.IMMDevice? dev = null;
+                object? volObj = null;
+                try
+                {
+                    if (!CoreAudio.IsComSuccess(collection.Item(i, out dev)) || dev is null)
+                        continue;
+                    var iid = CoreAudio.AudioEndpointVolumeId;
+                    if (CoreAudio.IsComSuccess(dev.Activate(ref iid, CoreAudio.ClsCtxInprocServer, IntPtr.Zero, out volObj))
+                        && volObj is CoreAudio.IAudioEndpointVolume vol)
+                    {
+                        if (CoreAudio.IsComSuccess(vol.SetMute(mute, IntPtr.Zero)))
+                            changed++;
+                    }
+                }
+                catch
+                {
+                    // Bluetooth Hands-Free devices can reject SetMute(); skip gracefully.
+                }
+                finally
+                {
+                    ReleaseCom(volObj);
+                    ReleaseCom(dev);
+                }
+            }
+
+            if (changed > 0)
+            {
+                try { AfterDefaultInputChanged?.Invoke(); } catch { }
+            }
+            return changed;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("SetAllCaptureMuted failed", ex);
+            return changed;
+        }
+        finally
+        {
+            ReleaseCom(collection);
+            if (collectionPtr != IntPtr.Zero)
+                Marshal.Release(collectionPtr);
+            ReleaseCom(enumerator);
+        }
+    }
+
     internal static string FormatOsdList(IReadOnlyList<AudioInputEndpoint> endpoints, int activeIndex, int maxVisible = 5)
     {
         if (endpoints.Count == 0)
@@ -67,7 +191,6 @@ internal static class AudioInputSwitchService
         AudioInputEndpoint? pendingTarget = null;
         IReadOnlyList<AudioInputEndpoint> resultEndpoints;
         int nextIdx;
-        CancellationToken token;
         long gen;
 
         long now = Environment.TickCount64;
@@ -112,56 +235,66 @@ internal static class AudioInputSwitchService
                 pendingTarget = sorted[nextIdx];
             }
 
-            _applyDebounceCts?.Cancel();
-            _applyDebounceCts?.Dispose();
-            _applyDebounceCts = new CancellationTokenSource();
-            token = _applyDebounceCts.Token;
-            gen = ++_applyGeneration;
-        }
-
-        if (pendingTarget is not null)
-        {
-            var capturedTarget = pendingTarget;
-            _ = Task.Run(async () =>
+            try { _applyDebounceCts?.Cancel(); } catch (ObjectDisposedException) { }
+            if (pendingTarget is not null)
             {
-                try
+                var cts = new CancellationTokenSource();
+                _applyDebounceCts = cts;
+                gen = ++_applyGeneration;
+                var capturedTarget = pendingTarget;
+                long capturedGen = gen;
+                _ = Task.Run(async () =>
                 {
-                    await Task.Delay(ApplyDebounceMs, token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-
-                await ApplyGate.WaitAsync().ConfigureAwait(false);
-                try
-                {
-                    if (token.IsCancellationRequested || gen != Volatile.Read(ref _applyGeneration))
-                        return;
-                    bool ok = ApplyDefaultCaptureEndpoint(capturedTarget, out string? applyErr);
-                    if (ok)
+                    try
                     {
-                        try { AfterDefaultInputChanged?.Invoke(); } catch { }
-                    }
-                    else if (!string.IsNullOrWhiteSpace(applyErr))
-                    {
-                        onError?.Invoke(applyErr);
-                    }
-                }
-                finally
-                {
-                    lock (SessionGate)
-                    {
-                        if (_applyGeneration == gen)
+                        CancellationToken localToken = cts.Token;
+                        try
                         {
-                            _applyDebounceCts?.Dispose();
-                            _applyDebounceCts = null;
-                            _sessionLastTick = Environment.TickCount64;
+                            await Task.Delay(ApplyDebounceMs, localToken).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return;
+                        }
+
+                        await ApplyGate.WaitAsync().ConfigureAwait(false);
+                        try
+                        {
+                            if (localToken.IsCancellationRequested || capturedGen != Volatile.Read(ref _applyGeneration))
+                                return;
+                            bool ok = ApplyDefaultCaptureEndpoint(capturedTarget, out string? applyErr);
+                            if (ok)
+                            {
+                                try { AfterDefaultInputChanged?.Invoke(); } catch { }
+                            }
+                            else if (!string.IsNullOrWhiteSpace(applyErr))
+                            {
+                                onError?.Invoke(applyErr);
+                            }
+                        }
+                        finally
+                        {
+                            ApplyGate.Release();
                         }
                     }
-                    ApplyGate.Release();
-                }
-            });
+                    finally
+                    {
+                        lock (SessionGate)
+                        {
+                            if (ReferenceEquals(_applyDebounceCts, cts))
+                            {
+                                _applyDebounceCts = null;
+                                _sessionLastTick = Environment.TickCount64;
+                            }
+                        }
+                        cts.Dispose();
+                    }
+                });
+            }
+            else
+            {
+                _applyDebounceCts = null;
+            }
         }
 
         return new AudioInputSwitchResult(
@@ -172,7 +305,11 @@ internal static class AudioInputSwitchService
     }
 
     private static (IReadOnlyList<AudioInputEndpoint> Sorted, int NextIndex, string? Error) ProbeCaptureEndpoints()
+        => ProbeCaptureEndpoints(out _);
+
+    private static (IReadOnlyList<AudioInputEndpoint> Sorted, int NextIndex, string? Error) ProbeCaptureEndpoints(out string? defaultId)
     {
+        defaultId = null;
         CoreAudio.IMMDeviceEnumerator? enumerator = null;
         IntPtr collectionPtr = IntPtr.Zero;
         CoreAudio.IMMDeviceCollection? collection = null;
@@ -182,14 +319,15 @@ internal static class AudioInputSwitchService
         {
             enumerator = CoreAudio.CreateEnumerator();
             string? currentId = null;
-            if (enumerator.GetDefaultAudioEndpoint(CoreAudio.DataFlowCapture, CoreAudio.RoleConsole, out currentDefault) == 0
+            if (CoreAudio.IsComSuccess(enumerator.GetDefaultAudioEndpoint(CoreAudio.DataFlowCapture, CoreAudio.RoleConsole, out currentDefault))
                 && currentDefault is not null)
             {
                 _ = currentDefault.GetId(out currentId);
             }
+            defaultId = currentId;
 
             int hr = enumerator.EnumAudioEndpoints(CoreAudio.DataFlowCapture, CoreAudio.DeviceStateActive, out collectionPtr);
-            if (hr != 0 || collectionPtr == IntPtr.Zero)
+            if (!CoreAudio.IsComSuccess(hr) || collectionPtr == IntPtr.Zero)
                 return ([], -1, L.T("Не удалось получить список микрофонов.", "Failed to enumerate microphones.", "无法枚举麦克风设备。"));
 
             collection = Marshal.GetObjectForIUnknown(collectionPtr) as CoreAudio.IMMDeviceCollection;
@@ -203,9 +341,9 @@ internal static class AudioInputSwitchService
                 CoreAudio.IMMDevice? dev = null;
                 try
                 {
-                    if (collection.Item(i, out dev) != 0 || dev is null)
+                    if (!CoreAudio.IsComSuccess(collection.Item(i, out dev)) || dev is null)
                         continue;
-                    if (dev.GetId(out string? id) != 0 || string.IsNullOrWhiteSpace(id))
+                    if (!CoreAudio.IsComSuccess(dev.GetId(out string? id)) || string.IsNullOrWhiteSpace(id))
                         continue;
 
                     string name = ReadFriendlyName(dev, id);
@@ -250,10 +388,10 @@ internal static class AudioInputSwitchService
         try
         {
             var iid = typeof(CoreAudio.IAudioEndpointVolume).GUID;
-            if (device.Activate(ref iid, CoreAudio.ClsCtxInprocServer, IntPtr.Zero, out volObj) == 0
+            if (CoreAudio.IsComSuccess(device.Activate(ref iid, CoreAudio.ClsCtxInprocServer, IntPtr.Zero, out volObj))
                 && volObj is CoreAudio.IAudioEndpointVolume vol)
             {
-                if (vol.GetMute(out bool muted) == 0)
+                if (CoreAudio.IsComSuccess(vol.GetMute(out bool muted)))
                     return muted;
             }
         }
@@ -278,7 +416,7 @@ internal static class AudioInputSwitchService
             int c = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleConsole);
             int m = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleMultimedia);
             int cm = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleCommunications);
-            if (c != 0 && m != 0 && cm != 0)
+            if (!CoreAudio.IsComSuccess(c) && !CoreAudio.IsComSuccess(m) && !CoreAudio.IsComSuccess(cm))
             {
                 error = $"PolicyConfig capture failed (0x{c:X8})";
                 return false;
@@ -304,7 +442,7 @@ internal static class AudioInputSwitchService
         CoreAudio.IPropertyStore? store = null;
         try
         {
-            if (device.OpenPropertyStore(CoreAudio.StgmRead, out storePtr) != 0 || storePtr == IntPtr.Zero)
+            if (!CoreAudio.IsComSuccess(device.OpenPropertyStore(CoreAudio.StgmRead, out storePtr)) || storePtr == IntPtr.Zero)
                 return fallbackId;
 
             store = Marshal.GetObjectForIUnknown(storePtr) as CoreAudio.IPropertyStore;
@@ -313,7 +451,7 @@ internal static class AudioInputSwitchService
 
             var key = CoreAudio.PkeyDeviceFriendlyName;
             CoreAudio.PROPVARIANT pv = default;
-            if (store.GetValue(ref key, out pv) != 0)
+            if (!CoreAudio.IsComSuccess(store.GetValue(ref key, out pv)))
                 return fallbackId;
 
             try

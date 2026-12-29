@@ -77,7 +77,7 @@ public sealed class Release160Tests
                 L.OverrideForTests = lang;
                 string text = HardwareHealthCheckService.FormatReport(report);
                 Assert.Contains("84%", text);
-                Assert.Contains("RAM 41°C", text);
+                Assert.Contains(L.T("ОЗУ 41°C", "RAM 41°C", "内存 41°C"), text);
                 Assert.Contains("PWM 28%", text);
                 Assert.Contains("WD PC SN740", text);
             }
@@ -209,8 +209,6 @@ public sealed class Release160Tests
     [Fact]
     public void TrayHoverCard_IsDefaultClickThrough_AndDisplaysActiveProfile()
     {
-        Assert.False(HardwareSettings.ExperimentalUseClassicTrayTooltip);
-
         using var popup = TrayHoverCardPopup.CreateForLayoutTest();
         const int wsExTransparent = 0x00000020;
         const int wsExNoActivate = 0x08000000;

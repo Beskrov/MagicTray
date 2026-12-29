@@ -333,6 +333,13 @@ internal static class TrayIconFactory
                 g.FillRectangle(isActive ? accentFill : fill, x + w * 0.18f, y + h * 0.34f, w * 0.36f, h * 0.32f);
                 g.DrawLine(accentPen, x + w * 0.60f, y + h * 0.18f, x + w * 0.60f, y + h * 0.82f);
                 break;
+            case "battery_saver_toggle":
+                // Батарея + листик экономии (ручной режим)
+                g.DrawRectangle(pen, x + w * 0.10f, y + h * 0.26f, w * 0.70f, h * 0.48f);
+                g.FillRectangle(fill, x + w * 0.82f, y + h * 0.38f, w * 0.10f, h * 0.24f);
+                g.FillEllipse(isActive ? accentFill : fill, x + w * 0.26f, y + h * 0.36f, w * 0.36f, h * 0.28f);
+                g.DrawLine(isActive ? accentPen : pen, x + w * 0.26f, y + h * 0.62f, x + w * 0.60f, y + h * 0.38f);
+                break;
             case "auto_power":
                 // Батарея + молния автоэкономии
                 g.DrawRectangle(pen, x + w * 0.10f, y + h * 0.26f, w * 0.70f, h * 0.48f);
@@ -515,6 +522,93 @@ internal static class TrayIconFactory
                 g.DrawRectangle(pen, x + w * 0.12f, y + h * 0.20f, w * 0.76f, h * 0.60f);
                 g.FillEllipse(accentFill, x + w * 0.35f, y + h * 0.35f, w * 0.30f, h * 0.30f);
                 break;
+            case "laptop_checkup":
+                // Laptop frame with checkmark
+                g.DrawRectangle(pen, x + w * 0.14f, y + h * 0.18f, w * 0.72f, h * 0.50f);
+                g.DrawLine(pen, x + w * 0.06f, y + h * 0.76f, x + w * 0.94f, y + h * 0.76f);
+                g.DrawLines(accentPen,
+                [
+                    new PointF(x + w * 0.32f, y + h * 0.44f),
+                    new PointF(x + w * 0.46f, y + h * 0.58f),
+                    new PointF(x + w * 0.70f, y + h * 0.30f)
+                ]);
+                break;
+            case "open_benchmark":
+                // Speedometer gauge arc + needle + pivot dot
+                g.DrawArc(pen, x + w * 0.10f, y + h * 0.16f, w * 0.80f, h * 0.80f, 180f, 180f);
+                g.DrawLine(pen, x + w * 0.08f, y + h * 0.72f, x + w * 0.92f, y + h * 0.72f);
+                g.DrawLine(accentPen, x + w * 0.50f, y + h * 0.64f, x + w * 0.74f, y + h * 0.34f);
+                g.FillEllipse(accentFill, x + w * 0.42f, y + h * 0.56f, w * 0.16f, h * 0.16f);
+                break;
+            case "open_leaderboard":
+                // Podium bars (3 ranks: 2nd, 1st accent, 3rd) + base line
+                g.DrawRectangle(pen, x + w * 0.12f, y + h * 0.46f, w * 0.22f, h * 0.36f);
+                g.FillRectangle(accentFill, x + w * 0.39f, y + h * 0.22f, w * 0.22f, h * 0.60f);
+                g.DrawRectangle(pen, x + w * 0.66f, y + h * 0.56f, w * 0.22f, h * 0.26f);
+                g.DrawLine(pen, x + w * 0.06f, y + h * 0.84f, x + w * 0.94f, y + h * 0.84f);
+                break;
+            case "meeting_mode":
+                // Headset arc + ear cups + boom mic
+                g.DrawArc(pen, x + w * 0.16f, y + h * 0.12f, w * 0.68f, h * 0.64f, 180f, 180f);
+                g.FillRectangle(isActive ? accentFill : fill, x + w * 0.12f, y + h * 0.42f, w * 0.16f, h * 0.30f);
+                g.FillRectangle(isActive ? accentFill : fill, x + w * 0.72f, y + h * 0.42f, w * 0.16f, h * 0.30f);
+                g.DrawLine(accentPen, x + w * 0.80f, y + h * 0.70f, x + w * 0.54f, y + h * 0.86f);
+                g.FillEllipse(accentFill, x + w * 0.44f, y + h * 0.79f, w * 0.14f, h * 0.14f);
+                break;
+            case "mute_all_mics":
+                // Mic capsule + slash + side dots
+                g.DrawRectangle(pen, x + w * 0.34f, y + h * 0.12f, w * 0.32f, h * 0.42f);
+                g.DrawArc(pen, x + w * 0.22f, y + h * 0.30f, w * 0.56f, h * 0.36f, 0f, 180f);
+                g.DrawLine(pen, x + w * 0.50f, y + h * 0.66f, x + w * 0.50f, y + h * 0.86f);
+                g.FillEllipse(accentFill, x + w * 0.08f, y + h * 0.40f, w * 0.11f, h * 0.11f);
+                g.FillEllipse(accentFill, x + w * 0.81f, y + h * 0.40f, w * 0.11f, h * 0.11f);
+                using (var dangerPen = new Pen(ThemePalette.DangerColor, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawLine(dangerPen, x + w * 0.16f, y + h * 0.84f, x + w * 0.84f, y + h * 0.16f);
+                break;
+            case "privacy_history":
+                // Shield with indicator dot inside
+                g.DrawPolygon(pen,
+                [
+                    new PointF(x + w * 0.50f, y + h * 0.10f),
+                    new PointF(x + w * 0.84f, y + h * 0.24f),
+                    new PointF(x + w * 0.78f, y + h * 0.62f),
+                    new PointF(x + w * 0.50f, y + h * 0.88f),
+                    new PointF(x + w * 0.22f, y + h * 0.62f),
+                    new PointF(x + w * 0.16f, y + h * 0.24f)
+                ]);
+                g.FillEllipse(accentFill, x + w * 0.38f, y + h * 0.36f, w * 0.24f, h * 0.24f);
+                break;
+            case "battery_card":
+                // Battery outline + mini wear chart line
+                g.DrawRectangle(pen, x + w * 0.08f, y + h * 0.22f, w * 0.74f, h * 0.56f);
+                g.FillRectangle(fill, x + w * 0.82f, y + h * 0.38f, w * 0.10f, h * 0.24f);
+                g.DrawLines(accentPen,
+                [
+                    new PointF(x + w * 0.18f, y + h * 0.38f),
+                    new PointF(x + w * 0.38f, y + h * 0.44f),
+                    new PointF(x + w * 0.56f, y + h * 0.52f),
+                    new PointF(x + w * 0.72f, y + h * 0.62f)
+                ]);
+                break;
+            case "wake_audit":
+                // Crescent / pulse line
+                g.DrawArc(pen, x + w * 0.14f, y + h * 0.14f, w * 0.72f, h * 0.72f, 40f, 250f);
+                g.DrawLines(accentPen,
+                [
+                    new PointF(x + w * 0.16f, y + h * 0.52f),
+                    new PointF(x + w * 0.38f, y + h * 0.52f),
+                    new PointF(x + w * 0.48f, y + h * 0.30f),
+                    new PointF(x + w * 0.58f, y + h * 0.70f),
+                    new PointF(x + w * 0.68f, y + h * 0.52f),
+                    new PointF(x + w * 0.86f, y + h * 0.52f)
+                ]);
+                break;
+            case "display_color_tone":
+                // Warm/cool split circle
+                g.FillPie(accentFill, x + w * 0.16f, y + h * 0.16f, w * 0.68f, h * 0.68f, -90f, 180f);
+                g.DrawEllipse(pen, x + w * 0.16f, y + h * 0.16f, w * 0.68f, h * 0.68f);
+                g.DrawLine(pen, x + w * 0.50f, y + h * 0.16f, x + w * 0.50f, y + h * 0.84f);
+                break;
             case "experimental":
                 // Лабораторная колба
                 g.DrawLine(pen, x + w * 0.38f, y + h * 0.12f, x + w * 0.62f, y + h * 0.12f);
@@ -653,11 +747,22 @@ internal static class TrayIconFactory
             }
             case "help_contacts":
             {
-                // Круг с буквой "i" (Справка, батарея и контакты)
-                g.DrawEllipse(pen, x + w * 0.12f, y + h * 0.12f, w * 0.76f, h * 0.76f);
+                // Круг с буквой "i" (Справка и контакты — мягкий акцент, чтобы значок не терялся в футере)
+                using var helpRingPen = new Pen(Color.FromArgb(205, accent), pen.Width)
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round,
+                    LineJoin = LineJoin.Round
+                };
+                using var helpStemPen = new Pen(accent, pen.Width)
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round
+                };
+                g.DrawEllipse(helpRingPen, x + w * 0.12f, y + h * 0.12f, w * 0.76f, h * 0.76f);
                 float dotR = Math.Max(1.1f, w * 0.085f);
-                g.FillEllipse(fill, x + w * 0.50f - dotR, y + h * 0.30f - dotR, dotR * 2f, dotR * 2f);
-                g.DrawLine(pen, x + w * 0.50f, y + h * 0.46f, x + w * 0.50f, y + h * 0.72f);
+                g.FillEllipse(accentFill, x + w * 0.50f - dotR, y + h * 0.30f - dotR, dotR * 2f, dotR * 2f);
+                g.DrawLine(helpStemPen, x + w * 0.50f, y + h * 0.46f, x + w * 0.50f, y + h * 0.72f);
                 break;
             }
             case "autostart":

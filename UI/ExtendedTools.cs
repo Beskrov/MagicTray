@@ -354,77 +354,114 @@ internal static class ExtendedTools
 
         public static bool IsEnabled
         {
-            get
-            {
-                try
-                {
-                    using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
-                    return Convert.ToInt32(key?.GetValue("RemoteWorkMode", 0)) == 1;
-                }
-                catch { return false; }
-            }
-            private set
-            {
-                try
-                {
-                    using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
-                    key?.SetValue("RemoteWorkMode", value ? 1 : 0, RegistryValueKind.DWord);
-                }
-                catch { }
-            }
+            get => AppSettingsStore.GetBool("RemoteWorkMode", false);
+            private set => AppSettingsStore.SetBool("RemoteWorkMode", value);
         }
 
         private static uint? SavedAcLidAction
         {
-            get
-            {
-                try
-                {
-                    using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
-                    var v = key?.GetValue("SavedAcLidAction");
-                    return v is null ? null : Convert.ToUInt32(v);
-                }
-                catch { return null; }
-            }
-            set
-            {
-                try
-                {
-                    using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
-                    if (value.HasValue) key?.SetValue("SavedAcLidAction", (int)value.Value, RegistryValueKind.DWord);
-                    else key?.DeleteValue("SavedAcLidAction", false);
-                }
-                catch { }
-            }
+            get => AppSettingsStore.GetNullableUInt("SavedAcLidAction");
+            set => AppSettingsStore.SetInt("SavedAcLidAction", value.HasValue ? unchecked((int)value.Value) : null);
         }
 
         public static Func<bool>? IsKeepAwakeActive { get; set; }
+        public static Func<bool>? IsCalibrationHoldActive { get; set; }
         public static Func<bool>? IsClamshellActive { get; set; }
+        public static Action? OnManualUserStateChanged { get; set; }
+        public static bool IsPausedByBatterySaver { get; internal set; }
+
+        internal static bool ShouldPauseOnBatterySaver(bool pauseOptionEnabled, bool remoteWorkEnabled, bool onAc)
+            => pauseOptionEnabled && remoteWorkEnabled && !onAc;
+
+        internal static bool ShouldRestoreAfterBatterySaver(bool wasPausedByBatterySaver, bool remoteWorkCurrentlyEnabled)
+            => wasPausedByBatterySaver && !remoteWorkCurrentlyEnabled;
+
+        internal static (bool NextEnabled, bool ClearPausedFlag) EvaluateManualToggle(bool currentlyEnabled, bool wasPausedByBatterySaver)
+            => (!currentlyEnabled, true);
+
+        internal sealed class RemoteWorkBatteryPauseCoordinator(
+            Func<bool> getRemoteEnabled,
+            Func<bool> pauseRemote,
+            Func<bool> resumeRemote,
+            Action<bool> persistPausedState)
+        {
+            private bool _paused;
+
+            internal bool IsPaused => _paused;
+
+            internal void LoadPersistedPausedState(bool paused) => _paused = paused;
+
+            internal bool OnBatterySaverActivated(bool pauseOptionEnabled, bool onAc)
+            {
+                if (!ShouldPauseOnBatterySaver(pauseOptionEnabled, getRemoteEnabled(), onAc))
+                    return false;
+                if (!pauseRemote())
+                    return false;
+                _paused = true;
+                persistPausedState(true);
+                return true;
+            }
+
+            internal bool OnBatterySaverDeactivatedOrAcRestored()
+            {
+                bool wasPaused = _paused;
+                _paused = false;
+                persistPausedState(false);
+                if (!ShouldRestoreAfterBatterySaver(wasPaused, getRemoteEnabled()))
+                    return false;
+                return resumeRemote();
+            }
+
+            internal void OnManualRemoteWorkChanged()
+            {
+                if (!_paused)
+                    return;
+                _paused = false;
+                persistPausedState(false);
+            }
+        }
 
         public static void Toggle()
         {
-            if (IsEnabled) Disable();
-            else Enable();
+            var (nextEnabled, _) = EvaluateManualToggle(IsEnabled, IsPausedByBatterySaver);
+            if (nextEnabled) Enable(silent: false);
+            else Disable(silent: false);
         }
 
-        public static void Enable()
+        internal static ThreadExecutionStateCoordinator? ExecutionCoordinator { get; set; }
+
+        public static void Enable() => Enable(silent: false);
+
+        public static void Enable(bool silent)
         {
             var curLid = ReadAcLidAction();
             if (curLid.HasValue && curLid.Value != 0 && !SavedAcLidAction.HasValue)
                 SavedAcLidAction = curLid.Value;
 
             SetAcLidAction(0); // 0 = Действие не требуется (от сети)
-            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+            if (ExecutionCoordinator is { } coord)
+                coord.SetHold("remote_work", ES_SYSTEM_REQUIRED);
+            else
+                SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+            IsPausedByBatterySaver = false;
             IsEnabled = true;
-            Notify(L.T(
-                "Режим удалённой работы ВКЛ: ноутбук не засыпает и не тормозит с закрытой крышкой от сети.",
-                "Remote work mode ON: laptop stays awake with lid closed on AC.",
-                "远程工作模式已开启：插电合盖时不休眠不降频。"));
+            if (!silent)
+            {
+                OnManualUserStateChanged?.Invoke();
+                Notify(L.T(
+                    "Режим удалённой работы ВКЛ: ноутбук не засыпает и не тормозит с закрытой крышкой от сети.",
+                    "Remote work mode ON: laptop stays awake with lid closed on AC.",
+                    "远程工作模式已开启：插电合盖时不休眠不降频。"));
+            }
         }
 
-        public static void Disable()
+        public static void Disable() => Disable(silent: false);
+
+        public static void Disable(bool silent)
         {
-            if (IsKeepAwakeActive?.Invoke() != true)
+            if (ExecutionCoordinator is { } coord)
+                coord.ClearHold("remote_work");
+            else if (IsKeepAwakeActive?.Invoke() != true && IsCalibrationHoldActive?.Invoke() != true)
                 SetThreadExecutionState(ES_CONTINUOUS);
             if (IsClamshellActive?.Invoke() != true)
             {
@@ -432,17 +469,57 @@ internal static class ExtendedTools
                 SetAcLidAction(restore);
             }
             SavedAcLidAction = null;
+            IsPausedByBatterySaver = false;
             IsEnabled = false;
-            Notify(L.T(
-                "Режим удалённой работы ВЫКЛ: прежние настройки крышки и сна восстановлены.",
-                "Remote work mode OFF: previous lid & sleep settings restored.",
-                "远程工作模式已关闭：已恢复原有合盖与休眠设置。"));
+            if (!silent)
+            {
+                OnManualUserStateChanged?.Invoke();
+                Notify(L.T(
+                    "Режим удалённой работы ВЫКЛ: прежние настройки крышки и сна восстановлены.",
+                    "Remote work mode OFF: previous lid & sleep settings restored.",
+                    "远程工作模式已关闭：已恢复原有合盖与休眠设置。"));
+            }
+        }
+
+        public static bool PauseForBatterySaver()
+        {
+            if (!IsEnabled)
+                return false;
+
+            if (ExecutionCoordinator is { } coord)
+                coord.ClearHold("remote_work");
+            else if (IsKeepAwakeActive?.Invoke() != true && IsCalibrationHoldActive?.Invoke() != true)
+                SetThreadExecutionState(ES_CONTINUOUS);
+            if (IsClamshellActive?.Invoke() != true)
+            {
+                uint restore = SavedAcLidAction ?? 1;
+                SetAcLidAction(restore);
+            }
+            SavedAcLidAction = null;
+            IsEnabled = false;
+            IsPausedByBatterySaver = true;
+            return true;
+        }
+
+        public static bool ResumeFromBatterySaver()
+        {
+            IsPausedByBatterySaver = false;
+            if (IsEnabled)
+                return false;
+
+            Enable(silent: true);
+            return true;
         }
 
         public static void ResumeIfActive()
         {
-            if (IsEnabled)
-                SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+            if (IsEnabled && !IsPausedByBatterySaver)
+            {
+                if (ExecutionCoordinator is { } coord)
+                    coord.SetHold("remote_work", ES_SYSTEM_REQUIRED);
+                else
+                    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+            }
         }
 
         private static uint? ReadAcLidAction()
@@ -682,10 +759,10 @@ internal static class ExtendedTools
             if (ok)
             {
                 Notify(clamped == 0
-                    ? L.T("Автогибернация во сне от батареи (S0→S4): Выкл.", "Sleep-to-hibernate on battery (S0→S4): Off.", "电池睡眠转休眠 (S0→S4)：关闭。")
-                    : L.T($"Автогибернация во сне от батареи (S0→S4): через {FormatHibernateMinutes(clamped)}.",
-                        $"Sleep-to-hibernate on battery (S0→S4): after {FormatHibernateMinutes(clamped)}.",
-                        $"电池睡眠转休眠 (S0→S4)：{FormatHibernateMinutes(clamped)} 后。"));
+                    ? L.T("Автогибернация во сне от батареи: Выкл.", "Sleep-to-hibernate on battery: Off.", "电池睡眠转休眠：关闭。")
+                    : L.T($"Автогибернация во сне от батареи: через {FormatHibernateMinutes(clamped)}.",
+                        $"Sleep-to-hibernate on battery: after {FormatHibernateMinutes(clamped)}.",
+                        $"电池睡眠转休眠：{FormatHibernateMinutes(clamped)} 后。"));
             }
             return ok;
         }
@@ -915,23 +992,13 @@ internal static class ExtendedTools
         {
             get
             {
-                try
-                {
-                    using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
-                    int v = Convert.ToInt32(key?.GetValue("DisplayColorPreset", -1));
-                    return v is >= 0 and <= 2 ? (DisplayColorPreset)v : DisplayColorPreset.Native;
-                }
-                catch { return DisplayColorPreset.Native; }
+                int v = AppSettingsStore.GetInt("DisplayColorPreset", -1);
+                return v is >= 0 and <= 2 ? (DisplayColorPreset)v : DisplayColorPreset.Native;
             }
             private set
             {
-                try
-                {
-                    using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
-                    key?.SetValue("DisplayColorPreset", (int)value, RegistryValueKind.DWord);
-                    key?.DeleteValue(CustomColorProfileRegValue, false);
-                }
-                catch { }
+                AppSettingsStore.SetInt("DisplayColorPreset", (int)value);
+                AppSettingsStore.DeleteValue(CustomColorProfileRegValue);
             }
         }
 
@@ -939,40 +1006,25 @@ internal static class ExtendedTools
         {
             get
             {
-                try
-                {
-                    using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
-                    string? v = key?.GetValue(CustomColorProfileRegValue) as string;
-                    return string.IsNullOrWhiteSpace(v) ? null : v.Trim();
-                }
-                catch { return null; }
+                string? v = AppSettingsStore.GetString(CustomColorProfileRegValue);
+                return string.IsNullOrWhiteSpace(v) ? null : v.Trim();
             }
             set
             {
-                try
+                if (string.IsNullOrWhiteSpace(value))
                 {
-                    using var key = Registry.CurrentUser.CreateSubKey(SettingsPath);
-                    if (string.IsNullOrWhiteSpace(value))
-                        key?.DeleteValue(CustomColorProfileRegValue, false);
-                    else
-                    {
-                        key?.SetValue(CustomColorProfileRegValue, value.Trim(), RegistryValueKind.String);
-                        key?.DeleteValue("DisplayColorPreset", false);
-                    }
+                    AppSettingsStore.DeleteValue(CustomColorProfileRegValue);
                 }
-                catch { }
+                else
+                {
+                    AppSettingsStore.SetString(CustomColorProfileRegValue, value.Trim());
+                    AppSettingsStore.DeleteValue("DisplayColorPreset");
+                }
             }
         }
 
         private static bool HasSavedPreset()
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(SettingsPath);
-                return key?.GetValue("DisplayColorPreset") is not null;
-            }
-            catch { return false; }
-        }
+            => AppSettingsStore.HasValue("DisplayColorPreset");
 
         internal enum SavedColorRestoreKind
         {
@@ -1000,7 +1052,9 @@ internal static class ExtendedTools
         {
             string? savedCustom = SavedCustomProfileName;
             bool customExists = !string.IsNullOrWhiteSpace(savedCustom) && File.Exists(Path.Combine(ColorDirectory, savedCustom));
-            if (ResolveSavedColorRestoreTarget(savedCustom, customExists, HasSavedPreset()) == SavedColorRestoreKind.None)
+            bool hasColorTarget = ResolveSavedColorRestoreTarget(savedCustom, customExists, HasSavedPreset()) != SavedColorRestoreKind.None;
+            bool hasToneOverride = DisplayColorToneController.HasActiveToneOrShadowOverride();
+            if (!hasColorTarget && !hasToneOverride)
                 return;
 
             CancellationTokenSource cts;
@@ -1018,7 +1072,9 @@ internal static class ExtendedTools
                     return;
                 try
                 {
-                    RestoreSavedCore();
+                    if (hasColorTarget)
+                        RestoreSavedCore();
+                    DisplayColorToneController.ReapplyIfNeeded();
                 }
                 catch (Exception ex)
                 {
@@ -1042,38 +1098,106 @@ internal static class ExtendedTools
             return panel is not null && QueryPanelColorPipeline(panel) != DisplayColorPipelineState.Hdr;
         }
 
+        private static (bool IsActive, string Label)? _cachedMenuState;
+        private static long _cachedMenuStateTick;
+        private static int _menuStateRefreshNeeded;
+        private static int _menuStateRefreshInFlight;
+        private const long MenuStateCacheTtlMs = 60_000;
+        private static bool? _cachedIntelControlLibAvailable;
+
+        internal static void InvalidateMenuStateCache()
+        {
+            Volatile.Write(ref _menuStateRefreshNeeded, 1);
+            _cachedIntelControlLibAvailable = null;
+        }
+
+        internal static void WarmupCache()
+        {
+            try
+            {
+                _ = ComputeAndStoreMenuState();
+            }
+            catch { }
+        }
+
         public static (bool IsActive, string Label) GetMenuState()
         {
+            long now = Environment.TickCount64;
+            long cachedAt = Interlocked.Read(ref _cachedMenuStateTick);
+            bool stale = Volatile.Read(ref _menuStateRefreshNeeded) != 0
+                || cachedAt == 0
+                || (now - cachedAt) >= MenuStateCacheTtlMs;
+
+            if (_cachedMenuState is { } cached)
+            {
+                if (stale)
+                    TriggerAsyncMenuStateRefresh();
+                return cached;
+            }
+
+            return ComputeAndStoreMenuState();
+        }
+
+        private static void TriggerAsyncMenuStateRefresh()
+        {
+            if (Interlocked.CompareExchange(ref _menuStateRefreshInFlight, 1, 0) != 0)
+                return;
+
+            _ = Task.Run(() =>
+            {
+                try { _ = ComputeAndStoreMenuState(); }
+                catch { }
+                finally { Interlocked.Exchange(ref _menuStateRefreshInFlight, 0); }
+            });
+        }
+
+        private static (bool IsActive, string Label) ComputeAndStoreMenuState()
+        {
+            long now = Environment.TickCount64;
             var panel = FindBuiltInPanel();
+            (bool IsActive, string Label) state;
             if (panel is null)
-                return (false, L.T("Встроенный экран отключён", "Built-in display disabled", "内置屏幕已关闭"));
-            var pipeline = QueryPanelColorPipeline(panel);
-            if (pipeline == DisplayColorPipelineState.Hdr)
-                return (false, L.T("Встроенный экран: активен HDR (SDR-профили отключены)", "Built-in display: HDR active (SDR profiles disabled)", "内置屏幕：已开启 HDR（SDR 校色已停用）"));
-            if (!SupportsBuiltInPresets(IsBuiltInPresetPanel(panel), IsIntelControlLibAvailable()))
-                return (false, L.T(
-                    "Другая матрица: встроенные профили LHC90E2 скрыты (добавьте свой .icc/.icm или создайте базовые профили по EDID)",
-                    "Different panel: built-in LHC90E2 presets hidden (add your own .icc/.icm or generate EDID base profiles)",
-                    "检测到非 LHC90E2 面板：已隐藏内置预设（可添加自定义 .icc/.icm 或按 EDID 生成基础配置）"));
-            if (pipeline == DisplayColorPipelineState.Acm)
-                return (true, L.T("Встроенный экран: Windows ACM + ICC (меняет цвета сразу)", "Built-in display: Windows ACM + ICC (live desktop gamut)", "内置屏幕：Windows ACM + ICC（即时生效）"));
-            if (IsBuiltInPresetPanel(panel))
-                return (true, L.T($"Только встроенный экран ({BuiltInPresetPanelId})", $"Built-in display only ({BuiltInPresetPanelId})", $"仅内置屏幕 ({BuiltInPresetPanelId})"));
-            return (true, L.T("Только встроенный экран (Intel 3D LUT)", "Built-in display only (Intel 3D LUT)", "仅内置屏幕 (Intel 3D LUT)"));
+                state = (false, L.T("Встроенный экран отключён", "Built-in display disabled", "内置屏幕已关闭"));
+            else
+            {
+                var pipeline = QueryPanelColorPipeline(panel);
+                if (pipeline == DisplayColorPipelineState.Hdr)
+                    state = (false, L.T("Встроенный экран: активен HDR (SDR-профили отключены)", "Built-in display: HDR active (SDR profiles disabled)", "内置屏幕：已开启 HDR（SDR 校色已停用）"));
+                else if (!SupportsBuiltInPresets(IsBuiltInPresetPanel(panel), IsIntelControlLibAvailable()))
+                    state = (false, L.T(
+                        "Другая матрица: встроенные профили LHC90E2 скрыты (добавьте свой .icc/.icm или создайте базовые профили по EDID)",
+                        "Different panel: built-in LHC90E2 presets hidden (add your own .icc/.icm or generate EDID base profiles)",
+                        "检测到非 LHC90E2 面板：已隐藏内置预设（可添加自定义 .icc/.icm 或按 EDID 生成基础配置）"));
+                else if (pipeline == DisplayColorPipelineState.Acm)
+                    state = (true, L.T("Встроенный экран: Windows ACM + ICC (меняет цвета сразу)", "Built-in display: Windows ACM + ICC (live desktop gamut)", "内置屏幕：Windows ACM + ICC（即时生效）"));
+                else if (IsBuiltInPresetPanel(panel))
+                    state = (true, L.T($"Только встроенный экран ({BuiltInPresetPanelId})", $"Built-in display only ({BuiltInPresetPanelId})", $"仅内置屏幕 ({BuiltInPresetPanelId})"));
+                else
+                    state = (true, L.T("Только встроенный экран (Intel 3D LUT)", "Built-in display only (Intel 3D LUT)", "仅内置屏幕 (Intel 3D LUT)"));
+            }
+            _cachedMenuState = state;
+            Volatile.Write(ref _menuStateRefreshNeeded, 0);
+            Interlocked.Exchange(ref _cachedMenuStateTick, now == 0 ? 1 : now);
+            return state;
         }
 
         private static bool IsIntelControlLibAvailable()
         {
+            if (_cachedIntelControlLibAvailable is { } cached)
+                return cached;
+
+            bool available = false;
             try
             {
                 if (NativeLibrary.TryLoad("ControlLib.dll", out IntPtr handle))
                 {
                     NativeLibrary.Free(handle);
-                    return true;
+                    available = true;
                 }
             }
             catch { }
-            return false;
+            _cachedIntelControlLibAvailable = available;
+            return available;
         }
 
         public static string GetModeEngineLabel() => GetMenuState().Label;
@@ -1104,6 +1228,7 @@ internal static class ExtendedTools
 
         public static void Apply(DisplayColorPreset preset, bool silent = false)
         {
+            InvalidateMenuStateCache();
             var panel = FindBuiltInPanel();
             if (panel is null)
             {
@@ -1208,9 +1333,7 @@ internal static class ExtendedTools
             private set => _currentCustomProfile = value;
         }
 
-        private static string UserProfilesListPath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MagicTray", "custom_color_profiles.txt");
+        private static string UserProfilesListPath => Path.Combine(AppPaths.DataDir, "custom_color_profiles.txt");
 
         internal static DisplayColorPipelineState ClassifyAdvancedColorModeV2(int activeColorMode) => activeColorMode switch
         {
@@ -1367,18 +1490,61 @@ internal static class ExtendedTools
             return panel is not null && IsBuiltInPresetPanel(panel);
         }
 
+        internal static bool IsVisibleAsBuiltInButton(string? fileName, bool hasBuiltInPresets, bool isBuiltInPanel)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+                return false;
+            string name = Path.GetFileName(fileName.Trim());
+            if (string.Equals(name, "notebookcheck.icm", StringComparison.OrdinalIgnoreCase))
+                return hasBuiltInPresets && isBuiltInPanel;
+            if (string.Equals(name, "HonorsRGB.icc", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "HonorP3.icc", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "HonorNative.icc", StringComparison.OrdinalIgnoreCase))
+                return hasBuiltInPresets;
+            return false;
+        }
+
+        internal static bool IsVisibleAsBuiltInButton(string? fileName)
+            => IsVisibleAsBuiltInButton(fileName, SupportsBuiltInPresets(), IsBuiltInPanelDetected());
+
         public static System.Collections.Generic.List<string> GetUserProfiles()
         {
             try
             {
-                if (!File.Exists(UserProfilesListPath)) return new();
-                return File.ReadAllLines(UserProfilesListPath)
-                    .Select(x => x.Trim())
-                    .Where(x => !string.IsNullOrWhiteSpace(x) && !IsProtectedBuiltInProfileName(x))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                bool hasBuiltIn = SupportsBuiltInPresets();
+                bool isBuiltInPanel = hasBuiltIn && IsBuiltInPanelDetected();
+                var list = new List<string>();
+                if (File.Exists(UserProfilesListPath))
+                {
+                    foreach (string raw in File.ReadAllLines(UserProfilesListPath))
+                    {
+                        string name = raw.Trim();
+                        if (string.IsNullOrWhiteSpace(name))
+                            continue;
+                        if (IsVisibleAsBuiltInButton(name, hasBuiltIn, isBuiltInPanel))
+                            continue;
+                        if (!list.Contains(name, StringComparer.OrdinalIgnoreCase))
+                            list.Add(name);
+                    }
+                }
+
+                // Never hide an actively applied custom profile if no built-in button displays it.
+                string? active = CurrentCustomProfile;
+                if (!string.IsNullOrWhiteSpace(active)
+                    && !IsVisibleAsBuiltInButton(active, hasBuiltIn, isBuiltInPanel)
+                    && !list.Contains(active, StringComparer.OrdinalIgnoreCase)
+                    && File.Exists(Path.Combine(ColorDirectory, active)))
+                {
+                    list.Insert(0, active);
+                }
+
+                return list;
             }
-            catch { return new(); }
+            catch (Exception ex)
+            {
+                AppLog.Error("Failed to read custom color profiles list", ex);
+                return new();
+            }
         }
 
         private static void SaveUserProfiles(System.Collections.Generic.IEnumerable<string> list)
@@ -1388,11 +1554,15 @@ internal static class ExtendedTools
                 Directory.CreateDirectory(Path.GetDirectoryName(UserProfilesListPath)!);
                 File.WriteAllLines(UserProfilesListPath, list.Distinct(StringComparer.OrdinalIgnoreCase));
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLog.Error("Failed to save custom color profiles list", ex);
+            }
         }
 
         public static void ApplyCustomProfile(string fileName, bool isEmbedded = false, bool silent = false)
         {
+            InvalidateMenuStateCache();
             var panel = FindBuiltInPanel();
             if (panel is null)
             {
@@ -1439,14 +1609,16 @@ internal static class ExtendedTools
             }
         }
 
-        public static void AddCustomProfileInteractive()
+        public static void AddCustomProfileInteractive(IWin32Window? owner = null)
         {
             using var dlg = new System.Windows.Forms.OpenFileDialog
             {
                 Title = L.T("Выберите цветовой профиль (.icc / .icm)", "Select color profile (.icc / .icm)", "选择色彩配置文件 (.icc / .icm)"),
                 Filter = L.T("Цветовые профили (*.icc;*.icm)|*.icc;*.icm|Все файлы (*.*)|*.*", "Color profiles (*.icc;*.icm)|*.icc;*.icm|All files (*.*)|*.*", "色彩配置文件 (*.icc;*.icm)|*.icc;*.icm|所有文件 (*.*)|*.*")
             };
-            if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK)
+            var safeOwner = ThemePalette.ResolveSafeOwner(owner);
+            var dr = safeOwner is not null ? dlg.ShowDialog(safeOwner) : dlg.ShowDialog();
+            if (dr != System.Windows.Forms.DialogResult.OK)
                 return;
 
             string fileName = Path.GetFileName(dlg.FileName);
@@ -1455,12 +1627,22 @@ internal static class ExtendedTools
             try
             {
                 if (!string.Equals(dlg.FileName, targetPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (File.Exists(targetPath))
+                    {
+                        var attrs = File.GetAttributes(targetPath);
+                        if ((attrs & FileAttributes.ReadOnly) != 0)
+                            File.SetAttributes(targetPath, attrs & ~FileAttributes.ReadOnly);
+                    }
                     File.Copy(dlg.FileName, targetPath, true);
+                }
                 _ = InstallColorProfileW(null, targetPath);
             }
-            catch (UnauthorizedAccessException)
+            catch (UnauthorizedAccessException ex)
             {
+                AppLog.Error($"No permission to copy color profile '{fileName}'", ex);
                 System.Windows.Forms.MessageBox.Show(
+                    safeOwner,
                     L.T("Нет прав для копирования профиля в системную папку Windows.\nЗапустите MagicTray от имени администратора.",
                         "No permission to copy the profile to the Windows system folder.\nRun MagicTray as administrator.",
                         "无权将配置文件复制到 Windows 系统文件夹。\n请以管理员身份运行 MagicTray。"),
@@ -1469,17 +1651,30 @@ internal static class ExtendedTools
             }
             catch (Exception ex)
             {
+                AppLog.Error($"Color profile copy failed for '{fileName}'", ex);
                 Notify(L.T($"Ошибка копирования профиля: {ex.Message}", $"Profile copy error: {ex.Message}", $"复制配置文件出错：{ex.Message}"));
                 return;
             }
 
-            var list = GetUserProfiles();
-            if (!IsProtectedBuiltInProfileName(fileName) && !list.Contains(fileName, StringComparer.OrdinalIgnoreCase))
+            InvalidateMenuStateCache();
+            bool shownAsBuiltIn = IsVisibleAsBuiltInButton(fileName);
+            if (!shownAsBuiltIn)
             {
-                list.Add(fileName);
-                SaveUserProfiles(list);
+                var list = GetUserProfiles();
+                if (!list.Contains(fileName, StringComparer.OrdinalIgnoreCase))
+                {
+                    list.Add(fileName);
+                    SaveUserProfiles(list);
+                }
             }
             ApplyCustomProfile(fileName, isEmbedded: IsProtectedBuiltInProfileName(fileName));
+            if (shownAsBuiltIn)
+            {
+                Notify(L.T(
+                    $"Профиль «{fileName}» активирован (отображается среди встроенных кнопок выше).",
+                    $"Profile \"{fileName}\" applied (shown in the built-in buttons above).",
+                    $"配置文件“{fileName}”已启用（显示在上方内置按钮中）。"));
+            }
         }
 
         private static readonly HashSet<string> ProtectedBuiltInProfiles = new(StringComparer.OrdinalIgnoreCase)
@@ -1500,9 +1695,10 @@ internal static class ExtendedTools
 
         public static void RemoveUserProfile(string fileName)
         {
+            InvalidateMenuStateCache();
             if (string.IsNullOrWhiteSpace(fileName))
                 return;
-            if (IsProtectedBuiltInProfileName(fileName))
+            if (IsVisibleAsBuiltInButton(fileName))
             {
                 Notify(L.T(
                     $"Встроенный профиль {fileName} защищён от удаления.",
@@ -2086,12 +2282,15 @@ internal static class ExtendedTools
                     string? ospp = osppPaths.FirstOrDefault(File.Exists);
                     if (ospp is not null)
                     {
+                        var oemEncoding = AppPaths.GetConsoleOemEncoding();
                         var p = new ProcessStartInfo("cscript.exe", $"//nologo \"{ospp}\" /dstatus")
                         {
                             UseShellExecute = false,
                             CreateNoWindow = true,
                             RedirectStandardOutput = true,
-                            StandardOutputEncoding = Encoding.UTF8
+                            RedirectStandardError = true,
+                            StandardOutputEncoding = oemEncoding,
+                            StandardErrorEncoding = oemEncoding
                         };
                         using var proc = Process.Start(p);
                         string? outText = proc?.StandardOutput.ReadToEnd();
@@ -2179,18 +2378,37 @@ internal static class ExtendedTools
 
         protected override void OnPaint(PaintEventArgs pe)
         {
-            pe.Graphics.Clear(Color.White);
+            var g = pe.Graphics;
+            g.Clear(Color.White);
             if (Image is null)
                 return;
 
-            pe.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
-            pe.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
             int side = Math.Min(ClientSize.Width, ClientSize.Height);
             if (side <= 0)
                 return;
-            int x = (ClientSize.Width - side) / 2;
-            int y = (ClientSize.Height - side) / 2;
-            pe.Graphics.DrawImage(Image, new Rectangle(x, y, side, side));
+
+            // Quiet zone around QR ensures reliable instant scanning on dark and light themes at all DPI scales.
+            int quiet = Math.Max(6, (int)Math.Round(side * 0.055f));
+            int drawSide = Math.Max(16, side - quiet * 2);
+            int x = (ClientSize.Width - drawSide) / 2;
+            int y = (ClientSize.Height - drawSide) / 2;
+
+            bool downscaling = drawSide < Image.Width || drawSide < Image.Height;
+            g.InterpolationMode = downscaling ? InterpolationMode.HighQualityBicubic : InterpolationMode.NearestNeighbor;
+            g.SmoothingMode = downscaling ? SmoothingMode.HighQuality : SmoothingMode.None;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            using var attrs = new System.Drawing.Imaging.ImageAttributes();
+            attrs.SetWrapMode(WrapMode.TileFlipXY);
+            g.DrawImage(
+                Image,
+                new Rectangle(x, y, drawSide, drawSide),
+                0, 0, Image.Width, Image.Height,
+                GraphicsUnit.Pixel,
+                attrs);
+
+            using var rimPen = new Pen(Color.FromArgb(203, 213, 225), 1f);
+            g.DrawRectangle(rimPen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
         }
     }
 
@@ -2201,61 +2419,30 @@ internal static class ExtendedTools
         _ => ("tribute_web_qr.png", "https://web.tribute.tg/d/ViY", "QR: Tribute Web")
     };
 
+    internal static bool NeedsBatteryCalibrationStar(DateTime? lastFullCalibrationUtc, DateTime nowUtc, int staleDays = 90)
+    {
+        if (!lastFullCalibrationUtc.HasValue)
+            return true;
+        var age = nowUtc - lastFullCalibrationUtc.Value;
+        return age.TotalDays >= staleDays;
+    }
+
+    internal static string FormatCompactBatteryHelpLine(int healthPercent, int? cycles)
+        => cycles.HasValue
+            ? L.T($"🔋 {healthPercent}% · {cycles.Value} ц.", $"🔋 {healthPercent}% · {cycles.Value} cyc.", $"🔋 {healthPercent}% · {cycles.Value} 次")
+            : L.T($"🔋 {healthPercent}%", $"🔋 {healthPercent}%", $"🔋 {healthPercent}%");
+
     private static InfoAndHelpForm BuildInfoAndHelpFormCore(bool forTest)
     {
-
         var health = BatteryHealthReader.Read();
-        var live = BatteryHealthReader.ReadLiveStatus();
-        var curLimitMode = HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Disabled;
-        int targetPercent = BatteryProtectionController.Thresholds(curLimitMode).End;
-        int? etaMin = live is { IsCharging: true }
-            ? BatteryHealthReader.CalculateChargeEtaMinutes(live.Value.CapacityMwh, live.Value.FullMwh ?? health?.FullMwh, live.Value.RateMw, targetPercent)
-            : null;
-
-        string? healthHeadline = null;
-        string healthTag = "muted";
-        var batSb = new StringBuilder();
-        if (health.HasValue)
+        var linkTip = new ThemePalette.WrappedToolTip
         {
-            healthTag = health.Value.HealthPercent >= 85 ? "success"
-                : health.Value.HealthPercent >= 70 ? "warning"
-                : "danger";
-            healthHeadline = L.T(
-                $"● Здоровье батареи: {health.Value.HealthPercent}% (износ: {health.Value.WearPercent}%)",
-                $"● Battery health: {health.Value.HealthPercent}% (wear: {health.Value.WearPercent}%)",
-                $"● 电池健康度：{health.Value.HealthPercent}%（损耗：{health.Value.WearPercent}%）");
-            batSb.AppendLine(L.T(
-                $"Текущая полная ёмкость: {health.Value.FullWh:F1} Вт·ч (проектная: {health.Value.DesignedWh:F1} Вт·ч)",
-                $"Current full capacity: {health.Value.FullWh:F1} Wh (design: {health.Value.DesignedWh:F1} Wh)",
-                $"当前满充容量：{health.Value.FullWh:F1} Wh（设计容量：{health.Value.DesignedWh:F1} Wh）"));
-            batSb.Append(L.T(
-                $"Циклов зарядки: {(health.Value.Cycles.HasValue ? health.Value.Cycles.Value.ToString() : "не сообщается контроллером")}",
-                $"Charge cycles: {(health.Value.Cycles.HasValue ? health.Value.Cycles.Value.ToString() : "not reported by EC")}",
-                $"充电循环次数：{(health.Value.Cycles.HasValue ? health.Value.Cycles.Value.ToString() : "控制器未报告")}"));
-        }
-        else
-        {
-            batSb.Append(L.T(
-                "Данные о ёмкости и циклах батареи не удалось прочитать.",
-                "Could not read battery capacity and cycle count.",
-                "无法读取电池容量与循环次数。"));
-        }
-
-        if (live?.Watts is { } watts)
-        {
-            string rateStr = Math.Abs(watts) < 0.05
-                ? L.T("без тока", "0 W (idle)", "0 W（未充放电）")
-                : $"{(watts > 0 ? "+" : "")}{watts:F1} {L.T("Вт", "W", "W")}";
-            string etaStr = etaMin.HasValue
-                ? L.T($" • до {targetPercent}%: {BatteryHealthReader.FormatEta(etaMin.Value)}",
-                      $" • to {targetPercent}%: {BatteryHealthReader.FormatEta(etaMin.Value)}",
-                      $" • 充至 {targetPercent}%：{BatteryHealthReader.FormatEta(etaMin.Value)}")
-                : "";
-            batSb.AppendLine().Append(L.T("Текущая мощность: ", "Current power: ", "当前功率：")).Append(rateStr).Append(etaStr);
-        }
-        string batText = batSb.ToString();
-
-        var disposables = new List<IDisposable>();
+            AutoPopDelay = 12000,
+            InitialDelay = 250,
+            ReshowDelay = 150,
+            ShowAlways = true
+        };
+        var disposables = new List<IDisposable> { linkTip };
         _ = ProcessEfficiency.OptCurrentThreadOutOfEfficiencyMode();
         var form = new InfoAndHelpForm
         {
@@ -2266,13 +2453,14 @@ internal static class ExtendedTools
             MinimizeBox = false,
             ShowInTaskbar = true,
             TopMost = false,
+            AutoScaleMode = AutoScaleMode.Dpi,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
         try
         {
         form.SuspendLayout();
-        form.Padding = ThemePalette.ScalePadding(form, 12);
+        form.Padding = ThemePalette.ScalePadding(form, 16);
 
         var root = new TableLayoutPanel
         {
@@ -2292,7 +2480,7 @@ internal static class ExtendedTools
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 Dock = DockStyle.Fill,
-                Padding = ThemePalette.ScalePadding(form, 12, 9, 12, 10),
+                Padding = ThemePalette.ScalePadding(form, 16, 12, 16, 13),
                 Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
             };
             var flow = new FlowLayoutPanel
@@ -2310,154 +2498,213 @@ internal static class ExtendedTools
                 Font = ThemePalette.BoldFont,
                 Tag = "accent",
                 AutoSize = true,
-                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
             });
             foreach (var c in controls) flow.Controls.Add(c);
             card.Controls.Add(flow);
             return card;
         }
 
-        var lblBatHealth = healthHeadline is not null
-            ? new Label
-            {
-                Text = healthHeadline,
-                Font = ThemePalette.BoldFont,
-                Tag = healthTag,
-                AutoSize = true,
-                Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 4)
-            }
-            : null;
-        var lblBat = new Label
+        // --- Карточка 1 (Шапка): бренд «MagicTray vX.Y.Z — от beskrov» + Тема/Язык/Админ в углу + компактная батарея ---
+        var appVer = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.1";
+        var topStripCard = new Panel
         {
-            Text = batText,
-            AutoSize = true,
-            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, health.HasValue ? 4 : 8)
-        };
-        var lblBatCalibTip = health.HasValue
-            ? new Label
-            {
-                Text = L.T(
-                    "Калибровка батареи: раз в 2–3 месяца разрядите до ~15%, включите «Зарядить до 100% один раз» и подержите от сети ещё 20–30 мин.",
-                    "Battery calibration: every 2–3 months, discharge to ~15%, run \"Charge to 100% once\", and leave plugged in 20–30 min.",
-                    "电池校准：每 2–3 个月放电至约 15%，运行“单次充至 100%”，充满后再插电 20–30 分钟。"),
-                Font = ThemePalette.SmallFont,
-                Tag = "muted",
-                MaximumSize = new Size(ThemePalette.Scale(form, 520), 0),
-                AutoSize = true,
-                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
-            }
-            : null;
-        var btnReport = new Button
-        {
-            Text = L.T("Отчёт Windows (batteryreport)", "Windows batteryreport", "Windows 电池报告"),
+            Tag = "card",
+            BorderStyle = BorderStyle.None,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(8, 3, 8, 3),
-            Margin = new Padding(0, 0, 6, 0)
+            Dock = DockStyle.Fill,
+            Padding = ThemePalette.ScalePadding(form, 14, 10, 14, 10),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
         };
-        btnReport.Click += (_, _) => OpenWindowsBatteryReport();
+        var topCardRows = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 2,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Tag = "card",
+            Margin = Padding.Empty
+        };
+        topCardRows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        var btnDiag = new Button
+        var topHeaderRow = new TableLayoutPanel
         {
-            Text = L.T("Скопировать диагностику", "Copy diagnostics", "复制诊断信息"),
+            ColumnCount = 2,
+            RowCount = 1,
+            Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(8, 3, 8, 3),
-            Margin = new Padding(0, 0, 6, 0)
-        };
-        var cbDiagAdmin = new CheckBox
-        {
-            Text = L.T(
-                "Собирать диагностику с правами администратора (живые датчики BIOS/WMI и статус задачи)",
-                "Collect diagnostics as Administrator (live BIOS/WMI sensors & task status)",
-                "以管理员权限收集诊断（实时 BIOS/WMI 传感器与计划任务状态）"),
-            Checked = IsAdmin(),
-            AutoSize = true,
-            Font = ThemePalette.SmallFont,
+            Tag = "card",
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
         };
-        btnDiag.Click += async (_, _) =>
-        {
-            btnDiag.Enabled = false;
-            try
-            {
-                await SettingsBackupService.CopyDiagnosticsToClipboardAsync(form, includeAdminData: cbDiagAdmin.Checked);
-            }
-            finally
-            {
-                if (!btnDiag.IsDisposed)
-                    btnDiag.Enabled = true;
-            }
-        };
+        topHeaderRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        topHeaderRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        var btnExportImport = new Button
+        var brandRow = new FlowLayoutPanel
         {
-            Text = L.T("Экспорт / импорт настроек…", "Export / Import settings…", "导出 / 导入设置…"),
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(8, 3, 8, 3),
-            Margin = new Padding(0, 0, 6, 0)
+            Anchor = AnchorStyles.Left,
+            Tag = "card",
+            Margin = Padding.Empty
         };
-        btnExportImport.Click += (_, _) => SettingsBackupService.ShowBackupDialog(form);
-
-        var btnChangelog = new Button
+        int brandIconPx = ThemePalette.Scale(form, 20);
+        var brandLogoBmp = TrayIconFactory.CreatePreviewBitmap(TrayIconStyle.ClassicM, TrayIconPowerVisualState.Smart, Math.Max(20, brandIconPx * 2), darkOverride: true);
+        disposables.Add(brandLogoBmp);
+        var picBrandLogo = new PictureBox
         {
-            Text = L.T("История версий…", "Changelog…", "更新日志…"),
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(8, 3, 8, 3),
-            Margin = new Padding(0)
+            Image = brandLogoBmp,
+            SizeMode = PictureBoxSizeMode.Zoom,
+            Size = new Size(brandIconPx, brandIconPx),
+            Margin = ThemePalette.ScalePadding(form, 0, 1, 7, 0),
+            BackColor = Color.Transparent
         };
-        btnChangelog.Click += (_, _) => AppChangelog.ShowDialog(form);
+        var lblBrand = new Label
+        {
+            Text = L.T($"MagicTray v{appVer} — от beskrov", $"MagicTray v{appVer} — by beskrov", $"MagicTray v{appVer} — beskrov 开发"),
+            Font = ThemePalette.BoldFont,
+            Tag = "accent",
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 0)
+        };
+        linkTip.SetToolTip(lblBrand, EasterEggForm.GetScatteredClue(1));
+        brandRow.Controls.AddRange([picBrandLogo, lblBrand]);
 
-        var batButtons = new FlowLayoutPanel
+        var batRow = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Margin = new Padding(0, 0, 0, 6)
+            Anchor = AnchorStyles.Left,
+            Tag = "card",
+            Margin = Padding.Empty
         };
-        batButtons.Controls.AddRange(new Control[] { btnReport, btnDiag, btnExportImport, btnChangelog });
-
-        var themeRow = new FlowLayoutPanel
+        string healthTag = health.HasValue
+            ? (health.Value.HealthPercent >= 85 ? "success" : health.Value.HealthPercent >= 70 ? "warning" : "danger")
+            : "muted";
+        var lblBatCompact = new Label
         {
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true,
+            Name = "lblHelpBatteryCompact",
+            Text = health.HasValue
+                ? FormatCompactBatteryHelpLine(health.Value.HealthPercent, health.Value.Cycles)
+                : L.T("🔋 Батарея: —", "🔋 Battery: —", "🔋 电池：—"),
+            Font = ThemePalette.BoldFont,
+            Tag = healthTag,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 4, 2, 0)
+        };
+        batRow.Controls.Add(lblBatCompact);
+
+        bool showCalibStar = health.HasValue && NeedsBatteryCalibrationStar(HardwareSettings.LastBatteryFullCalibrationUtc, DateTime.UtcNow);
+        if (showCalibStar)
+        {
+            var lblCalibStar = new Label
+            {
+                Name = "lblHelpBatteryCalibStar",
+                Text = "*",
+                Font = ThemePalette.BoldFont,
+                Tag = "warning",
+                AutoSize = true,
+                Cursor = Cursors.Help,
+                Margin = ThemePalette.ScalePadding(form, 0, 2, 6, 0)
+            };
+            linkTip.SetToolTip(lblCalibStar, L.T(
+                "Расчётный % здоровья: батарея давно не калибровалась (или дата неизвестна), значение может быть неточным.\nРаз в 2–3 месяца разрядите до ~15%, включите «Зарядить до 100% один раз» и подержите от сети ещё 20–30 мин.",
+                "Estimated health %: battery has not been calibrated recently (or date is unknown), so the reading may be inaccurate.\nEvery 2–3 months, discharge to ~15%, run \"Charge to 100% once\", and leave plugged in 20–30 min.",
+                "估算健康度 %：电池长时间未校准（或日期未知），数值可能存在偏差。\n建议每 2–3 个月放电至约 15%，运行“单次充至 100%”，充满后再插电 20–30 分钟。"));
+            batRow.Controls.Add(lblCalibStar);
+            linkTip.SetToolTip(lblBatCompact, L.T(
+                "Наведите на «*» для пояснения по калибровке батареи.",
+                "Hover over '*' for battery calibration details.",
+                "将鼠标悬停在“*”上查看电池校准说明。"));
+        }
+        else
+        {
+            lblBatCompact.Margin = ThemePalette.ScalePadding(form, 0, 4, 8, 0);
+        }
+
+        var btnBatCard = new Button
+        {
+            Name = "btnHelpBatteryCard",
+            Text = L.T("Карточка батареи…", "Battery card…", "电池详情…"),
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Margin = new Padding(0, 2, 0, 0)
+            Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3),
+            Margin = ThemePalette.ScalePadding(form, 4, 0, 0, 0)
         };
-        var lblTheme = new Label
+        btnBatCard.Click += (_, _) => BatteryCardDialog.Show(form);
+        linkTip.SetToolTip(btnBatCard, L.T(
+            "Подробный паспорт батареи, график износа и отчёт Windows.",
+            "Detailed battery card, wear history, and Windows battery report.",
+            "详细电池档案、损耗曲线与 Windows 电池报告。"));
+        batRow.Controls.Add(btnBatCard);
+
+        // Компактный правый угол: Тема · Язык · Права администратора
+        var cornerRow = new FlowLayoutPanel
         {
-            Text = L.T("Тема оформления:", "Theme:", "界面主题："),
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
             AutoSize = true,
-            Margin = new Padding(0, 4, 8, 0)
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.Right,
+            Tag = "card",
+            Margin = ThemePalette.ScalePadding(form, 12, 0, 0, 0)
         };
-        var cmbTheme = new ComboBox
+
+        Action? refreshCustomHelpColors = null;
+        string ThemeButtonGlyph() => ThemePalette.Mode switch
         {
-            DropDownStyle = ComboBoxStyle.DropDownList
+            AppThemeMode.Light => "☀",
+            AppThemeMode.Dark => "☾",
+            _ => "◐"
         };
-        cmbTheme.Items.AddRange(new object[]
+        var btnTheme = new Button
         {
-            L.T("Как в системе (Авто)", "System (Auto)", "跟随系统（自动）"),
-            L.T("Светлая", "Light", "浅色"),
-            L.T("Тёмная", "Dark", "深色")
-        });
-        cmbTheme.Width = ThemePalette.MeasureComboWidth(cmbTheme, form, 190);
-        cmbTheme.SelectedIndex = (int)ThemePalette.Mode;
-        cmbTheme.SelectedIndexChanged += (_, _) =>
+            Name = "btnHelpTheme",
+            Text = ThemeButtonGlyph(),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(form, 6, 2, 6, 2),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 4, 0),
+            Cursor = Cursors.Hand
+        };
+        var themeMenu = new ContextMenuStrip();
+        disposables.Add(themeMenu);
+        void AddThemeChoice(string label, AppThemeMode mode)
         {
-            if (cmbTheme.SelectedIndex is >= 0 and <= 2)
+            var item = new ToolStripMenuItem(label) { Checked = ThemePalette.Mode == mode };
+            item.Click += (_, _) =>
             {
-                ThemePalette.Mode = (AppThemeMode)cmbTheme.SelectedIndex;
+                ThemePalette.Mode = mode;
+                btnTheme.Text = ThemeButtonGlyph();
+                foreach (ToolStripMenuItem mi in themeMenu.Items)
+                    mi.Checked = mi == item;
                 ThemePalette.Apply(form);
+                refreshCustomHelpColors?.Invoke();
                 TrayCommandPopup.RefreshThemeIfOpen();
-            }
+            };
+            themeMenu.Items.Add(item);
+        }
+        AddThemeChoice(L.T("Как в системе (Авто)", "System (Auto)", "跟随系统（自动）"), AppThemeMode.Auto);
+        AddThemeChoice(L.T("Светлая", "Light", "浅色"), AppThemeMode.Light);
+        AddThemeChoice(L.T("Тёмная", "Dark", "深色"), AppThemeMode.Dark);
+        btnTheme.Click += (_, _) =>
+        {
+            for (int ti = 0; ti < themeMenu.Items.Count; ti++)
+                ((ToolStripMenuItem)themeMenu.Items[ti]).Checked = (int)ThemePalette.Mode == ti;
+            themeMenu.Show(btnTheme, new Point(0, btnTheme.Height));
         };
+        linkTip.SetToolTip(btnTheme, L.T("Тема оформления (Авто / Светлая / Тёмная)", "Theme (Auto / Light / Dark)", "界面主题（自动 / 浅色 / 深色）"));
 
         var btnLang = new Button
         {
+            Name = "btnHelpLang",
             Text = L.Current switch
             {
                 AppLanguage.Russian => "🌐 RU",
@@ -2467,11 +2714,10 @@ internal static class ExtendedTools
             Font = ThemePalette.SmallFont,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = ThemePalette.ScalePadding(form, 5, 1, 5, 1),
-            Margin = ThemePalette.ScalePadding(form, 8, 1, 0, 0),
+            Padding = ThemePalette.ScalePadding(form, 6, 2, 6, 2),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 4, 0),
             Cursor = Cursors.Hand
         };
-
         var langMenu = new ContextMenuStrip();
         disposables.Add(langMenu);
         void AddLangChoice(string label, string code)
@@ -2508,25 +2754,29 @@ internal static class ExtendedTools
         AddLangChoice("English (EN)", "en");
         AddLangChoice("中文 (ZH)", "zh");
         btnLang.Click += (_, _) => langMenu.Show(btnLang, new Point(0, btnLang.Height));
+        linkTip.SetToolTip(btnLang, L.T(
+            "Сменить язык интерфейса (Авто / RU / EN / 中文)",
+            "Switch interface language (Auto / RU / EN / 中文)",
+            "切换界面语言（自动 / RU / EN / 中文）"));
 
-        themeRow.Controls.AddRange(new Control[] { lblTheme, cmbTheme, btnLang });
-
-        var cbElevatedStartup = new CheckBox
+        bool elevatedTaskActive = !AppPaths.IsPortable && HardwareSettings.ElevatedStartupTaskEnabled && StartupManager.IsElevatedStartupTaskInstalled();
+        var btnElevated = new Button
         {
-            Text = L.T(
-                "Запускать MagicTray с правами администратора без UAC (через Планировщик)",
-                "Start MagicTray as Administrator without UAC (via Task Scheduler)",
-                "通过计划任务以管理员身份开机自启（免 UAC 弹窗）"),
-            Checked = HardwareSettings.ElevatedStartupTaskEnabled && StartupManager.IsElevatedStartupTaskInstalled(),
-            AutoSize = true,
-            MaximumSize = new Size(ThemePalette.Scale(form, 520), 0),
+            Name = "btnHelpElevated",
+            Text = elevatedTaskActive ? "🛡✓" : "🛡",
+            Tag = elevatedTaskActive ? "primary" : null,
             Font = ThemePalette.SmallFont,
-            Margin = ThemePalette.ScalePadding(form, 0, 4, 0, 2)
+            Enabled = !AppPaths.IsPortable,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(form, 6, 2, 6, 2),
+            Margin = Padding.Empty,
+            Cursor = Cursors.Hand
         };
-        cbElevatedStartup.Click += async (_, _) =>
+        btnElevated.Click += async (_, _) =>
         {
-            bool target = cbElevatedStartup.Checked;
-            cbElevatedStartup.Enabled = false;
+            bool target = !elevatedTaskActive;
+            btnElevated.Enabled = false;
             try
             {
                 bool ok = false;
@@ -2538,49 +2788,50 @@ internal static class ExtendedTools
                     () => ok = true);
                 if (ok)
                 {
+                    elevatedTaskActive = target;
                     HardwareSettings.ElevatedStartupTaskEnabled = target;
+                    btnElevated.Text = target ? "🛡✓" : "🛡";
+                    btnElevated.Tag = target ? "primary" : null;
+                    ThemePalette.Apply(btnElevated);
                     Notify(target
                         ? L.T("Автозапуск без UAC через Планировщик включён.", "Elevated startup without UAC enabled.", "已开启管理员免 UAC 开机自启。")
                         : L.T("Повышенный автозапуск через Планировщик отключён.", "Elevated startup task disabled.", "已关闭管理员开机自启任务。"));
                 }
-                else
-                {
-                    cbElevatedStartup.Checked = !target;
-                }
             }
             finally
             {
-                if (!cbElevatedStartup.IsDisposed)
-                    cbElevatedStartup.Enabled = true;
+                if (!btnElevated.IsDisposed)
+                    btnElevated.Enabled = !AppPaths.IsPortable;
             }
         };
+        linkTip.SetToolTip(btnElevated, AppPaths.IsPortable
+            ? StartupManager.PortableStartupBlockedMessage
+            : L.T(
+                "Запуск MagicTray с правами администратора без UAC (через Планировщик).\nМинус Windows: нельзя перетаскивать файлы мышкой (Drag-and-Drop) из обычного Проводника в окна программы; сторонние ссылки и приложения из хоткеев запускаются с обычными правами.",
+                "Start MagicTray as Administrator without UAC (via Task Scheduler).\nWindows limitation: drag-and-drop from standard Explorer into elevated windows is blocked; external URLs and hotkey apps still launch non-elevated.",
+                "通过计划任务以管理员身份开机自启（免 UAC 弹窗）。\nWindows 限制：无法从普通资源管理器向提权窗口拖拽文件；快捷键启动的外部链接与程序仍以普通权限运行。"));
 
-        var batControlList = new List<Control>();
-        if (lblBatHealth is not null)
-            batControlList.Add(lblBatHealth);
-        batControlList.Add(lblBat);
-        if (lblBatCalibTip is not null)
-            batControlList.Add(lblBatCalibTip);
-        batControlList.Add(batButtons);
-        batControlList.Add(cbDiagAdmin);
-        batControlList.Add(themeRow);
-        batControlList.Add(cbElevatedStartup);
-        var grpBat = MakeGroup(L.T("Состояние аккумулятора, тема и настройки", "Battery, Theme & Settings", "电池、主题与设置"), [.. batControlList]);
+        cornerRow.Controls.AddRange([btnTheme, btnLang, btnElevated]);
+        topHeaderRow.Controls.Add(brandRow, 0, 0);
+        topHeaderRow.Controls.Add(cornerRow, 1, 0);
+        topCardRows.Controls.Add(topHeaderRow, 0, 0);
+        topCardRows.Controls.Add(batRow, 0, 1);
+        topStripCard.Controls.Add(topCardRows);
 
-        var linkTip = new ToolTip();
-        disposables.Add(linkTip);
-        linkTip.SetToolTip(btnLang, L.T(
-            "Сменить язык интерфейса (Авто / RU / EN / 中文)",
-            "Switch interface language (Auto / RU / EN / 中文)",
-            "切换界面语言（自动 / RU / EN / 中文）"));
-        linkTip.SetToolTip(cbElevatedStartup, L.T(
-            "Включает старт MagicTray с правами администратора через Планировщик заданий (0 окон UAC).\nМинус Windows: нельзя перетаскивать файлы мышкой (Drag-and-Drop) из обычного Проводника в окна программы; сторонние ссылки и приложения из хоткеев запускаются с обычными правами.",
-            "Starts MagicTray elevated via Task Scheduler (0 UAC prompts).\nWindows limitation: drag-and-drop from standard Explorer into elevated windows is blocked; external URLs and hotkey apps still launch non-elevated.",
-            "通过计划任务在开机时以管理员权限启动（零 UAC 弹窗）。\nWindows 限制：无法从普通资源管理器向提权窗口拖拽文件；快捷键启动的外部链接与程序仍以普通权限运行。"));
-        linkTip.SetToolTip(cbDiagAdmin, L.T(
-            "Если отмечено: дополнительно опросит живые датчики HONOR BIOS/WMI, статус фоновой задачи планировщика и службы NVIDIA (потребуется UAC, если программа запущена без прав администратора). Без галочки собирает только безопасные данные, доступные обычному пользователю.",
-            "Checked: also queries live HONOR BIOS/WMI sensors, scheduled task health, and NVIDIA service status (prompts UAC if running non-elevated). Unchecked: reads standard non-admin diagnostics only.",
-            "勾选后将额外查询实时 HONOR BIOS/WMI 传感器、后台计划任务与 NVIDIA 服务状态（若当前未提权将弹出 UAC）；取消勾选仅收集普通用户权限可见的诊断数据。"));
+        ContextMenuStrip CreateCopyUrlMenu(string url)
+        {
+            var ctx = new ContextMenuStrip();
+            disposables.Add(ctx);
+            ctx.Items.Add(L.T("Копировать ссылку", "Copy link", "复制链接"), null, (_, _) =>
+            {
+                if (ThemePalette.TrySetClipboardText(url))
+                    Notify(L.T("Ссылка скопирована в буфер обмена.", "Link copied to clipboard.", "链接已复制到剪贴板。"));
+                else
+                    Notify(L.T("Не удалось скопировать: буфер обмена занят.", "Clipboard is busy — could not copy.", "剪贴板被占用，无法复制。"));
+            });
+            return ctx;
+        }
+
         LinkLabel MakeLink(string text, string url, Padding margin, Color? customColor = null)
         {
             var lnk = new LinkLabel
@@ -2601,98 +2852,220 @@ internal static class ExtendedTools
                 if (e.Button == MouseButtons.Left)
                     OpenUrl(url);
             };
-            var ctx = new ContextMenuStrip();
-            disposables.Add(ctx);
-            ctx.Items.Add(L.T("Копировать ссылку", "Copy link", "复制链接"), null, (_, _) =>
-            {
-                try
-                {
-                    Clipboard.SetText(url);
-                    Notify(L.T("Ссылка скопирована в буфер обмена.", "Link copied to clipboard.", "链接已复制到剪贴板。"));
-                }
-                catch { }
-            });
-            lnk.ContextMenuStrip = ctx;
+            lnk.ContextMenuStrip = CreateCopyUrlMenu(url);
             linkTip.SetToolTip(lnk, $"{url}\n({L.T("ПКМ — скопировать ссылку", "Right-click to copy", "右键复制链接")})");
             return lnk;
         }
 
-        var lnk4pda = MakeLink(
-            L.T("Пост с информацией о ноутбуках Honor на 4PDA", "Honor laptops guide on 4PDA", "4PDA 上的 Honor 笔记本指南"),
-            "https://4pda.to/forum/index.php?showtopic=1110319&view=findpost&p=138779011",
-            new Padding(0));
-
-        var appVer = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.1";
-        var brandFont = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-        disposables.Add(brandFont);
-        var lblBrand = new Label
+        // --- Карточка 2: О проекте, контакты (сетка 2×2) + утилиты ---
+        var contactsGrid = new TableLayoutPanel
         {
-            Text = L.T($"MagicTray v{appVer} — утилита от beskrov", $"MagicTray v{appVer} — utility by beskrov", $"MagicTray v{appVer} — beskrov 开发的工具"),
-            Font = brandFont,
-            Tag = "accent",
+            ColumnCount = 2,
+            RowCount = 2,
             AutoSize = true,
-            Margin = new Padding(0, 2, 0, 6)
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Tag = "card",
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
         };
-        linkTip.SetToolTip(lblBrand, EasterEggForm.GetScatteredClue(1));
+        contactsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        contactsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        var lnkGitHub = MakeLink("GitHub: github.com/Beskrov/MagicTray", "https://github.com/Beskrov/MagicTray", new Padding(0, 0, 0, 2));
-        var lblGitHubStars = new Label
-        {
-            Text = L.T(
-                "★ По желанию: поставьте проекту звезду на GitHub — это бесплатно и помогает получить цифровую подпись, чтобы убрать окно предупреждения SmartScreen.",
-                "★ Optional: star the project on GitHub — it's free and helps us obtain a code-signing certificate to remove the SmartScreen warning.",
-                "★ 可选：请在 GitHub 上为项目点 Star——免费，并有助于申请代码签名证书、消除 SmartScreen 警告窗口。"),
-            Font = ThemePalette.SmallFont,
-            Tag = "muted",
-            AutoSize = true,
-            MaximumSize = new Size(ThemePalette.Scale(form, 340), 0),
-            Margin = new Padding(0, 0, 0, 6)
-        };
-        var lnkTg = MakeLink("Telegram: @beskrov", "https://t.me/beskrov", new Padding(0, 0, 0, 4));
+        var lnkGitHub = MakeLink("GitHub: github.com/Beskrov/MagicTray", "https://github.com/Beskrov/MagicTray", ThemePalette.ScalePadding(form, 0, 0, 22, 5));
+        var lnkTg = MakeLink("Telegram: @beskrov", "https://t.me/beskrov", ThemePalette.ScalePadding(form, 0, 0, 0, 5));
         var lnkMail = MakeLink(
             L.T("Почта: frozencorehc24@gmail.com", "Email: frozencorehc24@gmail.com", "邮箱：frozencorehc24@gmail.com"),
             "mailto:frozencorehc24@gmail.com",
-            new Padding(0, 0, 0, 8));
+            ThemePalette.ScalePadding(form, 0, 0, 22, 2));
+        var lnk4pda = MakeLink(
+            L.T("Пост о ноутбуках Honor на 4PDA", "Honor laptops guide on 4PDA", "4PDA 上的 Honor 笔记本指南"),
+            "https://4pda.to/forum/index.php?showtopic=1110319&view=findpost&p=138779011",
+            ThemePalette.ScalePadding(form, 0, 0, 0, 2));
+        contactsGrid.Controls.Add(lnkGitHub, 0, 0);
+        contactsGrid.Controls.Add(lnkTg, 1, 0);
+        contactsGrid.Controls.Add(lnkMail, 0, 1);
+        contactsGrid.Controls.Add(lnk4pda, 1, 1);
 
-        var warmAccent = Color.FromArgb(230, 126, 34);
-        var lnkCloudTips = MakeLink(
-            L.T("♥ Поддержать проект (РФ / СБП — CloudTips)", "♥ Support the project (RU / SBP — CloudTips)", "♥ 支持项目（俄罗斯 — CloudTips）"),
-            "https://pay.cloudtips.ru/p/09ab6461",
-            new Padding(0, 2, 0, 4),
-            warmAccent);
+        var lblGitHubStars = new Label
+        {
+            Text = L.T(
+                "★ Поставьте MagicTray звезду на GitHub — это бесплатно и помогает развитию проекта.",
+                "★ Star MagicTray on GitHub — it's free and helps the project grow.",
+                "★ 在 GitHub 上为 MagicTray 点 Star —— 免费且有助于项目持续发展。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 560), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 2, 0, 8)
+        };
 
-        var lnkTribute = MakeLink(
-            L.T("♥ Поддержать проект (Telegram Tribute)", "♥ Support the project (Telegram Tribute)", "♥ 支持项目（Telegram Tribute）"),
-            "https://t.me/tribute/app?startapp=dViY",
-            new Padding(0, 0, 0, 4),
-            warmAccent);
+        var contactsSep = new Panel
+        {
+            Tag = "keep-color",
+            Height = 1,
+            Width = ThemePalette.Scale(form, 560),
+            BackColor = ThemePalette.Current.Border,
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
+        };
 
-        var lnkTributeWeb = MakeLink(
-            L.T("♥ Поддержать проект (Tribute Web — браузер)", "♥ Support the project (Tribute Web — browser)", "♥ 支持项目（Tribute 网页版）"),
-            "https://web.tribute.tg/d/ViY",
-            new Padding(0, 0, 0, 8),
-            warmAccent);
+        var utilRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Tag = "card",
+            Margin = Padding.Empty
+        };
+        var btnChangelog = new Button
+        {
+            Name = "btnHelpChangelog",
+            Text = L.T("История версий…", "Changelog…", "更新日志…"),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 2)
+        };
+        btnChangelog.Click += (_, _) => AppChangelog.ShowDialog(form);
 
-        var leftLinks = new FlowLayoutPanel
+        var btnDiag = new Button
+        {
+            Name = "btnHelpCopyDiagnostics",
+            Text = L.T("Скопировать диагностику", "Copy diagnostics", "复制诊断信息"),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 10, 2)
+        };
+        var cbDiagAdmin = new CheckBox
+        {
+            Name = "cbHelpDiagAdmin",
+            Text = L.T("С правами админа", "As Administrator", "管理员权限"),
+            Checked = IsAdmin(),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 5, 0, 2)
+        };
+        btnDiag.Click += async (_, _) =>
+        {
+            btnDiag.Enabled = false;
+            try
+            {
+                await SettingsBackupService.CopyDiagnosticsToClipboardAsync(form, includeAdminData: cbDiagAdmin.Checked);
+            }
+            finally
+            {
+                if (!btnDiag.IsDisposed)
+                    btnDiag.Enabled = true;
+            }
+        };
+        linkTip.SetToolTip(cbDiagAdmin, L.T(
+            "Дополнительно опросит живые датчики BIOS, задачу планировщика и статус NVIDIA.\nЗапросит UAC, если MagicTray запущен без прав администратора.",
+            "Also queries live BIOS sensors, scheduled task health, and NVIDIA service status.\nPrompts UAC if MagicTray is running without administrator rights.",
+            "额外查询实时 BIOS 传感器、计划任务与 NVIDIA 服务状态。\n若当前未提权将弹出 UAC。"));
+        utilRow.Controls.AddRange([btnChangelog, btnDiag, cbDiagAdmin]);
+
+        var grpContacts = MakeGroup(
+            L.T("О проекте и контакты (ПКМ — копировать ссылку)", "About & Contacts (right-click to copy link)", "关于与联系（右键复制链接）"),
+            contactsGrid,
+            lblGitHubStars,
+            contactsSep,
+            utilRow);
+
+        // --- Карточка 3: Поддержать проект (сразу вся видна, с тёплым акцентом, кнопками + ПКМ и крупным чётким QR) ---
+        var supportCard = new Panel
+        {
+            Tag = "card",
+            BorderStyle = BorderStyle.None,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            Padding = ThemePalette.ScalePadding(form, 16, 12, 16, 12),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
+        };
+        var supportLayout = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            RowCount = 1,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Tag = "card",
+            Margin = Padding.Empty
+        };
+        supportLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        supportLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var supportLeft = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Margin = new Padding(0, 0, 14, 0)
+            Anchor = AnchorStyles.Left | AnchorStyles.Top,
+            Tag = "card",
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 18, 0)
         };
-        leftLinks.Controls.AddRange(new Control[] { lblBrand, lnkGitHub, lblGitHubStars, lnkTg, lnkMail, lnkCloudTips, lnkTribute, lnkTributeWeb, lnk4pda });
+        var lblSupportTitle = new Label
+        {
+            Text = L.T("♥ Поддержать проект", "♥ Support the project", "♥ 支持项目"),
+            Font = ThemePalette.BoldFont,
+            Tag = "keep-color",
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+        };
+        var lblSupportNote = new Label
+        {
+            Text = L.T(
+                "MagicTray полностью бесплатен и без рекламы — любая поддержка помогает развитию. ПКМ по кнопке или QR копирует ссылку.",
+                "MagicTray is completely free and ad-free — any support helps development. Right-click any button or the QR to copy the link.",
+                "MagicTray 完全免费且无广告——您的支持将助力持续更新。右键任意按钮或二维码可复制链接。"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(ThemePalette.Scale(form, 370), 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 10)
+        };
 
-        var linksRow = new FlowLayoutPanel
+        var supportButtons = new List<Button>(3);
+        Button MakeSupportBtn(string text, string url)
+        {
+            var b = new Button
+            {
+                Text = text,
+                Tag = "keep-color",
+                FlatStyle = FlatStyle.Flat,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Cursor = Cursors.Hand,
+                Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4),
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 6)
+            };
+            b.Click += (_, _) => OpenUrl(url);
+            b.ContextMenuStrip = CreateCopyUrlMenu(url);
+            linkTip.SetToolTip(b, $"{url}\n({L.T("ЛКМ — открыть · ПКМ — скопировать ссылку", "Click to open · Right-click to copy", "左键打开 · 右键复制链接")})");
+            supportButtons.Add(b);
+            return b;
+        }
+
+        var supportBtnFlow = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
+            WrapContents = true,
             AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MaximumSize = new Size(ThemePalette.Scale(form, 380), 0),
+            Tag = "card",
+            Margin = Padding.Empty
         };
-        linksRow.Controls.Add(leftLinks);
+        supportBtnFlow.Controls.AddRange([
+            MakeSupportBtn(L.T("♥ CloudTips (РФ / СБП)", "♥ CloudTips (RU / SBP)", "♥ CloudTips（俄罗斯）"), "https://pay.cloudtips.ru/p/09ab6461"),
+            MakeSupportBtn(L.T("♥ Telegram Tribute", "♥ Telegram Tribute", "♥ Telegram Tribute"), "https://t.me/tribute/app?startapp=dViY"),
+            MakeSupportBtn(L.T("♥ Tribute Web", "♥ Tribute Web", "♥ Tribute 网页版"), "https://web.tribute.tg/d/ViY")
+        ]);
+        supportLeft.Controls.AddRange([lblSupportTitle, lblSupportNote, supportBtnFlow]);
+        supportLayout.Controls.Add(supportLeft, 0, 0);
 
         var qrInfo = ResolveDonationQrInfo(L.Current);
+        CrispQrPictureBox? picQrRef = null;
         var asm = Assembly.GetExecutingAssembly();
         var qrRes = asm.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith(qrInfo.ResourceFileName, StringComparison.OrdinalIgnoreCase));
         if (qrRes is not null)
@@ -2707,31 +3080,55 @@ internal static class ExtendedTools
                     WrapContents = false,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    Margin = new Padding(4, 2, 0, 0)
+                    Anchor = AnchorStyles.Right | AnchorStyles.Top,
+                    Tag = "card",
+                    Margin = Padding.Empty
                 };
                 var picQr = new CrispQrPictureBox
                 {
                     Image = new Bitmap(tmpImg),
-                    Size = ThemePalette.ScaleSize(form, 148, 148),
+                    Size = ThemePalette.ScaleSize(form, 144, 144),
                     Cursor = Cursors.Hand,
                     Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
                 };
+                picQrRef = picQr;
                 picQr.Click += (_, _) => OpenUrl(qrInfo.Url);
+                picQr.ContextMenuStrip = CreateCopyUrlMenu(qrInfo.Url);
+                linkTip.SetToolTip(picQr, $"{qrInfo.Url}\n({L.T("ЛКМ — открыть · ПКМ — скопировать ссылку", "Click to open · Right-click to copy", "左键打开 · 右键复制链接")})");
                 form.FormClosed += (_, _) => { picQr.Image?.Dispose(); picQr.Image = null; };
                 var lblQr = new Label
                 {
                     Text = qrInfo.Caption,
+                    Font = ThemePalette.SmallFont,
                     AutoSize = true,
                     Tag = "muted",
-                    Margin = new Padding(6, 0, 0, 0)
+                    Margin = ThemePalette.ScalePadding(form, 4, 0, 0, 0)
                 };
                 qrPanel.Controls.Add(picQr);
                 qrPanel.Controls.Add(lblQr);
-                linksRow.Controls.Add(qrPanel);
+                supportLayout.Controls.Add(qrPanel, 1, 0);
             }
         }
+        supportCard.Controls.Add(supportLayout);
 
-        var grpLinks = MakeGroup(L.T("О проекте, контакты и поддержка (ПКМ — копировать ссылку)", "About, Contacts & Support (right-click to copy link)", "关于、联系与支持（右键复制链接）"), linksRow);
+        refreshCustomHelpColors = () =>
+        {
+            var p = ThemePalette.Current;
+            Color warmText = p.IsDark ? Color.FromArgb(251, 191, 36) : Color.FromArgb(194, 65, 12);
+            Color warmBorder = p.IsDark ? Color.FromArgb(120, 82, 34) : Color.FromArgb(243, 194, 128);
+            Color warmBtnBg = p.IsDark ? Color.FromArgb(44, 37, 29) : Color.FromArgb(255, 247, 237);
+            Color warmBtnHover = p.IsDark ? Color.FromArgb(62, 50, 36) : Color.FromArgb(254, 235, 209);
+            contactsSep.BackColor = p.Border;
+            lblSupportTitle.ForeColor = warmText;
+            foreach (var b in supportButtons)
+            {
+                b.ForeColor = warmText;
+                b.BackColor = warmBtnBg;
+                b.FlatAppearance.BorderSize = 1;
+                b.FlatAppearance.BorderColor = warmBorder;
+                b.FlatAppearance.MouseOverBackColor = warmBtnHover;
+            }
+        };
 
         var footerPanel = new TableLayoutPanel
         {
@@ -2764,7 +3161,7 @@ internal static class ExtendedTools
         var levers = new RetroLeverControl[8];
         var latchBtn = new RetroLatchButton
         {
-            Margin = new Padding(4, 0, 0, 0),
+            Margin = ThemePalette.ScalePadding(form, 4, 0, 0, 0),
             Stage = puzzleUnlocked ? 3 : 0
         };
 
@@ -2791,7 +3188,7 @@ internal static class ExtendedTools
         {
             int idx = i;
             int rightGap = i == 3 ? 7 : 2; // Визуальное деление 8-битного регистра на 4 + 4.
-            var lever = new RetroLeverControl { Margin = new Padding(0, 0, rightGap, 0) };
+            var lever = new RetroLeverControl { Margin = ThemePalette.ScalePadding(form, 0, 0, rightGap, 0) };
             lever.Toggled += (_, _) =>
             {
                 if (latchBusy)
@@ -2917,7 +3314,7 @@ internal static class ExtendedTools
             Tag = "primary",
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(16, 4, 16, 4),
+            Padding = ThemePalette.ScalePadding(form, 16, 4, 16, 4),
             Anchor = AnchorStyles.Right,
             Margin = new Padding(0),
             DialogResult = DialogResult.OK
@@ -2927,13 +3324,45 @@ internal static class ExtendedTools
         footerPanel.Controls.Add(leverPanel, 0, 0);
         footerPanel.Controls.Add(btnClose, 1, 0);
 
-        root.Controls.Add(grpBat, 0, 0);
-        root.Controls.Add(grpLinks, 0, 1);
-        root.Controls.Add(footerPanel, 0, 2);
+        root.Controls.Add(topStripCard, 0, 0);
+        root.Controls.Add(grpContacts, 0, 1);
+        root.Controls.Add(supportCard, 0, 2);
+        root.Controls.Add(footerPanel, 0, 3);
 
         form.Controls.Add(root);
         form.AcceptButton = btnClose;
         form.CancelButton = btnClose;
+        form.DpiChanged += (_, _) =>
+        {
+            form.Padding = ThemePalette.ScalePadding(form, 16);
+            topStripCard.Padding = ThemePalette.ScalePadding(form, 14, 10, 14, 10);
+            int nextLogoPx = ThemePalette.Scale(form, 20);
+            picBrandLogo.Size = new Size(nextLogoPx, nextLogoPx);
+            lblGitHubStars.MaximumSize = new Size(ThemePalette.Scale(form, 560), 0);
+            contactsSep.Width = ThemePalette.Scale(form, 560);
+            lblSupportNote.MaximumSize = new Size(ThemePalette.Scale(form, 370), 0);
+            supportBtnFlow.MaximumSize = new Size(ThemePalette.Scale(form, 380), 0);
+            if (picQrRef is { IsDisposed: false })
+                picQrRef.Size = ThemePalette.ScaleSize(form, 144, 144);
+            for (int k = 0; k < levers.Length; k++)
+            {
+                int rightGap = k == 3 ? 7 : 2;
+                levers[k].Margin = ThemePalette.ScalePadding(form, 0, 0, rightGap, 0);
+                levers[k].RefreshDpiScale();
+            }
+            latchBtn.Margin = ThemePalette.ScalePadding(form, 4, 0, 0, 0);
+            latchBtn.RefreshDpiScale();
+            btnClose.Padding = ThemePalette.ScalePadding(form, 16, 4, 16, 4);
+            ThemePalette.Apply(form);
+            refreshCustomHelpColors?.Invoke();
+            ThemePalette.EnsureFormFitsContent(form);
+            ThemePalette.ClampFormToWorkingArea(form);
+        };
+        form.Shown += (_, _) =>
+        {
+            ThemePalette.EnsureFormFitsContent(form);
+            ThemePalette.ClampFormToWorkingArea(form);
+        };
         form.FormClosed += (_, _) =>
         {
             if (ReferenceEquals(_infoAndHelpForm, form))
@@ -2945,6 +3374,7 @@ internal static class ExtendedTools
             ProcessEfficiency.TrimWorkingSet();
         };
         ThemePalette.Apply(form);
+        refreshCustomHelpColors?.Invoke();
         form.ResumeLayout(false);
         ThemePalette.ClampFormToWorkingArea(form);
         return form;
@@ -2965,7 +3395,7 @@ internal static class ExtendedTools
         StartupManager.LaunchNonElevated(url);
     }
 
-    private static void OpenWindowsBatteryReport()
+    internal static void OpenWindowsBatteryReport()
     {
         try
         {

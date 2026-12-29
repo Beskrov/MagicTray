@@ -9,11 +9,40 @@ namespace MagicTray;
 internal static class HwinfoSensorExportService
 {
     private const string HwinfoCustomRoot = @"Software\HWiNFO64\Sensors\Custom\MagicTray";
+    private static volatile bool _pausedByBatterySaver;
+
+    internal static bool IsPausedByBatterySaver => _pausedByBatterySaver;
+
+    internal static bool ShouldExport(bool featureEnabled, bool safeModeAllowed, bool pausedByBatterySaver, bool isPortable = false)
+        => featureEnabled && safeModeAllowed && !pausedByBatterySaver && !isPortable;
+
+    internal static bool PauseForBatterySaver(bool? featureEnabledOverride = null)
+    {
+        bool enabled = featureEnabledOverride ?? HardwareSettings.ExperimentalHwinfoExportEnabled;
+        if (!enabled || _pausedByBatterySaver)
+            return false;
+        _pausedByBatterySaver = true;
+        return true;
+    }
+
+    internal static bool ResumeFromBatterySaver()
+    {
+        if (!_pausedByBatterySaver)
+            return false;
+        _pausedByBatterySaver = false;
+        return true;
+    }
 
     internal static void ExportIfEnabled(string subKeyOverride = HwinfoCustomRoot)
     {
-        if (!HardwareSettings.ExperimentalHwinfoExportEnabled || !SafeModePolicy.IsFeatureAllowed(SafeModeFeature.HwinfoExport))
+        if (!ShouldExport(
+            HardwareSettings.ExperimentalHwinfoExportEnabled,
+            SafeModePolicy.IsFeatureAllowed(SafeModeFeature.HwinfoExport),
+            _pausedByBatterySaver,
+            AppPaths.IsPortable))
+        {
             return;
+        }
 
         var snap = DiagnosticsService.CaptureHoverTelemetrySnapshot();
         var hasRaw = HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var rawSnap);

@@ -364,10 +364,16 @@ internal static partial class NativeMethods
     internal static readonly uint WmLaunchCircleSearch = RegisterWindowMessageW("MagicTray.LaunchCircleSearch");
     internal static readonly uint WmExitForElevation = RegisterWindowMessageW("MagicTray.ExitForElevation");
 
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    private const int AswfAny = -1;
+
     internal static void BroadcastActivateRunningInstance()
     {
         try
         {
+            _ = AllowSetForegroundWindow(AswfAny);
             if (WmActivateRunningInstance != 0)
                 _ = PostMessageW(new IntPtr(0xFFFF), WmActivateRunningInstance, IntPtr.Zero, IntPtr.Zero);
         }
@@ -378,6 +384,7 @@ internal static partial class NativeMethods
     {
         try
         {
+            _ = AllowSetForegroundWindow(AswfAny);
             if (WmLaunchCircleSearch != 0)
                 _ = PostMessageW(new IntPtr(0xFFFF), WmLaunchCircleSearch, IntPtr.Zero, IntPtr.Zero);
         }

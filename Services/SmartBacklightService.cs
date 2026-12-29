@@ -23,8 +23,65 @@ internal sealed class SmartBacklightService : IDisposable
         public uint dwTime;
     }
 
+    private const int WtsCurrentSession = -1;
+    private const int WtsSessionInfoExClass = 25;
+    private const int WtsSessionStateLocked = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WtsInfoExLevel1Prefix
+    {
+        public uint SessionId;
+        public int SessionState;
+        public int SessionFlags;
+        public long AlignmentAnchor;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WtsInfoExPrefix
+    {
+        public uint Level;
+        public WtsInfoExLevel1Prefix Level1;
+    }
+
     [DllImport("user32.dll")]
     private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WTSQuerySessionInformationW(
+        IntPtr hServer,
+        int sessionId,
+        int wtsInfoClass,
+        out IntPtr ppBuffer,
+        out uint pBytesReturned);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr pointer);
+
+    internal static bool IsCurrentSessionLocked()
+    {
+        IntPtr buffer = IntPtr.Zero;
+        try
+        {
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, WtsCurrentSession, WtsSessionInfoExClass, out buffer, out uint bytes)
+                || buffer == IntPtr.Zero
+                || bytes < Marshal.SizeOf<WtsInfoExPrefix>())
+                return false;
+
+            var info = Marshal.PtrToStructure<WtsInfoExPrefix>(buffer);
+            return info.Level == 1 && info.Level1.SessionFlags == WtsSessionStateLocked;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+            {
+                try { WTSFreeMemory(buffer); } catch { }
+            }
+        }
+    }
 
     private readonly System.Windows.Forms.Timer _timer;
     private readonly SemaphoreSlim _applyGate = new(1, 1);
@@ -32,12 +89,16 @@ internal sealed class SmartBacklightService : IDisposable
     private KeyboardBacklightLevel? _pendingTargetLevel;
     private KeyboardBacklightLevel? _activeTargetLevel;
     private bool _applyWorkerRunning;
+    private volatile bool _lastApplyFailureLogged;
     private readonly Action<int>? _suppressFirmwareBacklightFeedback;
+    private readonly Func<bool>? _onConstraintClearedForSchedule;
     private Point _lastMousePos;
     private long _lastActivityTick;
     private long _lastAlsCheckTick;
     private bool _turnedOffByIdle;
     private bool _turnedOffByLock;
+    private volatile bool _isSessionLocked;
+    private bool _wasLowBatteryBlocked;
     private bool _turnedOffByAls;
     private bool _manualOffPaused;
     private bool _loggedManualPauseBlock;
@@ -48,11 +109,19 @@ internal sealed class SmartBacklightService : IDisposable
     private volatile bool _isLidClosed;
     private bool _disposed;
 
-    internal SmartBacklightService(Action<int>? suppressFirmwareBacklightFeedback = null)
+    internal bool IsSessionLocked => _isSessionLocked;
+
+    internal SmartBacklightService(
+        Action<int>? suppressFirmwareBacklightFeedback = null,
+        Func<bool>? onConstraintClearedForSchedule = null)
     {
         _suppressFirmwareBacklightFeedback = suppressFirmwareBacklightFeedback;
+        _onConstraintClearedForSchedule = onConstraintClearedForSchedule;
         if (HardwareSettings.KeyboardBacklight is { } cur and not KeyboardBacklightLevel.Off)
             _lastActiveLevel = cur;
+        _isSessionLocked = IsCurrentSessionLocked();
+        if (_isSessionLocked && HardwareSettings.SmartBacklightOffOnLock)
+            _turnedOffByLock = true;
         _lastMousePos = Control.MousePosition;
         _lastActivityTick = Environment.TickCount64;
         _timer = new System.Windows.Forms.Timer { Interval = 1_000 };
@@ -294,27 +363,47 @@ internal sealed class SmartBacklightService : IDisposable
 
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
     {
-        if (_disposed || !HardwareSettings.SmartBacklightOffOnLock)
+        if (_disposed)
             return;
 
         if (e.Reason == SessionSwitchReason.SessionLock)
         {
-            if (HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off)
+            _isSessionLocked = true;
+            if (HardwareSettings.SmartBacklightOffOnLock
+                && HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off)
             {
                 _turnedOffByLock = true;
                 _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
             }
         }
-        else if (e.Reason == SessionSwitchReason.SessionUnlock && _turnedOffByLock)
+        else if (e.Reason == SessionSwitchReason.SessionUnlock)
         {
+            bool wasLocked = _isSessionLocked || _turnedOffByLock;
+            _isSessionLocked = false;
             _turnedOffByLock = false;
+            if (!wasLocked || !HardwareSettings.SmartBacklightOffOnLock)
+                return;
+
             var ps = SystemInformation.PowerStatus;
             bool lowBat = ShouldTurnOffForLowBattery(
                 ps.PowerLineStatus == PowerLineStatus.Online,
                 (int)Math.Round(ps.BatteryLifePercent * 100f),
                 HardwareSettings.SmartBacklightOffLowBattery);
-            if (!HardwareSettings.BacklightScheduleEnabled
-                && ShouldAllowAutoWake(_isLidClosed, _manualOffPaused, false, lowBattery: lowBat, IsTooBrightForWake()))
+
+            if (HardwareSettings.BacklightScheduleEnabled)
+            {
+                if (!lowBat && !_isLidClosed)
+                {
+                    if (_onConstraintClearedForSchedule?.Invoke() == true)
+                        return;
+                }
+                else
+                {
+                    return;
+                }
+            }
+
+            if (ShouldAllowAutoWake(_isLidClosed, _manualOffPaused, false, lowBattery: lowBat, IsTooBrightForWake()))
             {
                 _ = ApplyLevelSilentlyAsync(PreferredActiveLevel());
             }
@@ -331,9 +420,17 @@ internal sealed class SmartBacklightService : IDisposable
 
         if (ShouldTurnOffForLowBattery(onAc, pct, HardwareSettings.SmartBacklightOffLowBattery))
         {
+            _wasLowBatteryBlocked = true;
             if (HardwareSettings.KeyboardBacklight is not null and not KeyboardBacklightLevel.Off)
                 _ = ApplyLevelSilentlyAsync(KeyboardBacklightLevel.Off);
             return;
+        }
+
+        if (_wasLowBatteryBlocked)
+        {
+            _wasLowBatteryBlocked = false;
+            if (HardwareSettings.BacklightScheduleEnabled)
+                _ = _onConstraintClearedForSchedule?.Invoke();
         }
 
         long now = Environment.TickCount64;
@@ -523,6 +620,7 @@ internal sealed class SmartBacklightService : IDisposable
 
                 if (applied)
                 {
+                    _lastApplyFailureLogged = false;
                     HardwareSettings.KeyboardBacklight = next;
                     if (next is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High)
                         _lastActiveLevel = next;
@@ -537,7 +635,11 @@ internal sealed class SmartBacklightService : IDisposable
                 }
                 else
                 {
-                    AppLog.Info($"SmartBacklight apply did not execute for {next} (scheduled task unavailable or non-elevated mismatch).");
+                    if (!_lastApplyFailureLogged)
+                    {
+                        _lastApplyFailureLogged = true;
+                        AppLog.Info($"SmartBacklight apply did not execute for {next} (scheduled task unavailable or non-elevated mismatch).");
+                    }
                 }
             }
         }

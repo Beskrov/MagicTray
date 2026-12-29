@@ -8,6 +8,12 @@ internal static class KeyboardBacklightMenu
 {
     internal static event Action? BacklightStateChanged;
 
+    private static Action<int>? _suppressFirmwareFeedback;
+    private static long _timeoutSyncSeq;
+
+    internal static void RegisterFirmwareFeedbackSuppressor(Action<int>? suppressor)
+        => _suppressFirmwareFeedback = suppressor;
+
     internal static void NotifyBacklightStateChanged() => BacklightStateChanged?.Invoke();
 
     private static readonly (KeyboardBacklightLevel Level, string Ru, string En, string Zh)[] Levels =
@@ -201,6 +207,8 @@ internal static class KeyboardBacklightMenu
         ushort hwSeconds = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
             HardwareSettings.KeyboardBacklightTimeout,
             HardwareSettings.SmartBacklightMouseWake);
+        // Suppress WMI echo (0x2B1..0x2B3) during programmatic write so rapid toggles/hotkeys never double-toast.
+        _suppressFirmwareFeedback?.Invoke(2500);
         return HardwareCommand.ApplyAsync(
             () => level == KeyboardBacklightLevel.Off
                 ? PrivilegedHardware.TryRunBacklightTaskAsync(level)
@@ -246,15 +254,25 @@ internal static class KeyboardBacklightMenu
         return applied;
     }
 
-    internal static async Task SyncHardwareTimeoutSilentlyAsync()
+    internal static async Task SyncHardwareTimeoutSilentlyAsync(int debounceMs = 0)
     {
         if (!HardwareCapabilities.Current.HasHonorWmi)
             return;
 
+        long mySeq = Interlocked.Increment(ref _timeoutSyncSeq);
+        if (debounceMs > 0)
+        {
+            await Task.Delay(debounceMs).ConfigureAwait(false);
+            if (mySeq != Interlocked.Read(ref _timeoutSyncSeq))
+                return;
+            if (HardwareSettings.KeyboardBacklight == KeyboardBacklightLevel.Off)
+                return;
+        }
+
         ushort configured = HardwareSettings.KeyboardBacklightTimeout;
         ushort hwSeconds = KeyboardBacklightController.ResolveHardwareTimeoutSeconds(
             configured, HardwareSettings.SmartBacklightMouseWake);
-        if (await PrivilegedHardware.TryRunBacklightTimeoutTaskAsync(hwSeconds, Elevation.Never))
+        if (await PrivilegedHardware.TryRunBacklightTimeoutTaskAsync(hwSeconds, Elevation.Never).ConfigureAwait(false))
             HardwareSettings.KeyboardBacklightTimeout = configured;
     }
 

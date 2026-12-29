@@ -12,6 +12,16 @@ internal static class AtomicFileWriter
 
     internal static string GetBackupPath(string path) => path + ".bak";
 
+    internal static void DeleteWithBackup(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        string fullPath = Path.GetFullPath(path);
+        string bakPath = GetBackupPath(fullPath);
+        try { if (File.Exists(fullPath)) File.Delete(fullPath); } catch { }
+        try { if (File.Exists(bakPath)) File.Delete(bakPath); } catch { }
+    }
+
     internal static void WriteAllTextAtomic(string path, string content)
     {
         if (string.IsNullOrWhiteSpace(path))

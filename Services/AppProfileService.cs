@@ -72,7 +72,34 @@ internal sealed class AppProfileService : IDisposable
     private bool _appliedTurbo;
     private GpuController.IntegratedGpuPowerMode? _savedIgpuMode;
     private bool _appliedIgpu;
+    private static long _manualRefreshChangeSerial;
+
+    internal static void NotifyManualRefreshRateSelected(int newHz)
+    {
+        if (newHz > 0)
+            Interlocked.Increment(ref _manualRefreshChangeSerial);
+    }
+
+    internal static bool ShouldRestoreRefreshRateAfterProfile(
+        bool appliedRefresh,
+        int savedRefreshHz,
+        int appliedTargetHz,
+        int currentHz,
+        long serialWhenApplied,
+        long currentManualSerial)
+    {
+        if (!appliedRefresh || savedRefreshHz <= 0)
+            return false;
+        if (currentManualSerial != serialWhenApplied)
+            return false;
+        if (appliedTargetHz > 0 && currentHz > 0 && Math.Abs(currentHz - appliedTargetHz) > 2)
+            return false;
+        return true;
+    }
+
     private int _savedRefreshRateHz;
+    private int _appliedRefreshTargetHz;
+    private long _appliedRefreshManualSerial;
     private bool _appliedRefresh;
     private ExtendedTools.DisplayColorPreset? _savedColorPreset;
     private string? _savedCustomColorProfile;
@@ -302,7 +329,7 @@ internal sealed class AppProfileService : IDisposable
 
     private void OnTimerTick(object? sender, EventArgs e)
     {
-        if (_disposed || !SessionContext.IsActiveConsoleSession()) return;
+        if (_disposed || !SessionContext.IsActiveConsoleSession() || BenchmarkGuard.IsActive) return;
 
         if ((GpuOverclockController.PendingOcResetOnWake || GpuOverclockController.PendingClockLimitResetOnWake)
             && GpuController.HasDiscreteGpu()
@@ -556,6 +583,7 @@ internal sealed class AppProfileService : IDisposable
         if (eff.RefreshRateHz != 0)
         {
             _appliedRefresh = true;
+            _appliedRefreshManualSerial = Interlocked.Read(ref _manualRefreshChangeSerial);
             int hz = eff.RefreshRateHz switch
             {
                 -1 => GpuController.SetDisplayRefreshRate(false),
@@ -563,6 +591,7 @@ internal sealed class AppProfileService : IDisposable
                 > 0 => GpuController.SetDisplayRefreshRateExact(eff.RefreshRateHz),
                 _ => 0
             };
+            _appliedRefreshTargetHz = hz;
             if (hz > 0)
                 appliedParts.Add($"{hz} Hz");
         }
@@ -675,11 +704,20 @@ internal sealed class AppProfileService : IDisposable
         }
         if (_appliedColor && !nextEff.ColorPreset.HasValue)
             RestoreSavedColorState();
-        if (_appliedRefresh && nextEff.RefreshRateHz == 0 && _savedRefreshRateHz > 0)
+        if (_appliedRefresh && nextEff.RefreshRateHz == 0)
         {
+            bool shouldRestore = ShouldRestoreRefreshRateAfterProfile(
+                _appliedRefresh,
+                _savedRefreshRateHz,
+                _appliedRefreshTargetHz,
+                GpuController.GetCurrentRefreshRate(),
+                _appliedRefreshManualSerial,
+                Interlocked.Read(ref _manualRefreshChangeSerial));
             int hz = _savedRefreshRateHz;
             _appliedRefresh = false;
-            GpuController.SetDisplayRefreshRateExact(hz);
+            _appliedRefreshTargetHz = 0;
+            if (shouldRestore)
+                GpuController.SetDisplayRefreshRateExact(hz);
         }
         if (_appliedIgpu && !nextEff.IgpuMode.HasValue && _savedIgpuMode.HasValue)
         {
@@ -788,7 +826,14 @@ internal sealed class AppProfileService : IDisposable
             // Откатываем те поля, которые возвращаемый системный профиль не переопределяет сам.
             if (_appliedColor && !targetSysProfile.ColorPreset.HasValue)
                 RestoreSavedColorState();
-            if (_appliedRefresh && targetSysProfile.RefreshRateHz == 0 && _savedRefreshRateHz > 0)
+            if (_appliedRefresh && targetSysProfile.RefreshRateHz == 0
+                && ShouldRestoreRefreshRateAfterProfile(
+                    _appliedRefresh,
+                    _savedRefreshRateHz,
+                    _appliedRefreshTargetHz,
+                    GpuController.GetCurrentRefreshRate(),
+                    _appliedRefreshManualSerial,
+                    Interlocked.Read(ref _manualRefreshChangeSerial)))
                 GpuController.SetDisplayRefreshRateExact(_savedRefreshRateHz);
             if (_appliedIgpu && !targetSysProfile.IgpuMode.HasValue && _savedIgpuMode.HasValue)
                 GpuController.ApplyIntegratedGpuPowerMode(_savedIgpuMode.Value, persist: false);
@@ -859,12 +904,21 @@ internal sealed class AppProfileService : IDisposable
             GpuController.ApplyIntegratedGpuPowerMode(restoreIgpu, persist: false);
         }
 
-        if (_appliedRefresh && _savedRefreshRateHz > 0)
+        if (_appliedRefresh)
         {
+            bool shouldRestore = ShouldRestoreRefreshRateAfterProfile(
+                _appliedRefresh,
+                _savedRefreshRateHz,
+                _appliedRefreshTargetHz,
+                GpuController.GetCurrentRefreshRate(),
+                _appliedRefreshManualSerial,
+                Interlocked.Read(ref _manualRefreshChangeSerial));
             int hz = _savedRefreshRateHz;
             _appliedRefresh = false;
             _savedRefreshRateHz = 0;
-            GpuController.SetDisplayRefreshRateExact(hz);
+            _appliedRefreshTargetHz = 0;
+            if (shouldRestore)
+                GpuController.SetDisplayRefreshRateExact(hz);
         }
 
         if (_appliedColor)

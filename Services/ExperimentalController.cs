@@ -242,6 +242,7 @@ internal static partial class ExperimentalController
     {
         try
         {
+            var oemEncoding = AppPaths.GetConsoleOemEncoding();
             using var p = Process.Start(new ProcessStartInfo(
                 Path.Combine(Environment.SystemDirectory, "powercfg.exe"),
                 arguments)
@@ -250,7 +251,8 @@ internal static partial class ExperimentalController
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.GetEncoding(866)
+                StandardOutputEncoding = oemEncoding,
+                StandardErrorEncoding = oemEncoding
             });
             if (p is null)
                 return string.Empty;

@@ -50,6 +50,8 @@ internal static class PrivilegedHardware
 
     // Кэшируем проверку регистрации задачи и сбрасываем при сбое запуска.
     private static volatile bool _tasksVerified;
+    private static volatile string? _lastMismatchLog;
+    private static volatile string? _lastNoResultArgLogged;
 
     internal static string BuildTaskNameForSid(string? userSid)
     {
@@ -76,10 +78,19 @@ internal static class PrivilegedHardware
         }
     }
 
+    internal static bool IsTaskRegistrationBlockedByPortableMode(bool? isPortableOverride = null)
+        => isPortableOverride ?? AppPaths.IsPortable;
+
     internal static void EnsureRegistered()
     {
+        if (IsTaskRegistrationBlockedByPortableMode())
+        {
+            AppLog.Info("PrivilegedHardware.EnsureRegistered skipped in portable mode.");
+            return;
+        }
+
         string exePath = GetExecutablePath();
-        // Strict SEC-30 ACL hard-blocking is deferred to v1.7.0 alongside the Program Files installer.
+        // Strict SEC-30 ACL hard-blocking is deferred to v1.9.0 alongside the Program Files installer.
 
         dynamic? service = null;
         dynamic? folder = null;
@@ -105,7 +116,7 @@ internal static class PrivilegedHardware
 
             action = definition.Actions.Create(0);
             action.Path = exePath;
-            action.Arguments = AppPaths.AppendPortableArg("--run-pending-hardware-command");
+            action.Arguments = "--run-pending-hardware-command";
             string taskName = CurrentTaskName;
             folder.RegisterTaskDefinition(taskName, definition, 6, null, null, 3, null);
             if (!string.Equals(taskName, LegacyTaskName, StringComparison.OrdinalIgnoreCase))
@@ -121,8 +132,14 @@ internal static class PrivilegedHardware
         }
     }
 
+    internal static bool AreTasksAvailableCached()
+        => !IsTaskRegistrationBlockedByPortableMode() && _tasksVerified;
+
     internal static bool AreTasksAvailable()
     {
+        if (IsTaskRegistrationBlockedByPortableMode())
+            return false;
+
         if (_tasksVerified)
             return true;
 
@@ -144,14 +161,25 @@ internal static class PrivilegedHardware
             var taskUserId = Convert.ToString(definition.Principal.UserId);
             var currentIdentity = WindowsIdentity.GetCurrent();
             bool ownerMatches = DoesTaskOwnerMatch(taskUserId, currentIdentity.Name, currentIdentity.User?.Value);
-            string expectedArgs = AppPaths.AppendPortableArg("--run-pending-hardware-command");
+            const string expectedArgs = "--run-pending-hardware-command";
             bool matchesExe = !string.IsNullOrWhiteSpace(executablePath)
                 && File.Exists(executablePath)
                 && string.Equals(Path.GetFullPath(executablePath), Path.GetFullPath(exePath), StringComparison.OrdinalIgnoreCase)
                 && string.Equals(Convert.ToString(action.Arguments)?.Trim(), expectedArgs, StringComparison.Ordinal);
             _tasksVerified = matchesExe && ownerMatches;
             if (!_tasksVerified)
-                AppLog.Info($"PrivilegedHardware: task verification mismatch (matchesExe={matchesExe}, ownerMatches={ownerMatches}, taskUser='{taskUserId}')");
+            {
+                string mismatchMsg = $"PrivilegedHardware: task verification mismatch (matchesExe={matchesExe}, ownerMatches={ownerMatches}, taskUser='{taskUserId}')";
+                if (!string.Equals(_lastMismatchLog, mismatchMsg, StringComparison.Ordinal))
+                {
+                    _lastMismatchLog = mismatchMsg;
+                    AppLog.Info(mismatchMsg);
+                }
+            }
+            else
+            {
+                _lastMismatchLog = null;
+            }
             return _tasksVerified;
         }
         catch (Exception ex)
@@ -172,6 +200,9 @@ internal static class PrivilegedHardware
 
     internal static void RemoveRegistered()
     {
+        if (IsTaskRegistrationBlockedByPortableMode())
+            return;
+
         dynamic? service = null;
         dynamic? folder = null;
         try
@@ -375,10 +406,16 @@ internal static class PrivilegedHardware
             return true;
 
         var deadline = Environment.TickCount64 + timeoutMilliseconds;
+        if (AppPaths.IsPortable)
+        {
+            while (!completed() && Environment.TickCount64 < deadline)
+                Thread.Sleep(25);
+            return completed();
+        }
         try
         {
             using var changedEvent = new AutoResetEvent(false);
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\MagicTray", writable: false);
+            using var key = Registry.CurrentUser.OpenSubKey(AppSettingsStore.RegistryPath, writable: false);
             if (key is not null)
             {
                 while (true)
@@ -712,10 +749,16 @@ internal static class PrivilegedHardware
             }, ResultTimeoutMilliseconds)
             || result is null)
         {
-            AppLog.Error($"Privileged hardware command {argument} returned no result");
+            if (!string.Equals(_lastNoResultArgLogged, argument, StringComparison.Ordinal))
+            {
+                _lastNoResultArgLogged = argument;
+                AppLog.Error($"Privileged hardware command {argument} returned no result");
+            }
             return false;
         }
 
+        if (string.Equals(_lastNoResultArgLogged, argument, StringComparison.Ordinal))
+            _lastNoResultArgLogged = null;
         HardwareSettings.HardwareCommandResult = null;
         return result[1] switch
         {
@@ -830,7 +873,7 @@ internal static class PrivilegedHardware
             var taskUserId = Convert.ToString(definition.Principal.UserId);
             var currentIdentity = WindowsIdentity.GetCurrent();
             bool ownerMatches = DoesTaskOwnerMatch(taskUserId, currentIdentity.Name, currentIdentity.User?.Value);
-            string expectedArgs = AppPaths.AppendPortableArg("--run-pending-hardware-command");
+            const string expectedArgs = "--run-pending-hardware-command";
             bool matchesExe = !string.IsNullOrWhiteSpace(executablePath)
                 && File.Exists(executablePath)
                 && string.Equals(Path.GetFullPath(executablePath), Path.GetFullPath(GetExecutablePath()), StringComparison.OrdinalIgnoreCase)

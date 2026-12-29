@@ -12,6 +12,33 @@ internal sealed class BatteryProtectionController
 {
     private const ulong SetThresholdsCommand = 0x00001003;
     private const ulong ReadThresholdsCommand = 0x00001103;
+    internal const int MinSafeStopThresholdPercent = 50;
+    internal const int MinSafeStartThresholdPercent = 40;
+
+    internal static bool IsSafeChargeThresholds(int start, int end, bool allowDisabledReset = false)
+    {
+        if (start == 0 && end == 100)
+            return true;
+        if (allowDisabledReset && start == 0 && end == 0)
+            return true;
+        return end is >= MinSafeStopThresholdPercent and <= 100
+            && start >= 0
+            && start < end;
+    }
+
+    internal static (int Start, int End) ClampSafeThresholds(int start, int end)
+    {
+        if (start <= 0 && end >= 100)
+            return (0, 100);
+
+        int safeEnd = Math.Clamp(end, MinSafeStopThresholdPercent, 100);
+        int maxStart = Math.Max(0, safeEnd - 5);
+        int safeStart = Math.Clamp(start, Math.Min(MinSafeStartThresholdPercent, maxStart), maxStart);
+        return (safeStart, safeEnd);
+    }
+
+    internal static bool IsUnsafeLowChargeCeiling(int? start, int? end)
+        => end is > 0 and < MinSafeStopThresholdPercent;
 
     /// <summary>Пороги начала и конца зарядки, которые режим пишет в EC.</summary>
     internal static (int Start, int End) Thresholds(BatteryProtectionMode mode) => mode switch
@@ -53,6 +80,8 @@ internal sealed class BatteryProtectionController
         Action<int> sleepMs)
     {
         var thresholds = Thresholds(mode);
+        if (!IsSafeChargeThresholds(thresholds.Start, thresholds.End))
+            throw new ArgumentOutOfRangeException(nameof(mode), $"Charge ceiling below {MinSafeStopThresholdPercent}% is not allowed.");
 
         if (mode == BatteryProtectionMode.Disabled)
         {
@@ -138,6 +167,8 @@ internal sealed class BatteryProtectionController
 
     private static void SetThresholds(HonorWmiSession session, int start, int end)
     {
+        if (!IsSafeChargeThresholds(start, end, allowDisabledReset: true))
+            throw new ArgumentOutOfRangeException(nameof(end), $"Unsafe charge thresholds ({start}, {end}). Stop threshold must be >= {MinSafeStopThresholdPercent}%.");
         var command = SetThresholdsCommand | ((ulong)start << 16) | ((ulong)end << 24);
         session.Call(command);
     }

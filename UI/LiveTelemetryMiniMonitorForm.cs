@@ -1834,7 +1834,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
             ramUsedGb: ramUsedGb,
             ramTotalGb: ramTotalGb,
             ramLoadPct: ramPct,
-            ramTempC: rawCache?.RamTemperature,
+            ramTempC: rawCache is { } rc && !DiagnosticsService.IsThermalSampleStaleAfterResume(rc.SampledAt) ? rc.RamTemperature : null,
             ssdActivePct: ssdActivePct,
             ssdTempC: ssdTempVal,
             fanPwmPct: rawCache?.FanPwmDutyPercent,
@@ -1847,6 +1847,59 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
             pingMs: pingVal,
             fpsSnapshot: fpsSnap,
             uptimeMs: Environment.TickCount64);
+    }
+
+    internal static string FormatDiscreteGpuRow(
+        int? tempC,
+        int? loadPercent,
+        double? watts,
+        int? clockMhz,
+        double? vramUsedGb = null,
+        double? vramTotalGb = null,
+        int? memLoadPercent = null)
+    {
+        var g = new List<string>(5);
+        if (tempC.HasValue) g.Add($"{tempC.Value}°C");
+        if (loadPercent.HasValue) g.Add($"{loadPercent.Value}%");
+        if (watts.HasValue) g.Add($"{watts.Value:0.0} {L.T("Вт", "W", "W")}");
+        if (clockMhz.HasValue) g.Add($"{clockMhz.Value} {L.T("МГц", "MHz", "MHz")}");
+        if (vramUsedGb.HasValue && vramTotalGb is > 0.1)
+        {
+            string gbUnit = L.T("ГБ", "GB", "GB");
+            string memPart = memLoadPercent.HasValue
+                ? $"VRAM {vramUsedGb.Value:0.0}/{vramTotalGb.Value:0.0} {gbUnit} ({memLoadPercent.Value}%)"
+                : $"VRAM {vramUsedGb.Value:0.0}/{vramTotalGb.Value:0.0} {gbUnit}";
+            g.Add(memPart);
+        }
+        else if (memLoadPercent.HasValue)
+        {
+            g.Add($"VRAM {memLoadPercent.Value}%");
+        }
+        return g.Count > 0 ? string.Join(" · ", g) : L.T("dGPU активна", "dGPU ON", "独显开启");
+    }
+
+    internal static string FormatRamMetricRow(int? ramTempC, int? ramLoadPct, double? ramUsedGb, double? ramTotalGb)
+    {
+        var ram = new List<string>(3);
+        if (ramTempC.HasValue)
+            ram.Add($"{ramTempC.Value}°C");
+        if (ramLoadPct.HasValue)
+            ram.Add($"{ramLoadPct.Value}%");
+        if (ramUsedGb.HasValue && ramTotalGb.HasValue)
+            ram.Add($"{ramUsedGb.Value:0.0} / {ramTotalGb.Value:0} {L.T("ГБ", "GB", "GB")}");
+        return ram.Count > 0 ? string.Join(" · ", ram) : "—";
+    }
+
+    internal static string FormatFansMetricRow(int? fan1Rpm, int? fan2Rpm, int? fanPwmPct)
+    {
+        if (fan1Rpm.HasValue || fan2Rpm.HasValue)
+        {
+            string f = $"{fan1Rpm?.ToString() ?? "?"} / {fan2Rpm?.ToString() ?? "?"} RPM";
+            if (fanPwmPct.HasValue)
+                f += $" · PWM {fanPwmPct.Value}%";
+            return f;
+        }
+        return fanPwmPct.HasValue ? $"PWM {fanPwmPct.Value}%" : "—";
     }
 
     internal static string FormatTuningSummary(
@@ -1939,19 +1992,21 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
         }
         else if (snap.DgpuState == GpuController.DgpuPowerState.Active)
         {
-            var g = new List<string>(4);
-            if (snap.DgpuTempC.HasValue) g.Add($"{snap.DgpuTempC.Value}°C");
-            if (snap.DgpuLoadPercent.HasValue) g.Add($"{snap.DgpuLoadPercent.Value}%");
-            if (snap.DgpuWatts.HasValue) g.Add($"{snap.DgpuWatts.Value:0.0} {L.T("Вт", "W", "W")}");
-            if (snap.DgpuClockMhz.HasValue) g.Add($"{snap.DgpuClockMhz.Value} {L.T("МГц", "MHz", "MHz")}");
-            _rowValues[MiniMonitorMetrics.Gpu] = g.Count > 0 ? string.Join(" · ", g) : L.T("dGPU активна", "dGPU ON", "独显开启");
+            _rowValues[MiniMonitorMetrics.Gpu] = FormatDiscreteGpuRow(
+                snap.DgpuTempC,
+                snap.DgpuLoadPercent,
+                snap.DgpuWatts,
+                snap.DgpuClockMhz,
+                snap.DgpuVramUsedGb,
+                snap.DgpuVramTotalGb,
+                snap.DgpuMemLoadPercent);
         }
         else
         {
             _rowValues[MiniMonitorMetrics.Gpu] = snap.DgpuState switch
             {
                 GpuController.DgpuPowerState.Disabled => L.T("dGPU выкл.", "dGPU off", "独显关闭"),
-                GpuController.DgpuPowerState.Sleeping => L.T("dGPU спит (D3cold)", "dGPU sleeping (D3cold)", "独显休眠 (D3cold)"),
+                GpuController.DgpuPowerState.Sleeping => L.T("dGPU (глубокий сон)", "dGPU (deep sleep)", "独显（深度休眠）"),
                 _ => "—"
             };
         }
@@ -1973,14 +2028,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
             _frameSamples = [];
         }
 
-        var ram = new List<string>(3);
-        if (ramTempC.HasValue)
-            ram.Add($"{ramTempC.Value}°C");
-        if (ramLoadPct.HasValue)
-            ram.Add($"{ramLoadPct.Value}%");
-        if (ramUsedGb.HasValue && ramTotalGb.HasValue)
-            ram.Add($"{ramUsedGb.Value:0.0} / {ramTotalGb.Value:0} {L.T("ГБ", "GB", "GB")}");
-        _rowValues[MiniMonitorMetrics.Ram] = ram.Count > 0 ? string.Join(" · ", ram) : "—";
+        _rowValues[MiniMonitorMetrics.Ram] = FormatRamMetricRow(ramTempC, ramLoadPct, ramUsedGb, ramTotalGb);
 
         var ssd = new List<string>(2);
         if (ssdTempC.HasValue)
@@ -1997,7 +2045,15 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
             string src = onAc == true ? L.T("сеть", "AC", "插电") : L.T("АКБ", "DC", "电池");
             bat.Add($"{batteryPercent.Value}% ({src})");
         }
-        if (snap.BatteryWatts.HasValue)
+        if (snap.BatteryChargeState == BatteryChargePresentationState.PausedByLimit)
+        {
+            bat.Add(L.T("сеть · пауза", "AC · paused", "插电暂停"));
+        }
+        else if (snap.BatteryChargeState == BatteryChargePresentationState.CalibrationHold)
+        {
+            bat.Add(L.T("калибр. 100%", "cal. 100%", "校准 100%"));
+        }
+        else if (snap.BatteryWatts.HasValue)
         {
             string wStr = Math.Abs(snap.BatteryWatts.Value) < 0.05
                 ? L.T("0 Вт", "0 W", "0 W")
@@ -2012,17 +2068,7 @@ internal sealed class LiveTelemetryMiniMonitorForm : Form
                 : $"~{snap.SystemWatts.Value:0.0} {L.T("Вт (CPU+GPU)", "W (CPU+GPU)", "W（CPU+GPU）")}")
             : "—";
 
-        if (snap.Fan1Rpm.HasValue || snap.Fan2Rpm.HasValue)
-        {
-            string f = $"{snap.Fan1Rpm?.ToString() ?? "?"} / {snap.Fan2Rpm?.ToString() ?? "?"} RPM";
-            if (fanPwmPct.HasValue)
-                f += $" · PWM {fanPwmPct.Value}%";
-            _rowValues[MiniMonitorMetrics.Fans] = f;
-        }
-        else
-        {
-            _rowValues[MiniMonitorMetrics.Fans] = "—";
-        }
+        _rowValues[MiniMonitorMetrics.Fans] = FormatFansMetricRow(snap.Fan1Rpm, snap.Fan2Rpm, fanPwmPct);
 
         var disp = new List<string>(2);
         if (refreshHz is > 0) disp.Add($"{refreshHz.Value} {L.T("Гц", "Hz", "Hz")}");

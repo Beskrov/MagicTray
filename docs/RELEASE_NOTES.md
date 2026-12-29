@@ -1,69 +1,51 @@
-## MagicTray v1.6.8
+## MagicTray v1.7.0 — Laptop Checkup, Benchmark & Online Leaderboard
 
-Major everyday usability, security, and hardware-polish release: microphone cycling, Windows 11 screen region recording, Copilot key remapping, cleaning mode, refreshed icons, compact tray menu with hover submenus, Circle to Search 2.0, passive SSD health monitoring, custom color profile deletion, and safer standard-account & multi-user behavior.
+MagicTray expands into a universal **Laptop Checkup Wizard**, engineering-grade **CPU / GPU / Cooling Benchmark**, and open **[Online Laptop Leaderboard](https://beskrov.github.io/MagicTray/)** for any Windows laptop — alongside Display Tone & Auto-Tone, Battery Passport, wireless peripheral batteries, Meeting Mode, 3-zone Tray Menu Constructor, and a much faster UI.
 
 ### Highlights (EN)
-- **Microphones, Screen Recording, Copilot & Cleaning Mode:**
-  - Added instant circular microphone switching with mute indicators across all Windows audio roles (without waking a sleeping discrete GPU).
-  - Added Windows 11 screen region recording shortcut (`Win + Shift + R`), with a clear notice on Windows 10.
-  - Added a keyboard & screen cleaning overlay (exit with the on-screen button, by holding `Esc` for 2.5 seconds, or automatically after 30 seconds).
-  - Added **Copilot key** remapping (Right `Ctrl`, any MagicTray action, or launching an app) with stuck-key protection.
-- **Tray UX, Control Deck & Refreshed Icons:**
-  - Updated the app icon and introduced 2 tray icon styles: color **M** reflecting Quiet / Smart / Performance modes, and monochrome **M** auto-inverting for light/dark taskbars.
-  - Added **Restart MagicTray** to the tray menu, a configurable middle-click action (defaults to the quick profile strip), a single compact tray menu with 5 focused default header icons and no list duplicates (classic Win32 menu mode removed), hover side submenus with inline click drill-down and mouse Back button support, a thin themed scrollbar in the Control Deck, steadier monospace numbers in the sensor hover card, and a discreet support prompt after 7 days (dismissible permanently).
-- **Circle to Search 2.0:**
-  - Streamlined toolbar to 6 primary buttons in 2 logical groups with clear separate **Copy photo**, **Save** (`Ctrl+S`), and **Copy text** buttons, plus a saved **Copy + PNG** option that dynamically merges copy and save into **Copy & Save**.
-  - Added direct on-image text drag selection, double-click word selection, a text-only right-click context menu when text is present, 2× upscaling for sharper small-text OCR, search via `Enter` (`Ctrl+Enter` inside the text field so plain `Enter` keeps inserting newlines), and safe click-to-open web links (`http`/`https`) found in recognized text.
-- **Power, SSD Health, Display & Camera:**
-  - Expanded weak-charger alerts to warn when **Performance** or **HUNTER** may be unavailable, and added automatic power-line reconciliation on startup and wake from sleep (so battery saver and AC restore stay accurate if the cable changed while off or asleep).
-  - Added passive SSD health readout (wear %, TBW, power-on hours, and temperature) with quiet, spam-free warning cooldowns.
-  - Added custom `.icc` / `.icm` profile deletion with a clear note about Windows ACM, HDR, and sRGB displays; filtered duplicate refresh rates and automatically re-applied color settings after refresh-rate switches.
-  - Improved camera mute fallback on select AMD laptops and added experimental **Fn+P** behavior options.
-- **Security, Standard Accounts & Stability:**
-  - Remembers declined elevation prompts to prevent repeated UAC popups at startup and on tray hover, with optional admin-rights badges (off by default).
-  - Improved multi-user session isolation and reliable JSON settings backup/restore while keeping full portable compatibility.
-  - Refined Safe Mode so battery thermal protection and core UI stay active even in fallback mode, and clarified wording around zero tracking or ads.
+- **Laptop Checkup Wizard (Buy / Sell, Any Windows Laptop):**
+  - Unified 6-step diagnostics with visual status cards (`OK` / `Attention` / `Risk`), summary badges on every tab, and clear hover tips: battery (with indirect gauge miscalibration check), SSD `SMART` & quick read-speed test, RAM channels/slots & memory test, Wi-Fi link quality (no network name), hidden risks (30-day crashes, BitLocker, Secure Boot, corporate MDM/Autopilot), 11-mode display test (dead pixels, uniformity & 60–360 Hz VSync motion tests), keyboard bounce/touchpad test, speakers/mic, and 5-point chassis inspection with a live USB port detector.
+  - Exports sanitized **HTML** (with chart), **PNG passport card**, and text reports (zero serials or personal identifiers), and builds a **fully isolated portable USB copy** with an option to launch straight into the Checkup Wizard on startup.
+- **CPU / GPU / Cooling Benchmark (`v1`) & Run History:**
+  - Engineering heat-soak presets (**Standard** `60+120+20 s` and **Deep** `90+300+30 s`) whose warm-up phase is excluded from scores and baselines, **Sequential Combo Test** (`CPU → dGPU/iGPU → CPU+GPU`), dual scoring (**Performance + Cooling `0–100`**), **power efficiency (`pts/W`)**, optional GPU overclock test with auto-rollback, cooldown phase, and 3-slot cross-thermal baseline with automatic dust vs thermal paste hints.
+  - Built-in **Run History** with filters, sorting, `%` comparison bars against any saved row, notes, `.csv`/`.html` export, and safe user-mode sensors for **NVIDIA, AMD, and Intel** without kernel drivers.
+- **Online Laptop Leaderboard ([beskrov.github.io/MagicTray](https://beskrov.github.io/MagicTray/)):**
+  - Open anonymized community table with **per-model medians** (separated by CPU, GPU, and BIOS mode), "Stock only" filter, multi-metric sorting (score, clocks, temperatures, watts, and `pts/W` efficiency), hardware passport spoilers, and direct 1-click submission from the benchmark or Run History.
+- **Display Tone, Audio, Wireless Peripherals & Battery Passport:**
+  - **Display Tone & Auto-Tone** (manual color temperature + ambient light sensor with HDR protection), **Tray Mouse Wheel** (brightness, volume, or stepped reminder timer with live countdown), 1-click **Meeting Mode** + Mute All Microphones, **camera/mic access history** (admin-free + optional alerts), **wireless peripheral batteries** in the tray card (Bluetooth + Logitech Bolt/Unifying/Lightspeed + USB HID Battery + Xbox gamepads, no wake, `<20%` alert), **Battery Card & Passport** (screen-on time, wear chart & 80% forecast), quiet `> 22 W` drain guard, **Wake Audit**, `Win + L` screen-off, app-based Keep-Awake auto-hold, and native **Wi-Fi** sleep toggle (game-safe).
+- **UI Speed, Discovery & Stability:**
+  - **3-zone Tray Menu Constructor** (`Main` / `More` / `Hidden`), 4-mode quick header with smart status ticker, and a clean **"What's New"** welcome window after updates.
+  - Significantly faster Control Deck and Wizard tab switching, responsive single-row wizard tabs on maximize/resize, and cleaner dark-mode tables and dialogs.
+  - Improved stability of graphics, sensors, and hotkeys after sleep, display changes, and rapid keyboard backlight switching, along with stronger portable isolation, backup recovery, and fewer unnecessary admin prompts.
 
 ### Основные изменения (RU)
-- **Микрофоны, запись экрана, Copilot и протирка:**
-  - Добавлен быстрый цикл переключения микрофонов с отображением заглушения сразу для всех ролей Windows (без пробуждения спящей дискретной видеокарты).
-  - Добавлен вызов штатной записи области экрана Windows 11 (`Win + Shift + R`); на Windows 10 выводится понятное уведомление.
-  - Добавлен режим протирки экрана и клавиатуры (выход кнопкой мышью, удержанием `Esc` 2,5 с или автоматически через 30 с).
-  - Добавлено переназначение клавиши **Copilot** (правый `Ctrl`, действие MagicTray или запуск программы) с защитой от залипания модификаторов.
-- **Удобный трей, Пульт и новый облик:**
-  - Обновлён значок приложения и добавлены 2 стиля значка в трее: цветная **«M»** (Тихий / Умный / Производительный) и монохромная **«M»** с автоинверсией под светлую/тёмную панель задач.
-  - В меню трея добавлены **«Перезапустить MagicTray»**, настраиваемый средний клик (по умолчанию — быстрая панель профилей), единое компактное меню трея с 5 самостоятельными значками шапки без дублей в списке (режим классического меню Win32 убран), боковые всплывающие подменю по наведению (с сохранением проваливания по клику и кнопки «Назад» на мыши), тонкий скроллбар в цветах темы в Пульте, устойчивые моноширинные цифры в карточке датчиков и ненавязчивая строка поддержки (не раньше 7 дней, скрывается навсегда).
-- **«Обведи и найди» 2.0:**
-  - Панель упрощена до 6 главных кнопок в 2 группах с понятными раздельными кнопками **«Копировать фото»**, **«Сохранить»** (`Ctrl+S`) и **«Копировать текст»**, а также сохраняемой опцией **«Копировать + PNG»**, которая объединяет копирование и сохранение в кнопку **«Копировать и сохранить»**.
-  - Добавлено выделение распознанного текста прямо поверх скриншота, выделение слова двойным кликом, компактное контекстное меню ПКМ только для текста (когда текст есть), `2×`-увеличение мелких фрагментов для более точного OCR, поиск по `Enter` (`Ctrl+Enter` внутри поля текста, чтобы обычный `Enter` оставлял перенос строки) и открытие веб-ссылок (`http`/`https`) из текста строго по клику.
-- **Питание, SSD, экран и камера:**
-  - В предупреждение о слабой зарядке добавлена пометка о возможной недоступности режимов **«Производительный»** и **HUNTER**, а также добавлена автоматическая сверка питания при запуске и выходе из сна (автоэкономия и возврат сетевых настроек срабатывают даже если кабель отключили или подключили, пока ноутбук был выключен или спал).
-  - Добавлен пассивный просмотр ресурса SSD (износ %, TBW, часы наработки и температура) с редкими уведомлениями без спама.
-  - Добавлено удаление пользовательских цветовых профилей (`.icc` / `.icm`) с подсказкой о работе ACM/HDR/sRGB; скрыты дублирующиеся частоты обновления экрана и добавлено автовосстановление цвета после смены Гц.
-  - Улучшено переключение камеры на ряде ноутбуков AMD и добавлены экспериментальные режимы поведения **Fn+P**.
-- **Безопасность, работа без прав администратора и стабильность:**
-  - Запоминается отказ от запроса прав администратора (нет повторных запросов при запуске и наведении на трей), добавлены необязательные индикаторы прав (по умолчанию выключены).
-  - Улучшена изоляция сеансов при переключении пользователей и надёжность резервного копирования JSON, при этом сохранена полноценная работа портативной версии из любой папки.
-  - Уточнён безопасный режим (теплозащита батареи и базовый интерфейс остаются активны) и обновлены формулировки об отсутствии сбора данных и рекламы.
+- **Мастер проверки ноутбука перед покупкой и продажей (для любого Windows-ноутбука):**
+  - Единая 6-шаговая диагностика с визуальными карточками (`Норма` / `Внимание` / `Риск`), статусами на всех вкладках и подсказками: батарея (с косвенным поиском раскалибровки), SSD (`SMART` и тест чтения), ОЗУ (каналы, слоты и тест памяти), качество Wi-Fi без имени сети, скрытые риски (сбои за 30 дней, BitLocker, Secure Boot, корпоративный MDM/Autopilot), 11-режимный тест экрана (битые пиксели, засветы и плавность 60–360 Гц с VSync), клавиатура с детектором дребезга, тачпад, динамики/микрофон и осмотр корпуса с живым детектором USB-портов.
+  - Экспорт очищенного **HTML-отчёта** с графиком, **PNG-паспорта** для объявлений и текста (без серийников и личных данных), а также создание **полностью изолированной портативной флешки** с опцией сразу открывать Мастер проверки при запуске.
+- **Бенчмарк CPU / GPU / Охлаждения (`v1`) и История прогонов:**
+  - Инженерные пресеты с прогревом, исключённым из оценки и эталона (**«Стандарт»** `60+120+20 с` и **«Глубокий»** `90+300+30 с`), **«Комбо-тест по очереди»** (`CPU → dGPU/iGPU → CPU+GPU`), двойная оценка (**производительность + охлаждение `0–100`**), **энергоэффективность (`б/Вт`)**, опция теста с разгоном GPU и автооткатом, фаза остывания и 3-слотовый эталон с перекрёстной диагностикой пыли и термопасты.
+  - Встроенная **История прогонов** с фильтрами, сортировкой, сравнением строк в `%`, заметками, экспортом `.csv`/`.html` и безопасным чтением датчиков **NVIDIA, AMD и Intel** без драйверов ядра.
+- **Онлайн-таблица ноутбуков ([beskrov.github.io/MagicTray](https://beskrov.github.io/MagicTray/)):**
+  - Открытая база обезличенных замеров с **медианами по моделям** (раздельно по CPU, GPU и режиму BIOS), фильтром «Только сток», сортировкой по баллам, частотам, температурам, ваттам и эффективности (`б/Вт`), раскрываемыми характеристиками железа и отправкой результата прямо из бенчмарка или Истории прогонов.
+- **Тон экрана, звук, беспроводная периферия и «Паспорт батареи»:**
+  - **Тон экрана и Автотон** (цветовая температура вручную или по датчику света с защитой HDR), **колесо мыши над треем** (яркость, громкость или таймер-напоминалка с отсчётом), **«Режим созвона»** в 1 клик + «Заглушить все микрофоны», **журнал камеры и микрофона** без прав администратора, **заряд беспроводной периферии** в карточке трея (Bluetooth + Logitech Bolt/Unifying/Lightspeed + USB HID Battery + геймпады Xbox, без пробуждения, `<20%`), **Карточка и «Паспорт батареи»** (время работы экрана, график износа и прогноз до 80%), тихий страж разряда `> 22 Вт`, **Аудит пробуждений**, гашение экрана при `Win + L`, автоудержание «Кофеина» по программам и нативное переключение **Wi-Fi** во сне с защитой игр.
+- **Скорость интерфейса, удобство и надёжность:**
+  - **3-зонный Конструктор меню трея** (`Главное` / `Ещё` / `Скрыто`), 4-режимная шапка с умной строкой событий и приветственное окно **«Что нового»** после обновления.
+  - Значительно ускорено открытие Пульта и переключение вкладок, сделаны адаптивные однострочные вкладки Мастера при разворачивании/сжатии окна и приведены в порядок тёмные таблицы и диалоги.
+  - Повышена стабильность видеокарты, датчиков и горячих клавиш после сна, смены мониторов и быстрого переключения подсветки клавиатуры; усилена изоляция портативного режима, надёжность резервных копий и сокращены лишние запросы прав администратора.
 
 ### 主要更新 (ZH)
-- **麦克风切换、录屏、Copilot 与清洁模式：**
-  - 新增跨所有 Windows 音频角色的麦克风循环切换与静音标识（不唤醒休眠中的独立显卡）。
-  - 新增调用 Windows 11 区域录屏（`Win + Shift + R`），Windows 10 下给出清晰提示。
-  - 新增屏幕与键盘清洁遮罩（可通过按钮、长按 `Esc` 2.5 秒或 30 秒自动退出）。
-  - 新增 **Copilot 键**重映射（右 `Ctrl`、任意 MagicTray 操作或启动程序），并防止修饰键卡住。
-- **托盘体验、控制台与全新图标：**
-  - 更新应用图标，并提供 2 款托盘图标风格：反映安静 / 智能 / 性能状态的彩色 **M**，以及自动适配浅色/深色任务栏的单色 **M**。
-  - 托盘菜单新增**重启 MagicTray**、可自定义中键操作（默认打开快捷配置条）、统一的紧凑托盘菜单（默认 5 个独立快捷图标且不与列表重复，移除经典 Win32 菜单模式）、悬停侧边子菜单（保留点击展开与鼠标侧键返回）、控制台主题配色细滚动条、悬浮卡片等宽数字防抖动，以及满 7 天后可永久关闭的轻提示。
-- **画圈搜索 2.0：**
-  - 精简为 2 组共 6 个主按钮，清晰分离**复制图片**、**保存**（`Ctrl+S`）和**复制文字**按钮，并提供可记住的**复制 + PNG** 选项（开启后合并为**复制并保存**）。
-  - 新增图片上直接拖拽划词、双击选词、有文字时精简的右键菜单、小字区域 `2×` 放大识别优化、`Enter` 搜索（文本框内为 `Ctrl+Enter` 以保留换行），以及识别文字中的安全网页链接（`http`/`https`，仅在点击时打开）。
-- **电源、SSD 健康度、屏幕与摄像头：**
-  - 完善弱充电器提醒，明确提示**性能**与 **HUNTER** 模式可能受限；新增开机与睡眠唤醒后的电源状态自动校准（关机或睡眠期间插拔充电器也可准确切换省电或恢复插电设置）。
-  - 新增被动读取 SSD 健康度（损耗 %、TBW、通电小时数与温度）及防打扰告警冷却。
-  - 支持删除自定义 `.icc` / `.icm` 色彩配置并补充 ACM/HDR/sRGB 说明；过滤重复刷新率并在切换刷新率后自动恢复色彩。
-  - 改进部分 AMD 机型的摄像头静音兼容性，并新增实验性 **Fn+P** 模式选项。
-- **安全、标准账户与稳定性：**
-  - 记住拒绝提权的选择以避免启动与悬停反复弹窗，新增默认关闭的管理员权限徽章选项。
-  - 改进多用户会话隔离与 JSON 配置备份恢复，同时保持便携版在任意目录下完整可用。
-  - 优化安全模式（保留电池过热保护与基础界面），并统一无追踪无广告表述。
+- **笔记本买卖验机向导（适用于任意 Windows 笔记本）：**
+  - 统一 6 步检测，配备彩色状态卡片（`正常` / `注意` / `风险`）、全分页状态徽章与悬停提示：电池（含电量计失准间接检测）、SSD `SMART` 与快速读取测速、内存通道与快速测试、Wi-Fi 信号与速率（隐藏网络名）、潜在风险（近 30 天崩溃、BitLocker、安全启动、企业 MDM/Autopilot）、11 模式屏幕检测（坏点/漏光及 60–360 Hz 垂直同步动态测试）、键盘连击与触控板、扬声器/麦克风，以及带实时 USB 接口检测的外观检查。
+  - 支持导出脱敏 **HTML**（含曲线）、**PNG 验机卡**与文本报告（不含序列号与个人标识），并支持一键制作**完全隔离的 U 盘便携版**（可选启动即进入验机向导）。
+- **CPU / GPU / 散热基准测试（`v1`）与测试历史：**
+  - 含预热阶段（不计入成绩与基准）的工程预设（**标准** `60+120+20 秒`与**深度** `90+300+30 秒`）、**顺序组合测试**（`CPU → dGPU/iGPU → CPU+GPU`）、**性能 + 散热 `0–100` 双评分**、**能效（`分/瓦`）**、可选 GPU 超频测试与自动回滚、降温阶段及 3 槽交叉温度基准（自动区分清灰与硅脂问题）。
+  - 内置**测试历史**（筛选、排序、百分比对比条、备注、`.csv`/`.html` 导出），并在无内核驱动的安全用户态下读取 **NVIDIA、AMD 与 Intel** 传感器。
+- **在线笔记本榜单（[beskrov.github.io/MagicTray](https://beskrov.github.io/MagicTray/)）：**
+  - 公开脱敏社区榜单，支持按机型 + CPU + GPU + BIOS 模式隔离的**中位数统计**、“仅默认频率”筛选、按分数/频率/温度/功耗/能效（`分/瓦`）多维排序、硬件详情折叠面板，以及从基准测试或历史记录一键提交。
+- **屏幕色温、音频、无线外设与电池护照：**
+  - **屏幕色温与自动色调**（手动色温与环境光自适应，HDR 自动保护）、**托盘滚轮**（亮度、音量或倒计时提醒）、一键**会议模式**与静音全部麦克风、免管理员权限的**摄像头/麦克风访问记录**、托盘悬浮卡**无线外设电量**（蓝牙 + Logitech Bolt/Unifying/Lightspeed + USB HID Battery + Xbox 手柄，不唤醒设备，`<20%` 提醒）、**电池详情卡与电池护照**（亮屏时间、损耗曲线与 80% 预测）、`> 22 W` 异常耗电提醒、**唤醒审计**、`Win + L` 熄屏、按程序自动防休眠及游戏保护的内置 **Wi-Fi** 休眠开关。
+- **界面速度、易用性与稳定性：**
+  - **3 区托盘菜单自定义器**（主菜单 / 更多 / 隐藏）、4 模式快捷顶栏与智能状态条，以及更新后的**“新版本亮点”**欢迎窗口。
+  - 显著加快控制台打开与分页切换速度，优化向导缩放时的单行自适应分页栏及深色主题表格与对话框。
+  - 提升睡眠唤醒、切换显示器及快速切换键盘背光时显卡、传感器与快捷键的稳定性，增强便携模式隔离与配置备份恢复，并减少多余的管理员授权弹窗。

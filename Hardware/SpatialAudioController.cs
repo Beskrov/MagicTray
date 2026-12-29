@@ -16,20 +16,49 @@ internal static class SpatialAudioController
     private const int SpatialModeValue = 11;
     private const int StereoModeValue = 1;
 
-    private static (string Path, string ValueName)? DetectKey()
+    private const long DetectCacheTtlMs = 60_000;
+    private static readonly Lock CacheGate = new();
+    private static (string Path, string ValueName)? _cachedKey;
+    private static bool _hasCachedKey;
+    private static long _cachedKeyTick;
+
+    private static (string Path, string ValueName)? DetectKey(bool bypassCache = false)
     {
+        long now = Environment.TickCount64;
+        lock (CacheGate)
+        {
+            if (!bypassCache && _hasCachedKey && (now - _cachedKeyTick) < DetectCacheTtlMs)
+                return _cachedKey;
+        }
+
+        (string Path, string ValueName)? found = null;
         try
         {
             using var honor = Registry.LocalMachine.OpenSubKey(HonorApoPath);
             if (honor is not null)
-                return (HonorApoPath, HonorApoValue);
-
-            using var awinic = Registry.LocalMachine.OpenSubKey(AwinicApoPath);
-            if (awinic is not null)
-                return (AwinicApoPath, AwinicApoValue);
+                found = (HonorApoPath, HonorApoValue);
+            else
+            {
+                using var awinic = Registry.LocalMachine.OpenSubKey(AwinicApoPath);
+                if (awinic is not null)
+                    found = (AwinicApoPath, AwinicApoValue);
+            }
         }
         catch { }
-        return null;
+
+        lock (CacheGate)
+        {
+            _cachedKey = found;
+            _hasCachedKey = true;
+            _cachedKeyTick = now;
+        }
+        return found;
+    }
+
+    internal static void WarmupCache()
+    {
+        try { _ = DetectKey(bypassCache: true); }
+        catch { }
     }
 
     internal static bool IsSupported() => DetectKey().HasValue;

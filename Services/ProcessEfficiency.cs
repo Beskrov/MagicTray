@@ -82,6 +82,32 @@ internal static class ProcessEfficiency
     internal static bool OptWmiThreadOutOfEfficiencyMode()
         => OptCurrentThreadOutOfEfficiencyModeCore(HardwareSettings.WmiWorkerEcoQoSOptOut);
 
+    /// <summary>
+    /// Unconditionally opts an active benchmark worker thread out of EcoQoS so Windows 11
+    /// does not park CPU benchmark threads onto E-cores on hybrid processors.
+    /// </summary>
+    internal static bool OptBenchmarkWorkerThreadOutOfEfficiencyMode()
+    {
+        try
+        {
+            var state = new PROCESS_POWER_THROTTLING_STATE
+            {
+                Version = ProcessPowerThrottlingCurrentVersion,
+                ControlMask = ProcessPowerThrottlingExecutionSpeed,
+                StateMask = 0
+            };
+            return SetThreadInformation(
+                GetCurrentThread(),
+                ThreadPowerThrottling,
+                ref state,
+                Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static bool OptCurrentThreadOutOfEfficiencyModeCore(bool enabled)
     {
         if (!SafeModePolicy.IsFeatureAllowed(SafeModeFeature.EcoQoSOptOut) || !enabled)

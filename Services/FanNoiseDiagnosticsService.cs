@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Diagnostics.Eventing.Reader;
 using System.Drawing;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using System.Xml.Linq;
 
 namespace MagicTray;
 
@@ -408,7 +410,7 @@ internal static class FanNoiseDiagnosticsService
         {
             findings.Add(new FanNoiseFinding(
                 s.MinProcessorStatePercent >= 80 ? FanFindingSeverity.Critical : FanFindingSeverity.Warning,
-                L.T($"Завышен минимум процессора (PROCTHROTTLEMIN): {s.MinProcessorStatePercent}%",
+                L.T($"Завышен минимум частоты процессора: {s.MinProcessorStatePercent}%",
                     $"Minimum processor state too high: {s.MinProcessorStatePercent}%",
                     $"处理器最小状态过高：{s.MinProcessorStatePercent}%"),
                 L.T($"Даже на сбалансированной схеме минимальное состояние CPU задано на {s.MinProcessorStatePercent}%. Из-за этого ядра не сбрасывают частоту и напряжение в простое, повышая температуру и шум.",
@@ -421,12 +423,12 @@ internal static class FanNoiseDiagnosticsService
         {
             findings.Add(new FanNoiseFinding(
                 FanFindingSeverity.Warning,
-                L.T("Отключено энергосбережение шины PCIe (ASPM = Выкл.)",
-                    "PCIe Link State Power Management (ASPM) is Off",
-                    "PCIe 链路电源管理 (ASPM) 已关闭"),
-                L.T("Отключённый PCIe ASPM не даёт шинам NVMe SSD, Wi-Fi и видеокарты уходить в энергосберегающий сон, добавляя 2–5 Вт постоянного нагрева в простое.",
-                    "Disabled PCIe ASPM prevents NVMe SSD, Wi-Fi, and GPU PCIe links from entering low-power sleep states, adding 2–5 W of constant idle heat.",
-                    "关闭 PCIe ASPM 会阻止固态硬盘、无线网卡和显卡的 PCIe 链路进入省电休眠，导致空闲时额外增加 2–5 瓦持续发热。"),
+                L.T("Отключено энергосбережение шины PCIe",
+                    "PCIe link power saving is Off",
+                    "PCIe 链路节能已关闭"),
+                L.T("Отключённое энергосбережение PCIe не даёт шинам NVMe SSD, Wi-Fi и видеокарты уходить в сон, добавляя 2–5 Вт нагрева в простое.",
+                    "Disabled PCIe power saving prevents NVMe SSD, Wi-Fi, and GPU links from entering low-power sleep states, adding 2–5 W of constant idle heat.",
+                    "关闭 PCIe 节能会阻止固态硬盘、无线网卡和显卡链路进入省电休眠，导致空闲时额外增加 2–5 瓦持续发热。"),
                 "fix_pcie_aspm"));
         }
 
@@ -498,21 +500,21 @@ internal static class FanNoiseDiagnosticsService
                 L.T($"Повышенная температура/обороты без высокой нагрузки ({peakTemp?.ToString() ?? "?"}°C, {peakRpm} RPM)",
                     $"Elevated temperature/RPM at low load ({peakTemp?.ToString() ?? "?"}°C, {peakRpm} RPM)",
                     $"低负载下温度/转速偏高（{peakTemp?.ToString() ?? "?"}°C, {peakRpm} RPM）"),
-                L.T("CPU и GPU почти не загружены, но ноутбук всё равно горячий или шумит. Проверьте, не перекрыты ли вентиляционные решётки (диван/ткань), требуется чистка системы охлаждения от пыли, а в крайнем случае (если ноутбук уже давно в использовании — 1.5–2+ года) — замена термоинтерфейса (термопасты / термопрокладки с фазовым переходом).",
-                    "CPU and GPU are nearly idle, yet heat/RPM stays high. Check that intake vents are not blocked (bed/cloth), clean dust from the cooling system, and as a last resort if the laptop has been in use for 1.5–2+ years, replace the thermal interface (thermal paste / phase-change pad).",
-                    "CPU 与 GPU 几乎空闲但温度/转速依然偏高。请检查进风口是否被遮挡、清理散热模组灰尘；如果笔记本已长期使用（1.5–2 年以上），最后建议更换导热界面材料（硅脂/相变片）。"),
-                (s.HasHonorWmi && HardwareSettings.DustCleanSupported == true) ? "dust_clean" : null));
+                L.T("CPU и GPU почти не загружены, но ноутбук всё равно горячий или шумит. Проверьте, не перекрыты ли вентиляционные решётки, и запустите 3-этапную проверку охлаждения — она точно покажет, есть ли перегрев, троттлинг или разница между CPU и GPU.",
+                    "CPU and GPU are nearly idle, yet heat/RPM stays high. Make sure intake vents are unobstructed and run the 3-stage cooling check to verify whether throttling or CPU/GPU cooling imbalance is present.",
+                    "CPU 与 GPU 几乎空闲但温度/转速依然偏高。请确认进风口未被遮挡，并运行三阶段散热测试以判断是否存在降频或 CPU/GPU 散热异常。"),
+                "open_cooling_check"));
         }
 
         if (findings.Count == 0)
         {
             string okDetails = L.T(
-                "CPU не перегружен, дискретная видеокарта не греет контур зря, агрессивных перекосов питания, PROCTHROTTLEMIN и iGPU/PCIe ASPM не найдено.\n\n"
-                + "Если ноутбук при этом всё равно сильно греется или шумит без нагрузки — причина аппаратная: проверьте, не перекрыты ли решётки забора воздуха, требуется чистка системы охлаждения от пыли, а в крайнем случае (если ноутбук уже давно в использовании — 1.5–2+ года) — замена термоинтерфейса (термопасты / термопрокладки с фазовым переходом).",
-                "CPU load is normal, discrete GPU is not needlessly awake, and no aggressive power, PROCTHROTTLEMIN, PCIe ASPM, or iGPU idle triggers were detected.\n\n"
-                + "If the laptop still runs hot or loud at idle despite clean software metrics, the cause is hardware-related: check that air vents are unobstructed, clean dust from the cooling system, and as a last resort on an older laptop (1.5–2+ years of use) replace the thermal interface (thermal paste / phase-change pad).",
-                "CPU 负载正常，独显未异常唤醒，电源策略、PROCTHROTTLEMIN、PCIe ASPM 及核显空闲检查均未发现异常。\n\n"
-                + "若软件与电源检查均正常但空闲仍明显发热或风扇喧闹，则属于硬件散热问题：请检查进风口是否被遮挡、清理散热模组灰尘；如笔记本已使用较长时间（1.5–2 年以上），最后建议更换导热界面材料（硅脂/相变片）。");
+                "CPU не перегружен, дискретная видеокарта не греет контур зря, перекосов питания и фоновых триггеров не найдено.\n\n"
+                + "Если ноутбук при этом всё равно сильно греется или шумит — проверьте свободный приток воздуха и запустите 3-этапную проверку охлаждения (CPU → GPU → CPU+GPU), чтобы получить объективный диагноз системы охлаждения.",
+                "CPU load is normal, discrete GPU is not needlessly awake, and no power policy or background idle triggers were detected.\n\n"
+                + "If the laptop still runs hot or loud, ensure air vents are clear and run the 3-stage cooling check (CPU → GPU → CPU+GPU) for an objective cooling diagnosis.",
+                "CPU 负载正常，独显未异常唤醒，电源策略与后台检测均未发现异常。\n\n"
+                + "若仍明显发热或风扇喧闹，请检查进风口通畅并运行三阶段散热测试（CPU → GPU → CPU+GPU）以获得客观散热诊断。");
 
             if (s.SensorsNeedAdmin)
             {
@@ -528,7 +530,7 @@ internal static class FanNoiseDiagnosticsService
                     "No software fan noise triggers detected",
                     "未发现软件层面的风扇噪音诱因"),
                 okDetails,
-                null));
+                "open_cooling_check"));
         }
 
         return findings
@@ -651,7 +653,7 @@ internal static class FanNoiseDiagnosticsService
         {
             options.Add(new DiagnosticFixOption(
                 Id: "fix_pcie_aspm",
-                Title: L.T("Включить энергосбережение PCIe (ASPM → Макс.)", "Enable PCIe ASPM (Max power savings)", "开启 PCIe ASPM（最大节能）"),
+                Title: L.T("Включить энергосбережение шины PCIe (макс.)", "Enable PCIe link power saving (Max)", "开启 PCIe 链路节能（最大）"),
                 Description: L.T("Переводит шины NVMe SSD, Wi-Fi и dGPU в глубокий сон при отсутствии обмена данными.",
                     "Allows NVMe SSD, Wi-Fi, and dGPU PCIe links to enter deep sleep when idle.",
                     "允许固态硬盘、无线网卡和独显的 PCIe 链路在空闲时深度休眠。"),
@@ -1093,9 +1095,355 @@ internal static class FanNoiseDiagnosticsService
         }
     }
 
+    // ---------- Пассивный анализ долгой загрузки Windows (Diagnostics-Performance 100–109) ----------
+
+    internal enum BootLogReadStatus
+    {
+        Available = 0,
+        EmptyOrDisabled = 1,
+        AccessDenied = 2,
+        Error = 3
+    }
+
+    internal enum BootBlockerKind
+    {
+        App = 0,
+        Driver = 1,
+        Service = 2,
+        System = 3
+    }
+
+    internal sealed record BootBlockerItem(
+        int EventId,
+        BootBlockerKind Kind,
+        string Name,
+        int DelayMs,
+        int TotalMs,
+        DateTime? TimeCreatedUtc);
+
+    internal sealed record WindowsBootPerformanceReport(
+        BootLogReadStatus Status,
+        int? TotalBootMs,
+        int? MainPathBootMs,
+        int? PostBootMs,
+        bool IsDegraded,
+        DateTime? LastBootTimeLocal,
+        IReadOnlyList<BootBlockerItem> TopBlockers);
+
+    private const string BootPerfLogName = "Microsoft-Windows-Diagnostics-Performance/Operational";
+    private const string BootPerfQuery = "*[System[(EventID>=100 and EventID<=109)]]";
+
+    internal static WindowsBootPerformanceReport ReadWindowsBootPerformance()
+    {
+        var raw = new List<(int EventId, DateTime? TimeCreatedUtc, string Xml)>(32);
+        try
+        {
+            var query = new EventLogQuery(BootPerfLogName, PathType.LogName, BootPerfQuery)
+            {
+                ReverseDirection = true
+            };
+            using var reader = new EventLogReader(query);
+            int read = 0;
+            while (read < 60)
+            {
+                using var ev = reader.ReadEvent();
+                if (ev is null)
+                    break;
+                read++;
+                try
+                {
+                    raw.Add((ev.Id, ev.TimeCreated?.ToUniversalTime(), ev.ToXml()));
+                }
+                catch { }
+            }
+            return ParseBootPerformanceEvents(raw);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return new WindowsBootPerformanceReport(BootLogReadStatus.AccessDenied, null, null, null, false, null, []);
+        }
+        catch (EventLogNotFoundException)
+        {
+            return new WindowsBootPerformanceReport(BootLogReadStatus.EmptyOrDisabled, null, null, null, false, null, []);
+        }
+        catch (Exception ex)
+        {
+            var msg = ex.Message ?? string.Empty;
+            var status = msg.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("access", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("denied", StringComparison.OrdinalIgnoreCase)
+                ? BootLogReadStatus.AccessDenied
+                : BootLogReadStatus.EmptyOrDisabled;
+            return new WindowsBootPerformanceReport(status, null, null, null, false, null, []);
+        }
+    }
+
+    internal static WindowsBootPerformanceReport ParseBootPerformanceEvents(
+        IEnumerable<(int EventId, DateTime? TimeCreatedUtc, string Xml)> rawEvents)
+    {
+        int? totalBootMs = null;
+        int? mainPathMs = null;
+        int? postBootMs = null;
+        bool isDegraded = false;
+        DateTime? lastBootUtc = null;
+        var blockers = new List<BootBlockerItem>();
+
+        foreach (var (eventId, timeUtc, xml) in rawEvents)
+        {
+            if (string.IsNullOrWhiteSpace(xml))
+                continue;
+
+            Dictionary<string, string> data;
+            try
+            {
+                var doc = XDocument.Parse(xml);
+                data = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var el in doc.Descendants().Where(e => e.Name.LocalName == "Data"))
+                {
+                    string? key = el.Attribute("Name")?.Value;
+                    if (!string.IsNullOrWhiteSpace(key))
+                        data[key] = el.Value?.Trim() ?? string.Empty;
+                }
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (eventId == 100)
+            {
+                if (!lastBootUtc.HasValue || (timeUtc.HasValue && timeUtc.Value > lastBootUtc.Value))
+                {
+                    lastBootUtc = timeUtc ?? lastBootUtc;
+                    totalBootMs = TryParseMs(data, "BootTime");
+                    mainPathMs = TryParseMs(data, "MainPathBootTime");
+                    postBootMs = TryParseMs(data, "BootPostBootTime");
+                    isDegraded = data.TryGetValue("BootIsDegraded", out var deg)
+                        && (string.Equals(deg, "true", StringComparison.OrdinalIgnoreCase) || deg == "1");
+                }
+                continue;
+            }
+
+            if (eventId is >= 101 and <= 109)
+            {
+                string rawName = GetFirstNonEmpty(data, "FriendlyName", "Name", "FileName");
+                string cleanName = SanitizeBootItemName(rawName);
+                int delayMs = TryParseMs(data, "DegradationTime") ?? TryParseMs(data, "TotalTime") ?? 0;
+                int totalMs = TryParseMs(data, "TotalTime") ?? delayMs;
+                if (string.IsNullOrWhiteSpace(cleanName) || delayMs <= 0)
+                    continue;
+
+                var kind = eventId switch
+                {
+                    101 => IsLikelyBackgroundServiceBootItem(cleanName) ? BootBlockerKind.Service : BootBlockerKind.App,
+                    102 or 107 or 109 => BootBlockerKind.Driver,
+                    103 => BootBlockerKind.Service,
+                    _ => BootBlockerKind.System
+                };
+                blockers.Add(new BootBlockerItem(eventId, kind, cleanName, delayMs, totalMs, timeUtc));
+            }
+        }
+
+        // Tie 101–109 delay entries to the latest Event 100 boot window (±15 min) so spikes from
+        // older weeks are never attributed to the latest boot date.
+        IEnumerable<BootBlockerItem> scopedBlockers = blockers;
+        if (lastBootUtc.HasValue)
+        {
+            scopedBlockers = blockers.Where(b =>
+                !b.TimeCreatedUtc.HasValue
+                || Math.Abs((b.TimeCreatedUtc.Value - lastBootUtc.Value).TotalMinutes) <= 15.0);
+        }
+
+        var topBlockers = scopedBlockers
+            .GroupBy(b => (b.Kind, Name: b.Name.ToLowerInvariant()))
+            .Select(g => g.OrderByDescending(x => x.DelayMs).First())
+            .OrderByDescending(x => x.DelayMs)
+            .Take(5)
+            .ToArray();
+
+        if (!totalBootMs.HasValue && !mainPathMs.HasValue && topBlockers.Length == 0)
+            return new WindowsBootPerformanceReport(BootLogReadStatus.EmptyOrDisabled, null, null, null, false, null, []);
+
+        return new WindowsBootPerformanceReport(
+            BootLogReadStatus.Available,
+            totalBootMs,
+            mainPathMs,
+            postBootMs,
+            isDegraded,
+            lastBootUtc?.ToLocalTime(),
+            topBlockers);
+    }
+
+    private static int? TryParseMs(Dictionary<string, string> data, string key)
+        => data.TryGetValue(key, out var raw) && int.TryParse(raw, out int val) && val >= 0 ? val : null;
+
+    private static string GetFirstNonEmpty(Dictionary<string, string> data, params string[] keys)
+    {
+        foreach (string key in keys)
+        {
+            if (data.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val))
+                return val.Trim();
+        }
+        return string.Empty;
+    }
+
+    private static string SanitizeBootItemName(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        string s = raw.Trim().Trim('"');
+        if (s.Contains('\\') || s.Contains('/'))
+        {
+            int idx = s.LastIndexOfAny(['\\', '/']);
+            if (idx >= 0 && idx < s.Length - 1)
+                s = s[(idx + 1)..];
+        }
+        return LaptopCheckupService.SanitizeReportText(s);
+    }
+
+    internal static string FormatBootDuration(int ms)
+        => ms >= 1000
+            ? L.T($"{ms / 1000.0:0.0} с", $"{ms / 1000.0:0.0}s", $"{ms / 1000.0:0.0} 秒")
+            : L.T($"{ms} мс", $"{ms} ms", $"{ms} 毫秒");
+
+    private static bool IsLikelyBackgroundServiceBootItem(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+        return name.Contains("Service", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Container", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Antimalware", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Defender", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Runtime Optimization", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Cross Device", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("MsMpEng", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("mscorsvw", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("svchost", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Broker", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string FormatBootBlockerKind(BootBlockerKind kind) => kind switch
+    {
+        BootBlockerKind.App => L.T("приложение", "app", "应用"),
+        BootBlockerKind.Driver => L.T("драйвер", "driver", "驱动"),
+        BootBlockerKind.Service => L.T("служба / фон", "service / bg", "服务 / 后台"),
+        _ => L.T("система", "system", "系统")
+    };
+
+    internal static string FormatBootPerformanceSummary(WindowsBootPerformanceReport report)
+    {
+        if (report.Status == BootLogReadStatus.AccessDenied)
+        {
+            return L.T(
+                "Журнал производительности загрузки Windows недоступен без прав администратора или политики журнала (ошибок нет).",
+                "Windows boot performance log is restricted without admin/log permissions (no error).",
+                "Windows 启动性能日志当前无权读取（需管理员或日志权限，不影响其他功能）。");
+        }
+        if (report.Status != BootLogReadStatus.Available)
+        {
+            return L.T(
+                "Журнал загрузки Windows пуст или отключён в системе — замеры появятся после включения системного журнала.",
+                "Windows boot performance log is empty or disabled on this PC.",
+                "Windows 启动性能日志为空或已在系统中禁用。");
+        }
+
+        var lines = new List<string>(7);
+        var parts = new List<string>(3);
+        if (report.TotalBootMs.HasValue)
+            parts.Add(L.T($"Всего: {FormatBootDuration(report.TotalBootMs.Value)}", $"Total: {FormatBootDuration(report.TotalBootMs.Value)}", $"总耗时：{FormatBootDuration(report.TotalBootMs.Value)}"));
+        if (report.MainPathBootMs.HasValue)
+            parts.Add(L.T($"система: {FormatBootDuration(report.MainPathBootMs.Value)}", $"main path: {FormatBootDuration(report.MainPathBootMs.Value)}", $"主路径：{FormatBootDuration(report.MainPathBootMs.Value)}"));
+        if (report.PostBootMs.HasValue)
+            parts.Add(L.T($"раб. стол: {FormatBootDuration(report.PostBootMs.Value)}", $"post-boot: {FormatBootDuration(report.PostBootMs.Value)}", $"桌面加载：{FormatBootDuration(report.PostBootMs.Value)}"));
+
+        string dateSuffix = report.LastBootTimeLocal.HasValue ? $" ({report.LastBootTimeLocal.Value:yyyy-MM-dd HH:mm})" : "";
+        if (parts.Count > 0)
+            lines.Add(string.Join(" • ", parts) + dateSuffix + (report.IsDegraded ? L.T(" — замедление загрузки", " — degraded boot", " — 启动变慢") : ""));
+
+        if (report.TopBlockers.Count > 0)
+        {
+            lines.Add(L.T("Задержки последней загрузки (журнал Windows — включает службы и программы, открытые в первые 2 мин после старта):",
+                "Latest boot delays (Windows log — includes services & apps opened within 2 min of login, not only autostart):",
+                "最近一次启动耗时项（Windows 日志——含后台服务及登录后 2 分钟内手动打开的程序，不仅限于自启项）："));
+            foreach (var b in report.TopBlockers)
+                lines.Add($"  • {b.Name} ({FormatBootBlockerKind(b.Kind)}): +{FormatBootDuration(b.DelayMs)}");
+        }
+        else if (parts.Count > 0)
+        {
+            lines.Add(L.T("Крупных задержек при последней загрузке не зафиксировано.",
+                "No notable startup delays were logged during the latest boot.",
+                "最近一次启动未记录到明显的拖慢项。"));
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    internal static Form BuildDialogForTest()
+    {
+        var snap = new FanDiagnosticSnapshot(
+            OnAc: true,
+            BatteryPercent: 85,
+            BatteryWatts: 0.0,
+            TotalCpuPercent: 8.5,
+            TopCpuProcesses: [new CpuConsumer("SampleApp", 1234, 4.2, "")],
+            ActivePowerSchemeGuid: new Guid("381b4222-f694-41f0-9685-ff5bb260df2e"),
+            ActivePowerSchemeName: "Balanced",
+            IsHighPerfPowerScheme: false,
+            TurboBoostMode: GpuController.CpuTurboMode.Enabled,
+            HasDiscreteNvidiaGpu: true,
+            DgpuEnabled: true,
+            DgpuSleeping: true,
+            ActiveDgpuProcesses: [],
+            HasHonorWmi: true,
+            BiosModeLabel: "Smart",
+            IsHighPowerBiosMode: false,
+            ChargeTurboActive: false,
+            Fan1Rpm: 0,
+            Fan2Rpm: 0,
+            CpuTempC: 48,
+            BoardTempC: 38,
+            AcpiTempC: 48,
+            CapturedAt: DateTime.Now,
+            DgpuWakePingPong: false,
+            SuspectedDgpuPollers: [],
+            RunningIdleServices: [],
+            MinProcessorStatePercent: 5,
+            PcieAspmMode: 2,
+            SensorsNeedAdmin: false);
+        var boot = new WindowsBootPerformanceReport(
+            BootLogReadStatus.Available,
+            TotalBootMs: 31200,
+            MainPathBootMs: 14800,
+            PostBootMs: 16400,
+            IsDegraded: true,
+            LastBootTimeLocal: new DateTime(2026, 12, 20, 9, 15, 0),
+            TopBlockers: [
+                new BootBlockerItem(101, BootBlockerKind.App, "ExampleUpdater.exe", 4200, 6800, DateTime.UtcNow),
+                new BootBlockerItem(103, BootBlockerKind.Service, "TelemetrySvc", 2100, 3500, DateTime.UtcNow)
+            ]);
+        return BuildDialogCore(_ => { }, applyQuietProfile: null, isTestMode: true, testSnapshot: snap, testBootReport: boot);
+    }
+
     internal static void ShowDialog(Action<string> notify, Action? applyQuietProfile = null)
     {
-        using var form = new Form
+        bool openCoolingCheckOnClose = false;
+        using var form = BuildDialogCore(notify, applyQuietProfile, isTestMode: false, testSnapshot: null, testBootReport: null, () => openCoolingCheckOnClose = true);
+        form.ShowDialog();
+        ProcessEfficiency.TrimWorkingSet();
+        if (openCoolingCheckOnClose)
+            LaptopCheckupWizardForm.ShowOrActivate(owner: null, notify, initialStep: 4, initialMode: BenchmarkRunMode.ComboCoolingSoak);
+    }
+
+    private static Form BuildDialogCore(
+        Action<string> notify,
+        Action? applyQuietProfile,
+        bool isTestMode,
+        FanDiagnosticSnapshot? testSnapshot,
+        WindowsBootPerformanceReport? testBootReport,
+        Action? onRequestOpenCoolingCheck = null)
+    {
+        var form = new Form
         {
             Text = L.T("MagicTray — Контроль потребления и шума",
                 "MagicTray — Power & Noise Control",
@@ -1162,12 +1510,12 @@ internal static class FanNoiseDiagnosticsService
 
         var btnHealthCheck = new Button
         {
-            Text = L.T("🩺 Диагностика узлов...", "🩺 Hardware check...", "🩺 硬件体检..."),
+            Text = L.T("🔍 Проверка ноутбука...", "🔍 Laptop checkup...", "🔍 笔记本验机..."),
             AutoSize = true,
             Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4),
             Margin = ThemePalette.ScalePadding(form, 0, 0, 8, 4)
         };
-        btnHealthCheck.Click += (_, _) => HardwareHealthCheckService.ShowDialog(form, notify);
+        btnHealthCheck.Click += (_, _) => LaptopCheckupWizardForm.ShowDialog(form, notify);
 
         var btnReadSensorsAdmin = new Button
         {
@@ -1235,6 +1583,7 @@ internal static class FanNoiseDiagnosticsService
         CancellationTokenSource? activeCts = null;
         FanDiagnosticSnapshot? lastSnapshot = null;
         IReadOnlyList<FanNoiseFinding>? lastFindings = null;
+        WindowsBootPerformanceReport? lastBootReport = testBootReport;
         bool detailsExpanded = false;
         var fixCheckboxes = new List<(DiagnosticFixOption Option, CheckBox Box)>();
 
@@ -1382,6 +1731,58 @@ internal static class FanNoiseDiagnosticsService
                 stack.Controls.Add(fixCard);
             }
 
+            // Компактная карточка анализа долгой загрузки Windows
+            if (lastBootReport is { } bootRep)
+            {
+                var bootCard = new Panel
+                {
+                    Tag = "card",
+                    Width = cardWidth,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Padding = ThemePalette.ScalePadding(form, 12, 8, 12, 8),
+                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 8)
+                };
+                var bootFlow = new FlowLayoutPanel
+                {
+                    FlowDirection = FlowDirection.TopDown,
+                    WrapContents = false,
+                    AutoSize = true,
+                    Tag = "card",
+                    Dock = DockStyle.Fill
+                };
+                bootFlow.Controls.Add(new Label
+                {
+                    Text = L.T("⏱ Время загрузки Windows", "⏱ Windows Boot Time", "⏱ Windows 启动耗时"),
+                    Font = ThemePalette.BoldFont,
+                    Tag = bootRep.Status == BootLogReadStatus.Available && bootRep.IsDegraded ? "warning" : "accent",
+                    AutoSize = true,
+                    MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 24), 0),
+                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
+                });
+                bootFlow.Controls.Add(new Label
+                {
+                    Text = FormatBootPerformanceSummary(bootRep),
+                    Font = ThemePalette.SmallFont,
+                    Tag = bootRep.Status == BootLogReadStatus.Available ? null : "muted",
+                    AutoSize = true,
+                    MaximumSize = new Size(cardWidth - ThemePalette.Scale(form, 24), 0),
+                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+                });
+                var btnBootHygiene = new Button
+                {
+                    Text = L.T("🧹 Открыть чистку автозапуска и служб…", "🧹 Open startup & services cleanup…", "🧹 打开启动项与服务清理…"),
+                    Font = ThemePalette.SmallFont,
+                    AutoSize = true,
+                    Padding = ThemePalette.ScalePadding(form, 9, 3, 9, 3),
+                    Margin = new Padding(0)
+                };
+                btnBootHygiene.Click += (_, _) => SystemHygieneService.ShowDialog(form, notify);
+                bootFlow.Controls.Add(btnBootHygiene);
+                bootCard.Controls.Add(bootFlow);
+                stack.Controls.Add(bootCard);
+            }
+
             // Спойлер для подробной диагностики (режимы, выводы и список процессов)
             int detailItemsCount = findings.Count + 1 + (s.TopCpuProcesses.Count > 0 ? 1 : 0);
             var btnToggleDetails = new Button
@@ -1472,6 +1873,26 @@ internal static class FanNoiseDiagnosticsService
                     Margin = new Padding(0)
                 };
                 box.Controls.AddRange([titleLbl, bodyLbl]);
+                if (string.Equals(f.SuggestedActionId, "open_cooling_check", StringComparison.Ordinal))
+                {
+                    var btnCoolingCheck = new Button
+                    {
+                        Name = "btnOpenCoolingCheckFromNoise",
+                        Text = L.T("🌡 Проверить охлаждение (3 этапа)…", "🌡 Check cooling (3 stages)…", "🌡 运行三阶段散热检测…"),
+                        Tag = "primary",
+                        Font = ThemePalette.SmallFont,
+                        AutoSize = true,
+                        Padding = ThemePalette.ScalePadding(form, 10, 3, 10, 3),
+                        Margin = ThemePalette.ScalePadding(form, 0, 6, 0, 0)
+                    };
+                    btnCoolingCheck.Click += (_, _) =>
+                    {
+                        if (isTestMode) return;
+                        onRequestOpenCoolingCheck?.Invoke();
+                        form.Close();
+                    };
+                    box.Controls.Add(btnCoolingCheck);
+                }
                 card.Controls.Add(box);
                 detailsPanel.Controls.Add(card);
             }
@@ -1533,9 +1954,12 @@ internal static class FanNoiseDiagnosticsService
             lblStatus.Text = L.T("Идёт замер процессов и датчиков (~2 секунды)...", "Sampling processes and sensors (~2 seconds)...", "正在采样进程与传感器（约 2 秒）...");
             try
             {
-                var snap = await CaptureSnapshotAsync(tok, allowElevationForSensors);
+                var snapTask = CaptureSnapshotAsync(tok, allowElevationForSensors);
+                var bootTask = Task.Run(ReadWindowsBootPerformance, tok);
+                await Task.WhenAll(snapTask, bootTask);
                 if (tok.IsCancellationRequested || form.IsDisposed) return;
-                RenderResults(snap, EvaluateFindings(snap));
+                lastBootReport = bootTask.Result;
+                RenderResults(snapTask.Result, EvaluateFindings(snapTask.Result));
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -1657,15 +2081,10 @@ internal static class FanNoiseDiagnosticsService
         btnCopyReport.Click += (_, _) =>
         {
             if (lastSnapshot is null || lastFindings is null) return;
-            try
-            {
-                Clipboard.SetText(FormatForumReport(lastSnapshot, lastFindings));
+            if (ThemePalette.TrySetClipboardText(FormatForumReport(lastSnapshot, lastFindings)))
                 notify(L.T("Отчёт диагностики скопирован в буфер обмена.", "Diagnostic report copied to clipboard.", "诊断报告已复制到剪贴板。"));
-            }
-            catch
-            {
+            else
                 notify(L.T("Не удалось скопировать отчёт: буфер обмена занят.", "Clipboard is busy — could not copy report.", "剪贴板被占用，无法复制报告。"));
-            }
         };
 
         btnApplySelected.Click += async (_, _) =>
@@ -1785,11 +2204,17 @@ internal static class FanNoiseDiagnosticsService
                 RenderResults(lastSnapshot, lastFindings, lastMonitorBanner);
         }
 
+        if (isTestMode && testSnapshot is not null)
+        {
+            RenderResults(testSnapshot, EvaluateFindings(testSnapshot));
+        }
+
         form.Shown += async (_, _) =>
         {
             form.Activate();
             SyncWrapWidths();
-            await RunSingleScanAsync(allowElevationForSensors: true);
+            if (!isTestMode)
+                await RunSingleScanAsync(allowElevationForSensors: true);
         };
         form.Resize += (_, _) => SyncWrapWidths();
         form.FormClosed += (_, _) =>
@@ -1800,8 +2225,7 @@ internal static class FanNoiseDiagnosticsService
             cts?.Dispose();
         };
 
-        form.ShowDialog();
-        ProcessEfficiency.TrimWorkingSet();
+        return form;
     }
 
     internal static string BuildConciseVerdict(FanDiagnosticSnapshot s, IReadOnlyList<FanNoiseFinding> findings)

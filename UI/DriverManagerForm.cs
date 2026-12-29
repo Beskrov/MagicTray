@@ -51,7 +51,7 @@ internal sealed class DriverManagerForm : Form
     private readonly ProgressBar _progress = new();
     private readonly TextBox _serialBox = new();
     private readonly Button _copySerialButton = new();
-    private readonly ToolTip _toolTip = new();
+    private readonly ThemePalette.WrappedToolTip _toolTip = new();
 
     private readonly Color _okColor = Color.FromArgb(16, 185, 129);
     private readonly Color _updateColor = Color.FromArgb(239, 68, 68);
@@ -96,7 +96,7 @@ internal sealed class DriverManagerForm : Form
         BackColor = _colors.Background;
         ForeColor = _colors.Foreground;
         MinimumSize = ThemePalette.ScaleSize(this, 760, 520);
-        ClientSize = ThemePalette.ScaleSize(this, 1060, 700);
+        ClientSize = ThemePalette.ScaleSize(this, 960, 640);
 
         var layout = new TableLayoutPanel
         {
@@ -123,12 +123,12 @@ internal sealed class DriverManagerForm : Form
 
         layout.Controls.Add(BuildFooterPanel(), 0, 3);
         Controls.Add(layout);
-        ThemePalette.ClampFormToWorkingArea(this);
         }
         finally
         {
-            ResumeLayout(false);
+            ResumeLayout(true);
         }
+        ThemePalette.ClampFormToWorkingArea(this);
 
         _updateAllButton.Click += async (_, _) => await RunUiActionAsync(UpdateAllAsync, "Batch driver update failed");
         _refreshButton.Click += async (_, _) => await RunUiActionAsync(() => ScanAsync(force: true), "Manual driver scan failed");
@@ -238,8 +238,8 @@ internal sealed class DriverManagerForm : Form
         var actions = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true,
-            Dock = DockStyle.Fill,
+            WrapContents = false,
+            Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = new Padding(0)
@@ -385,12 +385,10 @@ internal sealed class DriverManagerForm : Form
         {
             if (!string.IsNullOrWhiteSpace(_serialBox.Text) && _serialBox.Text is not "..." and not "—")
             {
-                try
-                {
-                    Clipboard.SetText(_serialBox.Text);
+                if (ThemePalette.TrySetClipboardText(_serialBox.Text))
                     ExtendedTools.Notify(L.T("Серийный номер скопирован.", "Serial number copied.", "序列号已复制。"));
-                }
-                catch { }
+                else
+                    ExtendedTools.Notify(L.T("Не удалось скопировать: буфер обмена занят.", "Clipboard is busy — could not copy.", "剪贴板被占用，无法复制。"));
             }
         };
 
@@ -1187,13 +1185,13 @@ internal sealed class DriverManagerForm : Form
         };
         _toolTip.SetToolTip(switchLink, isLite
             ? L.T(
-                $"Заменит MagicTray.exe на автономную сборку ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)} со встроенным .NET 10) — удобно для запуска с флешки или на других ПК без установки .NET 10. Функционал тот же, все настройки и автозапуск сохранятся.",
-                $"Replaces MagicTray.exe with the standalone build ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)} with bundled .NET 10) — handy for running from a USB drive or on PCs without .NET 10. Identical features, all settings and autostart are preserved.",
-                $"将 MagicTray.exe 替换为内置 .NET 10 的独立完整版（{FormatBuildSizeLabel(AppBuildFlavor.Standalone)}），方便放进 U 盘或在未安装 .NET 10 的电脑上直接运行。功能完全一致，所有设置与开机自启都会完整保留。")
+                $"Заменит MagicTray.exe на автономную сборку ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)}, со встроенным .NET 10) для запуска с флешки или ПК без .NET 10.\nВсе настройки и автозапуск сохранятся.",
+                $"Switches to the standalone build ({FormatBuildSizeLabel(AppBuildFlavor.Standalone)}, bundled .NET 10) for USB drives or PCs without .NET 10.\nAll settings and autostart are kept.",
+                $"替换为内置 .NET 10 的独立完整版（{FormatBuildSizeLabel(AppBuildFlavor.Standalone)}），便于 U 盘或无 .NET 10 电脑运行。\n设置与开机自启均会保留。")
             : L.T(
-                $"Заменит MagicTray.exe на лёгкую сборку ({FormatBuildSizeLabel(AppBuildFlavor.Lite)}, использует системный .NET 10 Desktop Runtime). Функционал полностью идентичен, все настройки, профили и автозапуск сохранятся.",
-                $"Replaces MagicTray.exe with the lite build ({FormatBuildSizeLabel(AppBuildFlavor.Lite)}, uses system .NET 10 Desktop Runtime). Features are 100% identical and all settings, profiles, and autostart are preserved.",
-                $"将 MagicTray.exe 替换为轻量版（{FormatBuildSizeLabel(AppBuildFlavor.Lite)}，使用系统 .NET 10 Desktop Runtime）。功能完全一致，所有设置、配置方案与开机自启都会完整保留。"));
+                $"Заменит MagicTray.exe на лёгкую сборку ({FormatBuildSizeLabel(AppBuildFlavor.Lite)}, использует системный .NET 10).\nФункции идентичны, все настройки сохранятся.",
+                $"Switches to the lite build ({FormatBuildSizeLabel(AppBuildFlavor.Lite)}, uses system .NET 10 Runtime).\nIdentical features, all settings are preserved.",
+                $"替换为轻量版（{FormatBuildSizeLabel(AppBuildFlavor.Lite)}，使用系统 .NET 10）。\n功能完全一致，所有设置均会保留。"));
         switchLink.LinkClicked += async (_, _) =>
             await RunUiActionAsync(() => SwitchBuildFlavorAsync(targetFlavor, switchLink), "Build flavor switch failed");
 

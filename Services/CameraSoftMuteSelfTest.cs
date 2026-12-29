@@ -208,7 +208,7 @@ internal static class CameraSoftMuteSelfTest
         if (CameraMuteController.TryGetCameraPnpDisabledState() == true)
         {
             return new CameraSoftMuteTestResult(
-                CameraName: L.T("Камера отключена в системе (PnP)", "Camera disabled in Windows (PnP)", "摄像头已在系统层禁用 (PnP)"),
+                CameraName: L.T("Камера отключена в системе", "Camera disabled in Windows", "摄像头已在系统层禁用"),
                 Verdict: CameraSoftMuteVerdict.HardPnpActive,
                 Baseline: default,
                 NativeMftStatus: SoftMuteStepStatus.NotTested,
@@ -810,7 +810,7 @@ internal static class CameraSoftMuteSelfTest
 
         var btnEnableHardPnp = new Button
         {
-            Text = L.T("Включить жёсткое отключение (PnP)", "Enable Hard PnP disable", "启用硬件级禁用 (PnP)"),
+            Text = L.T("Включить жёсткое отключение камеры", "Enable hard camera disable", "启用硬件级禁用摄像头"),
             Tag = "warning",
             Visible = false,
             AutoSize = true,
@@ -931,9 +931,9 @@ internal static class CameraSoftMuteSelfTest
             HardwareSettings.CameraHardPnpDisable = true;
             btnEnableHardPnp.Enabled = false;
             lblStatus.Text = L.T(
-                "Жёсткое отключение камеры (PnP) включено для клавиши F8.",
-                "Hard PnP camera disable enabled for F8.",
-                "已为 F8 启用硬件级禁用 (PnP)。");
+                "Аппаратное отключение камеры включено для клавиши F8.",
+                "Hardware-level camera disable enabled for F8.",
+                "已为 F8 启用硬件级摄像头禁用。");
             onSettingsChanged?.Invoke();
         };
 
@@ -1082,9 +1082,9 @@ internal static class CameraSoftMuteSelfTest
             "Baseline frame is too dark — open the shutter / add light and retry.",
             "基础画面过暗 — 请打开物理遮挡并确保照明后重试。"),
         CameraSoftMuteVerdict.HardPnpActive => L.T(
-            "Камера сейчас отключена жёстким режимом (PnP). Сначала включите камеру.",
-            "Camera is currently disabled via Hard PnP. Re-enable it before testing soft mute.",
-            "摄像头当前处于 PnP 硬件禁用状态，请先恢复启用再测试柔和模式。"),
+            "Камера сейчас отключена аппаратным режимом. Сначала включите камеру.",
+            "Camera is currently disabled at the hardware level. Re-enable it before testing soft mute.",
+            "摄像头当前处于硬件级禁用状态，请先恢复启用再测试柔和模式。"),
         CameraSoftMuteVerdict.CameraUnavailable => L.T(
             "Не удалось открыть камеру для проверки (возможно, она занята другим приложением).",
             "Could not open camera for testing (it may be in use by another app).",

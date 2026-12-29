@@ -6,7 +6,10 @@ internal readonly record struct AmbientLightReading(
     bool SensorFound,
     bool HasReading,
     float Lux,
-    string? SensorName);
+    string? SensorName,
+    float? ColorTempKelvin = null,
+    float? ChromaticityX = null,
+    float? ChromaticityY = null);
 
 /// <summary>
 /// Чтение датчика освещённости (ALS) через стандартный Windows Sensor COM API (sensorsapi.dll)
@@ -18,6 +21,9 @@ internal static class AmbientLightSensor
     private static readonly Guid SensorTypeAmbientLight = new("97F115C8-599A-4153-8894-D2D12899918A");
     private static readonly Guid LightLevelFmtId = new("E4C77CE2-DCB7-46E9-8439-4FEC548833A6");
     private const uint LightLevelLuxPid = 2;
+    private const uint LightColorTempKelvinPid = 3;
+    private const uint LightChromaticityXPid = 4;
+    private const uint LightChromaticityYPid = 5;
 
     [ComImport, Guid("BD77DB67-45A8-42DC-8D00-6DCF15F8377A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface ISensorManager
@@ -106,17 +112,25 @@ internal static class AmbientLightSensor
 
         public int OnDataUpdated(ISensor pSensor, ISensorDataReport pNewData)
         {
-            if (TryExtractLux(pNewData, out float lux))
+            if (TryExtractReadingFields(pNewData, out float lux, out float? kelvin, out float? cx, out float? cy))
             {
+                string? name;
                 lock (EventStateLock)
                 {
                     _lastEventLux = lux;
+                    _lastEventKelvin = kelvin;
+                    _lastEventCx = cx;
+                    _lastEventCy = cy;
                     _hasEventReading = true;
                     _lastEventTick = Environment.TickCount64;
+                    name = _subSensorName;
                 }
                 var callback = Volatile.Read(ref _readingUpdated);
                 if (callback is not null)
                     try { callback(lux); } catch { }
+                var fullCallback = Volatile.Read(ref _fullReadingUpdated);
+                if (fullCallback is not null)
+                    try { fullCallback(new AmbientLightReading(true, true, lux, name, kelvin, cx, cy)); } catch { }
             }
             return 0;
         }
@@ -147,9 +161,14 @@ internal static class AmbientLightSensor
     private static long _lastReadActivityTick;
     private static bool _hasEventReading;
     private static float _lastEventLux;
+    private static float? _lastEventKelvin;
+    private static float? _lastEventCx;
+    private static float? _lastEventCy;
     private static long _lastEventTick;
     private static bool _sensorNeedsRefresh;
+    private static readonly HashSet<string> ActiveOwners = new(StringComparer.Ordinal);
     private static Action<float>? _readingUpdated;
+    private static Action<AmbientLightReading>? _fullReadingUpdated;
 
     internal static event Action<float>? ReadingUpdated
     {
@@ -157,14 +176,29 @@ internal static class AmbientLightSensor
         remove => _readingUpdated -= value;
     }
 
+    internal static event Action<AmbientLightReading>? FullReadingUpdated
+    {
+        add => _fullReadingUpdated += value;
+        remove => _fullReadingUpdated -= value;
+    }
+
     internal static void SetPersistentSubscriptionActive(bool active)
+        => SetPersistentSubscriptionOwner("smart_backlight", active);
+
+    internal static void SetPersistentSubscriptionOwner(string ownerKey, bool active)
     {
         ISensor? relSensor = null;
         ISensorManager? relMgr = null;
         lock (SensorCacheLock)
         {
-            _subKeepAlive = active;
             if (active)
+                ActiveOwners.Add(ownerKey);
+            else
+                ActiveOwners.Remove(ownerKey);
+
+            bool shouldStayActive = ActiveOwners.Count > 0;
+            _subKeepAlive = shouldStayActive;
+            if (shouldStayActive)
             {
                 _lastReadActivityTick = Environment.TickCount64;
                 EnsureSubscribedLocked();
@@ -217,10 +251,13 @@ internal static class AmbientLightSensor
         DisposeDetachedComObjects(relSensor, relMgr);
     }
 
+    private static int _availabilityProbeInFlight;
+
     /// <summary>
     /// Кэшированная проверка наличия физического датчика освещённости (ALS) в системе.
     /// Положительный результат кэшируется на время жизни процесса, отрицательный — только на 15 с
-    /// (на случай, если Intel ISH / HID-датчик ещё просыпается после загрузки или сна).
+    /// (на случай, если Intel ISH / HID-датчик ещё просыпается после загрузки или сна),
+    /// с асинхронным перечитыванием без блокировки UI-потока.
     /// </summary>
     internal static bool IsSensorAvailable()
     {
@@ -229,10 +266,28 @@ internal static class AmbientLightSensor
         {
             if (_cachedSensorAvailable == true)
                 return true;
-            if (_cachedSensorAvailable == false && now < _negativeCacheUntilTick)
+            if (_cachedSensorAvailable == false)
+            {
+                if (now >= _negativeCacheUntilTick)
+                    TriggerAsyncAvailabilityProbe();
                 return false;
+            }
         }
 
+        return ProbeAndCacheSensorAvailability(now);
+    }
+
+    internal static void WarmupAvailability()
+    {
+        try
+        {
+            _ = ProbeAndCacheSensorAvailability(Environment.TickCount64);
+        }
+        catch { }
+    }
+
+    private static bool ProbeAndCacheSensorAvailability(long now)
+    {
         bool available = TryReadLux().SensorFound;
         lock (SensorCacheLock)
         {
@@ -242,16 +297,41 @@ internal static class AmbientLightSensor
         }
     }
 
-    private static bool TryGetFreshEventReading(long now, out float lux)
+    private static void TriggerAsyncAvailabilityProbe()
+    {
+        if (Interlocked.CompareExchange(ref _availabilityProbeInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _ = ProbeAndCacheSensorAvailability(Environment.TickCount64);
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _availabilityProbeInFlight, 0);
+            }
+        });
+    }
+
+    private static bool TryGetFreshEventReading(long now, out float lux, out float? kelvin, out float? cx, out float? cy)
     {
         lock (EventStateLock)
         {
             if (_hasEventReading && now - _lastEventTick <= 15_000)
             {
                 lux = _lastEventLux;
+                kelvin = _lastEventKelvin;
+                cx = _lastEventCx;
+                cy = _lastEventCy;
                 return true;
             }
             lux = 0f;
+            kelvin = null;
+            cx = null;
+            cy = null;
             return false;
         }
     }
@@ -286,8 +366,8 @@ internal static class AmbientLightSensor
             {
                 if (TryReadFromSensor(_subSensor, _subSensorName, out var activeReading))
                 {
-                    if (TryGetFreshEventReading(now, out float evLux))
-                        return new AmbientLightReading(true, true, evLux, _subSensorName);
+                    if (TryGetFreshEventReading(now, out float evLux, out float? evK, out float? evX, out float? evY))
+                        return new AmbientLightReading(true, true, evLux, _subSensorName, evK, evX, evY);
                     if (activeReading.HasReading)
                         return activeReading;
                 }
@@ -309,8 +389,8 @@ internal static class AmbientLightSensor
         {
             if (EnsureSubscribedLocked())
             {
-                if (TryGetFreshEventReading(Environment.TickCount64, out float evLux))
-                    return new AmbientLightReading(true, true, evLux, _subSensorName);
+                if (TryGetFreshEventReading(Environment.TickCount64, out float evLux, out float? evK, out float? evX, out float? evY))
+                    return new AmbientLightReading(true, true, evLux, _subSensorName, evK, evX, evY);
                 if (_subSensor is not null && TryReadFromSensor(_subSensor, _subSensorName, out var subReading))
                     return subReading;
             }
@@ -319,15 +399,11 @@ internal static class AmbientLightSensor
         return TryReadLuxOneShotFallback();
     }
 
-    private static bool TryExtractLux(ISensorDataReport? report, out float lux)
+    private static float? ExtractNumericField(ISensorDataReport report, uint pid)
     {
-        lux = 0f;
-        if (report is null)
-            return false;
-
-        var key = new PROPERTYKEY { fmtid = LightLevelFmtId, pid = LightLevelLuxPid };
+        var key = new PROPERTYKEY { fmtid = LightLevelFmtId, pid = pid };
         if (report.GetSensorValue(ref key, out var pv) != 0)
-            return false;
+            return null;
 
         float? candidate = pv.vt switch
         {
@@ -337,13 +413,43 @@ internal static class AmbientLightSensor
             19 => pv.uintVal,      // VT_UI4
             _ => null
         };
+        return candidate is { } v && float.IsFinite(v) ? v : null;
+    }
 
-        if (candidate is { } v && float.IsFinite(v) && v >= 0f)
+    private static bool TryExtractLux(ISensorDataReport? report, out float lux)
+    {
+        lux = 0f;
+        if (report is null)
+            return false;
+
+        if (ExtractNumericField(report, LightLevelLuxPid) is { } v && v >= 0f)
         {
             lux = v;
             return true;
         }
         return false;
+    }
+
+    private static bool TryExtractReadingFields(
+        ISensorDataReport? report,
+        out float lux,
+        out float? kelvin,
+        out float? cx,
+        out float? cy)
+    {
+        kelvin = null;
+        cx = null;
+        cy = null;
+        if (!TryExtractLux(report, out lux) || report is null)
+            return false;
+
+        if (ExtractNumericField(report, LightColorTempKelvinPid) is { } k and >= 2000f and <= 12000f)
+            kelvin = k;
+        if (ExtractNumericField(report, LightChromaticityXPid) is { } x and >= 0.05f and <= 0.85f)
+            cx = x;
+        if (ExtractNumericField(report, LightChromaticityYPid) is { } y and >= 0.05f and <= 0.85f)
+            cy = y;
+        return true;
     }
 
     private static bool TryReadFromSensor(ISensor sensor, string? friendly, out AmbientLightReading reading)
@@ -354,9 +460,9 @@ internal static class AmbientLightSensor
         {
             if (sensor.GetData(out report) != 0 || report is null)
                 return false;
-            if (!TryExtractLux(report, out float lux))
+            if (!TryExtractReadingFields(report, out float lux, out float? k, out float? cx, out float? cy))
                 return false;
-            reading = new AmbientLightReading(SensorFound: true, HasReading: true, Lux: lux, SensorName: friendly);
+            reading = new AmbientLightReading(SensorFound: true, HasReading: true, Lux: lux, SensorName: friendly, ColorTempKelvin: k, ChromaticityX: cx, ChromaticityY: cy);
             return true;
         }
         catch

@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>1.6.8</Version>
+    <Version>1.7.0</Version>
     <AssemblyName>MagicTray</AssemblyName>
     <Product>MagicTray</Product>
     <Title>MagicTray</Title>
@@ -21,7 +21,12 @@
          зависимостей только увеличивают portable-файл. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <DefaultItemExcludes>$(DefaultItemExcludes);MagicTray.Tests\**</DefaultItemExcludes>
+    <LeaderboardHmacKey Condition="'$(LeaderboardHmacKey)' == ''">$(MAGIC_TRAY_LEADERBOARD_HMAC_KEY)</LeaderboardHmacKey>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(LeaderboardHmacKey)' != ''">
+    <AssemblyMetadata Include="MagicTray.LeaderboardHmacKey" Value="$(LeaderboardHmacKey)" />
+  </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="MagicTray.Tests" />

@@ -109,9 +109,22 @@ internal sealed class ApplicationUpdateService
            && value.Length == 64
            && value.All(Uri.IsHexDigit);
 
-    private static string UpdateRoot => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "MagicTray", "AppUpdates");
+    internal static bool IsTrustedReleaseUri(Uri? uri)
+    {
+        if (uri is null || !uri.IsAbsoluteUri)
+            return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string host = uri.Host;
+        return string.Equals(host, "github.com", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(host, "api.github.com", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(host, "objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(host, "release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string UpdateRoot => Path.Combine(AppPaths.DataDir, "AppUpdates");
 
     internal Version CurrentVersion =>
         Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0);
@@ -372,11 +385,24 @@ internal sealed class ApplicationUpdateService
         return true;
     }
 
+    internal const long HardMaxUpdateDownloadBytes = 250L * 1024 * 1024;
+    private static readonly TimeSpan ElevatedReplaceTimeout = TimeSpan.FromSeconds(45);
+
+    internal static bool IsEligibleStableRelease(JsonElement root)
+    {
+        if (root.TryGetProperty("draft", out var draftEl) && draftEl.ValueKind == JsonValueKind.True)
+            return false;
+        if (root.TryGetProperty("prerelease", out var preEl) && preEl.ValueKind == JsonValueKind.True)
+            return false;
+        return true;
+    }
+
     internal static string? TryParseSha256FromSums(string? sumsText, string assetName = "MagicTray.exe")
     {
         if (string.IsNullOrWhiteSpace(sumsText) || string.IsNullOrWhiteSpace(assetName))
             return null;
 
+        string? matched = null;
         foreach (var rawLine in sumsText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
             var line = rawLine.Trim();
@@ -392,10 +418,14 @@ internal sealed class ApplicationUpdateService
 
             string file = line[64..].TrimStart().TrimStart('*');
             if (string.Equals(file, assetName, StringComparison.OrdinalIgnoreCase))
-                return hex;
+            {
+                if (matched is not null && !string.Equals(matched, hex, StringComparison.OrdinalIgnoreCase))
+                    return null;
+                matched = hex;
+            }
         }
 
-        return null;
+        return matched;
     }
 
     /// <summary>
@@ -421,6 +451,8 @@ internal sealed class ApplicationUpdateService
                 await using var stream = await response.Content.ReadAsStreamAsync(checkCancellation.Token);
                 using var document = await JsonDocument.ParseAsync(stream, cancellationToken: checkCancellation.Token);
                 var root = document.RootElement;
+                if (!IsEligibleStableRelease(root))
+                    return new ApplicationUpdateCheck(null, null);
 
                 var tag = root.TryGetProperty("tag_name", out var tagElement) ? tagElement.GetString() : null;
                 if (!TryParseVersion(tag, out var latestVersion))
@@ -430,7 +462,7 @@ internal sealed class ApplicationUpdateService
                     return new ApplicationUpdateCheck(latestVersion, null);
 
                 var pageText = root.TryGetProperty("html_url", out var page) ? page.GetString() : null;
-                var releasePage = Uri.TryCreate(pageText, UriKind.Absolute, out var pageUrl)
+                var releasePage = Uri.TryCreate(pageText, UriKind.Absolute, out var pageUrl) && IsTrustedReleaseUri(pageUrl)
                     ? pageUrl
                     : new Uri("https://github.com/Beskrov/MagicTray/releases/latest");
 
@@ -442,7 +474,8 @@ internal sealed class ApplicationUpdateService
                 {
                     if (!asset.TryGetProperty("name", out var nameEl)
                         || !asset.TryGetProperty("browser_download_url", out var downloadText)
-                        || !Uri.TryCreate(downloadText.GetString(), UriKind.Absolute, out var assetUrl))
+                        || !Uri.TryCreate(downloadText.GetString(), UriKind.Absolute, out var assetUrl)
+                        || !IsTrustedReleaseUri(assetUrl))
                         continue;
 
                     string assetName = nameEl.GetString() ?? string.Empty;
@@ -646,6 +679,12 @@ internal sealed class ApplicationUpdateService
         IProgress<int>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        if (!IsTrustedReleaseUri(update.DownloadUrl))
+            throw new InvalidDataException(L.T(
+                "Ссылка загрузки обновления указывает на недоверенный адрес.",
+                "Update download URL points to an untrusted host.",
+                "更新下载地址指向不受信任的主机。"));
+
         var updateDirectory = Path.Combine(UpdateRoot, update.Version.ToString());
         Directory.CreateDirectory(updateDirectory);
         string safeAssetName = string.IsNullOrWhiteSpace(update.AssetName) ? StandaloneAssetName : Path.GetFileName(update.AssetName);
@@ -659,7 +698,22 @@ internal sealed class ApplicationUpdateService
                    cancellationToken))
         {
             response.EnsureSuccessStatusCode();
+            if (response.RequestMessage?.RequestUri is { } finalUri && !IsTrustedReleaseUri(finalUri))
+                throw new InvalidDataException(L.T(
+                    "Переадресация загрузки обновления ведёт на недоверенный адрес.",
+                    "Update download redirected to an untrusted host.",
+                    "更新下载被重定向至不受信任的主机。"));
             var total = response.Content.Headers.ContentLength ?? update.Size;
+            long maxAllowedBytes = update.Size > 0
+                ? Math.Min(update.Size, HardMaxUpdateDownloadBytes)
+                : HardMaxUpdateDownloadBytes;
+            if (response.Content.Headers.ContentLength is { } contentLength
+                && (contentLength > maxAllowedBytes || (update.Size > 0 && contentLength != update.Size)))
+                throw new InvalidDataException(L.T(
+                    "Размер файла обновления не соответствует заявленному в релизе.",
+                    "Update response size does not match the release asset.",
+                    "更新响应大小与发布文件不匹配。"));
+
             await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
             await using var destination = new FileStream(
                 downloadedPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
@@ -668,6 +722,12 @@ internal sealed class ApplicationUpdateService
             int read;
             while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
             {
+                if (written + read > maxAllowedBytes)
+                    throw new InvalidDataException(L.T(
+                        "Загрузка прервана: файл обновления превысил ожидаемый размер.",
+                        "Download aborted: update file exceeded the expected size.",
+                        "下载已中止：更新文件超出预期大小。"));
+
                 await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                 written += read;
                 if (total > 0)
@@ -737,7 +797,26 @@ internal sealed class ApplicationUpdateService
     /// exe по этому пути уже другой файл, и первая же новая сборка - например,
     /// System.Diagnostics.Process для перезапуска - не загрузится.
     /// </summary>
-    private static void PreloadReferencedAssemblies()
+    internal static void PreloadReferencedAssembliesIfOnRemovableDrive()
+    {
+        if (!AppPaths.IsPortable)
+            return;
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exe))
+                return;
+            string? root = Path.GetPathRoot(exe);
+            if (string.IsNullOrWhiteSpace(root))
+                return;
+            if (new DriveInfo(root).DriveType != DriveType.Removable)
+                return;
+            PreloadReferencedAssemblies();
+        }
+        catch { }
+    }
+
+    internal static void PreloadReferencedAssemblies()
     {
         var loaded = new HashSet<string>(
             AppDomain.CurrentDomain.GetAssemblies().Select(assembly => assembly.GetName().Name ?? string.Empty),
@@ -838,7 +917,12 @@ internal sealed class ApplicationUpdateService
         }
     }
 
-    internal static bool ReplaceBinaryCore(string sourcePath, string targetPath, string backupPath, string? expectedSha256)
+    internal static bool ReplaceBinaryCore(
+        string sourcePath,
+        string targetPath,
+        string backupPath,
+        string? expectedSha256,
+        string? expectedTargetPath = null)
     {
         if (string.IsNullOrWhiteSpace(sourcePath)
             || string.IsNullOrWhiteSpace(targetPath)
@@ -854,11 +938,29 @@ internal sealed class ApplicationUpdateService
         string fullTarget = Path.GetFullPath(targetPath);
         string fullBackup = Path.GetFullPath(backupPath);
 
+        if (!string.IsNullOrWhiteSpace(expectedTargetPath)
+            && !string.Equals(fullTarget, Path.GetFullPath(expectedTargetPath), StringComparison.OrdinalIgnoreCase))
+        {
+            AppLog.Error("Elevated replace aborted: target path does not match current application executable.");
+            return false;
+        }
+
+        string? targetDir = Path.GetDirectoryName(fullTarget);
+        string? backupDir = Path.GetDirectoryName(fullBackup);
+        if (string.IsNullOrWhiteSpace(targetDir)
+            || !string.Equals(targetDir, backupDir, StringComparison.OrdinalIgnoreCase)
+            || !fullBackup.EndsWith(BackupSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         string localAppDir = Path.GetFullPath(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "MagicTray"));
+        string dataDir = Path.GetFullPath(AppPaths.DataDir);
         string tempDir = Path.GetFullPath(Path.GetTempPath());
         bool inSafeStagingDir = IsPathUnderDirectory(fullSource, localAppDir)
+            || IsPathUnderDirectory(fullSource, dataDir)
             || IsPathUnderDirectory(fullSource, tempDir);
         if (!inSafeStagingDir || !File.Exists(fullSource) || !File.Exists(fullTarget))
             return false;
@@ -902,7 +1004,8 @@ internal sealed class ApplicationUpdateService
         {
             if (sourcePath is null || targetPath is null || backupPath is null || !IsValidSha256Hex(expectedSha256))
                 return 2;
-            return ReplaceBinaryCore(sourcePath, targetPath, backupPath, expectedSha256) ? 0 : 2;
+            string? expectedTarget = Environment.ProcessPath;
+            return ReplaceBinaryCore(sourcePath, targetPath, backupPath, expectedSha256, expectedTarget) ? 0 : 2;
         }
         catch (Exception exception)
         {
@@ -942,7 +1045,20 @@ internal sealed class ApplicationUpdateService
                 "Не удалось запустить обновление приложения.",
                 "Could not start the application updater.",
                 "无法启动应用程序更新程序。"));
-        await process.WaitForExitAsync(cancellationToken);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(ElevatedReplaceTimeout);
+        try
+        {
+            await process.WaitForExitAsync(timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            throw new TimeoutException(L.T(
+                "Превышено время ожидания замены файла приложения.",
+                "Timed out waiting for the application file replacement.",
+                "等待替换应用程序文件超时。"));
+        }
         if (process.ExitCode != 0)
             throw new IOException(L.T(
                 "Не удалось заменить файл приложения.",
@@ -966,6 +1082,7 @@ internal sealed class ApplicationUpdateService
         };
         startInfo.ArgumentList.Add(RestartArgument);
         startInfo.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+        startInfo.ArgumentList.Add(Program.JustUpdatedArg);
         if (AppPaths.IsPortable)
             startInfo.ArgumentList.Add(AppPaths.PortableArg);
         _ = Process.Start(startInfo)

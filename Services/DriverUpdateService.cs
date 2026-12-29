@@ -233,7 +233,9 @@ internal sealed partial class DriverUpdateService
             + $"{updates.Count(update => update.IsUpdate)} update(s), "
             + $"{updates.Count} package(s)");
         var catalogMatched = availableApiUpdates.Count > 0 || apiVersions.Count > 0 || siteCatalogMatched;
-        bool isComplete = siteCheckComplete || availableApiUpdates.Count > 0 || apiVersions.Count > 0;
+        bool isComplete = siteCatalogMatched
+            ? siteCheckComplete
+            : (siteCheckComplete || availableApiUpdates.Count > 0 || apiVersions.Count > 0);
         return new DriverCheckResult(components, updates, availableVersions, isComplete, catalogMatched, siteMatchedDescription, isComplete ? null : siteFailureDetails);
     }
 
@@ -1279,8 +1281,9 @@ internal sealed partial class DriverUpdateService
         var hadFailure = false;
         string? lastFailureDetail = null;
         var knownOfferings = KnownSupportOfferings(machine);
+        var orderedEndpoints = ResolveOrderedSupportEndpoints(L.Current);
         // Если для известного offering региональный маршрут отказал, переходим к запасному региону.
-        foreach (var endpoint in SupportEndpoints)
+        foreach (var endpoint in orderedEndpoints)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
@@ -1296,9 +1299,19 @@ internal sealed partial class DriverUpdateService
                     endpoint, offerings, components, timeout.Token);
                 if (result.Updates.Count > 0)
                 {
+                    bool allCategoriesComplete = result.FailedCategories.Count == 0;
+                    string? partialFailure = allCategoriesComplete
+                        ? null
+                        : $"Partial support catalog failure ({result.FailedCategories.Count}): {string.Join(", ", result.FailedCategories.Take(3))}";
                     AppLog.Info($"Official HONOR support matched {string.Join(',', offerings)} "
-                        + $"({matchedDescription ?? machine.DeviceName}, via {endpoint.CountryCode}); {result.Updates.Count} package(s)");
-                    return (result.Components, result.Updates, result.AvailableVersions, true, true, matchedDescription, null);
+                        + $"({matchedDescription ?? machine.DeviceName}, via {endpoint.CountryCode}); {result.Updates.Count} package(s)"
+                        + (allCategoriesComplete ? string.Empty : $"; failed categories={result.FailedCategories.Count}"));
+                    return (result.Components, result.Updates, result.AvailableVersions, allCategoriesComplete, true, matchedDescription, partialFailure);
+                }
+                if (result.FailedCategories.Count > 0)
+                {
+                    hadFailure = true;
+                    lastFailureDetail = $"Support categories failed ({result.FailedCategories.Count}): {string.Join(", ", result.FailedCategories.Take(3))}";
                 }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -1654,7 +1667,8 @@ internal sealed partial class DriverUpdateService
     private static async Task<(
         IReadOnlyList<DriverComponent> Components,
         IReadOnlyList<DriverUpdate> Updates,
-        IReadOnlyDictionary<int, string> AvailableVersions)> ReadSupportPackagesAsync(
+        IReadOnlyDictionary<int, string> AvailableVersions,
+        IReadOnlyList<string> FailedCategories)> ReadSupportPackagesAsync(
         SupportEndpoint endpoint,
         IReadOnlyList<string> offeringCodes,
         IReadOnlyList<DriverComponent> installedComponents,
@@ -1664,6 +1678,7 @@ internal sealed partial class DriverUpdateService
         var discovered = new Dictionary<int, DriverComponent>();
         var updates = new List<DriverUpdate>();
         var versions = new Dictionary<int, string>();
+        var failedCategories = new List<string>();
         foreach (var offeringCode in offeringCodes)
         {
             var catalogParams = new Dictionary<string, string>
@@ -1729,6 +1744,7 @@ internal sealed partial class DriverUpdateService
                         ["driverDown"] = "true",
                         ["cflag"] = "1"
                     };
+                    bool hadCategoryError = false;
                     foreach (var candidate in BuildUniqueEndpoints(
                         ChinesePackageEndpoint, ChinesePackageBackupEndpoint, SupportEndpoints[0], endpoint))
                     {
@@ -1739,7 +1755,7 @@ internal sealed partial class DriverUpdateService
                             if (!TryGetSupportPolicyDetails(policyDocument.RootElement, out var details))
                                 continue;
 
-                            return details.EnumerateArray()
+                            var items = details.EnumerateArray()
                                 .Select(item =>
                                 {
                                     var title = Text(item, "resourceTitle") ?? category.Name;
@@ -1754,20 +1770,31 @@ internal sealed partial class DriverUpdateService
                                 .Where(package => !string.IsNullOrWhiteSpace(package.Version)
                                     && !string.IsNullOrWhiteSpace(package.Url))
                                 .ToArray();
+                            return (Packages: items, FailedCategory: (string?)null);
                         }
                         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                         {
+                            hadCategoryError = true;
                             AppLog.Info($"Support policy fallback from {candidate.CountryCode} ({new Uri(candidate.ApiUrl).Host}): {FormatNetworkFailureReason(ex)}");
                         }
                     }
-                    return Array.Empty<SupportPackage>();
+                    string? failedName = hadCategoryError
+                        ? (string.IsNullOrWhiteSpace(category.Name) ? category.Id : category.Name)
+                        : null;
+                    return (Packages: Array.Empty<SupportPackage>(), FailedCategory: failedName);
                 }
                 finally
                 {
                     requestSlots.Release();
                 }
             });
-            foreach (var package in (await Task.WhenAll(packageTasks)).SelectMany(items => items))
+            var categoryResults = await Task.WhenAll(packageTasks);
+            foreach (var cr in categoryResults)
+            {
+                if (!string.IsNullOrWhiteSpace(cr.FailedCategory))
+                    failedCategories.Add(cr.FailedCategory);
+            }
+            foreach (var package in categoryResults.SelectMany(items => items.Packages))
             {
                 if (IsPcManagerPackage(package.Title, package.CategoryName))
                     continue;
@@ -1830,7 +1857,7 @@ internal sealed partial class DriverUpdateService
                     isServiceRelease));
             }
         }
-        return (discovered.Values.ToList(), updates, versions);
+        return (discovered.Values.ToList(), updates, versions, failedCategories);
     }
 
     private static async Task<JsonDocument> GetSupportJsonAsync(
@@ -2404,7 +2431,7 @@ internal sealed partial class DriverUpdateService
         int MemoryGb,
         IReadOnlyList<string> Identifiers,
         bool HasDiscreteGpu = false);
-    private sealed record SupportEndpoint(
+    internal sealed record SupportEndpoint(
         string ApiUrl,
         string CountryCode,
         string Language,
@@ -2422,13 +2449,23 @@ internal sealed partial class DriverUpdateService
         string CategoryName);
     private sealed record CatalogItem(int Id, string Name, string DisplayName, string? AppName = null);
 
-    private static readonly SupportEndpoint[] SupportEndpoints =
+    internal static readonly SupportEndpoint[] SupportEndpoints =
     [
         new("https://selfservice-ap.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "UZ", "ru", "ru_UZ_X"),
         new("https://selfservice-eu.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "GB", "en", "en_GB_X"),
-        new("https://selfservice-cn.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "CN", "zh_cn", "zh_CN_X"),
-        new("https://selfservice-cn.hihonor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "CN", "zh_cn", "zh_CN_X")
+        new("https://selfservice-cn.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "CN", "zh-cn", "zh_CN_X"),
+        new("https://selfservice-cn.hihonor.com/ccpcmd/services/dispatch/secured/CCPC/EN", "CN", "zh-cn", "zh_CN_X")
     ];
+
+    internal static IReadOnlyList<SupportEndpoint> ResolveOrderedSupportEndpoints(AppLanguage language)
+    {
+        return language switch
+        {
+            AppLanguage.Chinese => [SupportEndpoints[2], SupportEndpoints[3], SupportEndpoints[1], SupportEndpoints[0]],
+            AppLanguage.English => [SupportEndpoints[1], SupportEndpoints[0], SupportEndpoints[2], SupportEndpoints[3]],
+            _ => SupportEndpoints
+        };
+    }
 
     private static readonly SupportEndpoint ChinesePackageEndpoint = new(
         "https://selfservice-cn.honor.com/ccpcmd/services/dispatch/secured/CCPC/EN",

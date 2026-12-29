@@ -44,12 +44,16 @@ internal static class DisplayShadowBoostController
     };
 
     /// <summary>
-    /// Строит 1D-таблицу гаммы 256×3 (R, G, B) с подъёмом околочёрной области и сохранением белой точки 65535.
+    /// Строит 1D-таблицу гаммы 256×3 (R, G, B) с подъёмом околочёрной области и опциональным
+    /// масштабированием баланса белого по цветовой температуре (6500 K = без сдвига).
     /// </summary>
-    internal static ushort[] BuildRamp(ShadowBoostLevel level)
+    internal static ushort[] BuildRamp(ShadowBoostLevel level, int colorTempKelvin = DisplayColorToneController.StandardKelvin)
     {
         var ramp = new ushort[768];
-        if (level == ShadowBoostLevel.Off)
+        var (mulR, mulG, mulB) = DisplayColorToneController.ComputeKelvinMultipliers(colorTempKelvin);
+        bool identityTone = Math.Abs(mulR - 1.0) < 0.0001 && Math.Abs(mulG - 1.0) < 0.0001 && Math.Abs(mulB - 1.0) < 0.0001;
+
+        if (level == ShadowBoostLevel.Off && identityTone)
         {
             for (int i = 0; i < 256; i++)
             {
@@ -66,30 +70,42 @@ internal static class DisplayShadowBoostController
         double linearWeight = 1.0 - gammaWeight;
         double toeLift = level == ShadowBoostLevel.Strong ? 0.085 : 0.045;
 
-        ushort prev = 0;
+        ushort prevR = 0, prevG = 0, prevB = 0;
         for (int i = 0; i < 256; i++)
         {
             double x = i / 255.0;
-            double y = Math.Pow(x, gamma) * gammaWeight + x * linearWeight + toeLift * Math.Pow(1.0 - x, 3.0);
-            int scaled = i == 255 ? 65535 : (int)Math.Round(Math.Clamp(y, 0.0, 1.0) * 65535.0);
-            ushort v = (ushort)Math.Clamp(scaled, prev, 65535);
-            prev = v;
+            double y = level == ShadowBoostLevel.Off
+                ? x
+                : Math.Pow(x, gamma) * gammaWeight + x * linearWeight + toeLift * Math.Pow(1.0 - x, 3.0);
+            double clampedY = Math.Clamp(y, 0.0, 1.0);
 
-            ramp[i] = v;
-            ramp[256 + i] = v;
-            ramp[512 + i] = v;
+            ushort r = (ushort)Math.Clamp((int)Math.Round(clampedY * mulR * 65535.0), prevR, 65535);
+            ushort g = (ushort)Math.Clamp((int)Math.Round(clampedY * mulG * 65535.0), prevG, 65535);
+            ushort b = (ushort)Math.Clamp((int)Math.Round(clampedY * mulB * 65535.0), prevB, 65535);
+            prevR = r;
+            prevG = g;
+            prevB = b;
+
+            ramp[i] = r;
+            ramp[256 + i] = g;
+            ramp[512 + i] = b;
         }
-        ramp[255] = 65535;
-        ramp[256 + 255] = 65535;
-        ramp[512 + 255] = 65535;
         return ramp;
     }
 
     internal static bool Apply(ShadowBoostLevel level, Action<string>? notify = null)
+        => ApplyCombined(level, DisplayColorToneController.EffectiveKelvin, notify, silent: false);
+
+    internal static bool ApplyCombined(
+        ShadowBoostLevel level,
+        int colorTempKelvin,
+        Action<string>? notify = null,
+        bool silent = false)
     {
         lock (Gate)
         {
-            if (level == ShadowBoostLevel.Off)
+            int clampedKelvin = Math.Clamp(colorTempKelvin, DisplayColorToneController.MinKelvin, DisplayColorToneController.MaxKelvin);
+            if (level == ShadowBoostLevel.Off && clampedKelvin == DisplayColorToneController.StandardKelvin)
             {
                 if (_usingMagnificationFallback)
                 {
@@ -103,40 +119,49 @@ internal static class DisplayShadowBoostController
                     if (!string.IsNullOrWhiteSpace(restoreDev))
                     {
                         if (!TrySetGammaRampOnDevice(restoreDev, _savedBaselineRamp))
-                            _ = TrySetGammaRampOnDevice(restoreDev, BuildRamp(ShadowBoostLevel.Off));
+                            _ = TrySetGammaRampOnDevice(restoreDev, BuildRamp(ShadowBoostLevel.Off, DisplayColorToneController.StandardKelvin));
                     }
                     _savedBaselineRamp = null;
                     _savedDeviceName = null;
                 }
 
                 CurrentLevel = ShadowBoostLevel.Off;
-                notify?.Invoke(L.T(
-                    "Высветление теней (шутеры): Выкл.",
-                    "Shooter shadow boost: Off.",
-                    "射击暗部提亮：关闭。"));
+                if (!silent)
+                {
+                    notify?.Invoke(L.T(
+                        "Высветление теней (шутеры): Выкл.",
+                        "Shooter shadow boost: Off.",
+                        "射击暗部提亮：关闭。"));
+                }
                 return true;
             }
 
             string? dev = ExtendedTools.DisplayColorManager.TryGetBuiltInDisplayGdiName();
             if (string.IsNullOrWhiteSpace(dev))
             {
-                notify?.Invoke(L.T(
-                    "Встроенный экран ноутбука сейчас не активен.",
-                    "Built-in laptop display is not active.",
-                    "笔记本内置屏幕当前未激活。"));
+                if (!silent)
+                {
+                    notify?.Invoke(L.T(
+                        "Встроенный экран ноутбука сейчас не активен.",
+                        "Built-in laptop display is not active.",
+                        "笔记本内置屏幕当前未激活。"));
+                }
                 return false;
             }
 
             if (ExtendedTools.DisplayColorManager.IsBuiltInHdrActive())
             {
-                notify?.Invoke(L.T(
-                    "На встроенном экране включён HDR — высветление теней работает только в режиме SDR.",
-                    "HDR is active on the built-in display — shadow boost works in SDR mode only.",
-                    "内置屏幕已开启 HDR，暗部提亮仅支持 SDR 模式。"));
+                if (!silent)
+                {
+                    notify?.Invoke(L.T(
+                        "На встроенном экране включён HDR — настройка тона и теней работает только в режиме SDR.",
+                        "HDR is active on the built-in display — tone and shadow boost work in SDR mode only.",
+                        "内置屏幕已开启 HDR，色温与暗部提亮仅支持 SDR 模式。"));
+                }
                 return false;
             }
 
-            if (TryApplyHardwareGamma(dev, BuildRamp(level)))
+            if (TryApplyHardwareGamma(dev, BuildRamp(level, clampedKelvin)))
             {
                 if (_usingMagnificationFallback)
                 {
@@ -145,28 +170,37 @@ internal static class DisplayShadowBoostController
                 }
 
                 CurrentLevel = level;
-                notify?.Invoke(L.T(
-                    $"Высветление теней (шутеры): {GetLevelLabel(level)}.",
-                    $"Shooter shadow boost: {GetLevelLabel(level)}.",
-                    $"射击暗部提亮：{GetLevelLabel(level)}。"));
+                if (!silent)
+                {
+                    notify?.Invoke(L.T(
+                        $"Высветление теней (шутеры): {GetLevelLabel(level)}.",
+                        $"Shooter shadow boost: {GetLevelLabel(level)}.",
+                        $"射击暗部提亮：{GetLevelLabel(level)}。"));
+                }
                 return true;
             }
 
-            if (GpuController.SetMagnificationShadowLift((int)level))
+            if (level != ShadowBoostLevel.Off && GpuController.SetMagnificationShadowLift((int)level))
             {
                 _usingMagnificationFallback = true;
                 CurrentLevel = level;
-                notify?.Invoke(L.T(
-                    $"Высветление теней (шутеры): {GetLevelLabel(level)} (программный фильтр).",
-                    $"Shooter shadow boost: {GetLevelLabel(level)} (software filter).",
-                    $"射击暗部提亮：{GetLevelLabel(level)}（软件滤镜）。"));
+                if (!silent)
+                {
+                    notify?.Invoke(L.T(
+                        $"Высветление теней (шутеры): {GetLevelLabel(level)} (программный фильтр).",
+                        $"Shooter shadow boost: {GetLevelLabel(level)} (software filter).",
+                        $"射击暗部提亮：{GetLevelLabel(level)}（软件滤镜）。"));
+                }
                 return true;
             }
 
-            notify?.Invoke(L.T(
-                "Не удалось применить высветление теней для встроенного экрана.",
-                "Could not apply shadow boost to the built-in display.",
-                "无法为内置屏幕应用暗部提亮。"));
+            if (!silent)
+            {
+                notify?.Invoke(L.T(
+                    "Не удалось применить 1D-коррекцию экрана для встроенной матрицы.",
+                    "Could not apply 1D display correction to the built-in panel.",
+                    "无法为内置屏幕应用一维色彩校正。"));
+            }
             return false;
         }
     }
@@ -189,6 +223,23 @@ internal static class DisplayShadowBoostController
         {
             if (CurrentLevel != ShadowBoostLevel.Off)
                 Apply(ShadowBoostLevel.Off, notify: null);
+        }
+        catch { }
+    }
+
+    internal static void ResetAll()
+    {
+        try
+        {
+            bool needsReset;
+            lock (Gate)
+            {
+                needsReset = _savedBaselineRamp is not null
+                    || CurrentLevel != ShadowBoostLevel.Off
+                    || _usingMagnificationFallback;
+            }
+            if (needsReset)
+                _ = ApplyCombined(ShadowBoostLevel.Off, DisplayColorToneController.StandardKelvin, notify: null, silent: true);
         }
         catch { }
     }

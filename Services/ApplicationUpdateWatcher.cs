@@ -42,46 +42,77 @@ internal sealed class ApplicationUpdateWatcher : IDisposable
     }
 
     private readonly ApplicationUpdateService _service = new();
-    private readonly CancellationTokenSource _cancellation = new();
+    private readonly Lock _ctsGate = new();
+    private CancellationTokenSource? _cancellation;
     private int _started;
+    private volatile bool _disposed;
 
     internal void Start()
     {
-        if (Interlocked.Exchange(ref _started, 1) != 0)
+        if (_disposed || Interlocked.Exchange(ref _started, 1) != 0)
             return;
-        _ = RunAsync(_cancellation.Token);
+
+        CancellationTokenSource cts;
+        lock (_ctsGate)
+        {
+            if (_disposed)
+                return;
+            cts = new CancellationTokenSource();
+            _cancellation = cts;
+        }
+        _ = RunAsync(cts);
     }
 
-    private async Task RunAsync(CancellationToken cancellationToken)
+    private async Task RunAsync(CancellationTokenSource cts)
     {
+        var cancellationToken = cts.Token;
         var delay = FirstDelay;
-        while (!cancellationToken.IsCancellationRequested)
+        try
         {
-            try
+            while (!cancellationToken.IsCancellationRequested)
             {
-                await Task.Delay(delay, cancellationToken);
-                // Null - GitHub не ответил по существу: прежнее состояние точки остаётся.
-                var check = await _service.CheckAsync(cancellationToken);
-                if (check is not null)
-                    Publish(check.Update);
+                try
+                {
+                    await Task.Delay(delay, cancellationToken);
+                    // Null - GitHub не ответил по существу: прежнее состояние точки остаётся.
+                    var check = await _service.CheckAsync(cancellationToken);
+                    if (check is not null)
+                        Publish(check.Update);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    // Сеть недоступна или GitHub ответил ошибкой - к следующей
+                    // проверке это пройдёт само, поэтому только запись в журнал.
+                    AppLog.Error("Background application update check failed", exception);
+                }
+                delay = Interval;
             }
-            catch (OperationCanceledException)
+        }
+        finally
+        {
+            lock (_ctsGate)
             {
-                return;
+                if (ReferenceEquals(_cancellation, cts))
+                    _cancellation = null;
             }
-            catch (Exception exception)
-            {
-                // Сеть недоступна или GitHub ответил ошибкой - к следующей
-                // проверке это пройдёт само, поэтому только запись в журнал.
-                AppLog.Error("Background application update check failed", exception);
-            }
-            delay = Interval;
+            try { cts.Dispose(); } catch { }
         }
     }
 
     public void Dispose()
     {
-        _cancellation.Cancel();
-        _cancellation.Dispose();
+        _disposed = true;
+        CancellationTokenSource? cts;
+        lock (_ctsGate)
+            cts = _cancellation;
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { }
     }
 }

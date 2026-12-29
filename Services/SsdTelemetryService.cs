@@ -142,7 +142,10 @@ internal static class SsdTelemetryService
         if (info.RemainingPercent is { } rem)
             parts.Add(L.T($"ресурс {rem}%", $"life {rem}%", $"剩余寿命 {rem}%"));
         if (info.WrittenTb is { } tb && tb >= 0.01)
-            parts.Add($"{tb.ToString("0.0", CultureInfo.InvariantCulture)} TBW");
+            parts.Add(L.T(
+                $"записано {tb.ToString("0.0", CultureInfo.InvariantCulture)} ТБ",
+                $"{tb.ToString("0.0", CultureInfo.InvariantCulture)} TB written",
+                $"已写入 {tb.ToString("0.0", CultureInfo.InvariantCulture)} TB"));
         if (info.PowerOnHours is { } hrs)
             parts.Add(L.T($"{hrs} ч", $"{hrs} h", $"{hrs} 小时"));
         if (info.TemperatureC is { } t)

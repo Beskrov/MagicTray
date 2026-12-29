@@ -18,7 +18,6 @@ internal readonly record struct GpuProcessInfo(int Pid, string Name);
 
 internal static class GpuController
 {
-    private const string AppSettingsPath = @"Software\MagicTray";
     private const string KeyboardSettingsPath = @"Control Panel\Keyboard";
 
     [StructLayout(LayoutKind.Explicit, Size = 24)]
@@ -52,44 +51,16 @@ internal static class GpuController
     // --- Настройки ---
 
     private static bool ReadAppBoolFlag(string valueName, bool defaultValue)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-            return Convert.ToInt32(key?.GetValue(valueName, defaultValue ? 1 : 0)) != 0;
-        }
-        catch { return defaultValue; }
-    }
+        => AppSettingsStore.GetBool(valueName, defaultValue);
 
     private static void WriteAppBoolFlag(string valueName, bool value)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
-            key?.SetValue(valueName, value ? 1 : 0, RegistryValueKind.DWord);
-        }
-        catch { }
-    }
+        => AppSettingsStore.SetBool(valueName, value);
 
     private static int ReadAppIntFlag(string valueName, int defaultValue)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-            return Convert.ToInt32(key?.GetValue(valueName, defaultValue));
-        }
-        catch { return defaultValue; }
-    }
+        => AppSettingsStore.GetInt(valueName, defaultValue);
 
     private static void WriteAppIntFlag(string valueName, int value)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
-            key?.SetValue(valueName, value, RegistryValueKind.DWord);
-        }
-        catch { }
-    }
+        => AppSettingsStore.SetInt(valueName, value);
 
     public static bool AutoPowerModeEnabled
     {
@@ -143,6 +114,42 @@ internal static class GpuController
     {
         get => Math.Clamp(ReadAppIntFlag("AutoPowerBrightnessDropPercent", 20), 10, 50);
         set => WriteAppIntFlag("AutoPowerBrightnessDropPercent", Math.Clamp(value, 10, 50));
+    }
+
+    public static bool AutoPowerPauseRemoteWork
+    {
+        get => ReadAppBoolFlag("AutoPowerPauseRemoteWork", false);
+        set => WriteAppBoolFlag("AutoPowerPauseRemoteWork", value);
+    }
+
+    public static bool AutoPowerEnableEnergySaver
+    {
+        get => ReadAppBoolFlag("AutoPowerEnableEnergySaver", true);
+        set => WriteAppBoolFlag("AutoPowerEnableEnergySaver", value);
+    }
+
+    public static bool AutoPowerPauseKeepAwake
+    {
+        get => ReadAppBoolFlag("AutoPowerPauseKeepAwake", true);
+        set => WriteAppBoolFlag("AutoPowerPauseKeepAwake", value);
+    }
+
+    public static bool AutoPowerSleepBackpackGuard
+    {
+        get => ReadAppBoolFlag("AutoPowerSleepBackpackGuard", true);
+        set => WriteAppBoolFlag("AutoPowerSleepBackpackGuard", value);
+    }
+
+    public static bool AutoPowerDeepBusSleep
+    {
+        get => ReadAppBoolFlag("AutoPowerDeepBusSleep", false);
+        set => WriteAppBoolFlag("AutoPowerDeepBusSleep", value);
+    }
+
+    public static bool AutoPowerPauseHwinfoExport
+    {
+        get => ReadAppBoolFlag("AutoPowerPauseHwinfoExport", true);
+        set => WriteAppBoolFlag("AutoPowerPauseHwinfoExport", value);
     }
 
     internal static bool EffectiveAutoTurboEnabled => AutoPowerModeEnabled && AutoPowerLimitTurboBoost;
@@ -227,46 +234,14 @@ internal static class GpuController
     // Пользовательский хоткей (modifiers + virtual key)
     public static uint ScreenshotHotkeyModifiers
     {
-        get
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-                return Convert.ToUInt32(key?.GetValue("ScreenshotHkMod", 0));
-            }
-            catch { return 0; }
-        }
-        private set
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
-                key?.SetValue("ScreenshotHkMod", unchecked((int)value), RegistryValueKind.DWord);
-            }
-            catch { }
-        }
+        get => AppSettingsStore.GetUInt("ScreenshotHkMod", 0);
+        private set => AppSettingsStore.SetInt("ScreenshotHkMod", unchecked((int)value));
     }
 
     public static uint ScreenshotHotkeyKey
     {
-        get
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-                return Convert.ToUInt32(key?.GetValue("ScreenshotHkKey", 0));
-            }
-            catch { return 0; }
-        }
-        private set
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
-                key?.SetValue("ScreenshotHkKey", unchecked((int)value), RegistryValueKind.DWord);
-            }
-            catch { }
-        }
+        get => AppSettingsStore.GetUInt("ScreenshotHkKey", 0);
+        private set => AppSettingsStore.SetInt("ScreenshotHkKey", unchecked((int)value));
     }
 
     public static void SetCustomScreenshotHotkey(uint modifiers, uint vk)
@@ -610,7 +585,14 @@ internal static class GpuController
     private static bool? _cachedHasDiscreteGpu;
     private static DgpuPowerState _cachedDgpuState = DgpuPowerState.Unknown;
     private static long _cachedDgpuStateTick = -10_000;
-    private const int DgpuStateCacheMilliseconds = 1500;
+    private static int _dgpuStatePrimed;
+    private static int _dgpuStateRefreshInFlight;
+    private const int DgpuStateCacheMilliseconds = 4000;
+    private static bool _cachedDgpuProblemPresent;
+    private static uint _cachedDgpuProblemCode;
+    private static long _cachedDgpuProblemTick;
+    private static int _dgpuProblemRefreshInFlight;
+    private const long DgpuProblemCacheTtlMs = 30_000;
 
     public static bool HasDiscreteGpu()
     {
@@ -646,12 +628,14 @@ internal static class GpuController
 
     public static void InvalidateDgpuStateCache()
     {
+        Volatile.Write(ref _dgpuStatePrimed, 0);
         Volatile.Write(ref _cachedDgpuStateTick, -10_000);
     }
 
     internal static void PrimeDgpuStateCache(bool enabled)
     {
         _cachedDgpuState = enabled ? DgpuPowerState.Active : DgpuPowerState.Disabled;
+        Volatile.Write(ref _dgpuStatePrimed, 1);
         Volatile.Write(ref _cachedDgpuStateTick, Environment.TickCount64);
         if (!enabled)
             GpuOverclockController.ClearCachedOffsets();
@@ -753,10 +737,40 @@ internal static class GpuController
         if (!bypassCache && now - Volatile.Read(ref _cachedDgpuStateTick) < DgpuStateCacheMilliseconds)
             return _cachedDgpuState;
 
+        // Stale-while-revalidate: never block the UI thread on SetupDi when a prior sample exists.
+        if (!bypassCache && Volatile.Read(ref _dgpuStatePrimed) != 0)
+        {
+            TriggerAsyncDgpuPowerStateRefresh();
+            return _cachedDgpuState;
+        }
+
         var result = QueryDgpuPowerStatePassive();
         _cachedDgpuState = result;
+        Volatile.Write(ref _dgpuStatePrimed, 1);
         Volatile.Write(ref _cachedDgpuStateTick, now);
         return result;
+    }
+
+    private static void TriggerAsyncDgpuPowerStateRefresh()
+    {
+        if (Interlocked.CompareExchange(ref _dgpuStateRefreshInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var result = QueryDgpuPowerStatePassive();
+                _cachedDgpuState = result;
+                Volatile.Write(ref _dgpuStatePrimed, 1);
+                Volatile.Write(ref _cachedDgpuStateTick, Environment.TickCount64);
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _dgpuStateRefreshInFlight, 0);
+            }
+        });
     }
 
     private static DgpuPowerState QueryDgpuPowerStatePassive()
@@ -836,8 +850,41 @@ internal static class GpuController
         31 => L.T("Код 31 — ошибка загрузки драйвера", "Code 31 — Windows could not load driver", "代码 31 — 无法加载驱动"),
         43 => L.T("Код 43 — сбой драйвера или GPU", "Code 43 — device reported hardware/driver error", "代码 43 — 显卡或驱动报告错误"),
         45 => L.T("Код 45 — устройство отключено от шины", "Code 45 — device not connected", "代码 45 — 设备未连接"),
-        _ => L.T($"Код {problemCode} — ошибка PnP в Диспетчере устройств", $"Code {problemCode} — PnP error in Device Manager", $"代码 {problemCode} — 设备管理器错误")
+        _ => L.T($"Код {problemCode} — ошибка устройства в Диспетчере устройств", $"Code {problemCode} — error in Device Manager", $"代码 {problemCode} — 设备管理器错误")
     };
+
+    internal static void InvalidateDiscreteGpuProblemCache()
+    {
+        Interlocked.Exchange(ref _cachedDgpuProblemTick, 0);
+    }
+
+    /// <summary>Возвращает кэшированный код ошибки dGPU без блокировки UI-потока; обновляет в фоне по TTL.</summary>
+    internal static bool GetCachedDiscreteGpuProblemCode(out uint problemCode)
+    {
+        long now = Environment.TickCount64;
+        long cachedAt = Volatile.Read(ref _cachedDgpuProblemTick);
+        if ((cachedAt == 0 || now - cachedAt >= DgpuProblemCacheTtlMs)
+            && Interlocked.CompareExchange(ref _dgpuProblemRefreshInFlight, 1, 0) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    bool found = TryGetDiscreteGpuProblemCode(out uint code);
+                    _cachedDgpuProblemPresent = found;
+                    _cachedDgpuProblemCode = found ? code : 0;
+                    Volatile.Write(ref _cachedDgpuProblemTick, Environment.TickCount64 == 0 ? 1 : Environment.TickCount64);
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _dgpuProblemRefreshInFlight, 0);
+                }
+            });
+        }
+        problemCode = _cachedDgpuProblemCode;
+        return _cachedDgpuProblemPresent;
+    }
 
     /// <summary>Пассивно считывает код ошибки устройства dGPU без пробуждения карты.</summary>
     internal static bool TryGetDiscreteGpuProblemCode(out uint problemCode)
@@ -957,16 +1004,31 @@ internal static class GpuController
     internal static bool ShouldSkipRedundantDgpuToggle(bool targetEnable, bool currentlyEnabled)
         => targetEnable == currentlyEnabled;
 
+    internal static Func<bool>? HasActiveIntegratedGpuOverrideForTest;
+    internal static Func<bool>? HasMonitorOnNvidiaOverrideForTest;
+    internal static Action<bool, bool>? ControlNvidiaServiceScmOverrideForTest;
+
+    internal readonly record struct CpuPowerAuditState(
+        Guid? ActiveSchemeGuid,
+        int? BoostMode,
+        int? MaxThrottlePercent,
+        int? MaxFreqMhz,
+        int? MaxFreq1Mhz = null,
+        int? PerfEppPercent = null,
+        IntegratedGpuPowerMode? IgpuPowerMode = null);
+
     internal static bool ShouldReapplyManualDgpuDisableOnStartup(
         bool manualDgpuDisabled,
         bool hasDiscreteGpu,
         bool dgpuCurrentlyEnabled,
         bool hasMonitorOnNvidia,
         bool hunterActive,
-        int active3DAppsCount)
+        int active3DAppsCount,
+        bool hasActiveIntegratedGpu = true)
         => manualDgpuDisabled
             && hasDiscreteGpu
             && dgpuCurrentlyEnabled
+            && hasActiveIntegratedGpu
             && !hasMonitorOnNvidia
             && !hunterActive
             && active3DAppsCount == 0;
@@ -1014,8 +1076,20 @@ internal static class GpuController
 
             using var proc = Process.Start(psi);
             if (proc == null) return [];
-            string output = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit(3000);
+            using var cts = new CancellationTokenSource(3000);
+            string output;
+            try
+            {
+                var readTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+                var waitTask = proc.WaitForExitAsync(cts.Token);
+                output = readTask.GetAwaiter().GetResult();
+                waitTask.GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                return [];
+            }
 
             return ParseNvidiaSmiProcessInfos(output);
         }
@@ -1169,8 +1243,157 @@ internal static class GpuController
                (deviceString?.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) == true);
     }
 
+    private static readonly Lock DgpuSwitchLock = new();
+
+    internal static bool ResolveHasMonitorOnNvidiaFailClosed(
+        bool enumSucceeded,
+        bool enumFoundNvidia,
+        bool displayConfigSucceeded,
+        bool displayConfigFoundNvidia)
+    {
+        if (enumFoundNvidia || displayConfigFoundNvidia)
+            return true;
+        // Fail-closed: if neither display enumeration API could verify active outputs,
+        // assume NVIDIA may be driving a display and block dGPU shutdown.
+        if (!enumSucceeded && !displayConfigSucceeded)
+            return true;
+        return false;
+    }
+
+    private static unsafe bool TryCheckActiveDisplayOnNvidiaViaDisplayConfig(out bool hasNvidiaPath)
+    {
+        hasNvidiaPath = false;
+        if (!TryQueryActiveDisplayPaths(out var paths, out _, out _))
+            return false;
+
+        var checkedAdapters = new HashSet<(uint Low, int High)>();
+        bool anyAdapterResolved = false;
+        for (int i = 0; i < paths.Length; i++)
+        {
+            var adapterId = paths[i].targetInfo.adapterId;
+            if (!checkedAdapters.Add((adapterId.LowPart, adapterId.HighPart)))
+                continue;
+
+            try
+            {
+                var req = new DisplayConfigAdapterName
+                {
+                    header = new DisplayConfigDeviceInfoHeader
+                    {
+                        type = DisplayConfigDeviceInfoGetAdapterName,
+                        size = sizeof(DisplayConfigAdapterName),
+                        adapterId = adapterId,
+                        id = 0
+                    }
+                };
+                if (DisplayConfigGetDeviceInfo(ref req) == 0)
+                {
+                    anyAdapterResolved = true;
+                    string path = new string(req.adapterDevicePath);
+                    if (path.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasNvidiaPath = true;
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return anyAdapterResolved;
+    }
+
     public static bool HasMonitorOnNvidia()
     {
+        if (HasMonitorOnNvidiaOverrideForTest is { } ov)
+            return ov();
+
+        bool enumSucceeded = false;
+        bool enumFoundNvidia = false;
+        try
+        {
+            uint count = 0;
+            for (uint i = 0; ; i++)
+            {
+                var dev = new DISPLAY_DEVICEW { cb = Marshal.SizeOf<DISPLAY_DEVICEW>() };
+                if (!EnumDisplayDevicesW(null, i, ref dev, 0))
+                    break;
+
+                count++;
+                if (IsNvidiaDisplayAdapter(dev.StateFlags, dev.DeviceID, dev.DeviceString))
+                {
+                    enumFoundNvidia = true;
+                    return true;
+                }
+            }
+            enumSucceeded = count > 0;
+        }
+        catch
+        {
+            enumSucceeded = false;
+        }
+
+        bool configSucceeded = TryCheckActiveDisplayOnNvidiaViaDisplayConfig(out bool configFoundNvidia);
+        return ResolveHasMonitorOnNvidiaFailClosed(enumSucceeded, enumFoundNvidia, configSucceeded, configFoundNvidia);
+    }
+
+    internal static bool IsActiveIntegratedDisplayAdapter(uint stateFlags, string? deviceId, string? deviceString)
+    {
+        const uint DisplayDeviceAttachedToDesktop = 0x00000001;
+        const uint DisplayDeviceMirroringDriver = 0x00000008;
+
+        if ((stateFlags & DisplayDeviceAttachedToDesktop) == 0
+            || (stateFlags & DisplayDeviceMirroringDriver) != 0)
+            return false;
+
+        string id = deviceId ?? string.Empty;
+        string desc = deviceString ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(id) && string.IsNullOrWhiteSpace(desc))
+            return false;
+
+        if (id.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (id.Contains("VEN_1414", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("Microsoft Basic Display", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("BasicDisplay", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("Basic Render", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("WARP", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return desc.Contains("Intel", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("AMD", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("Radeon", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("Qualcomm", StringComparison.OrdinalIgnoreCase)
+            || desc.Contains("Adreno", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VEN_8086", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VEN_1002", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("VEN_5143", StringComparison.OrdinalIgnoreCase)
+            || id.Contains("QCOM", StringComparison.OrdinalIgnoreCase)
+            || id.Contains(@"PCI\VEN_", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool HasActiveIntegratedGpu()
+    {
+        if (HasActiveIntegratedGpuOverrideForTest is { } ov)
+            return ov();
+        return TryFindActiveIntegratedDisplayGdiName() is not null;
+    }
+
+    internal static string GetNoActiveIntegratedGpuReason() => L.T(
+        "Нельзя отключить dGPU: не обнаружена активная встроенная графика (iGPU). Отключение приведёт к чёрному экрану.",
+        "Cannot disable dGPU: no active integrated GPU (iGPU) detected. Disabling would cause a black screen.",
+        "无法关闭独立显卡：未检测到活动的集成显卡 (iGPU)，关闭将导致黑屏。");
+
+    internal static IReadOnlyList<string> EnumerateActiveDisplayAdapterDescriptions()
+    {
+        const uint DisplayDeviceAttachedToDesktop = 0x00000001;
+        const uint DisplayDeviceMirroringDriver = 0x00000008;
+        var list = new List<string>();
         try
         {
             for (uint i = 0; ; i++)
@@ -1179,13 +1402,17 @@ internal static class GpuController
                 if (!EnumDisplayDevicesW(null, i, ref dev, 0))
                     break;
 
-                if (IsNvidiaDisplayAdapter(dev.StateFlags, dev.DeviceID, dev.DeviceString))
-                    return true;
+                if ((dev.StateFlags & DisplayDeviceAttachedToDesktop) == 0
+                    || (dev.StateFlags & DisplayDeviceMirroringDriver) != 0)
+                    continue;
+
+                string entry = $"{dev.DeviceString ?? string.Empty} {dev.DeviceID ?? string.Empty}".Trim();
+                if (!string.IsNullOrWhiteSpace(entry))
+                    list.Add(entry);
             }
         }
         catch { }
-
-        return false;
+        return list;
     }
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct ServiceStatusWin32
@@ -1219,6 +1446,11 @@ internal static class GpuController
 
     private static void ControlNvidiaServiceScm(bool start, bool restartIfRunning = false)
     {
+        if (ControlNvidiaServiceScmOverrideForTest is { } ov)
+        {
+            ov(start, restartIfRunning);
+            return;
+        }
         try
         {
             const uint ScManagerConnect = 0x0001;
@@ -1280,8 +1512,27 @@ internal static class GpuController
 
     public static bool SetDgpuStateDirect(bool enable)
     {
+        lock (DgpuSwitchLock)
+        {
+            DiagnosticsService.PauseNvmlForDisplayChange(3500);
+            // Drain barrier: wait for any in-flight NVML sample to finish before touching the NVIDIA service or WMI.
+            lock (DiagnosticsService.NvmlGate) { }
+            return SetDgpuStateDirectLocked(enable);
+        }
+    }
+
+    private static bool SetDgpuStateDirectLocked(bool enable)
+    {
         InvalidateDgpuStateCache();
         if (enable && IsDgpuEnabled(bypassCache: true)) return true;
+        if (!enable && !HasActiveIntegratedGpu())
+        {
+            AppLog.Info("SetDgpuStateDirect(false): skipped (no active integrated GPU)");
+            string msg = GetNoActiveIntegratedGpuReason();
+            if (UiInvoke != null) UiInvoke(() => NotifyCallback?.Invoke(msg));
+            else NotifyCallback?.Invoke(msg);
+            return false;
+        }
         if (!enable && HasMonitorOnNvidia())
         {
             AppLog.Info("SetDgpuStateDirect(false): skipped (active monitor connected to NVIDIA)");
@@ -1297,19 +1548,30 @@ internal static class GpuController
         {
             AppLog.Info("SetDgpuStateDirect(false): stepping down HUNTER before disabling dGPU.");
             bool isFiveMode = BiosPowerModeController.IsHonorWinFiveModeMask(HardwareSettings.PowerModeMask);
+            HonorBiosPowerMode stepDownMode;
             if (isFiveMode)
             {
-                byte smartCode = BiosPowerModeController.ToRawCode(HonorBiosPowerMode.Smart, true);
+                stepDownMode = HonorBiosPowerMode.Smart;
+                byte smartCode = BiosPowerModeController.ToRawCode(stepDownMode, true);
                 BiosPowerModeController.TrySetRawMode(smartCode);
             }
             else
             {
-                var stepDownMode = PerformanceModePolicy.CanEnable(out _)
+                stepDownMode = PerformanceModePolicy.CanEnable(out _)
                     ? HonorBiosPowerMode.Performance
                     : HonorBiosPowerMode.Smart;
                 byte stepCode = BiosPowerModeController.ToRawCode(stepDownMode, false);
                 BiosPowerModeController.TrySetRawMode(stepCode);
             }
+            string targetLabel = stepDownMode == HonorBiosPowerMode.Performance
+                ? L.T("Производительный", "Performance", "性能模式")
+                : L.T("Умный", "Smart", "智能模式");
+            string stepMsg = L.T(
+                $"Режим HUNTER отключён (переведён в «{targetLabel}»), так как выключена дискретная видеокарта",
+                $"HUNTER mode stepped down to {targetLabel} because the discrete GPU was disabled",
+                $"由于独立显卡已关闭，HUNTER 模式已切换为{targetLabel}");
+            if (UiInvoke != null) UiInvoke(() => NotifyCallback?.Invoke(stepMsg));
+            else NotifyCallback?.Invoke(stepMsg);
         }
 
         try
@@ -1318,8 +1580,15 @@ internal static class GpuController
             {
                 if (GpuOverclockController.LastKnownClockLimitMhz > 0)
                 {
-                    try { GpuOverclockController.TrySetGpuClockLimitDirect(0, out _); }
-                    catch { }
+                    if (IsDgpuSleeping(bypassCache: true))
+                    {
+                        GpuOverclockController.MarkPendingClockLimitResetOnWake();
+                    }
+                    else
+                    {
+                        try { GpuOverclockController.TrySetGpuClockLimitDirect(0, out _); }
+                        catch { }
+                    }
                 }
                 ControlNvidiaServiceScm(start: false);
             }
@@ -1337,9 +1606,18 @@ internal static class GpuController
             }
             else
             {
-                Thread.Sleep(250);
-                InvalidateDgpuStateCache();
-                if (IsDgpuEnabled(bypassCache: true))
+                bool stillActive = true;
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    Thread.Sleep(250);
+                    InvalidateDgpuStateCache();
+                    if (!IsDgpuEnabled(bypassCache: true))
+                    {
+                        stillActive = false;
+                        break;
+                    }
+                }
+                if (stillActive)
                 {
                     AppLog.Error("SetDgpuStateDirect(false): dGPU still active after WMI call; restoring NVIDIA service.");
                     ControlNvidiaServiceScm(start: true);
@@ -1420,7 +1698,7 @@ internal static class GpuController
     {
         "F10" => 11, // Открыть Пульт MagicTray
         "F11" => 10, // Обведи и найди (OCR)
-        "F12" => 2,  // Скриншот в буфер обмена
+        "F12" => 1,  // Системные «Ножницы» (выделение области экрана)
         _ => 0
     };
 
@@ -1444,8 +1722,7 @@ internal static class GpuController
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-            object? raw = key?.GetValue($"FnKey_{keyTag}_Action", null);
+            object? raw = AppSettingsStore.GetValue($"FnKey_{keyTag}_Action", null);
             return ResolveFnKeyAction(keyTag, raw);
         }
         catch
@@ -1455,14 +1732,7 @@ internal static class GpuController
     }
 
     public static string GetFnKeyExePath(string keyTag)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-            return key?.GetValue($"FnKey_{keyTag}_Exe", "")?.ToString() ?? "";
-        }
-        catch { return ""; }
-    }
+        => AppSettingsStore.GetString($"FnKey_{keyTag}_Exe", "") ?? "";
 
     internal const int FnCustomActionSentinel = 100;
 
@@ -1483,45 +1753,28 @@ internal static class GpuController
     };
 
     internal static string? GetFnKeyCustomActionId(string keyTag)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-            return key?.GetValue($"FnKey_{keyTag}_CustomId", null)?.ToString();
-        }
-        catch { return null; }
-    }
+        => AppSettingsStore.GetString($"FnKey_{keyTag}_CustomId", null);
 
     public static void SetFnKeyConfig(string keyTag, int action, string exePath)
     {
-        try
-        {
-            using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
-            key?.SetValue($"FnKey_{keyTag}_Action", action, RegistryValueKind.DWord);
-            key?.SetValue($"FnKey_{keyTag}_Exe", exePath ?? "", RegistryValueKind.String);
-            if (action != FnCustomActionSentinel)
-                key?.DeleteValue($"FnKey_{keyTag}_CustomId", throwOnMissingValue: false);
-        }
-        catch { }
+        AppSettingsStore.SetInt($"FnKey_{keyTag}_Action", action);
+        AppSettingsStore.SetString($"FnKey_{keyTag}_Exe", exePath ?? "");
+        if (action != FnCustomActionSentinel)
+            AppSettingsStore.DeleteValue($"FnKey_{keyTag}_CustomId");
     }
 
     internal static void SetFnKeyCustomAction(string keyTag, string? actionId, string? exePath = null)
     {
-        try
+        if (string.IsNullOrWhiteSpace(actionId))
         {
-            using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
-            if (string.IsNullOrWhiteSpace(actionId))
-            {
-                key?.SetValue($"FnKey_{keyTag}_Action", 0, RegistryValueKind.DWord);
-                key?.DeleteValue($"FnKey_{keyTag}_CustomId", throwOnMissingValue: false);
-                key?.SetValue($"FnKey_{keyTag}_Exe", "", RegistryValueKind.String);
-                return;
-            }
-            key?.SetValue($"FnKey_{keyTag}_Action", FnCustomActionSentinel, RegistryValueKind.DWord);
-            key?.SetValue($"FnKey_{keyTag}_CustomId", actionId, RegistryValueKind.String);
-            key?.SetValue($"FnKey_{keyTag}_Exe", exePath ?? "", RegistryValueKind.String);
+            AppSettingsStore.SetInt($"FnKey_{keyTag}_Action", 0);
+            AppSettingsStore.DeleteValue($"FnKey_{keyTag}_CustomId");
+            AppSettingsStore.SetString($"FnKey_{keyTag}_Exe", "");
+            return;
         }
-        catch { }
+        AppSettingsStore.SetInt($"FnKey_{keyTag}_Action", FnCustomActionSentinel);
+        AppSettingsStore.SetString($"FnKey_{keyTag}_CustomId", actionId);
+        AppSettingsStore.SetString($"FnKey_{keyTag}_Exe", exePath ?? "");
     }
 
     public static bool HasCustomFnKeyAction(string keyTag) => GetFnKeyAction(keyTag) != 0;
@@ -1913,11 +2166,11 @@ internal static class GpuController
         MaxBattery = 2
     }
 
-    private static readonly Guid SubProcessorGuid = new("54533251-82be-4824-96c1-47b60b740d00");
-    private static readonly Guid PerfBoostModeGuid = new("be337238-0d82-4146-a960-4f3749d470c7");
-    private static readonly Guid ProcFreqMaxGuid = new("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
-    private static readonly Guid ProcFreqMax1Guid = new("75b0ae3f-bce0-45a7-8c89-c9611c25e101");
-    private static readonly Guid ProcFreqMax2Guid = new("75b0ae3f-bce0-45a7-8c89-c9611c25e102");
+    internal static readonly Guid SubProcessorGuid = new("54533251-82be-4824-96c1-47b60b740d00");
+    internal static readonly Guid PerfBoostModeGuid = new("be337238-0d82-4146-a960-4f3749d470c7");
+    internal static readonly Guid ProcFreqMaxGuid = new("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
+    internal static readonly Guid ProcFreqMax1Guid = new("75b0ae3f-bce0-45a7-8c89-c9611c25e101");
+    internal static readonly Guid ProcFreqMax2Guid = new("75b0ae3f-bce0-45a7-8c89-c9611c25e102");
     private static readonly Guid PerfEppGuid = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6863");
     private static readonly Guid PerfEpp1Guid = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6864");
     private static readonly Guid PerfEpp2Guid = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6865");
@@ -1932,6 +2185,14 @@ internal static class GpuController
     private static readonly Guid[] AllProcThrottleMaxGuids = [ProcThrottleMaxGuid, ProcThrottleMax1Guid, ProcThrottleMax2Guid];
     private static readonly Guid SubPciExpressGuid = new("501a4d13-42af-4429-9fd1-a8218c268e20");
     private static readonly Guid PcieAspmGuid = new("ee12f906-d277-404b-b6da-e5fa1a576df5");
+    private static readonly Guid SubEnergySaverGuid = new("de830923-a562-41af-a086-e3a2c6bad2da");
+    private static readonly Guid EnergySaverThresholdGuid = new("e69653ca-cf7f-4f05-aa73-cb833fa90ad4");
+    private static readonly Guid SubSleepGuid = new("238c9fa8-0aad-41ed-83f4-97be242c8f20");
+    private static readonly Guid RtcWakeGuid = new("bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d");
+    private static readonly Guid HibernateIdleGuid = new("9d7815a6-7ee4-497e-8888-515a05f02364");
+    private static readonly Guid SubUsbGuid = new("2a737441-1930-4402-8d77-b2bebba308a3");
+    private static readonly Guid UsbSelectiveSuspendGuid = new("48e6b7a6-50f5-4782-a5d4-53bb8f07e226");
+    internal const int BatterySaverHibernateTargetSeconds = 2700;
 
     // Параметры встроенной графики Intel
     private static readonly Guid SubIntelGraphicsGuid = new("44f3beca-a7c0-460e-9df2-bb8b99e0cba6");
@@ -1971,8 +2232,83 @@ internal static class GpuController
     [DllImport("powrprof.dll", EntryPoint = "PowerSetActiveOverlayScheme")]
     private static extern uint PowerSetActiveOverlaySchemeNative(ref Guid overlaySchemeGuid);
 
+    [DllImport("powrprof.dll", EntryPoint = "PowerGetActualOverlayScheme")]
+    private static extern uint PowerGetActualOverlaySchemeNative(out Guid actualOverlayGuid);
+
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr hMem);
+
+    internal interface IPowerPlanBackend
+    {
+        Guid? GetActiveScheme();
+        bool WriteAcValue(Guid scheme, Guid subGroup, Guid setting, uint value);
+        bool WriteDcValue(Guid scheme, Guid subGroup, Guid setting, uint value);
+        uint? ReadAcValue(Guid scheme, Guid subGroup, Guid setting);
+        uint? ReadDcValue(Guid scheme, Guid subGroup, Guid setting);
+        bool SetActiveScheme(Guid scheme);
+        Guid? GetActiveOverlayScheme() => null;
+        bool SetActiveOverlayScheme(Guid overlayGuid) => false;
+    }
+
+    private sealed class NativePowerPlanBackend : IPowerPlanBackend
+    {
+        public Guid? GetActiveScheme()
+        {
+            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) != 0 || ptr == IntPtr.Zero)
+                return null;
+            try
+            {
+                return Marshal.PtrToStructure<Guid>(ptr);
+            }
+            finally
+            {
+                LocalFree(ptr);
+            }
+        }
+
+        public bool WriteAcValue(Guid scheme, Guid subGroup, Guid setting, uint value)
+            => PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref subGroup, ref setting, value) == 0;
+
+        public bool WriteDcValue(Guid scheme, Guid subGroup, Guid setting, uint value)
+            => PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref subGroup, ref setting, value) == 0;
+
+        public uint? ReadAcValue(Guid scheme, Guid subGroup, Guid setting)
+            => PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref subGroup, ref setting, out uint val) == 0 ? val : null;
+
+        public uint? ReadDcValue(Guid scheme, Guid subGroup, Guid setting)
+            => PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref subGroup, ref setting, out uint val) == 0 ? val : null;
+
+        public bool SetActiveScheme(Guid scheme)
+            => PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
+
+        public Guid? GetActiveOverlayScheme()
+        {
+            try
+            {
+                return PowerGetActualOverlaySchemeNative(out Guid overlay) == 0 ? overlay : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public bool SetActiveOverlayScheme(Guid overlayGuid)
+        {
+            try
+            {
+                return PowerSetActiveOverlaySchemeNative(ref overlayGuid) == 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private static readonly IPowerPlanBackend DefaultPowerPlanBackend = new NativePowerPlanBackend();
+    internal static IPowerPlanBackend? PowerPlanBackendOverrideForTest { get; set; }
+    private static IPowerPlanBackend PowerPlanBackend => PowerPlanBackendOverrideForTest ?? DefaultPowerPlanBackend;
 
     public static Action<string>? NotifyCallback;
 
@@ -1982,15 +2318,14 @@ internal static class GpuController
         {
             try
             {
-                using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-                if (key?.GetValue("CpuTurboMode") is { } raw)
+                if (AppSettingsStore.GetValue("CpuTurboMode") is { } raw)
                 {
                     int val = Convert.ToInt32(raw);
                     if (Enum.IsDefined(typeof(CpuTurboMode), val))
                         return (CpuTurboMode)val;
                 }
                 // Миграция со старого бинарного флага TurboBoostDisabled.
-                return Convert.ToInt32(key?.GetValue("TurboBoostDisabled", 0)) == 1
+                return AppSettingsStore.GetInt("TurboBoostDisabled", 0) == 1
                     ? CpuTurboMode.Disabled
                     : CpuTurboMode.Enabled;
             }
@@ -1998,13 +2333,8 @@ internal static class GpuController
         }
         set
         {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
-                key?.SetValue("CpuTurboMode", (int)value, RegistryValueKind.DWord);
-                key?.SetValue("TurboBoostDisabled", value == CpuTurboMode.Disabled ? 1 : 0, RegistryValueKind.DWord);
-            }
-            catch { }
+            AppSettingsStore.SetInt("CpuTurboMode", (int)value);
+            AppSettingsStore.SetInt("TurboBoostDisabled", value == CpuTurboMode.Disabled ? 1 : 0);
         }
     }
 
@@ -2093,7 +2423,7 @@ internal static class GpuController
     internal static int? CurrentEffectiveCpuMaxFreqMhz => _activeSessionCpuMaxFreqMhz;
     internal static IntegratedGpuPowerMode CurrentEffectiveIgpuPowerMode => _activeSessionIgpuMode ?? IgpuPowerMode;
 
-    internal static void SetSessionOverridesForTest(
+    internal static void SetSessionOverrides(
         CpuTurboMode? turbo,
         int? maxFreqMhz,
         IntegratedGpuPowerMode? igpu)
@@ -2102,6 +2432,21 @@ internal static class GpuController
         _activeSessionCpuMaxFreqMhz = maxFreqMhz;
         _activeSessionIgpuMode = igpu;
     }
+
+    internal static void ClearSessionOverrides()
+    {
+        _activeSessionTurboMode = null;
+        _activeSessionCpuMaxFreqMhz = null;
+        _activeSessionIgpuMode = null;
+    }
+
+    internal static void ClearSessionIgpuOverride() => _activeSessionIgpuMode = null;
+
+    internal static void SetSessionOverridesForTest(
+        CpuTurboMode? turbo,
+        int? maxFreqMhz,
+        IntegratedGpuPowerMode? igpu)
+        => SetSessionOverrides(turbo, maxFreqMhz, igpu);
 
     public static void ApplyTurboBoostPolicy()
     {
@@ -2113,6 +2458,9 @@ internal static class GpuController
             ResetBaselineProcessorPowerSettings();
             return;
         }
+
+        if (PowerPlanBackendOverrideForTest is not null)
+            return;
 
         try
         {
@@ -2156,6 +2504,111 @@ internal static class GpuController
         catch
         {
             return null;
+        }
+    }
+
+    internal static CpuTurboMode? ClassifyTurboBoostMode(int? boostMode, int? procFreqMaxMhz, int? procFreqMax1Mhz = null)
+    {
+        if (!boostMode.HasValue)
+            return null;
+        if (boostMode.Value == 0)
+            return CpuTurboMode.Disabled;
+        int effectiveCap = Math.Max(procFreqMaxMhz ?? 0, procFreqMax1Mhz ?? 0);
+        return boostMode.Value switch
+        {
+            3 or 4 or 6 => effectiveCap > 0 ? CpuTurboMode.GamingCap : CpuTurboMode.Efficient,
+            1 or 2 or 5 => CpuTurboMode.Enabled,
+            _ => null
+        };
+    }
+
+    internal static CpuTurboMode? ReadActivePowerPlanTurboBoostMode(bool? onAc = null)
+    {
+        bool ac = onAc ?? (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online);
+        var state = ReadCpuPowerAuditState(ac);
+        return ClassifyTurboBoostMode(state.BoostMode, state.MaxFreqMhz, state.MaxFreq1Mhz);
+    }
+
+    internal static IntegratedGpuPowerMode? ReadActiveIgpuPowerMode(bool onAc)
+    {
+        try
+        {
+            var backend = PowerPlanBackend;
+            if (backend.GetActiveScheme() is { } scheme)
+            {
+                uint? intelRaw = onAc
+                    ? backend.ReadAcValue(scheme, SubIntelGraphicsGuid, IntelGraphicsPlanGuid)
+                    : backend.ReadDcValue(scheme, SubIntelGraphicsGuid, IntelGraphicsPlanGuid);
+                if (intelRaw is <= 2u)
+                {
+                    return intelRaw.Value switch
+                    {
+                        0u => IntegratedGpuPowerMode.MaxBattery,
+                        2u => IntegratedGpuPowerMode.MaxPerformance,
+                        _ => IntegratedGpuPowerMode.Balanced
+                    };
+                }
+
+                uint? amdRaw = onAc
+                    ? backend.ReadAcValue(scheme, SubSwitchableGraphicsGuid, SwitchableGraphicsSettingGuid)
+                    : backend.ReadDcValue(scheme, SubSwitchableGraphicsGuid, SwitchableGraphicsSettingGuid);
+                if (amdRaw is <= 3u)
+                {
+                    return amdRaw.Value switch
+                    {
+                        0u => IntegratedGpuPowerMode.MaxBattery,
+                        3u => IntegratedGpuPowerMode.MaxPerformance,
+                        _ => IntegratedGpuPowerMode.Balanced
+                    };
+                }
+            }
+
+            if (backend.GetActiveOverlayScheme() is { } overlay)
+            {
+                if (overlay == OverlayBestPowerEfficiencyGuid) return IntegratedGpuPowerMode.MaxBattery;
+                if (overlay == OverlayBestPerformanceGuid) return IntegratedGpuPowerMode.MaxPerformance;
+                if (overlay == OverlayBalancedGuid || overlay == Guid.Empty) return IntegratedGpuPowerMode.Balanced;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    internal static CpuPowerAuditState ReadCpuPowerAuditState(bool onAc)
+    {
+        try
+        {
+            var backend = PowerPlanBackend;
+            if (backend.GetActiveScheme() is not { } scheme)
+                return default;
+
+            int? ReadOne(Guid setting, uint maxValid)
+            {
+                uint? raw = onAc
+                    ? backend.ReadAcValue(scheme, SubProcessorGuid, setting)
+                    : backend.ReadDcValue(scheme, SubProcessorGuid, setting);
+                return raw is { } val && val <= maxValid ? (int)val : null;
+            }
+
+            int? freq0 = ReadOne(ProcFreqMaxGuid, 20000u);
+            int? freq1 = ReadOne(ProcFreqMax1Guid, 20000u);
+            int? effectiveFreq = freq0 is > 0 ? freq0 : (freq1 is > 0 ? freq1 : freq0 ?? freq1);
+            int? epp0 = ReadOne(PerfEppGuid, 100u);
+            int? epp1 = ReadOne(PerfEpp1Guid, 100u);
+            int? effectiveEpp = epp0 ?? epp1;
+
+            return new CpuPowerAuditState(
+                scheme,
+                ReadOne(PerfBoostModeGuid, 6u),
+                ReadOne(ProcThrottleMaxGuid, 100u),
+                effectiveFreq,
+                freq1,
+                effectiveEpp,
+                ReadActiveIgpuPowerMode(onAc));
+        }
+        catch
+        {
+            return default;
         }
     }
 
@@ -2270,16 +2723,140 @@ internal static class GpuController
         }
     }
 
+    private static bool TryWriteDcPowerSettings(params (Guid SubGroup, Guid Setting, uint Value)[] entries)
+    {
+        if (entries.Length == 0)
+            return false;
+
+        try
+        {
+            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) != 0 || ptr == IntPtr.Zero)
+                return false;
+            try
+            {
+                Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
+                bool anyWritten = false;
+                foreach (var entry in entries)
+                {
+                    var sub = entry.SubGroup;
+                    var setting = entry.Setting;
+                    if (PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, entry.Value) == 0)
+                        anyWritten = true;
+                }
+                if (anyWritten)
+                    _ = PowerSetActiveScheme(IntPtr.Zero, ref scheme);
+                return anyWritten;
+            }
+            finally
+            {
+                LocalFree(ptr);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool TryApplyBatteryEnergySaverDc(out int? previousThreshold)
+    {
+        previousThreshold = null;
+        int? cur = ReadActivePowerPlanSetting(SubEnergySaverGuid, EnergySaverThresholdGuid, onAc: false, 0, 100);
+        if (!cur.HasValue || cur.Value >= 100)
+            return false;
+
+        if (!TryWriteDcPowerSettings((SubEnergySaverGuid, EnergySaverThresholdGuid, 100u)))
+            return false;
+
+        previousThreshold = cur.Value;
+        return true;
+    }
+
+    internal static bool RestoreBatteryEnergySaverDc(int previousThreshold)
+        => TryWriteDcPowerSettings((SubEnergySaverGuid, EnergySaverThresholdGuid, (uint)Math.Clamp(previousThreshold, 0, 100)));
+
+    internal static bool TryApplySleepBackpackGuardDc(out int? previousRtcWake, out int? previousHibernateIdleSec)
+    {
+        previousRtcWake = null;
+        previousHibernateIdleSec = null;
+        var writes = new List<(Guid SubGroup, Guid Setting, uint Value)>(2);
+
+        int? curRtc = ReadActivePowerPlanSetting(SubSleepGuid, RtcWakeGuid, onAc: false, 0, 2);
+        if (curRtc.HasValue && curRtc.Value != 0)
+            writes.Add((SubSleepGuid, RtcWakeGuid, 0u));
+
+        int? curHib = ReadActivePowerPlanSetting(SubSleepGuid, HibernateIdleGuid, onAc: false, 0, 86_400);
+        if (curHib.HasValue && (curHib.Value == 0 || curHib.Value > BatterySaverHibernateTargetSeconds))
+            writes.Add((SubSleepGuid, HibernateIdleGuid, (uint)BatterySaverHibernateTargetSeconds));
+
+        if (writes.Count == 0)
+            return false;
+
+        if (!TryWriteDcPowerSettings([.. writes]))
+            return false;
+
+        if (curRtc.HasValue && curRtc.Value != 0)
+            previousRtcWake = curRtc.Value;
+        if (curHib.HasValue && (curHib.Value == 0 || curHib.Value > BatterySaverHibernateTargetSeconds))
+            previousHibernateIdleSec = curHib.Value;
+        return true;
+    }
+
+    internal static bool RestoreSleepBackpackGuardDc(int? previousRtcWake, int? previousHibernateIdleSec)
+    {
+        var writes = new List<(Guid SubGroup, Guid Setting, uint Value)>(2);
+        if (previousRtcWake.HasValue)
+            writes.Add((SubSleepGuid, RtcWakeGuid, (uint)Math.Clamp(previousRtcWake.Value, 0, 2)));
+        if (previousHibernateIdleSec.HasValue)
+            writes.Add((SubSleepGuid, HibernateIdleGuid, (uint)Math.Clamp(previousHibernateIdleSec.Value, 0, 86_400)));
+        return writes.Count > 0 && TryWriteDcPowerSettings([.. writes]);
+    }
+
+    internal static bool TryApplyDeepBusSleepDc(out int? previousAspm, out int? previousUsbSuspend)
+    {
+        previousAspm = null;
+        previousUsbSuspend = null;
+        var writes = new List<(Guid SubGroup, Guid Setting, uint Value)>(2);
+
+        int? curAspm = ReadActivePowerPlanSetting(SubPciExpressGuid, PcieAspmGuid, onAc: false, 0, 2);
+        if (curAspm.HasValue && curAspm.Value != 2)
+            writes.Add((SubPciExpressGuid, PcieAspmGuid, 2u));
+
+        int? curUsb = ReadActivePowerPlanSetting(SubUsbGuid, UsbSelectiveSuspendGuid, onAc: false, 0, 1);
+        if (curUsb.HasValue && curUsb.Value != 1)
+            writes.Add((SubUsbGuid, UsbSelectiveSuspendGuid, 1u));
+
+        if (writes.Count == 0)
+            return false;
+
+        if (!TryWriteDcPowerSettings([.. writes]))
+            return false;
+
+        if (curAspm.HasValue && curAspm.Value != 2)
+            previousAspm = curAspm.Value;
+        if (curUsb.HasValue && curUsb.Value != 1)
+            previousUsbSuspend = curUsb.Value;
+        return true;
+    }
+
+    internal static bool RestoreDeepBusSleepDc(int? previousAspm, int? previousUsbSuspend)
+    {
+        var writes = new List<(Guid SubGroup, Guid Setting, uint Value)>(2);
+        if (previousAspm.HasValue)
+            writes.Add((SubPciExpressGuid, PcieAspmGuid, (uint)Math.Clamp(previousAspm.Value, 0, 2)));
+        if (previousUsbSuspend.HasValue)
+            writes.Add((SubUsbGuid, UsbSelectiveSuspendGuid, (uint)Math.Clamp(previousUsbSuspend.Value, 0, 1)));
+        return writes.Count > 0 && TryWriteDcPowerSettings([.. writes]);
+    }
+
     internal static bool ShouldCommitCpuPowerPlan(bool boostOk, bool freqOk) => boostOk || freqOk;
 
-    private static void WriteSubProcessorAcDcBestEffort(Guid scheme, IReadOnlyList<Guid> settings, uint acValue, uint dcValue)
+    private static void WriteSubProcessorAcDcBestEffort(IPowerPlanBackend backend, Guid scheme, IReadOnlyList<Guid> settings, uint acValue, uint dcValue)
     {
-        Guid sub = SubProcessorGuid;
-        foreach (var item in settings)
+        foreach (var setting in settings)
         {
-            Guid setting = item;
-            _ = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, acValue);
-            _ = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, dcValue);
+            _ = backend.WriteAcValue(scheme, SubProcessorGuid, setting, acValue);
+            _ = backend.WriteDcValue(scheme, SubProcessorGuid, setting, dcValue);
         }
     }
 
@@ -2287,34 +2864,27 @@ internal static class GpuController
     {
         try
         {
-            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) != 0 || ptr == IntPtr.Zero)
+            var backend = PowerPlanBackend;
+            if (backend.GetActiveScheme() is not { } scheme)
                 return false;
 
-            try
-            {
-                Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
-                Guid sub = SubProcessorGuid;
-                Guid boost = PerfBoostModeGuid;
-                Guid freq = ProcFreqMaxGuid;
+            bool boostAc = backend.WriteAcValue(scheme, SubProcessorGuid, PerfBoostModeGuid, values.AcBoostMode);
+            bool boostDc = backend.WriteDcValue(scheme, SubProcessorGuid, PerfBoostModeGuid, values.DcBoostMode);
+            bool boostOk = boostAc || boostDc;
 
-                bool boostOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, values.AcBoostMode) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, values.DcBoostMode) == 0;
-                bool freqOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.AcMaxFreqMhz) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, values.DcMaxFreqMhz) == 0;
+            bool freq0Ac = backend.WriteAcValue(scheme, SubProcessorGuid, ProcFreqMaxGuid, values.AcMaxFreqMhz);
+            bool freq0Dc = backend.WriteDcValue(scheme, SubProcessorGuid, ProcFreqMaxGuid, values.DcMaxFreqMhz);
+            bool freq1Ac = backend.WriteAcValue(scheme, SubProcessorGuid, ProcFreqMax1Guid, values.AcMaxFreqMhz);
+            bool freq1Dc = backend.WriteDcValue(scheme, SubProcessorGuid, ProcFreqMax1Guid, values.DcMaxFreqMhz);
+            _ = backend.WriteAcValue(scheme, SubProcessorGuid, ProcFreqMax2Guid, values.AcMaxFreqMhz);
+            _ = backend.WriteDcValue(scheme, SubProcessorGuid, ProcFreqMax2Guid, values.DcMaxFreqMhz);
+            bool freqOk = freq0Ac || freq0Dc || freq1Ac || freq1Dc;
 
-                // Дополнительные классы гибридных ядер применяются best-effort.
-                WriteSubProcessorAcDcBestEffort(scheme, HybridExtraFreqMaxGuids, values.AcMaxFreqMhz, values.DcMaxFreqMhz);
+            bool ok = ShouldCommitCpuPowerPlan(boostOk, freqOk);
+            if (ok)
+                ok = backend.SetActiveScheme(scheme);
 
-                bool ok = ShouldCommitCpuPowerPlan(boostOk, freqOk);
-                if (ok)
-                    ok = PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
-
-                return ok;
-            }
-            finally
-            {
-                LocalFree(ptr);
-            }
+            return ok;
         }
         catch
         {
@@ -2489,8 +3059,7 @@ internal static class GpuController
         {
             try
             {
-                using var key = Registry.CurrentUser.OpenSubKey(AppSettingsPath);
-                if (key?.GetValue("IntegratedGpuPowerMode") is { } raw)
+                if (AppSettingsStore.GetValue("IntegratedGpuPowerMode") is { } raw)
                 {
                     int val = Convert.ToInt32(raw);
                     if (Enum.IsDefined(typeof(IntegratedGpuPowerMode), val))
@@ -2500,15 +3069,7 @@ internal static class GpuController
             catch { }
             return IntegratedGpuPowerMode.Balanced;
         }
-        set
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(AppSettingsPath);
-                key?.SetValue("IntegratedGpuPowerMode", (int)value, RegistryValueKind.DWord);
-            }
-            catch { }
-        }
+        set => AppSettingsStore.SetInt("IntegratedGpuPowerMode", (int)value);
     }
 
     internal static string GetIgpuModeLabel(IntegratedGpuPowerMode mode) => mode switch
@@ -2524,6 +3085,23 @@ internal static class GpuController
         IntegratedGpuPowerMode.MaxPerformance => OverlayBestPerformanceGuid,
         _ => OverlayBalancedGuid
     };
+
+    internal static string GetActivePowerOverlayLabel()
+    {
+        try
+        {
+            if (PowerPlanBackend.GetActiveOverlayScheme() is not { } g)
+                return "N/A";
+            if (g == OverlayBestPowerEfficiencyGuid) return "BestPowerEfficiency";
+            if (g == OverlayBestPerformanceGuid) return "BestPerformance";
+            if (g == OverlayBalancedGuid || g == Guid.Empty) return "Balanced";
+            return g.ToString("D");
+        }
+        catch
+        {
+            return "N/A";
+        }
+    }
 
     /// <summary>Переключает системный профиль режима питания Windows.</summary>
     internal static bool TrySetPowerOverlayMode(IntegratedGpuPowerMode mode)
@@ -2552,7 +3130,7 @@ internal static class GpuController
             _activeSessionIgpuMode = mode;
         }
 
-        bool overlayOk = TrySetPowerOverlayMode(mode);
+        bool overlayOk = PowerPlanBackendOverrideForTest is null && TrySetPowerOverlayMode(mode);
 
         uint intelVal = mode switch
         {
@@ -2569,30 +3147,21 @@ internal static class GpuController
 
         try
         {
-            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) != 0 || ptr == IntPtr.Zero)
+            var backend = PowerPlanBackend;
+            if (backend.GetActiveScheme() is not { } scheme)
                 return overlayOk;
 
-            try
-            {
-                Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
-                Guid subIntel = SubIntelGraphicsGuid;
-                Guid setIntel = IntelGraphicsPlanGuid;
-                Guid subAmd = SubSwitchableGraphicsGuid;
-                Guid setAmd = SwitchableGraphicsSettingGuid;
+            bool intelAc = backend.WriteAcValue(scheme, SubIntelGraphicsGuid, IntelGraphicsPlanGuid, intelVal);
+            bool intelDc = backend.WriteDcValue(scheme, SubIntelGraphicsGuid, IntelGraphicsPlanGuid, intelVal);
+            bool amdAc = backend.WriteAcValue(scheme, SubSwitchableGraphicsGuid, SwitchableGraphicsSettingGuid, amdVal);
+            bool amdDc = backend.WriteDcValue(scheme, SubSwitchableGraphicsGuid, SwitchableGraphicsSettingGuid, amdVal);
 
-                bool intelOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref subIntel, ref setIntel, intelVal) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref subIntel, ref setIntel, intelVal) == 0;
-                bool amdOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref subAmd, ref setAmd, amdVal) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref subAmd, ref setAmd, amdVal) == 0;
+            bool intelOk = intelAc || intelDc;
+            bool amdOk = amdAc || amdDc;
 
-                if (intelOk || amdOk)
-                    PowerSetActiveScheme(IntPtr.Zero, ref scheme);
-                return intelOk || amdOk || overlayOk;
-            }
-            finally
-            {
-                LocalFree(ptr);
-            }
+            if (intelOk || amdOk)
+                backend.SetActiveScheme(scheme);
+            return intelOk || amdOk || overlayOk;
         }
         catch
         {
@@ -2670,36 +3239,18 @@ internal static class GpuController
 
     private static string? TryFindActiveIntegratedDisplayGdiName()
     {
-        const uint DisplayDeviceAttachedToDesktop = 0x00000001;
-        const uint DisplayDeviceMirroringDriver = 0x00000008;
         try
         {
-            for (uint i = 0; i < 16; i++)
+            for (uint i = 0; ; i++)
             {
                 var dev = new DISPLAY_DEVICEW { cb = Marshal.SizeOf<DISPLAY_DEVICEW>() };
                 if (!EnumDisplayDevicesW(null, i, ref dev, 0))
                     break;
 
-                if ((dev.StateFlags & DisplayDeviceAttachedToDesktop) == 0
-                    || (dev.StateFlags & DisplayDeviceMirroringDriver) != 0)
-                    continue;
-
-                string desc = dev.DeviceString ?? string.Empty;
-                string id = dev.DeviceID ?? string.Empty;
-                if (desc.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
-                    || id.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                if (desc.Contains("Intel", StringComparison.OrdinalIgnoreCase)
-                    || desc.Contains("AMD", StringComparison.OrdinalIgnoreCase)
-                    || desc.Contains("Radeon", StringComparison.OrdinalIgnoreCase)
-                    || desc.Contains("Qualcomm", StringComparison.OrdinalIgnoreCase)
-                    || desc.Contains("Adreno", StringComparison.OrdinalIgnoreCase)
-                    || id.Contains("VEN_8086", StringComparison.OrdinalIgnoreCase)
-                    || id.Contains("VEN_1002", StringComparison.OrdinalIgnoreCase))
+                if (IsActiveIntegratedDisplayAdapter(dev.StateFlags, dev.DeviceID, dev.DeviceString)
+                    && !string.IsNullOrWhiteSpace(dev.DeviceName))
                 {
-                    if (!string.IsNullOrWhiteSpace(dev.DeviceName))
-                        return dev.DeviceName;
+                    return dev.DeviceName;
                 }
             }
         }
@@ -2957,54 +3508,49 @@ internal static class GpuController
         bool? passiveCooling = null)
     {
         var baseVals = ResolveTurboBoostValues(boostMode, autoPowerModeEnabled: false);
-        uint acFreq = maxFreqMhz > 0 ? maxFreqMhz : baseVals.AcMaxFreqMhz;
-        uint dcFreq = maxFreqMhz > 0 ? maxFreqMhz : baseVals.DcMaxFreqMhz;
+        uint acFreq = maxFreqMhz > 0 ? maxFreqMhz : (boostMode == CpuTurboMode.GamingCap ? baseVals.AcMaxFreqMhz : 0u);
+        uint dcFreq = maxFreqMhz > 0 ? maxFreqMhz : (boostMode == CpuTurboMode.GamingCap ? baseVals.DcMaxFreqMhz : 0u);
         uint clampedEpp = Math.Min(100u, eppPercent);
         uint clampedThrottle = Math.Clamp(maxThrottlePercent, 30u, 100u);
 
         try
         {
-            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) != 0 || ptr == IntPtr.Zero)
+            var backend = PowerPlanBackend;
+            if (backend.GetActiveScheme() is not { } scheme)
                 return false;
 
-            try
+            bool boostAc = backend.WriteAcValue(scheme, SubProcessorGuid, PerfBoostModeGuid, baseVals.AcBoostMode);
+            bool boostDc = backend.WriteDcValue(scheme, SubProcessorGuid, PerfBoostModeGuid, baseVals.DcBoostMode);
+            bool boostOk = boostAc || boostDc;
+
+            bool freq0Ac = backend.WriteAcValue(scheme, SubProcessorGuid, ProcFreqMaxGuid, acFreq);
+            bool freq0Dc = backend.WriteDcValue(scheme, SubProcessorGuid, ProcFreqMaxGuid, dcFreq);
+            bool freq1Ac = backend.WriteAcValue(scheme, SubProcessorGuid, ProcFreqMax1Guid, acFreq);
+            bool freq1Dc = backend.WriteDcValue(scheme, SubProcessorGuid, ProcFreqMax1Guid, dcFreq);
+            _ = backend.WriteAcValue(scheme, SubProcessorGuid, ProcFreqMax2Guid, acFreq);
+            _ = backend.WriteDcValue(scheme, SubProcessorGuid, ProcFreqMax2Guid, dcFreq);
+            bool freqOk = freq0Ac || freq0Dc || freq1Ac || freq1Dc;
+
+            // Дополнительные классы гибридных ядер и охлаждение применяются best-effort.
+            WriteSubProcessorAcDcBestEffort(backend, scheme, AllPerfEppGuids, clampedEpp, clampedEpp);
+            WriteSubProcessorAcDcBestEffort(backend, scheme, AllProcThrottleMaxGuids, clampedThrottle, clampedThrottle);
+            if (passiveCooling.HasValue)
             {
-                Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
-                Guid sub = SubProcessorGuid;
-                Guid boost = PerfBoostModeGuid;
-                Guid freq = ProcFreqMaxGuid;
-
-                bool boostOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, baseVals.AcBoostMode) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref boost, baseVals.DcBoostMode) == 0;
-                bool freqOk = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, acFreq) == 0
-                    && PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref freq, dcFreq) == 0;
-
-                // Дополнительные классы гибридных ядер и охлаждение применяются best-effort.
-                WriteSubProcessorAcDcBestEffort(scheme, HybridExtraFreqMaxGuids, acFreq, dcFreq);
-                WriteSubProcessorAcDcBestEffort(scheme, AllPerfEppGuids, clampedEpp, clampedEpp);
-                WriteSubProcessorAcDcBestEffort(scheme, AllProcThrottleMaxGuids, clampedThrottle, clampedThrottle);
-                if (passiveCooling.HasValue)
-                {
-                    uint coolVal = passiveCooling.Value ? 0u : 1u;
-                    WriteSubProcessorAcDcBestEffort(scheme, [SysCoolPolGuid], coolVal, coolVal);
-                }
-
-                bool ok = ShouldCommitCpuPowerPlan(boostOk, freqOk);
-                if (ok)
-                    ok = PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
-
-                if (ok)
-                {
-                    _activeSessionTurboMode = boostMode;
-                    _activeSessionCpuMaxFreqMhz = maxFreqMhz > 0 ? (int)maxFreqMhz : null;
-                }
-
-                return ok;
+                uint coolVal = passiveCooling.Value ? 0u : 1u;
+                WriteSubProcessorAcDcBestEffort(backend, scheme, [SysCoolPolGuid], coolVal, coolVal);
             }
-            finally
+
+            bool ok = ShouldCommitCpuPowerPlan(boostOk, freqOk);
+            if (ok)
+                ok = backend.SetActiveScheme(scheme);
+
+            if (ok)
             {
-                LocalFree(ptr);
+                _activeSessionTurboMode = boostMode;
+                _activeSessionCpuMaxFreqMhz = maxFreqMhz > 0 ? (int)maxFreqMhz : null;
             }
+
+            return ok;
         }
         catch
         {
@@ -3012,28 +3558,185 @@ internal static class GpuController
         }
     }
 
+    internal sealed record CpuBenchmarkPowerSnapshot(
+        Guid SchemeGuid,
+        CpuTurboMode? PrevSessionTurboMode,
+        int? PrevSessionMaxFreqMhz,
+        IReadOnlyList<(Guid Setting, uint? AcValue, uint? DcValue)> SavedSettings,
+        bool OverlayChanged = false,
+        Guid PrevOverlayGuid = default,
+        IntegratedGpuPowerMode? PrevSessionIgpuMode = null);
+
+    internal static bool IsCpuLimitedForBenchmark(bool? onAc = null)
+    {
+        if (CurrentEffectiveTurboBoostMode != CpuTurboMode.Enabled
+            || CurrentEffectiveCpuMaxFreqMhz is > 0)
+            return true;
+
+        bool ac = onAc ?? (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online);
+        var audit = ReadCpuPowerAuditState(ac);
+        if (IsCpuPowerAuditLimited(audit))
+            return true;
+
+        try
+        {
+            if (PowerPlanBackend.GetActiveOverlayScheme() is { } overlay
+                && overlay != OverlayBestPerformanceGuid)
+                return true;
+        }
+        catch { }
+
+        return false;
+    }
+
+    internal static bool IsCpuPowerAuditLimited(CpuPowerAuditState audit)
+    {
+        if (audit.BoostMode is 0 or 3 or 4 or 6)
+            return true;
+        if (audit.MaxFreqMhz is > 0 || audit.MaxFreq1Mhz is > 0)
+            return true;
+        if (audit.MaxThrottlePercent is > 0 and < 100)
+            return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Temporarily unlocks CPU Turbo Boost / frequency cap / EPP / Windows Power Overlay for benchmarking and returns a lossless snapshot for restore.
+    /// </summary>
+    internal static CpuBenchmarkPowerSnapshot? TryUnlockCpuForBenchmark()
+    {
+        try
+        {
+            var backend = PowerPlanBackend;
+            if (backend.GetActiveScheme() is not { } scheme)
+                return null;
+
+            Guid[] tracked =
+            [
+                PerfBoostModeGuid,
+                ProcFreqMaxGuid,
+                ProcFreqMax1Guid,
+                ProcFreqMax2Guid,
+                PerfEppGuid,
+                PerfEpp1Guid,
+                PerfEpp2Guid,
+                ProcThrottleMaxGuid,
+                ProcThrottleMax1Guid,
+                ProcThrottleMax2Guid,
+                SysCoolPolGuid
+            ];
+
+            var saved = new List<(Guid Setting, uint? AcValue, uint? DcValue)>(tracked.Length);
+            foreach (var guid in tracked)
+            {
+                saved.Add((
+                    guid,
+                    backend.ReadAcValue(scheme, SubProcessorGuid, guid),
+                    backend.ReadDcValue(scheme, SubProcessorGuid, guid)));
+            }
+
+            Guid? prevOverlay = null;
+            try { prevOverlay = backend.GetActiveOverlayScheme(); } catch { }
+            var prevSessionTurbo = _activeSessionTurboMode;
+            var prevSessionMaxFreq = _activeSessionCpuMaxFreqMhz;
+            var prevSessionIgpu = _activeSessionIgpuMode;
+
+            // #99: Switch Windows Power Overlay BEFORE writing SUB_PROCESSOR settings so Intel IPF / OEM scheme defaults
+            // triggered by overlay transitions do not wipe PROCFREQMAX/PERFEPP afterwards.
+            bool overlayChanged = false;
+            Guid savedPrevOverlay = prevOverlay ?? OverlayBalancedGuid;
+            if (prevOverlay.HasValue && prevOverlay.Value != OverlayBestPerformanceGuid)
+            {
+                try
+                {
+                    if (backend.SetActiveOverlayScheme(OverlayBestPerformanceGuid))
+                    {
+                        overlayChanged = true;
+                        _activeSessionIgpuMode = IntegratedGpuPowerMode.MaxPerformance;
+                    }
+                }
+                catch { }
+            }
+
+            bool ok = ApplyTemporaryCpuProfile(
+                CpuTurboMode.Enabled,
+                maxFreqMhz: 0,
+                eppPercent: 0,
+                maxThrottlePercent: 100,
+                passiveCooling: false);
+
+            if (!ok && !overlayChanged)
+                return null;
+
+            var snapshot = new CpuBenchmarkPowerSnapshot(
+                scheme,
+                prevSessionTurbo,
+                prevSessionMaxFreq,
+                saved,
+                OverlayChanged: overlayChanged,
+                PrevOverlayGuid: savedPrevOverlay,
+                PrevSessionIgpuMode: prevSessionIgpu);
+
+            bool onAcNow = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+            var verified = ReadCpuPowerAuditState(onAcNow);
+            AppLog.Info($"Benchmark CPU unlock: planOk={ok}, overlayChanged={overlayChanged}, boost={verified.BoostMode}, maxFreq={verified.MaxFreqMhz ?? 0} MHz");
+            return snapshot;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static void RestoreCpuAfterBenchmark(CpuBenchmarkPowerSnapshot? snapshot)
+    {
+        if (snapshot is null)
+            return;
+
+        try
+        {
+            var backend = PowerPlanBackend;
+            Guid scheme = snapshot.SchemeGuid;
+            // #99: Restore Power Overlay BEFORE restoring PROCFREQMAX/PERFEPP so overlay transition does not reset them.
+            if (snapshot.OverlayChanged)
+            {
+                try { _ = backend.SetActiveOverlayScheme(snapshot.PrevOverlayGuid); }
+                catch { }
+            }
+            foreach (var (setting, acVal, dcVal) in snapshot.SavedSettings)
+            {
+                if (acVal.HasValue)
+                    _ = backend.WriteAcValue(scheme, SubProcessorGuid, setting, acVal.Value);
+                if (dcVal.HasValue)
+                    _ = backend.WriteDcValue(scheme, SubProcessorGuid, setting, dcVal.Value);
+            }
+            _ = backend.SetActiveScheme(scheme);
+            _activeSessionTurboMode = snapshot.PrevSessionTurboMode;
+            _activeSessionCpuMaxFreqMhz = snapshot.PrevSessionMaxFreqMhz;
+            _activeSessionIgpuMode = snapshot.PrevSessionIgpuMode;
+            AppLog.Info($"Benchmark CPU restore: overlayRestored={snapshot.OverlayChanged}, turbo={snapshot.PrevSessionTurboMode}, cap={snapshot.PrevSessionMaxFreqMhz ?? 0} MHz");
+        }
+        catch { }
+    }
+
     /// <summary>Сбрасывает временные ограничения профиля ЦП на сбалансированные значения.</summary>
     internal static bool ResetBaselineProcessorPowerSettings()
     {
         try
         {
-            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr ptr) == 0 && ptr != IntPtr.Zero)
+            var backend = PowerPlanBackend;
+            if (backend.GetActiveScheme() is { } scheme)
             {
-                try
-                {
-                    Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
-                    WriteSubProcessorAcDcBestEffort(scheme, AllProcThrottleMaxGuids, 100u, 100u);
-                    WriteSubProcessorAcDcBestEffort(scheme, AllPerfEppGuids, 50u, 50u);
-                    WriteSubProcessorAcDcBestEffort(scheme, [SysCoolPolGuid], 1u, 1u);
-                    return PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
-                }
-                finally
-                {
-                    LocalFree(ptr);
-                }
+                WriteSubProcessorAcDcBestEffort(backend, scheme, AllProcThrottleMaxGuids, 100u, 100u);
+                WriteSubProcessorAcDcBestEffort(backend, scheme, AllPerfEppGuids, 50u, 50u);
+                WriteSubProcessorAcDcBestEffort(backend, scheme, [SysCoolPolGuid], 1u, 1u);
+                return backend.SetActiveScheme(scheme);
             }
         }
         catch { }
+
+        if (PowerPlanBackendOverrideForTest is not null)
+            return false;
 
         try
         {
@@ -3061,12 +3764,17 @@ internal static class GpuController
 
     private static IReadOnlyList<int>? _cachedRefreshRates;
     private static long _refreshRatesCacheTick;
-    private const long RefreshRatesCacheTtlMs = 5_000;
+    private const long RefreshRatesCacheTtlMs = 30_000;
+    private static int _cachedCurrentRefreshRate;
+    private static long _currentRefreshRateCacheTick;
+    private const long CurrentRefreshRateCacheTtlMs = 5_000;
 
     internal static void InvalidateRefreshRatesCache()
     {
         Interlocked.Exchange(ref _refreshRatesCacheTick, 0);
+        Interlocked.Exchange(ref _currentRefreshRateCacheTick, 0);
         _cachedRefreshRates = null;
+        Volatile.Write(ref _drrRefreshNeeded, 1);
     }
 
     internal static List<int> FilterCanonicalRefreshRates(IEnumerable<int> rawRates)
@@ -3091,11 +3799,19 @@ internal static class GpuController
         {
             string? dev = ExtendedTools.DisplayColorManager.TryGetBuiltInDisplayGdiName();
             if (string.IsNullOrWhiteSpace(dev))
+            {
+                _cachedRefreshRates = [];
+                Interlocked.Exchange(ref _refreshRatesCacheTick, now == 0 ? 1 : now);
                 return [];
+            }
 
             var current = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
             if (!EnumDisplaySettings(dev, -1, ref current))
+            {
+                _cachedRefreshRates = [];
+                Interlocked.Exchange(ref _refreshRatesCacheTick, now == 0 ? 1 : now);
                 return [];
+            }
 
             const int dmInterlaced = 0x2;
             var probe = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
@@ -3128,16 +3844,60 @@ internal static class GpuController
         return [];
     }
 
+    /// <summary>
+    /// Fallback for hardware passport when the built-in laptop panel is disabled (external-monitor-only mode):
+    /// enumerates canonical progressive refresh rates of the active primary display without altering built-in Hz settings.
+    /// </summary>
+    internal static IReadOnlyList<int> GetActivePrimaryDisplayRefreshRatesFallback()
+    {
+        var rawRates = new HashSet<int>();
+        try
+        {
+            var current = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
+            if (!EnumDisplaySettings(null, -1, ref current))
+                return [];
+
+            const int dmInterlaced = 0x2;
+            var probe = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
+            for (int i = 0; EnumDisplaySettings(null, i, ref probe); i++)
+            {
+                if (probe.dmPelsWidth == current.dmPelsWidth
+                    && probe.dmPelsHeight == current.dmPelsHeight
+                    && probe.dmBitsPerPel == current.dmBitsPerPel
+                    && (probe.dmDisplayFlags & dmInterlaced) == 0
+                    && probe.dmDisplayFrequency >= 48)
+                {
+                    rawRates.Add(probe.dmDisplayFrequency);
+                }
+            }
+            return FilterCanonicalRefreshRates(rawRates);
+        }
+        catch { }
+        return [];
+    }
+
     internal static int GetCurrentRefreshRate()
     {
+        long now = Environment.TickCount64;
+        long cachedAt = Interlocked.Read(ref _currentRefreshRateCacheTick);
+        if (cachedAt != 0 && (now - cachedAt) < CurrentRefreshRateCacheTtlMs)
+            return _cachedCurrentRefreshRate;
+
         try
         {
             string? dev = ExtendedTools.DisplayColorManager.TryGetBuiltInDisplayGdiName();
             if (string.IsNullOrWhiteSpace(dev))
+            {
+                _cachedCurrentRefreshRate = 0;
+                Interlocked.Exchange(ref _currentRefreshRateCacheTick, now == 0 ? 1 : now);
                 return 0;
+            }
 
             var current = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
-            return EnumDisplaySettings(dev, -1, ref current) ? current.dmDisplayFrequency : 0;
+            int hz = EnumDisplaySettings(dev, -1, ref current) ? current.dmDisplayFrequency : 0;
+            _cachedCurrentRefreshRate = hz;
+            Interlocked.Exchange(ref _currentRefreshRateCacheTick, now == 0 ? 1 : now);
+            return hz;
         }
         catch { return 0; }
     }
@@ -3247,6 +4007,126 @@ internal static class GpuController
 
     // --- Динамическая герцовка Windows 11 (DRR) через CCD API ---
 
+    internal readonly record struct ActiveDisplayPathSummary(bool IsInternal, bool IsDiscreteGpu);
+
+    private const uint DisplayConfigOutputTechnologyLvds = 6u;
+    private const uint DisplayConfigOutputTechnologyDisplayPortEmbedded = 11u;
+    private const int DisplayConfigDeviceInfoGetAdapterName = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigDeviceInfoHeader
+    {
+        public int type;
+        public int size;
+        public DisplayConfigLuid adapterId;
+        public uint id;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private unsafe struct DisplayConfigAdapterName
+    {
+        public DisplayConfigDeviceInfoHeader header;
+        public fixed char adapterDevicePath[128];
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DisplayConfigAdapterName requestPacket);
+
+    internal static string? FormatDisplayOutputTopology(IReadOnlyList<ActiveDisplayPathSummary> activePaths)
+    {
+        if (activePaths.Count == 0)
+            return null;
+
+        static string FormatOne(bool isInternal, bool isDgpu, int count)
+        {
+            string kind = isInternal ? "Internal" : "External";
+            string gpu = isDgpu ? "dGPU" : "iGPU";
+            return count > 1 ? $"{count}× {kind} ({gpu})" : $"{kind} ({gpu})";
+        }
+
+        if (activePaths.Count == 1)
+        {
+            var single = activePaths[0];
+            return FormatOne(single.IsInternal, single.IsDiscreteGpu, 1);
+        }
+
+        // Preserve exact per-monitor GPU mapping (Internal first, then External; iGPU then dGPU).
+        var orderedBuckets = new (bool IsInternal, bool IsDgpu)[]
+        {
+            (true, false),
+            (true, true),
+            (false, false),
+            (false, true)
+        };
+        var parts = new List<string>(4);
+        foreach (var (isInt, isDgpu) in orderedBuckets)
+        {
+            int cnt = 0;
+            for (int i = 0; i < activePaths.Count; i++)
+            {
+                if (activePaths[i].IsInternal == isInt && activePaths[i].IsDiscreteGpu == isDgpu)
+                    cnt++;
+            }
+            if (cnt > 0)
+                parts.Add(FormatOne(isInt, isDgpu, cnt));
+        }
+
+        return parts.Count > 0 ? string.Join(" + ", parts) : null;
+    }
+
+    internal static unsafe string? QueryActiveDisplayOutputSummary()
+    {
+        if (!TryQueryActiveDisplayPaths(out var paths, out _, out _))
+            return null;
+
+        var seenTargets = new HashSet<(uint Low, int High, uint TargetId)>();
+        var adapterCache = new Dictionary<(uint Low, int High), bool>();
+        var summaries = new List<ActiveDisplayPathSummary>(paths.Length);
+
+        for (int i = 0; i < paths.Length; i++)
+        {
+            var t = paths[i].targetInfo;
+            var targetKey = (t.adapterId.LowPart, t.adapterId.HighPart, t.id);
+            if (!seenTargets.Add(targetKey))
+                continue;
+
+            var adapterKey = (t.adapterId.LowPart, t.adapterId.HighPart);
+            if (!adapterCache.TryGetValue(adapterKey, out bool isDgpu))
+            {
+                isDgpu = false;
+                try
+                {
+                    var req = new DisplayConfigAdapterName
+                    {
+                        header = new DisplayConfigDeviceInfoHeader
+                        {
+                            type = DisplayConfigDeviceInfoGetAdapterName,
+                            size = sizeof(DisplayConfigAdapterName),
+                            adapterId = t.adapterId,
+                            id = 0
+                        }
+                    };
+                    if (DisplayConfigGetDeviceInfo(ref req) == 0)
+                    {
+                        string path = new string(req.adapterDevicePath);
+                        isDgpu = path.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase)
+                            || (path.Contains("VEN_1002", StringComparison.OrdinalIgnoreCase)
+                                && HardwareCapabilities.Current.CpuVendor == CpuVendor.Intel);
+                    }
+                }
+                catch { }
+                adapterCache[adapterKey] = isDgpu;
+            }
+
+            bool isInternal = t.outputTechnology is DisplayConfigOutputTechnologyInternal
+                or DisplayConfigOutputTechnologyDisplayPortEmbedded
+                or DisplayConfigOutputTechnologyLvds;
+            summaries.Add(new ActiveDisplayPathSummary(isInternal, isDgpu));
+        }
+
+        return FormatDisplayOutputTopology(summaries);
+    }
+
     private const uint QdcOnlyActivePaths = 0x00000002u;
     private const uint QdcVirtualModeAware = 0x00000010u;
     private const uint QdcVirtualRefreshRateAware = 0x00000040u;
@@ -3338,8 +4218,14 @@ internal static class GpuController
         uint flags);
 
     private static bool? _cachedDrrSupported;
-    private static long _cachedDrrCheckedTick = -60_000;
-    private const long DrrCacheTtlMilliseconds = 60_000;
+    private static long _cachedDrrCheckedTick = -600_000;
+    private static bool? _cachedDrrEnabled;
+    private static long _cachedDrrEnabledTick = -15_000;
+    private static int _drrRefreshNeeded;
+    private static int _drrProbeInFlight;
+    private static int _drrEnabledProbeInFlight;
+    private const long DrrCacheTtlMilliseconds = 600_000;
+    private const long DrrEnabledCacheTtlMilliseconds = 15_000;
 
     private static bool TryQueryActiveDisplayPaths(
         out DisplayConfigPathInfo[] paths,
@@ -3390,13 +4276,60 @@ internal static class GpuController
     internal static bool IsDynamicRefreshRateSupported(bool bypassCache = false)
     {
         long now = Environment.TickCount64;
-        if (!bypassCache && _cachedDrrSupported.HasValue && (now - Volatile.Read(ref _cachedDrrCheckedTick)) < DrrCacheTtlMilliseconds)
+        bool stale = Volatile.Read(ref _drrRefreshNeeded) != 0
+            || (now - Volatile.Read(ref _cachedDrrCheckedTick)) >= DrrCacheTtlMilliseconds;
+
+        if (!bypassCache && _cachedDrrSupported.HasValue)
+        {
+            if (stale)
+                TriggerAsyncDrrSupportProbe();
             return _cachedDrrSupported.Value;
+        }
 
         bool supported = ProbeDynamicRefreshRateSupport();
         _cachedDrrSupported = supported;
+        Volatile.Write(ref _drrRefreshNeeded, 0);
         Volatile.Write(ref _cachedDrrCheckedTick, now);
         return supported;
+    }
+
+    private static void TriggerAsyncDrrSupportProbe()
+    {
+        if (Interlocked.CompareExchange(ref _drrProbeInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                bool supported = ProbeDynamicRefreshRateSupport();
+                _cachedDrrSupported = supported;
+                Volatile.Write(ref _drrRefreshNeeded, 0);
+                Volatile.Write(ref _cachedDrrCheckedTick, Environment.TickCount64);
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _drrProbeInFlight, 0);
+            }
+        });
+    }
+
+    /// <summary>Прогревает кэши DRR/Hz/dGPU/ALS/совместимости в фоне при старте, чтобы открытие трея и Пульта не блокировало UI-поток.</summary>
+    internal static void WarmupTrayCaches()
+    {
+        try
+        {
+            _ = GetSupportedRefreshRates();
+            _ = IsDynamicRefreshRateSupported(bypassCache: true);
+            _ = IsDynamicRefreshRateEnabled(bypassCache: true);
+            if (HasDiscreteGpu())
+                _ = GetDgpuPowerState(bypassCache: true);
+            AmbientLightSensor.WarmupAvailability();
+            SpatialAudioController.WarmupCache();
+            PcManagerCompatService.WarmupCaches();
+        }
+        catch { }
     }
 
     private static bool ProbeDynamicRefreshRateSupport()
@@ -3411,7 +4344,10 @@ internal static class GpuController
         if (!TryQueryActiveDisplayPaths(out var paths, out var modes, out int idx) || idx < 0)
             return false;
 
-        if ((paths[idx].flags & DisplayConfigPathBoostRefreshRate) != 0)
+        bool isEnabled = (paths[idx].flags & DisplayConfigPathBoostRefreshRate) != 0;
+        _cachedDrrEnabled = isEnabled;
+        Volatile.Write(ref _cachedDrrEnabledTick, Environment.TickCount64);
+        if (isEnabled)
             return true;
 
         try
@@ -3427,11 +4363,51 @@ internal static class GpuController
         }
     }
 
-    internal static bool IsDynamicRefreshRateEnabled()
+    internal static bool IsDynamicRefreshRateEnabled(bool bypassCache = false)
+    {
+        long now = Environment.TickCount64;
+        bool stale = Volatile.Read(ref _drrRefreshNeeded) != 0
+            || (now - Volatile.Read(ref _cachedDrrEnabledTick)) >= DrrEnabledCacheTtlMilliseconds;
+
+        if (!bypassCache && _cachedDrrEnabled.HasValue)
+        {
+            if (stale)
+                TriggerAsyncDrrEnabledProbe();
+            return _cachedDrrEnabled.Value;
+        }
+
+        bool enabled = ProbeDynamicRefreshRateEnabled();
+        _cachedDrrEnabled = enabled;
+        Volatile.Write(ref _cachedDrrEnabledTick, now);
+        return enabled;
+    }
+
+    private static bool ProbeDynamicRefreshRateEnabled()
     {
         if (!TryQueryActiveDisplayPaths(out var paths, out _, out int idx) || idx < 0)
             return false;
         return (paths[idx].flags & DisplayConfigPathBoostRefreshRate) != 0;
+    }
+
+    private static void TriggerAsyncDrrEnabledProbe()
+    {
+        if (Interlocked.CompareExchange(ref _drrEnabledProbeInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                bool enabled = ProbeDynamicRefreshRateEnabled();
+                _cachedDrrEnabled = enabled;
+                Volatile.Write(ref _cachedDrrEnabledTick, Environment.TickCount64);
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _drrEnabledProbeInFlight, 0);
+            }
+        });
     }
 
     internal static bool SetDynamicRefreshRate(bool enabled)
@@ -3458,6 +4434,8 @@ internal static class GpuController
             if (rc == 0)
             {
                 _cachedDrrSupported = enabled ? true : _cachedDrrSupported;
+                _cachedDrrEnabled = enabled;
+                Volatile.Write(ref _cachedDrrEnabledTick, Environment.TickCount64);
                 Volatile.Write(ref _cachedDrrCheckedTick, enabled ? Environment.TickCount64 : -DrrCacheTtlMilliseconds);
                 return true;
             }

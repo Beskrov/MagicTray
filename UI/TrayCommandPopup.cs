@@ -17,6 +17,7 @@ internal sealed class TrayCommandPopup : Form
     private const int DwmwcpRound = 2;
     private const int WmDisplayChange = 0x007E;
     private const int WmSetRedraw = 0x000B;
+    private const uint RdwFullRepaint = 0x0001u | 0x0004u | 0x0080u | 0x0100u | 0x0400u; // INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW|FRAME
 
     private sealed class SmoothPanel : Panel
     {
@@ -35,6 +36,9 @@ internal sealed class TrayCommandPopup : Form
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
+    private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+    [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -46,8 +50,20 @@ internal sealed class TrayCommandPopup : Form
     private static TrayCommandPopup? _instance;
     private bool _buildingUi;
     private Panel? _bodyHost;
+    private System.Windows.Forms.Timer? _prepopulateTimer;
+    private Action? _refreshPeripheralDevicesUi;
     private int _displayChangePending;
     private bool _closePending;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED — smooth tab switching without paint wave
+            return cp;
+        }
+    }
 
     private IWin32Window? SafeModalOwner => IsDisposed || Disposing || _closePending || !Visible || !IsHandleCreated ? null : this;
 
@@ -209,7 +225,28 @@ internal sealed class TrayCommandPopup : Form
     private Action? _syncDeckRefreshUi;
     private Action? _syncDisplayRefreshUi;
     private Action? _syncBiosModeUi;
+    private Action? _syncDeckDgpuUi;
     private Label? _lblBiosWarning;
+
+    internal static void NotifyDgpuStateSynced()
+    {
+        var inst = _instance;
+        if (inst is null || inst.IsDisposed || inst.Disposing || inst._closePending || !inst.IsHandleCreated)
+            return;
+        try
+        {
+            inst.BeginInvoke(() =>
+            {
+                if (inst.IsDisposed || inst.Disposing || inst._closePending) return;
+                inst._syncDeckDgpuUi?.Invoke();
+                inst._syncBiosModeUi?.Invoke();
+                inst._syncGraphicsTabUi?.Invoke();
+                if (inst._lblTelemetry is not null)
+                    inst._lblTelemetry.Text = BuildCompactTelemetryText();
+            });
+        }
+        catch { }
+    }
 
     internal static void NotifyBiosPowerModeSynced()
     {
@@ -443,6 +480,156 @@ internal sealed class TrayCommandPopup : Form
         return (batFlow, Sync);
     }
 
+    internal static string FormatActiveProfileOverrideNote(string profileName, int? cpuMaxFreqMhz)
+    {
+        string capStr = cpuMaxFreqMhz is { } mhz && mhz > 0
+            ? L.T($" (потолок {mhz} МГц)", $" ({mhz} MHz cap)", $"（上限 {mhz} MHz）")
+            : "";
+        return L.T(
+            $"● Управляется активным профилем «{profileName}»{capStr}. Показаны текущие временные значения; изменение здесь заменит их до следующего переключения профиля.",
+            $"● Controlled by active profile \"{profileName}\"{capStr}. Showing current temporary values; manual edits here override them until the next profile switch.",
+            $"● 当前由配置“{profileName}”接管{capStr}。此处显示实时生效值，手动修改将覆盖至下次切换配置。");
+    }
+
+    internal static void ApplyWrappedNoteLayout(Label label, int maxWidth, int extraVerticalPadPx = 2)
+    {
+        int clampedW = Math.Max(80, maxWidth);
+        label.UseMnemonic = false;
+        label.AutoSize = true;
+        label.MaximumSize = new Size(clampedW, 0);
+        if (!ThemePalette.IsSelfVisible(label) || string.IsNullOrEmpty(label.Text))
+        {
+            label.MinimumSize = Size.Empty;
+            return;
+        }
+        var font = label.Font ?? ThemePalette.SmallFont;
+        var flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+        var measuredAtMax = TextRenderer.MeasureText(label.Text, font, new Size(clampedW, int.MaxValue), flags);
+        int padX = Math.Max(10, extraVerticalPadPx * 4);
+        int safeW = Math.Min(clampedW, measuredAtMax.Width + padX);
+        var measuredAtSafeW = TextRenderer.MeasureText(label.Text, font, new Size(safeW, int.MaxValue), flags);
+        int safeH = Math.Max(measuredAtMax.Height, measuredAtSafeW.Height) + Math.Max(0, extraVerticalPadPx);
+        label.MinimumSize = new Size(safeW, safeH);
+    }
+
+    internal static Form CreateCpuIgpuCardForLayoutTest(
+        Font font,
+        Size hostSize,
+        IntegratedGpuVendor igpuVendor,
+        string activeProfileName,
+        int? cpuMaxFreqMhz = null)
+    {
+        var form = new Form
+        {
+            FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual,
+            ShowInTaskbar = false,
+            ClientSize = hostSize,
+            Font = font
+        };
+        form.Padding = ThemePalette.ScalePadding(form, 8);
+        ThemePalette.Apply(form);
+
+        int padH = form.Padding.Horizontal;
+        int cardW = Math.Max(ThemePalette.Scale(form, 300), form.ClientSize.Width - padH - ThemePalette.Scale(form, 16));
+        int innerW = Math.Max(ThemePalette.Scale(form, 240), cardW - ThemePalette.Scale(form, 13) - ThemePalette.Scale(form, 11) - ThemePalette.Scale(form, 4));
+
+        float dpiScale = ThemePalette.DpiScaleOverrideForTest ?? (form.DeviceDpi > 0 ? form.DeviceDpi / 96f : 1f);
+        var smallFont = new Font("Segoe UI", Math.Max(9f, 11.3f * dpiScale), FontStyle.Regular, GraphicsUnit.Pixel);
+        var boldFont = new Font("Segoe UI", Math.Max(10f, 12f * dpiScale), FontStyle.Bold, GraphicsUnit.Pixel);
+        form.Disposed += (_, _) =>
+        {
+            smallFont.Dispose();
+            boldFont.Dispose();
+        };
+
+        var card = new DeckCardPanel
+        {
+            Tag = "deck-card",
+            BorderStyle = BorderStyle.None,
+            Width = cardW,
+            MinimumSize = new Size(cardW, 0),
+            MaximumSize = new Size(cardW, 0),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(form, 13, 8, 11, 8),
+            Margin = new Padding(0)
+        };
+        var flow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MaximumSize = new Size(innerW, 0),
+            Dock = DockStyle.Fill,
+            Tag = "card"
+        };
+        flow.Controls.Add(new Label
+        {
+            Text = L.T("Процессор и встроенная графика", "CPU & Integrated GPU", "处理器与核显"),
+            Font = boldFont,
+            Tag = "accent",
+            UseMnemonic = false,
+            AutoSize = true,
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 3)
+        });
+
+        var lblNote = new Label
+        {
+            Name = "lblProfileOverrideNote",
+            AutoSize = true,
+            UseMnemonic = false,
+            Font = smallFont,
+            Tag = "accent",
+            Text = FormatActiveProfileOverrideNote(activeProfileName, cpuMaxFreqMhz),
+            Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6),
+            Visible = true
+        };
+        ApplyWrappedNoteLayout(lblNote, innerW, ThemePalette.Scale(form, 2));
+
+        var cpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(innerW, 0), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 5) };
+        cpuRow.Controls.Add(new Label { Text = "CPU Turbo Boost:", Font = font, AutoSize = true, Margin = ThemePalette.ScalePadding(form, 0, 5, 8, 0) });
+        var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = font };
+        cmbTurbo.Items.AddRange([
+            L.T("Включён (стандартный)", "Enabled (standard)", "开启（标准）"),
+            L.T($"Игровой (до {GpuController.CurrentGamingCapGhzLabel} ГГц — отдаёт TDP графике)", $"Gaming cap (≤{GpuController.CurrentGamingCapGhzLabel} GHz — frees TDP for GPU)", $"游戏限频（≤{GpuController.CurrentGamingCapGhzLabel} GHz）"),
+            L.T("Мягкий (Efficient Enabled)", "Efficient Enabled", "高效节能"),
+            L.T("Отключён (тишина / батарея)", "Disabled (quiet / battery)", "完全关闭")
+        ]);
+        cmbTurbo.Width = Math.Min(ThemePalette.MeasureComboWidth(cmbTurbo, form, 240), innerW);
+        cmbTurbo.SelectedIndex = (int)GpuController.CurrentEffectiveTurboBoostMode;
+        cpuRow.Controls.Add(cmbTurbo);
+
+        var igpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(innerW, 0) };
+        igpuRow.Controls.Add(new Label
+        {
+            Text = igpuVendor == IntegratedGpuVendor.Amd ? L.T("AMD Radeon:", "AMD Radeon:", "AMD 核显：") : L.T("Встроенная iGPU:", "Integrated iGPU:", "核显模式："),
+            Font = font,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(form, 0, 5, 8, 0)
+        });
+        var cmbIgpu = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = font };
+        cmbIgpu.Items.AddRange([
+            L.T("Макс. производительность", "Max performance", "最高性能"),
+            L.T("Сбалансированный", "Balanced", "平衡"),
+            L.T("Экономия батареи", "Max battery", "最长续航")
+        ]);
+        cmbIgpu.Width = Math.Min(ThemePalette.MeasureComboWidth(cmbIgpu, form, 195), innerW);
+        cmbIgpu.SelectedIndex = (int)GpuController.CurrentEffectiveIgpuPowerMode;
+        igpuRow.Controls.Add(cmbIgpu);
+
+        flow.Controls.Add(lblNote);
+        flow.Controls.Add(cpuRow);
+        flow.Controls.Add(igpuRow);
+        card.Controls.Add(flow);
+        form.Controls.Add(card);
+        ThemePalette.Apply(form);
+        form.PerformLayout();
+        return form;
+    }
+
     internal static Form CreateBatteryCardsForLayoutTest(Font font, Size hostSize)
     {
         var form = new Form
@@ -466,7 +653,8 @@ internal sealed class TrayCommandPopup : Form
             AutoScroll = true
         };
 
-        var boldFont = new Font(font, FontStyle.Bold);
+        float dpiScaleCard = ThemePalette.DpiScaleOverrideForTest ?? (form.DeviceDpi > 0 ? form.DeviceDpi / 96f : 1f);
+        var boldFont = new Font("Segoe UI", Math.Max(10f, 12f * dpiScaleCard), FontStyle.Bold, GraphicsUnit.Pixel);
         form.Disposed += (_, _) => boldFont.Dispose();
 
         var sections = new List<(Panel Card, FlowLayoutPanel CardFlow, Label TitleLbl, FlowLayoutPanel BatFlow)>();
@@ -828,9 +1016,93 @@ internal sealed class TrayCommandPopup : Form
             }
             _focusWatchTimer?.Stop();
             _focusWatchTimer?.Dispose();
+            _prepopulateTimer?.Stop();
+            _prepopulateTimer?.Dispose();
+            _prepopulateTimer = null;
             _tip?.Dispose();
             _tip = null;
         };
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        StartProgressiveTabPrepopulate();
+    }
+
+    private void StartProgressiveTabPrepopulate()
+    {
+        if (IsDisposed || Disposing || _closePending || _prepopulateTimer is not null)
+            return;
+
+        _prepopulateTimer = new System.Windows.Forms.Timer { Interval = 65 };
+        _prepopulateTimer.Tick += (_, _) =>
+        {
+            if (IsDisposed || Disposing || _closePending || !Visible)
+            {
+                StopProgressiveTabPrepopulate();
+                return;
+            }
+
+            if (_prepopulateTimer is { Interval: > 30 } t)
+                t.Interval = 30;
+
+            int next = FindNextUnpopulatedTabIndex(_tabPopulated, _activeTab);
+            if (next < 0)
+            {
+                StopProgressiveTabPrepopulate();
+                return;
+            }
+
+            EnsureTabPopulated(next);
+            if (!IsDisposed && !Disposing && !_closePending && next >= 0 && next < _tabPages.Count && next != _activeTab)
+            {
+                var bgPage = _tabPages[next];
+                if (!bgPage.IsDisposed && !bgPage.Visible)
+                {
+                    bool freeze = _bodyHost is { IsDisposed: false, IsHandleCreated: true };
+                    if (freeze)
+                        _ = SendMessage(_bodyHost!.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
+                    try
+                    {
+                        bgPage.SendToBack();
+                        bgPage.Visible = true;
+                        if (_activeTab >= 0 && _activeTab < _tabPages.Count && !_tabPages[_activeTab].IsDisposed)
+                            _tabPages[_activeTab].BringToFront();
+                    }
+                    finally
+                    {
+                        if (freeze && _bodyHost is { IsDisposed: false, IsHandleCreated: true })
+                            _ = SendMessage(_bodyHost.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
+                    }
+                }
+            }
+        };
+        _prepopulateTimer.Start();
+    }
+
+    private void StopProgressiveTabPrepopulate()
+    {
+        if (_prepopulateTimer is { } timer)
+        {
+            _prepopulateTimer = null;
+            timer.Stop();
+            timer.Dispose();
+        }
+    }
+
+    internal static int FindNextUnpopulatedTabIndex(bool[] populated, int activeTab)
+    {
+        if (populated is null || populated.Length == 0)
+            return -1;
+
+        for (int offset = 1; offset <= populated.Length; offset++)
+        {
+            int idx = (Math.Max(0, activeTab) + offset) % populated.Length;
+            if (!populated[idx])
+                return idx;
+        }
+        return -1;
     }
 
     internal static void Toggle(
@@ -854,12 +1126,25 @@ internal sealed class TrayCommandPopup : Form
         Action<ApplicationUpdate> installUpdate,
         Action? onToggleBackgroundMode = null,
         Action<bool>? onDgpuManualToggled = null,
-        Action? onAutoPowerDisabled = null)
+        Action? onAutoPowerDisabled = null,
+        bool activateOnly = false)
     {
         if (_instance is { IsDisposed: false, Disposing: false, _closePending: false } existing)
         {
             try
             {
+                if (activateOnly)
+                {
+                    existing.ExtendAutoCloseSuppression(700);
+                    if (initialTab != existing._activeTab)
+                        existing.SelectTab(initialTab);
+                    if (!existing.IsDisposed && !existing.Disposing && !existing._closePending && existing.IsHandleCreated)
+                    {
+                        existing.Activate();
+                        SetForegroundWindow(existing.Handle);
+                    }
+                    return;
+                }
                 if (initialTab != existing._activeTab)
                 {
                     existing.SelectTab(initialTab);
@@ -883,7 +1168,7 @@ internal sealed class TrayCommandPopup : Form
             installUpdate, initialPinned: false, onToggleBackgroundMode: onToggleBackgroundMode,
             onDgpuManualToggled: onDgpuManualToggled, onAutoPowerDisabled: onAutoPowerDisabled);
         _instance = popup;
-        popup.ExtendAutoCloseSuppression(350);
+        popup.ExtendAutoCloseSuppression(activateOnly ? 800 : 350);
         try
         {
             popup.Show();
@@ -965,11 +1250,18 @@ internal sealed class TrayCommandPopup : Form
             && !isForegroundOwnedByCurrentProcess;
     }
 
-    internal static bool IsStandaloneProcessWindow(Control? control) =>
-        control is DriverManagerForm
+    internal static bool IsStandaloneProcessWindow(Control? control)
+    {
+        if (control is DriverManagerForm
             or ExtendedTools.InfoAndHelpForm
             or LiveTelemetryMiniMonitorForm
-            or ExperimentalFeaturesForm;
+            or ExperimentalFeaturesForm
+            or LaptopCheckupWizardForm)
+            return true;
+        if (control is Form form && form.Owner is { } owner && !ReferenceEquals(owner, form))
+            return IsStandaloneProcessWindow(owner);
+        return false;
+    }
 
     private static bool IsForegroundOwnedByCurrentProcess()
     {
@@ -1024,6 +1316,34 @@ internal sealed class TrayCommandPopup : Form
         if (inst is null || inst.IsDisposed || inst.Disposing || inst._closePending || inst._pinned)
             return;
         inst.RequestSafeClose(forceEvenIfPinned: false);
+    }
+
+    internal static bool IsOpenVisible
+    {
+        get
+        {
+            var inst = _instance;
+            return inst is not null && !inst.IsDisposed && !inst.Disposing && !inst._closePending && inst.Visible;
+        }
+    }
+
+    internal static void NotifyPeripheralDevicesUpdated()
+    {
+        var inst = _instance;
+        if (inst is null || inst.IsDisposed || inst.Disposing || inst._closePending || !inst.Visible)
+            return;
+        var refresh = inst._refreshPeripheralDevicesUi;
+        if (refresh is null)
+            return;
+        try
+        {
+            if (inst.InvokeRequired)
+                inst.BeginInvoke(refresh);
+            else
+                refresh();
+        }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
     }
 
     internal static void RefreshThemeIfOpen()
@@ -1258,15 +1578,20 @@ internal sealed class TrayCommandPopup : Form
                 {
                     try
                     {
-                        if (!IsDisposed && !Disposing && !_closePending)
-                            beforeShowRestore?.Invoke();
-                        if (!IsDisposed && !Disposing && !_closePending)
-                            TopMost = prevTopMost;
                         if (!IsDisposed && !Disposing && !_closePending && hideWhileOpen && wasVisible)
                             Show();
+                        if (!IsDisposed && !Disposing && !_closePending)
+                            TopMost = prevTopMost;
+                        if (!IsDisposed && !Disposing && !_closePending)
+                            beforeShowRestore?.Invoke();
                         _deactivatedWhileSuppressed = false;
                         if (!IsDisposed && !Disposing && !_closePending && Visible)
+                        {
+                            PerformLayout();
+                            if (IsHandleCreated)
+                                RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RdwFullRepaint);
                             Activate();
+                        }
                     }
                     catch (ObjectDisposedException)
                     {
@@ -1289,13 +1614,20 @@ internal sealed class TrayCommandPopup : Form
 
     internal static bool IsCurrentlyOpen => _instance is { IsDisposed: false, Disposing: false, Visible: true };
 
+    internal static Action<IWin32Window?>? OpenMeetingModeAction { get; set; }
+    internal static Action<IWin32Window?>? OpenPrivacyHistoryAction { get; set; }
+    internal static Func<IReadOnlyList<BluetoothBatteryDevice>>? GetBluetoothBatteryDevices { get; set; }
+    internal static Action? ToggleMuteAllMicsAction { get; set; }
+    internal static Func<bool>? IsBatterySaverActiveProvider { get; set; }
+    internal static Action? ToggleBatterySaverAction { get; set; }
+
     private int GetCardWidth() => Math.Max(
         ThemePalette.Scale(this, 300),
         _contentAreaWidth - Padding.Horizontal - ThemePalette.Scale(this, 16));
 
     private int GetCardInnerWidth() => Math.Max(
-        ThemePalette.Scale(this, 260),
-        GetCardWidth() - ThemePalette.Scale(this, 24));
+        ThemePalette.Scale(this, 240),
+        GetCardWidth() - ThemePalette.Scale(this, 13) - ThemePalette.Scale(this, 11) - ThemePalette.Scale(this, 4));
 
     private void SyncUpdateBadge()
     {
@@ -1346,23 +1678,35 @@ internal sealed class TrayCommandPopup : Form
             Dock = DockStyle.Fill,
             Tag = "card"
         };
-        flow.Controls.Add(new Label
+        card.SuspendLayout();
+        flow.SuspendLayout();
+        try
         {
-            Text = title,
-            Font = ThemePalette.BoldFont,
-            Tag = "accent",
-            UseMnemonic = false,
-            AutoSize = true,
-            MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
-        });
-        foreach (var c in controls)
-        {
-            if (c is FlowLayoutPanel flp && flp.MaximumSize.IsEmpty)
-                flp.MaximumSize = new Size(innerW, 0);
-            flow.Controls.Add(c);
+            flow.Controls.Add(new Label
+            {
+                Text = title,
+                Font = ThemePalette.BoldFont,
+                Tag = "accent",
+                UseMnemonic = false,
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3)
+            });
+            foreach (var c in controls)
+            {
+                if (c is FlowLayoutPanel flp && flp.MaximumSize.IsEmpty)
+                    flp.MaximumSize = new Size(innerW, 0);
+                else if (c is Label lbl && lbl.AutoSize)
+                    lbl.MaximumSize = new Size(lbl.MaximumSize.Width > 0 ? Math.Min(lbl.MaximumSize.Width, innerW) : innerW, 0);
+                flow.Controls.Add(c);
+            }
+            card.Controls.Add(flow);
         }
-        card.Controls.Add(flow);
+        finally
+        {
+            flow.ResumeLayout(false);
+            card.ResumeLayout(false);
+        }
         return card;
     }
 
@@ -1382,7 +1726,7 @@ internal sealed class TrayCommandPopup : Form
     private void Tip(Control control, string text)
     {
         if (_tip is not null && !string.IsNullOrWhiteSpace(text))
-            _tip.SetToolTip(control, text);
+            ThemePalette.SetToolTip(_tip, control, text);
     }
 
     private void EnsureTabPopulated(int idx)
@@ -1392,18 +1736,22 @@ internal sealed class TrayCommandPopup : Form
 
         _tabPopulated[idx] = true;
         var page = _tabPages[idx];
+        var stack = _tabStacks[idx];
+        var host = page as ThemedScrollHost;
+        host?.BeginBatchUpdate();
         page.SuspendLayout();
+        stack.SuspendLayout();
         try
         {
-            PopulateTab(idx, _tabStacks[idx], _hw);
+            PopulateTab(idx, stack, _hw);
             if (!_buildingUi)
                 ThemePalette.Apply(page);
         }
         finally
         {
-            page.ResumeLayout(!_buildingUi);
-            if (page is ThemedScrollHost host)
-                host.SyncScrollMetrics();
+            stack.ResumeLayout(false);
+            page.ResumeLayout(!_buildingUi && idx == _activeTab);
+            host?.EndBatchUpdate(syncNow: !_buildingUi && idx == _activeTab);
         }
     }
 
@@ -1414,13 +1762,18 @@ internal sealed class TrayCommandPopup : Form
         if (IsDisposed || Disposing || idx < 0 || idx >= _tabStacks.Count || !_tabPopulated[idx])
             return;
 
-        _tabStacks[idx].SuspendLayout();
+        var page = _tabPages[idx];
+        var stack = _tabStacks[idx];
+        var host = page as ThemedScrollHost;
+        host?.BeginBatchUpdate();
+        page.SuspendLayout();
+        stack.SuspendLayout();
         try
         {
-            for (int i = _tabStacks[idx].Controls.Count - 1; i >= 0; i--)
+            for (int i = stack.Controls.Count - 1; i >= 0; i--)
             {
-                var old = _tabStacks[idx].Controls[i];
-                _tabStacks[idx].Controls.RemoveAt(i);
+                var old = stack.Controls[i];
+                stack.Controls.RemoveAt(i);
                 old.Dispose();
             }
             _tabPopulated[idx] = false;
@@ -1429,10 +1782,43 @@ internal sealed class TrayCommandPopup : Form
         }
         finally
         {
-            _tabStacks[idx].ResumeLayout(true);
-            if (_tabPages[idx] is ThemedScrollHost host)
-                host.SyncScrollMetrics();
+            stack.ResumeLayout(false);
+            page.ResumeLayout(true);
+            host?.EndBatchUpdate(syncNow: true);
         }
+    }
+
+    private bool IsInsideInactiveTabPage(Control? control)
+    {
+        for (var cur = control; cur is not null; cur = cur.Parent)
+        {
+            for (int i = 0; i < _tabPages.Count; i++)
+            {
+                if (ReferenceEquals(cur, _tabPages[i]))
+                    return i != _activeTab;
+            }
+        }
+        return false;
+    }
+
+    protected override bool ProcessTabKey(bool forward)
+    {
+        Control? start = ActiveControl;
+        Control? current = start;
+        for (int guard = 0; guard < 256; guard++)
+        {
+            Control? next = GetNextControl(current, forward);
+            if (next is null)
+                next = GetNextControl(null, forward);
+            if (next is null || ReferenceEquals(next, start))
+                break;
+            current = next;
+            if (!next.CanSelect || !next.TabStop || IsInsideInactiveTabPage(next))
+                continue;
+            next.Focus();
+            return true;
+        }
+        return base.ProcessTabKey(forward);
     }
 
     private void SelectTab(int idx)
@@ -1446,11 +1832,17 @@ internal sealed class TrayCommandPopup : Form
         try
         {
             EnsureTabPopulated(_activeTab);
-            for (int i = 0; i < _tabPages.Count; i++)
+            var activePage = _tabPages[_activeTab];
+            // Keep already-shown tab pages visible and switch by Z-order (BringToFront):
+            // avoids costly recursive Win32 ShowWindow / UIA / ToolTip churn (~120 ms per switch).
+            if (!activePage.Visible)
+                activePage.Visible = true;
+            if (_bodyHost is { IsDisposed: false } && _bodyHost.Controls.GetChildIndex(activePage) != 0)
+                activePage.BringToFront();
+
+            for (int i = 0; i < _tabButtons.Count; i++)
             {
                 bool active = i == _activeTab;
-                if (_tabPages[i].Visible != active)
-                    _tabPages[i].Visible = active;
                 string? wantTag = active ? "primary" : null;
                 if (!Equals(_tabButtons[i].Tag, wantTag))
                 {
@@ -1470,7 +1862,7 @@ internal sealed class TrayCommandPopup : Form
                 _syncPowerBatteryUi?.Invoke();
             if (_activeTab == HotkeysTabIndex)
                 _syncHotkeysTabUi?.Invoke();
-            if (_tabPages[_activeTab] is ThemedScrollHost activeHost)
+            if (activePage is ThemedScrollHost activeHost)
                 activeHost.SyncScrollMetrics();
         }
         finally
@@ -1478,8 +1870,10 @@ internal sealed class TrayCommandPopup : Form
             if (freezeBody && _bodyHost is { IsDisposed: false, IsHandleCreated: true })
             {
                 _ = SendMessage(_bodyHost.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
-                _bodyHost.Invalidate(true);
-                _bodyHost.Update();
+                if (_activeTab >= 0 && _activeTab < _tabPages.Count && !_tabPages[_activeTab].IsDisposed)
+                    _tabPages[_activeTab].Invalidate(true);
+                else
+                    _bodyHost.Invalidate(true);
             }
         }
     }
@@ -1493,7 +1887,7 @@ internal sealed class TrayCommandPopup : Form
         SuspendLayout();
         try
         {
-        _tip = new ToolTip { AutoPopDelay = 16000, InitialDelay = 650, ReshowDelay = 250, ShowAlways = true };
+        _tip = new ThemePalette.WrappedToolTip { AutoPopDelay = 16000, InitialDelay = 650, ReshowDelay = 250, ShowAlways = true };
         var hw = HardwareCapabilities.Current;
         _hw = hw;
 
@@ -1684,7 +2078,7 @@ internal sealed class TrayCommandPopup : Form
             Invalidate(true);
         };
 
-        bool startupOn = StartupManager.IsEnabled;
+        bool startupOn = StartupManager.IsEnabledCached;
         var clipPref = btnClip.GetPreferredSize(Size.Empty);
         int hdrBtnH = Math.Max(clipPref.Height, ThemePalette.Scale(this, 24));
         int hdrBtnW = Math.Max(clipPref.Width, hdrBtnH);
@@ -1705,6 +2099,12 @@ internal sealed class TrayCommandPopup : Form
                 return;
             btnAutostart.Text = string.Empty;
             btnAutostart.Tag = null;
+            if (AppPaths.IsPortable)
+            {
+                btnAutostart.StatusActive = false;
+                _tip?.SetToolTip(btnAutostart, StartupManager.PortableStartupBlockedMessage);
+                return;
+            }
             btnAutostart.StatusActive = enabled;
             _tip?.SetToolTip(btnAutostart, L.T(
                 enabled
@@ -1722,6 +2122,11 @@ internal sealed class TrayCommandPopup : Form
         {
             if (IsDisposed || Disposing || btnAutostart.IsDisposed)
                 return;
+            if (AppPaths.IsPortable)
+            {
+                _notify(StartupManager.PortableStartupBlockedMessage);
+                return;
+            }
             bool wasEnabled = StartupManager.IsEnabled;
             bool next = !wasEnabled;
             StartupManager.SetEnabled(next);
@@ -1784,8 +2189,6 @@ internal sealed class TrayCommandPopup : Form
             _tabPages.Add(page);
             bodyHost.Controls.Add(page);
         }
-
-        EnsureTabPopulated(_activeTab);
 
         root.RowStyles.Clear();
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1900,7 +2303,7 @@ internal sealed class TrayCommandPopup : Form
                 Padding = ThemePalette.ScalePadding(this, 8, 2, 6, 2),
                 Margin = new Padding(0)
             };
-            Tip(btnHelpRail, L.T("Справка и контакты: батарея, тема, бэкап настроек и обратная связь", "Help & Contacts: battery health, theme, settings backup, and contacts", "帮助与联系：电池健康、主题、配置备份与联系方式"));
+            Tip(btnHelpRail, L.T("Справка и контакты: батарея, тема, язык, диагностика и поддержка", "Help & Contacts: battery summary, theme, language, diagnostics, and support", "帮助与联系：电池摘要、主题、语言、诊断与支持"));
             btnHelpRail.Click += (_, _) => CloseAndRun(_openHelp, onlyIfUnpinned: true);
             rail.Controls.Add(btnHelpRail, 0, tabSpecs.Length + 1);
             return rail;
@@ -2147,6 +2550,8 @@ internal sealed class TrayCommandPopup : Form
                     {
                         _ = SendMessage(_bodyHost.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
                         _bodyHost.Invalidate(true);
+                        if (Visible && IsHandleCreated)
+                            _ = RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RdwFullRepaint);
                     }
                 }
             }
@@ -2357,6 +2762,14 @@ internal sealed class TrayCommandPopup : Form
                     : L.T("Дискретная видеокарта NVIDIA (dGPU) — ВЫКЛ", "NVIDIA discrete GPU (dGPU) — OFF", "NVIDIA 独立显卡 (dGPU) — 关闭");
             }
             SyncDgpuLabel(dgpuInitial);
+            _syncDeckDgpuUi = () =>
+            {
+                if (tglDgpu.IsDisposed || lblDgpuCaption.IsDisposed || !tglDgpu.Enabled)
+                    return;
+                bool liveEnabled = GpuController.IsDgpuEnabled(bypassCache: true);
+                tglDgpu.Checked = liveEnabled;
+                SyncDgpuLabel(liveEnabled);
+            };
 
             string dgpuTip = L.T(
                 "Зачем: аналоговый аппаратный тумблер RTX через BIOS.\nЧто делает: выключение (красный OFF) убирает ~10–15 Вт паразитного нагрева в простое и продлевает автономность.",
@@ -2373,6 +2786,15 @@ internal sealed class TrayCommandPopup : Form
                     ? L.T("Включение dGPU NVIDIA...", "Enabling NVIDIA dGPU...", "正在开启 NVIDIA 独显...")
                     : L.T("Отключение dGPU NVIDIA...", "Disabling NVIDIA dGPU...", "正在关闭 NVIDIA 独显...");
 
+                if (!target && !await Task.Run(GpuController.HasActiveIntegratedGpu))
+                {
+                    if (IsDisposed || Disposing || _closePending || tglDgpu.IsDisposed) return;
+                    tglDgpu.Checked = true;
+                    SyncDgpuLabel(true);
+                    tglDgpu.Enabled = true;
+                    RunModalChild(() => ShowOwnedMessageBox(GpuController.GetNoActiveIntegratedGpuReason(), "MagicTray", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                    return;
+                }
                 if (!target && await Task.Run(GpuController.HasMonitorOnNvidia))
                 {
                     if (IsDisposed || Disposing || _closePending || tglDgpu.IsDisposed) return;
@@ -2498,6 +2920,8 @@ internal sealed class TrayCommandPopup : Form
                     using (SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
                     {
                         int applied = GpuController.SetDisplayRefreshRateExact(target);
+                        if (applied > 0)
+                            AppProfileService.NotifyManualRefreshRateSelected(applied);
                         SyncAllRefreshUi();
                         if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
                         _notify(L.T($"Частота экрана: {applied} Гц.", $"Refresh rate: {applied} Hz.", $"刷新率：{applied} Hz。"));
@@ -2524,6 +2948,32 @@ internal sealed class TrayCommandPopup : Form
                 compact: true,
                 includePrefixLabel: true);
             _syncDeckBatteryUi = syncDeckBat;
+            var btnDeckSaver = new Button
+            {
+                Text = L.T("🍃 Экономия", "🍃 Saver", "🍃 省电"),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = ThemePalette.ScalePadding(this, 6, 2, 6, 2),
+                Margin = ThemePalette.ScalePadding(this, 4, 1, 0, 2),
+                Tag = IsBatterySaverActiveProvider?.Invoke() == true ? "primary" : null
+            };
+            Tip(btnDeckSaver, L.T("Вручную включить или выключить экономию батареи прямо сейчас.", "Manually toggle battery saver right now.", "立即手动开启或关闭省电模式。"));
+            btnDeckSaver.Click += (_, _) =>
+            {
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                {
+                    ToggleBatterySaverAction?.Invoke();
+                    bool active = IsBatterySaverActiveProvider?.Invoke() == true;
+                    if (!btnDeckSaver.IsDisposed)
+                    {
+                        btnDeckSaver.Tag = active ? "primary" : null;
+                        ThemePalette.Apply(btnDeckSaver);
+                    }
+                    _syncPowerAutoSaverUi?.Invoke();
+                }
+            };
+            batFlow.Controls.Add(btnDeckSaver);
             quickControls.Add(batFlow);
         }
 
@@ -2730,11 +3180,12 @@ internal sealed class TrayCommandPopup : Form
                 or "win_snip" or "win_screenshot_clip" or "screen_off"
                 or "win_apps_features" or "win_appwiz" or "win_devmgmt" or "live_mini_monitor"
                 or "create_color_profiles" or "driver_backup" or "office_license_fix"
-                or "open_nvidia_panel" or "fan_noise_tester";
+                or "open_nvidia_panel" or "fan_noise_tester"
+                or "laptop_checkup" or "open_benchmark" or "open_leaderboard";
 
         if (opensModalOrWindow)
         {
-            CustomHotkeyManager.ExecuteAction(actionId);
+            RunStandaloneModal(() => CustomHotkeyManager.ExecuteAction(actionId));
             return;
         }
 
@@ -2764,7 +3215,9 @@ internal sealed class TrayCommandPopup : Form
 
         var lblProfileOverrideNote = new Label
         {
+            Name = "lblProfileOverrideNote",
             AutoSize = true,
+            UseMnemonic = false,
             Font = ThemePalette.SmallFont,
             Tag = "accent",
             MaximumSize = new Size(gfxInnerW, 0),
@@ -2772,7 +3225,7 @@ internal sealed class TrayCommandPopup : Form
             Visible = false
         };
 
-        var cpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5) };
+        var cpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(gfxInnerW, 0), Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 5) };
         cpuRow.Controls.Add(new Label { Text = "CPU Turbo Boost:", AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 8, 0) });
         var cmbTurbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         cmbTurbo.Items.AddRange([
@@ -2781,7 +3234,7 @@ internal sealed class TrayCommandPopup : Form
             L.T("Мягкий (Efficient Enabled)", "Efficient Enabled", "高效节能"),
             L.T("Отключён (тишина / батарея)", "Disabled (quiet / battery)", "完全关闭")
         ]);
-        cmbTurbo.Width = ThemePalette.MeasureComboWidth(cmbTurbo, this, 240);
+        cmbTurbo.Width = Math.Min(ThemePalette.MeasureComboWidth(cmbTurbo, this, 240), gfxInnerW);
         cmbTurbo.SelectedIndex = (int)GpuController.CurrentEffectiveTurboBoostMode;
         cmbTurbo.SelectedIndexChanged += (_, _) =>
         {
@@ -2804,7 +3257,7 @@ internal sealed class TrayCommandPopup : Form
             "用途：降低风扇噪音与 CPU 发热。游戏限频可避免升温过快并将功耗让给显卡；关闭可获得最静音与最长续航。"));
         cpuRow.Controls.Add(cmbTurbo);
 
-        var igpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
+        var igpuRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, MaximumSize = new Size(gfxInnerW, 0) };
         igpuRow.Controls.Add(new Label
         {
             Text = hw.IgpuVendor == IntegratedGpuVendor.Amd ? L.T("AMD Radeon:", "AMD Radeon:", "AMD 核显：") : L.T("Встроенная iGPU:", "Integrated iGPU:", "核显模式："),
@@ -2817,7 +3270,7 @@ internal sealed class TrayCommandPopup : Form
             L.T("Сбалансированный", "Balanced", "平衡"),
             L.T("Экономия батареи", "Max battery", "最长续航")
         ]);
-        cmbIgpu.Width = ThemePalette.MeasureComboWidth(cmbIgpu, this, 195);
+        cmbIgpu.Width = Math.Min(ThemePalette.MeasureComboWidth(cmbIgpu, this, 195), gfxInnerW);
         cmbIgpu.SelectedIndex = (int)GpuController.CurrentEffectiveIgpuPowerMode;
         cmbIgpu.SelectedIndexChanged += (_, _) =>
         {
@@ -2839,6 +3292,7 @@ internal sealed class TrayCommandPopup : Form
             "调节核显的 Windows 电源策略：延长续航或提升核显性能。"));
         igpuRow.Controls.Add(cmbIgpu);
 
+        Panel? cpuIgpuCard = null;
         Action? syncNvidiaOcSection = null;
         _syncGraphicsTabUi = () =>
         {
@@ -2855,22 +3309,34 @@ internal sealed class TrayCommandPopup : Form
                     cmbIgpu.SelectedIndex = igpuIdx;
 
                 int slot = _profiles.ActiveSlot;
+                bool noteLayoutChanged = false;
                 if (slot >= 0)
                 {
                     var snap = _profiles.GetProfilesSnapshot();
                     string profName = slot < snap.Count ? snap[slot].Name : $"#{slot + 1}";
-                    string capStr = GpuController.CurrentEffectiveCpuMaxFreqMhz is { } mhz
-                        ? L.T($" (потолок {mhz} МГц)", $" ({mhz} MHz cap)", $"（上限 {mhz} MHz）")
-                        : "";
-                    lblProfileOverrideNote.Text = L.T(
-                        $"● Управляется активным профилем «{profName}»{capStr}. Показаны текущие временные значения; изменение здесь заменит их до следующего переключения профиля.",
-                        $"● Controlled by active profile \"{profName}\"{capStr}. Showing current temporary values; manual edits here override them until the next profile switch.",
-                        $"● 当前由配置“{profName}”接管{capStr}。此处显示实时生效值，手动修改将覆盖至下次切换配置。");
-                    lblProfileOverrideNote.Visible = true;
+                    string nextNote = FormatActiveProfileOverrideNote(profName, GpuController.CurrentEffectiveCpuMaxFreqMhz);
+                    if (lblProfileOverrideNote.Text != nextNote || !lblProfileOverrideNote.Visible)
+                    {
+                        lblProfileOverrideNote.Text = nextNote;
+                        lblProfileOverrideNote.Visible = true;
+                        ApplyWrappedNoteLayout(lblProfileOverrideNote, gfxInnerW, ThemePalette.Scale(this, 2));
+                        noteLayoutChanged = true;
+                    }
                 }
-                else
+                else if (lblProfileOverrideNote.Visible)
                 {
                     lblProfileOverrideNote.Visible = false;
+                    ApplyWrappedNoteLayout(lblProfileOverrideNote, gfxInnerW, 0);
+                    noteLayoutChanged = true;
+                }
+
+                if (noteLayoutChanged && !_buildingUi && cpuIgpuCard is { IsDisposed: false, Parent: not null })
+                {
+                    lblProfileOverrideNote.Parent?.PerformLayout();
+                    cpuIgpuCard.PerformLayout();
+                    stack.PerformLayout();
+                    if (_tabPages.Count > 1 && _tabPages[1] is ThemedScrollHost gfxHost)
+                        gfxHost.SyncScrollMetrics();
                 }
 
                 syncNvidiaOcSection?.Invoke();
@@ -2940,7 +3406,8 @@ internal sealed class TrayCommandPopup : Form
         if (igpuInfoWrap.Controls.Count > 0)
             cpuIgpuControls.Add(igpuInfoWrap);
 
-        stack.Controls.Add(MakeCard(L.T("Процессор и встроенная графика", "CPU & Integrated GPU", "处理器与核显"), cpuIgpuControls.ToArray()));
+        cpuIgpuCard = MakeCard(L.T("Процессор и встроенная графика", "CPU & Integrated GPU", "处理器与核显"), cpuIgpuControls.ToArray());
+        stack.Controls.Add(cpuIgpuCard);
         _syncGraphicsTabUi();
 
         if (hw.HasDiscreteNvidiaGpu && DeckLayoutSettings.IsVisible("deck_dgpu"))
@@ -3131,12 +3598,12 @@ internal sealed class TrayCommandPopup : Form
                     lblZone.ForeColor = ThemePalette.DangerColor;
                 }
 
-                btnPresetStock.Tag = (c == 0 && m == 0 && !capActive) ? "primary" : null;
-                btnPresetGame.Tag = (!capActive && c == recCore && m == recMem) ? "primary" : null;
-                btnPresetMax.Tag = (!capActive && trkCore.Value == maxCoreSteps && trkMem.Value == maxMemSteps) ? "danger" : null;
-                ThemePalette.Apply(btnPresetStock);
-                ThemePalette.Apply(btnPresetGame);
-                ThemePalette.Apply(btnPresetMax);
+                string? stockTag = (c == 0 && m == 0 && !capActive) ? "primary" : null;
+                string? gameTag = (!capActive && c == recCore && m == recMem) ? "primary" : null;
+                string? maxTag = (!capActive && trkCore.Value == maxCoreSteps && trkMem.Value == maxMemSteps) ? "danger" : null;
+                if (!Equals(btnPresetStock.Tag, stockTag)) { btnPresetStock.Tag = stockTag; ThemePalette.Apply(btnPresetStock); }
+                if (!Equals(btnPresetGame.Tag, gameTag)) { btnPresetGame.Tag = gameTag; ThemePalette.Apply(btnPresetGame); }
+                if (!Equals(btnPresetMax.Tag, maxTag)) { btnPresetMax.Tag = maxTag; ThemePalette.Apply(btnPresetMax); }
             }
             SyncOcUi();
             trkCore.ValueChanged += (_, _) => SyncOcUi();
@@ -3332,8 +3799,29 @@ internal sealed class TrayCommandPopup : Form
         var btnAppProf = new Button { Text = L.T("Автопрофили игр (.exe)...", "App auto-profiles (.exe)...", "应用自动配置 (.exe)..."), AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2) };
         Tip(btnAppProf, L.T("Привязать Turbo Boost, цветовой профиль и HUNTER к запуску конкретных игр или программ и автоматически возвращать после выхода.", "Automatically switch Turbo Boost, color profile, and HUNTER when selected apps run and restore on exit.", "为指定游戏/程序绑定电源与色彩设置，退出后自动恢复。"));
         btnAppProf.Click += (_, _) => RunStandaloneModal(_openAppProfiles);
-        extraFlow.Controls.Add(btnAppProf);
-        stack.Controls.Add(MakeCard(L.T("Автоматизация", "Automation", "自动化"), extraFlow));
+        var btnBenchmark = new Button
+        {
+            Name = "btnDeckCpuGpuBenchmark",
+            Text = L.T("🚀 Бенчмарк CPU / GPU…", "🚀 CPU / GPU Benchmark…", "🚀 CPU / GPU 基准测试…"),
+            Tag = "primary",
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2)
+        };
+        Tip(btnBenchmark, L.T("Открыть Мастер проверки сразу на тесте CPU / GPU с живыми графиками и сравнением с эталоном.", "Open the Checkup Wizard directly on the CPU / GPU Benchmark with live charts and baseline comparison.", "直接打开验机向导中的 CPU / GPU 基准测试页，查看实时曲线与基准对比。"));
+        btnBenchmark.Click += (_, _) => RunStandaloneModal(() => LaptopCheckupWizardForm.ShowDialog(SafeModalOwner, _notify, initialStep: 4));
+        var btnLeaderboard = new Button
+        {
+            Name = "btnDeckOnlineLeaderboard",
+            Text = L.T("🌐 Онлайн-таблица…", "🌐 Online Leaderboard…", "🌐 在线榜单…"),
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2)
+        };
+        Tip(btnLeaderboard, L.T("Открыть онлайн-таблицу ноутбуков с реальными баллами и температурами разных моделей.", "Open the online laptop benchmark leaderboard to compare scores and cooling across models.", "打开在线笔记本榜单，对比各型号实测性能与散热温度。"));
+        btnLeaderboard.Click += (_, _) => StartupManager.LaunchNonElevated(LaptopCheckupService.LeaderboardSiteUrl);
+        extraFlow.Controls.AddRange([btnAppProf, btnBenchmark, btnLeaderboard]);
+        stack.Controls.Add(MakeCard(L.T("Автоматизация и диагностика", "Automation & Diagnostics", "自动化与诊断"), extraFlow));
     }
 
     // =========================================================================
@@ -3353,6 +3841,68 @@ internal sealed class TrayCommandPopup : Form
             _syncPowerBatteryUi = syncPowerBat;
 
             var batCardControls = new List<Control> { batFlow };
+            var lblSailingStatus = new Label
+            {
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(GetCardInnerWidth(), 0),
+                Margin = ThemePalette.ScalePadding(this, 0, 5, 0, 0)
+            };
+            void UpdateSailingStatus()
+            {
+                if (lblSailingStatus.IsDisposed) return;
+                var ps = SystemInformation.PowerStatus;
+                bool onAc = ps.PowerLineStatus == PowerLineStatus.Online;
+                int? pct = ps.BatteryLifePercent is >= 0f and <= 1f
+                    ? Math.Clamp((int)Math.Round(ps.BatteryLifePercent * 100f), 0, 100)
+                    : null;
+                var activeMode = HardwareSettings.BatteryProtection;
+                bool parsed = HardwareSensorSnapshot.TryParse(HardwareSettings.SensorSnapshot, out var hwSnap);
+                int? ecStart = parsed ? hwSnap.ChargeStart : null;
+                int? ecEnd = parsed ? hwSnap.ChargeEnd : null;
+                int? start = ecStart;
+                int? end = ecEnd;
+                if ((!start.HasValue || !end.HasValue || (start == 0 && end == 0)) && activeMode.HasValue)
+                    (start, end) = BatteryProtectionController.Thresholds(activeMode.Value);
+                var st = BatteryProtectionService.EvaluateChargePresentationState(
+                    onAc: onAc,
+                    isCharging: (ps.BatteryChargeStatus & BatteryChargeStatus.Charging) != 0,
+                    isDischarging: !onAc,
+                    batteryPercent: pct,
+                    batteryWatts: null,
+                    activeMode: activeMode,
+                    ecChargeStart: ecStart,
+                    ecChargeEnd: ecEnd,
+                    chargeOnceActive: HardwareSettings.ChargeOnceReturnMode.HasValue,
+                    inCalibrationHold: HardwareSettings.ChargeOnceFullReachedUtc.HasValue);
+                lblSailingStatus.Text = BatteryProtectionService.FormatChargePresentationBanner(st, start, end);
+                lblSailingStatus.Visible = st is BatteryChargePresentationState.PausedByLimit or BatteryChargePresentationState.CalibrationHold;
+            }
+            UpdateSailingStatus();
+            var prevSyncPowerBat = _syncPowerBatteryUi;
+            _syncPowerBatteryUi = () => { prevSyncPowerBat?.Invoke(); UpdateSailingStatus(); };
+            batCardControls.Add(lblSailingStatus);
+
+            var batExtraRow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                AutoSize = true,
+                Margin = ThemePalette.ScalePadding(this, 0, 6, 0, 0)
+            };
+            var btnBatteryCard = new Button
+            {
+                Text = L.T("Карточка батареи (экран и процессы)…", "Battery card (screen & apps)…", "电池详情（亮屏与进程）…"),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
+                Margin = new Padding(0)
+            };
+            btnBatteryCard.Click += (_, _) => RunModalChild(() => BatteryCardDialog.Show(this, _notify), hideWhileOpen: false);
+            batExtraRow.Controls.Add(btnBatteryCard);
+            batCardControls.Add(batExtraRow);
+
             if (PcManagerCompatService.DetectLive().Detected)
             {
                 batCardControls.Add(new Label
@@ -3429,7 +3979,7 @@ internal sealed class TrayCommandPopup : Form
         var hibFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 4) };
         hibFlow.Controls.Add(new Label
         {
-            Text = L.T("Гибернация во сне (S0→S4):", "Sleep → Hibernate (S0→S4):", "睡眠转休眠 (S0→S4)："),
+            Text = L.T("Авто-гибернация во сне:", "Auto-hibernate in sleep:", "睡眠自动休眠："),
             AutoSize = true,
             Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0)
         });
@@ -3578,8 +4128,86 @@ internal sealed class TrayCommandPopup : Form
             if (!IsDisposed && !Disposing)
                 SyncAutoPowerRow();
         };
-        autoSaverRow.Controls.AddRange([cbAutoPower, btnAutoSaverCfg]);
+        var btnSaverNow = new Button
+        {
+            Text = L.T("🍃 Экономия сейчас", "🍃 Saver now", "🍃 立即省电"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
+            Margin = ThemePalette.ScalePadding(this, 6, 0, 0, 0),
+            Tag = IsBatterySaverActiveProvider?.Invoke() == true ? "primary" : null
+        };
+        Tip(btnSaverNow, L.T("Включает или выключает экономию батареи вручную прямо сейчас (даже от сети) с полным восстановлением настроек при выключении.", "Manually toggles battery saver right now (even on AC) with full restore when turned off.", "立即手动开关省电模式（插电也可用），关闭后完整恢复原设置。"));
+        btnSaverNow.Click += (_, _) =>
+        {
+            using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+            {
+                ToggleBatterySaverAction?.Invoke();
+                bool active = IsBatterySaverActiveProvider?.Invoke() == true;
+                if (!btnSaverNow.IsDisposed)
+                {
+                    btnSaverNow.Tag = active ? "primary" : null;
+                    ThemePalette.Apply(btnSaverNow);
+                }
+            }
+        };
+        autoSaverRow.Controls.AddRange([cbAutoPower, btnAutoSaverCfg, btnSaverNow]);
         univControls.Add(autoSaverRow);
+
+        var standbyNetRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 5, 0, 0) };
+        standbyNetRow.Controls.Add(new Label
+        {
+            Text = L.T("Сеть во сне (S0, батарея):", "Standby network (S0, DC):", "待机联网 (S0，电池)："),
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 4, 6, 0)
+        });
+        var s0Btns = new List<(StandbyConnectivityMode Mode, Button Btn)>();
+        void SyncStandbyNetUi()
+        {
+            var cur = ModernStandbyService.GetConnectivityInStandby(onAc: false);
+            foreach (var (mode, btn) in s0Btns)
+            {
+                btn.Tag = cur == mode ? "primary" : null;
+                ThemePalette.Apply(btn);
+            }
+        }
+        foreach (var mode in new[] { StandbyConnectivityMode.Disabled, StandbyConnectivityMode.WindowsManaged, StandbyConnectivityMode.Enabled })
+        {
+            var captured = mode;
+            var btn = new Button
+            {
+                Text = ModernStandbyService.FormatConnectivityMode(captured),
+                Font = ThemePalette.SmallFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(this, 7, 2, 7, 2),
+                Margin = ThemePalette.ScalePadding(this, 0, 0, 4, 2)
+            };
+            Tip(btn, L.T(
+                "Управляет активностью сети в Modern Standby (S0) от батареи (GUID_CONNECTIVITY_IN_STANDBY).",
+                "Controls network connectivity during Modern Standby (S0) on battery (GUID_CONNECTIVITY_IN_STANDBY).",
+                "控制电池模式下现代待机 (S0) 的网络连接行为。"));
+            btn.Click += (_, _) =>
+            {
+                using (SuppressAutoCloseScope(postGraceMs: 400, restoreFocusOnExit: true))
+                    ModernStandbyService.SetConnectivityInStandby(captured, onAc: false);
+                SyncStandbyNetUi();
+            };
+            s0Btns.Add((captured, btn));
+            standbyNetRow.Controls.Add(btn);
+        }
+        SyncStandbyNetUi();
+        var btnWakeAudit = new Button
+        {
+            Text = L.T("Аудит пробуждений…", "Wake audit…", "唤醒审计…"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
+            Margin = ThemePalette.ScalePadding(this, 4, 0, 0, 2)
+        };
+        Tip(btnWakeAudit, L.T("Показать последнее пробуждение (/lastwake), блокировки сна (/requests) и устройства wake_armed.", "Show last wake source (/lastwake), sleep blockers (/requests), and wake-armed devices.", "查看上次唤醒来源 (/lastwake)、休眠阻止项 (/requests) 与可唤醒设备。"));
+        btnWakeAudit.Click += (_, _) => RunModalChild(() => WakeAuditDialog.Show(this, _notify), hideWhileOpen: false);
+        standbyNetRow.Controls.Add(btnWakeAudit);
+        univControls.Add(standbyNetRow);
 
         stack.Controls.Add(MakeCard(
             L.T("Автономность и защита сна (Windows)", "Battery & Sleep Protection (Windows)", "续航与睡眠保护 (Windows)"),
@@ -3678,7 +4306,59 @@ internal sealed class TrayCommandPopup : Form
         };
 
         SyncSleepUi();
-        stack.Controls.Add(MakeCard(L.T("Таймер «Уснуть через...»", "Sleep Timer (Sleep in...)", "定时休眠"), lblSleepStatus, sleepPresetsFlow, customRow));
+        var sleepOptsFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 0) };
+        var cbKeepDisplay = new CheckBox
+        {
+            Text = L.T("Не гасить экран во время таймера", "Keep display on while timer is active", "倒计时期间保持屏幕常亮"),
+            Checked = HardwareSettings.KeepAwakeKeepDisplayOn,
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2)
+        };
+        var cbAllowOffLocked = new CheckBox
+        {
+            Text = L.T("Позволять гасить экран при блокировке Win+L (не усыпляя загрузки)", "Allow display off while locked (Win+L) without sleeping downloads", "Win+L 锁屏时允许熄屏（保持下载与后台运行）"),
+            Checked = HardwareSettings.KeepAwakeAllowDisplayOffWhileLocked,
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Margin = new Padding(0)
+        };
+        cbKeepDisplay.Click += (_, _) =>
+        {
+            HardwareSettings.KeepAwakeKeepDisplayOn = cbKeepDisplay.Checked;
+            _keepAwake.RefreshExecutionState();
+        };
+        cbAllowOffLocked.Click += (_, _) =>
+        {
+            HardwareSettings.KeepAwakeAllowDisplayOffWhileLocked = cbAllowOffLocked.Checked;
+            _keepAwake.RefreshExecutionState();
+        };
+        var btnKeepAwakeAutoProc = new Button
+        {
+            Name = "btnKeepAwakeAutoProcFromDeck",
+            Text = L.T("По программам (.exe)…", "By apps (.exe)…", "按程序 (.exe)…"),
+            Tag = HardwareSettings.KeepAwakeAutoProcessesEnabled ? "primary" : null,
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 0)
+        };
+        Tip(btnKeepAwakeAutoProc, L.T(
+            "Настроить автоматическое удержание от сна, пока запущены выбранные программы (.exe).",
+            "Configure automatic keep-awake while selected apps (.exe) are running.",
+            "配置运行指定程序 (.exe) 时自动保持不休眠。"));
+        btnKeepAwakeAutoProc.Click += (_, _) =>
+        {
+            RunModalChild(() => HubDialogs.ShowPowerAndBatteryHub(_batteryProtection, _keepAwake, _notify, expandAutoProcessesOverride: true), hideWhileOpen: true);
+            if (!IsDisposed && !Disposing && !btnKeepAwakeAutoProc.IsDisposed)
+            {
+                btnKeepAwakeAutoProc.Tag = HardwareSettings.KeepAwakeAutoProcessesEnabled ? "primary" : null;
+                ThemePalette.Apply(btnKeepAwakeAutoProc);
+                SyncSleepUi();
+            }
+        };
+        sleepOptsFlow.Controls.AddRange([cbKeepDisplay, cbAllowOffLocked, btnKeepAwakeAutoProc]);
+        stack.Controls.Add(MakeCard(L.T("Таймер «Уснуть через...»", "Sleep Timer (Sleep in...)", "定时休眠"), lblSleepStatus, sleepPresetsFlow, customRow, sleepOptsFlow));
 
         var sysPowerFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
         void AddSysBtn(string text, Action onClick, string tip, string? tag = null)
@@ -3743,6 +4423,8 @@ internal sealed class TrayCommandPopup : Form
                     using (SuppressAutoCloseScope(postGraceMs: 1500, restoreFocusOnExit: true))
                     {
                         int applied = GpuController.SetDisplayRefreshRateExact(target);
+                        if (applied > 0)
+                            AppProfileService.NotifyManualRefreshRateSelected(applied);
                         SyncAllRefreshUi();
                         if (_lblTelemetry is not null) _lblTelemetry.Text = BuildCompactTelemetryText();
                         _notify(L.T($"Частота экрана: {applied} Гц.", $"Refresh rate: {applied} Hz.", $"刷新率：{applied} Hz。"));
@@ -3995,7 +4677,7 @@ internal sealed class TrayCommandPopup : Form
                         }
                     };
                     pair.Controls.Add(bUser);
-                    if (!ExtendedTools.DisplayColorManager.IsProtectedBuiltInProfileName(profName))
+                    if (!ExtendedTools.DisplayColorManager.IsVisibleAsBuiltInButton(profName))
                     {
                         var bDel = new Button
                         {
@@ -4059,11 +4741,13 @@ internal sealed class TrayCommandPopup : Form
         RebuildColorButtons();
 
         var colorActionsFlow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true };
-        var btnAddCustomIcc = new Button { Text = L.T("+ Свой профиль (.icc)…", "+ Custom (.icc)...", "+ 自定义配置..."), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
-        Tip(btnAddCustomIcc, L.T("Добавить собственный файл цветового профиля (.icc / .icm) для этой матрицы.", "Add your own .icc / .icm display color profile for this panel.", "为当前面板添加自定义 .icc / .icm 色彩配置文件。"));
+        var btnAddCustomIcc = new Button { Text = L.T("+ Свой профиль (.icc)…", "+ Custom (.icc)...", "+ 自定义配置..."), Enabled = canCustomProfiles, Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+        Tip(btnAddCustomIcc, canCustomProfiles
+            ? L.T("Добавить собственный файл цветового профиля (.icc / .icm) для этой матрицы.", "Add your own .icc / .icm display color profile for this panel.", "为当前面板添加自定义 .icc / .icm 色彩配置文件。")
+            : L.T("Недоступно: встроенный экран отключён или активен Windows HDR.", "Unavailable: built-in display is off or Windows HDR is active.", "暂不可用：内置屏幕已关闭或已开启 Windows HDR。"));
         btnAddCustomIcc.Click += (_, _) =>
         {
-            RunModalChild(ExtendedTools.DisplayColorManager.AddCustomProfileInteractive, hideWhileOpen: true);
+            RunModalChild(() => ExtendedTools.DisplayColorManager.AddCustomProfileInteractive(this), hideWhileOpen: false);
             if (!IsDisposed && !Disposing)
                 RebuildColorButtons();
         };
@@ -4282,19 +4966,19 @@ internal sealed class TrayCommandPopup : Form
             var cbHardCameraPnp = new CheckBox
             {
                 Text = honorFnContext
-                    ? L.T("Жёсткое отключение камеры по F8 (PnP)", "Hard camera disable on F8 (PnP)", "按 F8 硬件级禁用摄像头 (PnP)")
-                    : L.T("Жёсткое отключение камеры (PnP)", "Hard camera disable (PnP)", "硬件级禁用摄像头 (PnP)"),
+                    ? L.T("Жёсткое отключение камеры по F8 (в системе)", "Hard camera disable on F8 (hardware)", "按 F8 硬件级禁用摄像头")
+                    : L.T("Жёсткое отключение камеры (в системе)", "Hard camera disable (hardware)", "硬件级禁用摄像头"),
                 Checked = CameraMuteController.ShouldUseHardPnpDisable(),
                 AutoSize = true,
                 Margin = ThemePalette.ScalePadding(this, 0, honorFnContext ? 0 : 6, 0, 6)
             };
             Tip(cbHardCameraPnp, L.T(
                 "• Выкл (по умолчанию, мягкий режим): автоматически выбирает рабочий мягкий способ (чёрный кадр драйвера HONOR / HUAWEI или системную приватность Windows, если драйвер пропускает модель), не отключая само устройство — активные звонки и приложения не зависают и не вылетают.\n" +
-                "• Вкл (PnP): полностью отключает устройство камеры в Windows — крайний вариант только на случай, если нужна полная аппаратная блокировка (активные звонки могут зависнуть или закрыться).",
+                "• Вкл (жёсткий режим): полностью отключает устройство камеры в Windows — крайний вариант только на случай, если нужна полная аппаратная блокировка (активные звонки могут зависнуть или закрыться).",
                 "• Off (default, soft mode): automatically uses a working soft mute (HONOR / HUAWEI driver black frame or Windows camera privacy whenever the driver skips a model), keeping the hardware device connected so calls never freeze or crash.\n" +
-                "• On (PnP): disables the camera hardware device in Windows — last-resort option only if you explicitly want hardware-level disconnect (active calls may freeze or close).",
+                "• On (hardware mode): disables the camera hardware device in Windows — last-resort option only if you explicitly want hardware-level disconnect (active calls may freeze or close).",
                 "• 关闭（默认，柔和模式）：自动选择可用的柔和拦截方式（HONOR / HUAWEI 驱动黑屏，或当驱动跳过当前机型时自动改用 Windows 隐私拦截），不断开硬件设备，避免通话或软件崩溃。\n" +
-                "• 开启 (PnP)：在 Windows 系统层硬件禁用摄像头 — 仅在需要彻底断开硬件设备时作为兜底选择（通话中可能导致画面定格或软件闪退）。"));
+                "• 开启（硬件级）：在 Windows 系统层硬件禁用摄像头 — 仅在需要彻底断开硬件设备时作为兜底选择（通话中可能导致画面定格或软件闪退）。"));
             cbHardCameraPnp.Click += async (_, _) =>
             {
                 bool enableHard = cbHardCameraPnp.Checked;
@@ -4305,15 +4989,15 @@ internal sealed class TrayCommandPopup : Form
                     {
                         confirm = ShowOwnedMessageBox(
                             L.T(
-                                "⚠ Включить жёсткое отключение камеры (PnP) вручную?\n\n" +
+                                "⚠ Включить жёсткое отключение камеры вручную?\n\n" +
                                 "При выключении камеры устройство будет полностью отключаться в Windows (а не только закрашиваться драйвером/приватностью). " +
                                 "Если камера в этот момент используется браузером, Telegram или мессенджером, видеопоток зависнет или программа может закрыться с ошибкой.\n\n" +
                                 "Включайте этот режим только если мягкий режим не перекрывает картинку в нужной вам программе.",
-                                "⚠ Manually enable Hard Camera PnP disable?\n\n" +
+                                "⚠ Manually enable hard camera disable?\n\n" +
                                 "Muting will fully disable the camera device in Windows instead of using soft driver/privacy mute. " +
                                 "If a browser or video call app is currently using the camera, video will freeze or the app may crash.\n\n" +
                                 "Enable this only if soft mode fails to blank your camera in specific apps.",
-                                "⚠ 手动开启硬件级摄像头禁用 (PnP)？\n\n" +
+                                "⚠ 手动开启硬件级摄像头禁用？\n\n" +
                                 "关闭摄像头时将直接在 Windows 中禁用摄像头硬件设备。若此时浏览器或视频通话正在使用摄像头，可能导致画面卡死或程序崩溃。\n\n" +
                                 "仅在柔和模式对特定软件无效时开启。"),
                             "MagicTray",
@@ -4342,7 +5026,7 @@ internal sealed class TrayCommandPopup : Form
                     }
                 }
                 _notify(enableHard
-                    ? L.T("Камера: жёсткое отключение в системе (PnP).", "Camera: hard system disable (PnP).", "摄像头：已切换为硬件级禁用 (PnP)。")
+                    ? L.T("Камера: жёсткое отключение в системе.", "Camera: hard system disable.", "摄像头：已切换为硬件级禁用。")
                     : L.T("Камера: мягкий режим автоопределения.", "Camera: soft auto-detected mode.", "摄像头：已切换为柔和自动模式。"));
                 if (IsDisposed || Disposing || _closePending) return;
             };
@@ -4983,7 +5667,7 @@ internal sealed class TrayCommandPopup : Form
                 "Backup MagicTray settings (.json), drivers & color calibration (.zip), or Windows System Backup.",
                 "备份 MagicTray 设置 (.json)、驱动程序 (.zip) 与 Windows 系统备份。"));
         AddTool($"📌 {L.T("Ярлык «Обведи и найди»...", "Circle Search shortcut...", "画圈搜索快捷方式...")}", () => CloseAndRun(() => CircleSearchShortcutService.CreateAndRevealShortcut(_notify)), tip: L.T("Создаёт ярлык быстрого запуска «Обведи и найди» (удобно закрепить на панели задач).", "Creates a quick launch shortcut for Circle to Search (pin to taskbar).", "创建画圈搜索快捷方式，便于固定到任务栏。"));
-        AddTool($"🌀 {L.T("Контроль потребления и шума...", "Power & noise control...", "功耗与噪音控制...")}", () => RunStandaloneModal(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Диагностика нагрева и шума в простое, безопасная чистка телеметрии и быстрая проверка узлов.", "Diagnose idle heat/noise, clean allowlisted telemetry services, and check hardware health.", "诊断空闲发热与风扇噪音、清理遥测服务并快速检查硬件。"));
+        AddTool($"🌀 {L.T("Контроль потребления и шума...", "Power & noise control...", "功耗与噪音控制...")}", () => RunStandaloneModal(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Диагностика нагрева и шума в простое, анализ долгой загрузки Windows и безопасная чистка телеметрии.", "Diagnose idle heat/noise, slow Windows boot causes, and clean allowlisted telemetry services.", "诊断空闲发热与风扇噪音、分析 Windows 启动慢原因并清理遥测服务。"));
         bool overlayActive = LiveTelemetryMiniMonitorForm.IsOverlayModeActive;
         AddTool(
             overlayActive
@@ -5000,7 +5684,9 @@ internal sealed class TrayCommandPopup : Form
             tip: overlayActive
                 ? L.T("Игровой режим сейчас активен (клики проходят сквозь окно). Нажмите, чтобы выйти из оверлея и вернуть рамку с настройками ⚙.", "Game overlay mode is active (click-through). Click to exit overlay and restore the bordered window.", "游戏叠加层当前已启用（鼠标穿透）。点击退出叠加层并恢复窗口边框与设置。")
                 : L.T("Открывает настраиваемое окно датчиков и FPS (включая игровой оверлей с FPS, частотами GPU/CPU, температурой и Ping).", "Opens customizable sensors & FPS window (including borderless game overlay with FPS, GPU/CPU clocks, temp & Ping).", "打开可自定义的传感器与 FPS 监控窗口（含游戏透明叠加层、FPS、GPU/CPU 频率、温度与延迟）。"));
-        AddTool($"🩺 {L.T("Диагностика узлов...", "Hardware check...", "硬件快速体检...")}", () => RunStandaloneModal(() => HardwareHealthCheckService.ShowDialog(SafeModalOwner, _notify)), tip: L.T("Быстрая пассивная проверка АКБ, SMART дисков, ошибок Диспетчера устройств, датчиков RAM DDRS и ШИМ кулеров.", "Passive check for battery wear, disk SMART status, PnP device errors, RAM thermals, and fan PWM.", "被动检测电池健康度、硬盘 SMART、设备管理器错误、内存温度与风扇 PWM。"));
+        AddTool($"🔍 {L.T("Проверка ноутбука...", "Laptop checkup...", "笔记本验机...")}", () => RunStandaloneModal(() => LaptopCheckupWizardForm.ShowDialog(SafeModalOwner, _notify)), tip: L.T("Единый мастер проверки и диагностики: АКБ, состояние дисков, ошибки драйверов, датчики ОЗУ и кулеров, экран, клавиатура, звук/камера, тест охлаждения, отчёт и флешка.", "Unified checkup wizard: battery, disk health, driver errors, RAM & fan sensors, screen, keyboard, audio/cam, cooling test, report & USB copy.", "统一体检与验机向导：电池、硬盘健康、驱动错误、内存与风扇传感器、屏幕、键盘、音频/摄像头、散热测试、报告与 U 盘便携版。"));
+        AddTool($"🚀 {L.T("Бенчмарк CPU / GPU...", "CPU / GPU Benchmark...", "CPU / GPU 基准测试...")}", () => RunStandaloneModal(() => LaptopCheckupWizardForm.ShowDialog(SafeModalOwner, _notify, initialStep: 4)), tip: L.T("Замер производительности и охлаждения CPU / GPU с графиками и сравнением с эталоном.", "CPU / GPU performance and cooling benchmark with live charts and baseline comparison.", "CPU / GPU 性能与散热基准测试，含实时曲线与基准对比。"));
+        AddTool($"🌐 {L.T("Онлайн-таблица ноутбуков...", "Online Laptop Leaderboard...", "在线笔记本榜单...")}", () => StartupManager.LaunchNonElevated(LaptopCheckupService.LeaderboardSiteUrl), tip: L.T("Сравнить реальную мощность, частоты и температуры разных моделей ноутбуков онлайн.", "Compare real-world benchmark scores, clocks, and temperatures across laptop models online.", "在线对比不同笔记本型号的实测性能、频率与散热表现。"));
         if (hw.HasHonorWmi)
         {
             bool hasAls = AmbientLightSensor.IsSensorAvailable();
@@ -5013,24 +5699,52 @@ internal sealed class TrayCommandPopup : Form
             AddTool($"⬇ {L.T($"Драйверы и BIOS {hw.VendorBrandName}...", $"{hw.VendorBrandName} Drivers & BIOS...", $"{hw.VendorBrandName} 驱动与 BIOS...")}", () => CloseAndRun(_openDrivers, onlyIfUnpinned: true), tip: L.T($"Проверка и скачивание актуальных драйверов и BIOS с серверов {hw.VendorBrandName}.", $"Check and download official {hw.VendorBrandName} drivers and BIOS updates.", $"从 {hw.VendorBrandName} 服务器检查并下载驱动与 BIOS 更新。"));
         }
         AddTool($"☰ {L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局...")}", () => RunStandaloneModal(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
+        AddTool($"🎛 {L.T("Конструктор пульта...", "Control Deck constructor...", "控制台布局...")}", () => RunStandaloneModal(() => DeckLayoutSettings.ShowConstructorDialog(SafeModalOwner, () => { if (!IsDisposed && !Disposing) RebuildTab(0); })), tip: L.T("Настроить карточки и до 8 быстрых кнопок на первой вкладке «Пульт» (включая проверку ноутбука и бенчмарк).", "Customize cards and up to 8 pinned buttons on the first Deck tab (including Checkup & Benchmark).", "自定义首页“控制台”的卡片及最多 8 个快捷按钮（含验机与基准测试）。"));
         AddTool($"🎨 {L.T("Оформление и трей...", "Appearance & Tray...", "外观与托盘...")}",
-            () => RunModalChild(() => AppearanceSettingsDialog.ShowModal(
-                SafeModalOwner,
-                _updateTrayIcon,
-                _notify,
-                () =>
-                {
-                    if (IsDisposed || Disposing || !IsHandleCreated)
-                        return;
-                    if (_btnTheme is { IsDisposed: false } btnTheme)
-                        btnTheme.Text = ThemePalette.IsDarkActive ? "☾" : "☀";
-                    ThemePalette.Apply(this);
-                    Invalidate(true);
-                }), hideWhileOpen: false),
+            () =>
+            {
+                if (IsDisposed || Disposing || _closePending)
+                    return;
+
+                bool prevTopMost = TopMost;
+                Interlocked.Increment(ref _modalChildDepth);
+                TopMost = false;
+                AppearanceSettingsDialog.ShowPopup(
+                    this,
+                    _updateTrayIcon,
+                    _notify,
+                    onThemeOrStyleChanged: () =>
+                    {
+                        if (IsDisposed || Disposing || !IsHandleCreated)
+                            return;
+                        if (_btnTheme is { IsDisposed: false } btnTheme)
+                            btnTheme.Text = ThemePalette.IsDarkActive ? "☾" : "☀";
+                        ThemePalette.Apply(this);
+                        AdminBadgePainter.RefreshAttachedShields();
+                        Invalidate(true);
+                    },
+                    onClosed: () =>
+                    {
+                        int remaining = Interlocked.Decrement(ref _modalChildDepth);
+                        if (!IsDisposed && !Disposing && !_closePending)
+                        {
+                            if (remaining <= 0 && _closeAfterModalChild && !_pinned)
+                            {
+                                _closeAfterModalChild = false;
+                                CloseSafely();
+                            }
+                            else
+                            {
+                                TopMost = prevTopMost;
+                                _deactivatedWhileSuppressed = false;
+                            }
+                        }
+                    });
+            },
             tip: L.T(
-                "Настройка темы, 8 цветовых стилей, 12 значков трея и выбор вида меню трея (компактное в стиле Пульта или классическое системное).",
-                "Configure theme, 8 color styles, 12 tray icons, and tray menu style (compact Control Deck style or classic Win32).",
-                "配置明暗主题、8 种配色风格、12 种托盘图标及右键菜单样式（控制台紧凑风格或经典系统菜单）。"));
+                "Настройка темы, 8 цветовых стилей, значков трея, шапки компактного меню, среднего клика и колеса мыши над иконкой.",
+                "Configure theme, 8 color styles, tray icons, compact menu header, middle-click, and mouse wheel actions.",
+                "配置明暗主题、8 种配色风格、托盘图标、顶部快捷图标、中键点击与滚轮操作。"));
         AddTool($"🧪 {L.T("Экспериментальное...", "Experimental...", "实验性功能...")}",
             () => RunStandaloneModal(() => ExperimentalFeaturesForm.ShowModal(
                 null,
@@ -5106,8 +5820,92 @@ internal sealed class TrayCommandPopup : Form
                 ExtendedTools.UniversalPowerTools.RestartGraphicsDriver();
         };
         audioBtFlow.Controls.Add(btnResetDispAudio);
+
+        var meetingRow = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoSize = true, Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 2) };
+        var btnMeeting = new Button { Text = L.T("🎧 Режим созвона…", "🎧 Meeting Mode…", "🎧 会议模式…"), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+        Tip(btnMeeting, L.T("Переключение на гарнитуру, тихий профиль, «Не беспокоить» и индикатор микрофона с полным откатом при выключении.", "Switches to headset, Quiet profile, Do Not Disturb, and mic status pill with full rollback on exit.", "一键切换耳机、安静方案、勿扰模式与麦克风浮标，关闭后完整恢复。"));
+        btnMeeting.Click += (_, _) => RunStandaloneModal(() => OpenMeetingModeAction?.Invoke(SafeModalOwner));
+
+        var btnMuteAll = new Button { Text = L.T("🔇 Заглушить все микр.", "🔇 Mute all mics", "🔇 静音全部麦克风"), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+        Tip(btnMuteAll, L.T("Одновременно выключает или включает все активные микрофоны Windows.", "Toggles mute across all active Windows microphones at once.", "一键静音或取消静音所有可用麦克风。"));
+        btnMuteAll.Click += (_, _) => ToggleMuteAllMicsAction?.Invoke();
+
+        var btnPrivacyHist = new Button { Text = L.T("👁 Камера и микрофон…", "👁 Camera & Mic log…", "👁 摄像头/麦克风记录…"), Font = ThemePalette.SmallFont, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 8, 3, 8, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2) };
+        Tip(btnPrivacyHist, L.T("Показывает, какие приложения обращались к камере и микрофону, и включает событийные уведомления.", "Shows which apps accessed camera and microphone, with optional event-driven alerts.", "查看哪些应用访问了摄像头和麦克风，并可开启实时提醒。"));
+        btnPrivacyHist.Click += (_, _) => RunStandaloneModal(() => OpenPrivacyHistoryAction?.Invoke(SafeModalOwner));
+
+        meetingRow.Controls.AddRange([btnMeeting, btnMuteAll, btnPrivacyHist]);
         audioBtControls.Add(audioBtFlow);
-        stack.Controls.Add(MakeCard(L.T("Звук и Bluetooth", "Audio & Bluetooth", "音频与蓝牙"), [.. audioBtControls]));
+        audioBtControls.Add(meetingRow);
+
+        var peripheralSlot = new FlowLayoutPanel
+        {
+            Name = "pnlPeripheralDevicesSlot",
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Tag = "card",
+            Margin = Padding.Empty
+        };
+        audioBtControls.Add(peripheralSlot);
+
+        var btDevices = GetBluetoothBatteryDevices?.Invoke() ?? [];
+        string ResolveAudioCardTitle(IReadOnlyList<BluetoothBatteryDevice> devices)
+            => devices.Any(d => d.Transport != WirelessDeviceTransport.Bluetooth)
+                ? L.T("Звук и периферия", "Audio & Peripherals", "音频与外设")
+                : L.T("Звук и Bluetooth", "Audio & Bluetooth", "音频与蓝牙");
+        var audioCard = MakeCard(ResolveAudioCardTitle(btDevices), [.. audioBtControls]);
+        Label? audioCardTitleLbl = audioCard.Controls.Count > 0 && audioCard.Controls[0].Controls.Count > 0
+            ? audioCard.Controls[0].Controls[0] as Label
+            : null;
+
+        void PopulatePeripheralSlot(bool relayout)
+        {
+            if (IsDisposed || Disposing || peripheralSlot.IsDisposed)
+                return;
+            var devices = GetBluetoothBatteryDevices?.Invoke() ?? [];
+            if (audioCardTitleLbl is { IsDisposed: false })
+                audioCardTitleLbl.Text = ResolveAudioCardTitle(devices);
+
+            peripheralSlot.SuspendLayout();
+            try
+            {
+                for (int i = peripheralSlot.Controls.Count - 1; i >= 0; i--)
+                {
+                    var old = peripheralSlot.Controls[i];
+                    peripheralSlot.Controls.RemoveAt(i);
+                    old.Dispose();
+                }
+                if (devices.Count > 0)
+                {
+                    int maxRowW = GetCardInnerWidth();
+                    var listCtrl = new PeripheralDevicesListControl(devices, maxRowW)
+                    {
+                        Name = "pnlPeripheralDevicesList",
+                        Margin = ThemePalette.ScalePadding(this, 0, 4, 0, 0)
+                    };
+                    peripheralSlot.Controls.Add(listCtrl);
+                }
+            }
+            finally
+            {
+                peripheralSlot.ResumeLayout(true);
+            }
+
+            if (relayout && !audioCard.IsDisposed)
+            {
+                ThemePalette.Apply(peripheralSlot);
+                audioCard.PerformLayout();
+                stack.PerformLayout();
+                if (_activeTab >= 0 && _activeTab < _tabPages.Count && _tabPages[_activeTab] is ThemedScrollHost host && !host.IsDisposed)
+                    host.SyncScrollMetrics();
+            }
+        }
+
+        PopulatePeripheralSlot(relayout: false);
+        _refreshPeripheralDevicesUi = () => PopulatePeripheralSlot(relayout: true);
+        stack.Controls.Add(audioCard);
 
         if (TouchpadHapticsController.IsSupported())
         {
@@ -5261,6 +6059,22 @@ internal sealed class TrayCommandPopup : Form
             L.T("Расположение вкладок пульта", "Control Deck Tab Position", "控制台选项卡位置"),
             posFlow,
             btnPinTray));
+
+        if (AppPaths.IsPortable)
+        {
+            var lblPortableNotice = new Label
+            {
+                Text = StartupManager.PortableStartupBlockedMessage,
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(GetCardInnerWidth(), 0),
+                Margin = new Padding(0)
+            };
+            stack.Controls.Add(MakeCard(
+                L.T("Портативный режим", "Portable Mode", "便携模式"),
+                lblPortableNotice));
+        }
 
         if (_onToggleBackgroundMode is not null)
         {
@@ -5470,11 +6284,22 @@ internal sealed class TrayCommandPopup : Form
         private readonly Control _content;
         private int _scrollOffset;
         private bool _syncing;
+        private int _batchDepth;
 
         internal int ScrollOffset => _scrollOffset;
         internal bool ScrollBarVisible => _track.Visible;
         internal int ViewportWidth => _viewport.Width;
         internal int TrackWidth => _track.Width;
+
+        internal void BeginBatchUpdate() => _batchDepth++;
+
+        internal void EndBatchUpdate(bool syncNow = true)
+        {
+            if (_batchDepth > 0)
+                _batchDepth--;
+            if (_batchDepth == 0 && syncNow)
+                SyncScrollMetrics();
+        }
 
         internal ThemedScrollHost(Control content)
         {
@@ -5537,7 +6362,7 @@ internal sealed class TrayCommandPopup : Form
 
         internal void SyncScrollMetrics()
         {
-            if (_syncing || IsDisposed)
+            if (_syncing || _batchDepth > 0 || IsDisposed)
                 return;
             _syncing = true;
             try
@@ -5613,6 +6438,270 @@ internal sealed class TrayCommandPopup : Form
                 return false;
             host.HandleWheelDelta(delta);
             return true;
+        }
+    }
+
+    internal static int MeasurePeripheralChipWidthForTest(BluetoothBatteryDevice dev, int maxWidth, float dpiScale)
+    {
+        float scale = Math.Max(1f, dpiScale);
+        using var font = new Font("Segoe UI", Math.Max(10f, 11.5f * scale), FontStyle.Regular, GraphicsUnit.Pixel);
+        return PeripheralDevicesListControl.MeasureChipWidth(dev, font, maxWidth, scale, out _);
+    }
+
+    internal static Form CreatePeripheralListCardForLayoutTest(
+        Font font,
+        Size hostSize,
+        IReadOnlyList<BluetoothBatteryDevice> devices)
+    {
+        var form = new Form
+        {
+            FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual,
+            ShowInTaskbar = false,
+            ClientSize = hostSize,
+            Font = font
+        };
+        form.Padding = ThemePalette.ScalePadding(form, 8);
+        ThemePalette.Apply(form);
+
+        int cardW = Math.Max(ThemePalette.Scale(form, 300), form.ClientSize.Width - form.Padding.Horizontal - ThemePalette.Scale(form, 16));
+        int innerW = Math.Max(ThemePalette.Scale(form, 240), cardW - ThemePalette.Scale(form, 13) - ThemePalette.Scale(form, 11) - ThemePalette.Scale(form, 4));
+        float dpiScalePeriph = ThemePalette.DpiScaleOverrideForTest ?? (form.DeviceDpi > 0 ? form.DeviceDpi / 96f : 1f);
+        var boldFont = new Font("Segoe UI", Math.Max(10f, 12f * dpiScalePeriph), FontStyle.Bold, GraphicsUnit.Pixel);
+        form.Disposed += (_, _) => boldFont.Dispose();
+
+        var stack = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Location = new Point(0, 0),
+            Margin = new Padding(0)
+        };
+
+        Panel BuildCard(string name, string title, Control body)
+        {
+            var card = new DeckCardPanel
+            {
+                Name = name,
+                Tag = "deck-card",
+                BorderStyle = BorderStyle.None,
+                Width = cardW,
+                MinimumSize = new Size(cardW, 0),
+                MaximumSize = new Size(cardW, 0),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = ThemePalette.ScalePadding(form, 13, 8, 11, 8),
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 7)
+            };
+            var flow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MaximumSize = new Size(innerW, 0),
+                Dock = DockStyle.Fill,
+                Tag = "card"
+            };
+            flow.Controls.Add(new Label
+            {
+                Text = title,
+                Font = boldFont,
+                Tag = "accent",
+                UseMnemonic = false,
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 3)
+            });
+            flow.Controls.Add(body);
+            card.Controls.Add(flow);
+            return card;
+        }
+
+        var listCtrl = new PeripheralDevicesListControl(devices, innerW)
+        {
+            Name = "pnlPeripheralDevicesList",
+            Margin = ThemePalette.ScalePadding(form, 0, 4, 0, 0)
+        };
+        var audioCard = BuildCard("cardAudioPeripherals", L.T("Звук и периферия", "Audio & Peripherals", "音频与外设"), listCtrl);
+        var nextCard = BuildCard(
+            "cardTouchpadSibling",
+            L.T("Тачпад", "Touchpad", "触控板"),
+            new Label
+            {
+                Text = L.T("Соседний блок", "Sibling section", "相邻卡片"),
+                Font = font,
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0)
+            });
+
+        stack.Controls.Add(audioCard);
+        stack.Controls.Add(nextCard);
+
+        var scrollHost = new ThemedScrollHost(stack)
+        {
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.None
+        };
+        form.Controls.Add(scrollHost);
+        ThemePalette.Apply(form);
+        form.PerformLayout();
+        scrollHost.SyncScrollMetrics();
+        return form;
+    }
+
+    private sealed class PeripheralDevicesListControl : Control
+    {
+        private readonly IReadOnlyList<BluetoothBatteryDevice> _devices;
+        private readonly int _maxWidth;
+        private Font _font;
+
+        internal PeripheralDevicesListControl(IReadOnlyList<BluetoothBatteryDevice> devices, int maxWidth)
+        {
+            _devices = PeripheralBrandBadgePainter.SortDevicesByPriority(devices);
+            _maxWidth = Math.Max(120, maxWidth);
+            Tag = "keep-color";
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+            _font = CreateFont();
+            Size = MeasureTotalSize();
+        }
+
+        private float GetScale()
+            => ThemePalette.DpiScaleOverrideForTest ?? Math.Max(1f, (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f);
+
+        private Font CreateFont()
+            => new("Segoe UI", Math.Max(10f, 11.5f * GetScale()), FontStyle.Regular, GraphicsUnit.Pixel);
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            var old = _font;
+            _font = CreateFont();
+            old.Dispose();
+            Size = MeasureTotalSize();
+            Invalidate();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                _font.Dispose();
+            base.Dispose(disposing);
+        }
+
+        internal static int MeasureChipWidth(BluetoothBatteryDevice dev, Font font, int maxWidth, float scale, out string label)
+        {
+            int iconSz = (int)Math.Ceiling(16f * scale);
+            int gap = (int)Math.Ceiling(3.5f * scale);
+            label = $"{dev.Name}: {dev.BatteryPercent}%";
+            var sz = TextRenderer.MeasureText(label, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            int boltW = dev.IsCharging ? (int)Math.Ceiling(6f * scale) + gap : 0;
+            int rawW = iconSz + gap + sz.Width + boltW + (int)Math.Ceiling(8f * scale);
+            return Math.Min(rawW, Math.Max(iconSz + gap + 24, maxWidth));
+        }
+
+        private Size MeasureTotalSize()
+        {
+            if (_devices.Count == 0)
+                return Size.Empty;
+
+            float scale = GetScale();
+            int rowH = (int)Math.Ceiling(22f * scale);
+            int chipGap = (int)Math.Ceiling(8f * scale);
+            int x = 0;
+            int rows = 1;
+            int maxRowW = 0;
+            foreach (var dev in _devices)
+            {
+                int w = MeasureChipWidth(dev, _font, _maxWidth, scale, out _);
+                if (x > 0 && x + w > _maxWidth)
+                {
+                    rows++;
+                    x = 0;
+                }
+                int rowEnd = x + w;
+                if (rowEnd > maxRowW)
+                    maxRowW = rowEnd;
+                x = rowEnd + chipGap;
+            }
+            return new Size(Math.Clamp(maxRowW, 1, _maxWidth), Math.Max(rowH, rows * rowH));
+        }
+
+        public override Size GetPreferredSize(Size proposedSize) => MeasureTotalSize();
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var colors = ThemePalette.Current;
+            g.Clear(Parent?.BackColor ?? colors.Surface);
+
+            float scale = GetScale();
+            int iconSz = (int)Math.Ceiling(16f * scale);
+            int gap = (int)Math.Ceiling(3.5f * scale);
+            int rowH = (int)Math.Ceiling(22f * scale);
+            int chipGap = (int)Math.Ceiling(8f * scale);
+            int x = 0;
+            int y = 0;
+            int availW = Math.Max(1, Width);
+
+            foreach (var dev in _devices)
+            {
+                int w = MeasureChipWidth(dev, _font, availW, scale, out string label);
+                if (x > 0 && x + w > availW)
+                {
+                    x = 0;
+                    y += rowH;
+                }
+
+                Color statusTone = dev.IsCharging
+                    ? ThemePalette.SuccessColor
+                    : dev.BatteryPercent <= PeripheralBrandBadgePainter.CriticalBatteryThresholdPercent
+                        ? ThemePalette.DangerColor
+                        : dev.BatteryPercent <= PeripheralBrandBadgePainter.LowBatteryThresholdPercent
+                            ? ThemePalette.WarningColor
+                            : colors.Accent;
+                Color textColor = !dev.IsCharging && dev.BatteryPercent <= PeripheralBrandBadgePainter.LowBatteryThresholdPercent
+                    ? statusTone
+                    : colors.MutedForeground;
+                int cx = x;
+                int iconY = y + (rowH - iconSz) / 2;
+
+                var brand = PeripheralBrandBadgePainter.ResolveBrand(dev);
+                PeripheralBrandBadgePainter.PaintDeviceIcon(
+                    g,
+                    new RectangleF(cx, iconY, iconSz, iconSz),
+                    dev.Kind,
+                    brand,
+                    dev.BatteryPercent,
+                    dev.IsCharging,
+                    scale,
+                    colors);
+                cx += iconSz + gap;
+
+                int boltReserve = dev.IsCharging ? (int)Math.Ceiling(6f * scale) + gap : 0;
+                int textAvail = Math.Max(1, (x + w) - cx - boltReserve - (int)Math.Ceiling(2f * scale));
+                var sz = TextRenderer.MeasureText(label, _font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                int drawTextW = Math.Min(sz.Width + 2, textAvail);
+                TextRenderer.DrawText(
+                    g,
+                    label,
+                    _font,
+                    new Rectangle(cx, y, drawTextW, rowH),
+                    textColor,
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                cx += drawTextW + gap;
+
+                if (dev.IsCharging)
+                {
+                    int boltW = (int)Math.Ceiling(6f * scale);
+                    PeripheralBrandBadgePainter.PaintChargingBolt(g, new RectangleF(cx, iconY, boltW, iconSz), scale, ThemePalette.SuccessColor);
+                }
+
+                x += w + chipGap;
+            }
         }
     }
 

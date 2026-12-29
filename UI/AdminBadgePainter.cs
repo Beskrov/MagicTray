@@ -35,6 +35,38 @@ internal static class AdminBadgePainter
     private sealed class CornerShieldAttachment
     {
         public bool Enabled;
+        public bool ForceShow;
+    }
+
+    /// <summary>
+    /// Refreshes corner shield visibility immediately on all currently live buttons
+    /// (for example, while the Control Deck stays open and Appearance settings change).
+    /// </summary>
+    internal static void RefreshAttachedShields()
+    {
+        bool show = ShouldShowAdminBadges();
+        foreach (var kvp in AttachedButtons)
+        {
+            var btn = kvp.Key;
+            var state = kvp.Value;
+            if (btn.IsDisposed || btn.Disposing)
+                continue;
+
+            bool next = state.ForceShow || show;
+            if (state.Enabled == next)
+                continue;
+
+            state.Enabled = next;
+            try
+            {
+                if (btn.InvokeRequired)
+                    btn.BeginInvoke(() => { if (!btn.IsDisposed) btn.Invalidate(); });
+                else
+                    btn.Invalidate();
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
     }
 
     /// <summary>
@@ -49,12 +81,13 @@ internal static class AdminBadgePainter
         bool visible = forceShow || ShouldShowAdminBadges();
         if (AttachedButtons.TryGetValue(button, out var existing))
         {
+            existing.ForceShow = forceShow;
             existing.Enabled = visible;
             button.Invalidate();
             return;
         }
 
-        var state = new CornerShieldAttachment { Enabled = visible };
+        var state = new CornerShieldAttachment { Enabled = visible, ForceShow = forceShow };
         AttachedButtons.Add(button, state);
         button.Paint += (s, e) =>
         {

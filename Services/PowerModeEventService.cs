@@ -42,6 +42,24 @@ internal sealed class PowerModeEventService : IDisposable
         && GpuController.GetFnKeyCustomActionId(keyTag) is "audio_output_cycle" or "audio_input_cycle";
 
     internal static event Action<uint>? RawWmiCodeObserved;
+    private static readonly ConcurrentDictionary<uint, byte> ObservedUnhandledWmiCodes = new();
+
+    internal static bool RecordUnhandledWmiCodeOnce(uint code)
+    {
+        if (!ObservedUnhandledWmiCodes.TryAdd(code, 0))
+            return false;
+        AppLog.Info($"Unhandled HONOR WMI event: 0x{code:X}");
+        return true;
+    }
+
+    internal static IReadOnlyList<uint> GetObservedUnhandledWmiCodes()
+        => ObservedUnhandledWmiCodes.Keys.OrderBy(static c => c).ToArray();
+
+    internal static void ClearObservedUnhandledWmiCodesForTest()
+        => ObservedUnhandledWmiCodes.Clear();
+
+    internal static bool IsWeakChargerFirmwareAlertCode(uint code)
+        => code is WeakChargerCode or UsbCPdErrorCode or ThunderboltPdErrorCode;
 
     private readonly Action<bool> _onModeChanged;
     private readonly Action<KeyboardBacklightLevel> _onBacklightChanged;
@@ -59,6 +77,104 @@ internal sealed class PowerModeEventService : IDisposable
     private readonly Action? _onStandaloneOsdCameraSync;
     private readonly Action? _onPowerSwitchRejected;
     private ManagementEventWatcher? _watcher;
+    private sealed class OwnedCts(CancellationTokenSource cts)
+    {
+        internal readonly CancellationTokenSource Source = cts;
+        private int _refCount = 1;
+
+        internal bool TryAcquire(out CancellationToken token)
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref _refCount);
+                if (current <= 0)
+                {
+                    token = CancellationToken.None;
+                    return false;
+                }
+                if (Interlocked.CompareExchange(ref _refCount, current + 1, current) == current)
+                {
+                    try
+                    {
+                        token = Source.Token;
+                        return true;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        Release();
+                        token = CancellationToken.None;
+                        return false;
+                    }
+                }
+            }
+        }
+
+        internal void Release()
+        {
+            if (Interlocked.Decrement(ref _refCount) == 0)
+            {
+                try { Source.Dispose(); } catch { }
+            }
+        }
+    }
+
+    private readonly Lock _watcherLock = new();
+    private OwnedCts? _disposeCts;
+    private volatile bool _disposed;
+    private volatile bool _stoppingIntentionally;
+    private int _reconnectInFlight;
+    private int _consecutiveReconnectFailures;
+
+    internal static readonly int[] ReconnectBackoffMilliseconds = [2000, 5000, 10000, 10000, 10000];
+    internal const int MaxConsecutiveReconnectAttempts = 5;
+
+    internal static int? GetReconnectDelayMs(int failedAttemptCount)
+    {
+        if (failedAttemptCount < 0 || failedAttemptCount >= MaxConsecutiveReconnectAttempts)
+            return null;
+        return ReconnectBackoffMilliseconds[Math.Min(failedAttemptCount, ReconnectBackoffMilliseconds.Length - 1)];
+    }
+
+    internal static async Task<bool> RunReconnectLoopAsync(
+        Func<bool> tryStartWatcher,
+        Func<bool> isActiveConsoleSession,
+        Func<int, CancellationToken, Task> delayAsync,
+        CancellationToken ct,
+        Action<string>? logStateTransition = null)
+    {
+        logStateTransition?.Invoke("OemWMIEvent watcher stopped unexpectedly; attempting reconnect");
+        for (int attempt = 0; GetReconnectDelayMs(attempt) is { } delayMs && !ct.IsCancellationRequested; attempt++)
+        {
+            try
+            {
+                await delayAsync(delayMs, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+
+            if (ct.IsCancellationRequested)
+                return false;
+
+            if (!isActiveConsoleSession())
+                continue;
+
+            if (tryStartWatcher())
+            {
+                logStateTransition?.Invoke("OemWMIEvent watcher recovered after reconnect");
+                return true;
+            }
+        }
+
+        if (!ct.IsCancellationRequested)
+            logStateTransition?.Invoke($"OemWMIEvent watcher reconnect failed after {MaxConsecutiveReconnectAttempts} attempts");
+        return false;
+    }
     private long _lastEventTime;
     // Отрицательные значения, чтобы вскоре после загрузки системы, когда
     // TickCount64 ещё мал, первое нажатие не попадало под собственный порог.
@@ -76,6 +192,8 @@ internal sealed class PowerModeEventService : IDisposable
     private int _lastObservedBiosRawMode = -1;
     private readonly Func<int?> _readBiosRawMode;
     private readonly Func<bool> _canEnablePerformance;
+    private readonly Action? _onBiosModeSyncNeeded;
+    private readonly Func<uint, bool>? _shouldAllowFirmwareAlert;
 
     internal PowerModeEventService(
         Action<bool> onModeChanged,
@@ -95,7 +213,9 @@ internal sealed class PowerModeEventService : IDisposable
         Action? onBacklightAutoKey = null,
         Action<string, ToastIconKind>? onFirmwareHudAlert = null,
         Func<int?>? readBiosRawMode = null,
-        Func<bool>? canEnablePerformance = null)
+        Func<bool>? canEnablePerformance = null,
+        Action? onBiosModeSyncNeeded = null,
+        Func<uint, bool>? shouldAllowFirmwareAlert = null)
     {
         _onModeChanged = onModeChanged;
         _onBacklightChanged = onBacklightChanged;
@@ -115,13 +235,16 @@ internal sealed class PowerModeEventService : IDisposable
         _onFirmwareHudAlert = onFirmwareHudAlert;
         _readBiosRawMode = readBiosRawMode ?? BiosPowerModeController.TryReadRawMode;
         _canEnablePerformance = canEnablePerformance ?? (() => PerformanceModePolicy.CanEnable(out _));
+        _onBiosModeSyncNeeded = onBiosModeSyncNeeded;
+        _shouldAllowFirmwareAlert = shouldAllowFirmwareAlert;
     }
 
     internal enum FnP0x2A6Action
     {
         ConfirmedMode = 0,
         Rejected = 1,
-        FallbackToggle = 2
+        FallbackToggle = 2,
+        SyncRequired = 3
     }
 
     internal static FnP0x2A6Action ResolveFnP0x2A6Decision(
@@ -155,7 +278,7 @@ internal sealed class PowerModeEventService : IDisposable
         }
 
         resolvedPerfState = false;
-        return FnP0x2A6Action.FallbackToggle;
+        return FnP0x2A6Action.SyncRequired;
     }
 
     internal static bool TryResolveTouchpadEvent(uint code, out bool enabled)
@@ -222,34 +345,150 @@ internal sealed class PowerModeEventService : IDisposable
 
     internal void Start()
     {
+        lock (_watcherLock)
+        {
+            _disposed = false;
+            _stoppingIntentionally = false;
+            _disposeCts ??= new OwnedCts(new CancellationTokenSource());
+            StartWatcherLocked();
+        }
+    }
+
+    private void StartWatcherLocked()
+    {
         var scope = new ManagementScope(@"\\.\root\wmi");
+        scope.Options.Timeout = TimeSpan.FromSeconds(10);
         scope.Connect();
         _watcher = new ManagementEventWatcher(scope, new WqlEventQuery("SELECT * FROM OemWMIEvent"));
         _watcher.EventArrived += OnEventArrived;
+        _watcher.Stopped += OnWatcherStopped;
         _watcher.Start();
+        Interlocked.Exchange(ref _consecutiveReconnectFailures, 0);
     }
 
-    public void Dispose()
+    private void DisposeWatcherLocked()
     {
-        if (_watcher is null)
+        var w = _watcher;
+        if (w is null)
             return;
 
-        _watcher.EventArrived -= OnEventArrived;
+        _watcher = null;
+        w.EventArrived -= OnEventArrived;
+        w.Stopped -= OnWatcherStopped;
         try
         {
-            _watcher.Stop();
+            w.Stop();
         }
         catch (ManagementException)
         {
         }
-        _watcher.Dispose();
-        _watcher = null;
+        catch (ObjectDisposedException)
+        {
+        }
+        w.Dispose();
+    }
+
+    private void OnWatcherStopped(object sender, StoppedEventArgs e)
+    {
+        if (_disposed || _stoppingIntentionally)
+            return;
+        if (Interlocked.Exchange(ref _reconnectInFlight, 1) != 0)
+            return;
+
+        OwnedCts? localCts;
+        CancellationToken ct;
+        lock (_watcherLock)
+        {
+            if (_disposed || _stoppingIntentionally || _disposeCts is null)
+            {
+                Interlocked.Exchange(ref _reconnectInFlight, 0);
+                return;
+            }
+            localCts = _disposeCts;
+            if (!localCts.TryAcquire(out ct))
+            {
+                Interlocked.Exchange(ref _reconnectInFlight, 0);
+                return;
+            }
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                lock (_watcherLock)
+                {
+                    DisposeWatcherLocked();
+                }
+
+                await RunReconnectLoopAsync(
+                    TryRestartWatcher,
+                    SessionContext.IsActiveConsoleSession,
+                    (ms, token) => Task.Delay(ms, token),
+                    ct,
+                    AppLog.Info).ConfigureAwait(false);
+            }
+            finally
+            {
+                localCts.Release();
+                Interlocked.Exchange(ref _reconnectInFlight, 0);
+            }
+        });
+    }
+
+    private bool TryRestartWatcher()
+    {
+        lock (_watcherLock)
+        {
+            if (_disposed)
+                return false;
+
+            _stoppingIntentionally = true;
+            try
+            {
+                DisposeWatcherLocked();
+            }
+            finally
+            {
+                _stoppingIntentionally = false;
+            }
+
+            try
+            {
+                StartWatcherLocked();
+                return true;
+            }
+            catch
+            {
+                Interlocked.Increment(ref _consecutiveReconnectFailures);
+                return false;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        OwnedCts? cts;
+        lock (_watcherLock)
+        {
+            _disposed = true;
+            _stoppingIntentionally = true;
+            cts = _disposeCts;
+            _disposeCts = null;
+            DisposeWatcherLocked();
+        }
+        if (cts is not null)
+        {
+            try { cts.Source.Cancel(); } catch (ObjectDisposedException) { }
+            cts.Release();
+        }
     }
 
     private void OnEventArrived(object sender, EventArrivedEventArgs eventArgs)
     {
         try
         {
+            Interlocked.Exchange(ref _consecutiveReconnectFailures, 0);
             _ = ProcessEfficiency.OptWmiThreadOutOfEfficiencyMode();
             ProcessEvent(eventArgs);
         }
@@ -321,7 +560,7 @@ internal sealed class PowerModeEventService : IDisposable
 
         if (DescribeFirmwareAlert(code) is { } alertMessage)
         {
-            if (AcceptForCode(code))
+            if (AcceptForCode(code) && (_shouldAllowFirmwareAlert?.Invoke(code) ?? true))
                 NotifyFirmwareAlert(code, alertMessage);
             return;
         }
@@ -454,7 +693,10 @@ internal sealed class PowerModeEventService : IDisposable
         }
 
         if (code is not (0x2A0 or 0x2A1 or 0x2A6))
+        {
+            RecordUnhandledWmiCodeOnce(code);
             return;
+        }
 
         if (BiosPowerModeController.IsFnPEventSuppressed())
             return;
@@ -487,6 +729,11 @@ internal sealed class PowerModeEventService : IDisposable
                 Volatile.Write(ref _lastObservedBiosRawMode, confirmedRaw);
                 BiosPowerModeController.SyncStateFromRawCode(confirmedRaw, fiveMode);
                 _onModeChanged(_currentState);
+                return;
+            }
+            if (decision == FnP0x2A6Action.SyncRequired)
+            {
+                _onBiosModeSyncNeeded?.Invoke();
                 return;
             }
             _currentState = !_currentState;

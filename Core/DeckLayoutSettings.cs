@@ -247,15 +247,36 @@ internal static class DeckLayoutSettings
             or "kb_als_toggle"
             or "app_profiles_dialog";
 
+    private static readonly HashSet<string> ExcludedFromDeckActionIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "open_dashboard",
+        "open_url",
+        "run_exe",
+        "wifi_toggle",
+        "tray_menu_dialog",
+        // Pure keyboard-only / focus-dependent actions (fail or make no sense when clicked from the Deck)
+        "media_play_pause",
+        "media_next_track",
+        "media_prev_track",
+        "text_layout_convert",
+        "text_case_cycle",
+        "win_always_on_top",
+        "win_screenshot_clip",
+        "profile_next",
+        "profile_prev",
+        "exp_bios_brightness_down",
+        "exp_bios_brightness_up",
+        // Already permanently available in the Deck header bar
+        "theme_toggle",
+        "help_dialog",
+        "clipboard_history"
+    };
+
     internal static IReadOnlyList<CustomHotkeyManager.ActionDef> GetAvailableDeckActions(DeckSupportSnapshot? support = null)
     {
         var s = support ?? DeckSupportSnapshot.CaptureCurrent();
         return CustomHotkeyManager.BuildLocalizedActions()
-            .Where(a => !string.Equals(a.Id, "open_dashboard", StringComparison.OrdinalIgnoreCase)
-                     && !string.Equals(a.Id, "open_url", StringComparison.OrdinalIgnoreCase)
-                     && !string.Equals(a.Id, "run_exe", StringComparison.OrdinalIgnoreCase)
-                     && !string.Equals(a.Id, "wifi_toggle", StringComparison.OrdinalIgnoreCase)
-                     && !string.Equals(a.Id, "tray_menu_dialog", StringComparison.OrdinalIgnoreCase)
+            .Where(a => !ExcludedFromDeckActionIds.Contains(a.Id)
                      && IsDeckActionSupported(a.Id, s))
             .Select(a => a with { Label = FormatDeckActionLabel(a) })
             .ToArray();
@@ -266,6 +287,30 @@ internal static class DeckLayoutSettings
 
     internal static void SetPinnedActions(IEnumerable<string> actionIds)
         => HardwareSettings.DeckPinnedActionsRaw = SerializeActionList(actionIds);
+
+    /// <summary>
+    /// One-time non-destructive v1.7.0 migration: pins the built-in Benchmark tile on the Deck tab
+    /// for both fresh installs and existing users (when a free slot exists), never overwriting user buttons
+    /// and never re-adding it if the user later unpins it.
+    /// </summary>
+    internal static bool EnsureDefaultBenchmarkPinnedOnce()
+    {
+        if (HardwareSettings.DeckV170BenchmarkMigrated)
+            return false;
+
+        HardwareSettings.DeckV170BenchmarkMigrated = true;
+        var current = ParseActionList(HardwareSettings.DeckPinnedActionsRaw);
+        if (current.Any(id => string.Equals(id, "open_benchmark", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        if (current.Count >= MaxPinnedActions)
+            return false;
+
+        var updated = new List<string>(current.Count + 1);
+        updated.AddRange(current);
+        updated.Add("open_benchmark");
+        HardwareSettings.DeckPinnedActionsRaw = SerializeActionList(updated);
+        return true;
+    }
 
     internal static IReadOnlyList<CustomHotkeyManager.ActionDef> GetPinnedActions()
     {
@@ -670,6 +715,30 @@ internal static class DeckLayoutSettings
         form.Controls.Add(root);
         form.AcceptButton = btnClose;
         form.CancelButton = btnClose;
+
+        form.DpiChanged += (_, _) =>
+        {
+            int w = ThemePalette.Scale(form, 455);
+            form.Padding = ThemePalette.ScalePadding(form, 14, 12, 14, 12);
+            form.MinimumSize = ThemePalette.ScaleSize(form, 440, 420);
+            lblDesc.MaximumSize = new Size(ThemePalette.Scale(form, 480), 0);
+            lblExtraHeader.MaximumSize = new Size(ThemePalette.Scale(form, 460), 0);
+            txtSearch.Width = w;
+            filterFlagsFlow.MaximumSize = new Size(w, 0);
+            clbActions.Width = w;
+            clbActions.Height = ThemePalette.Scale(form, 180);
+            lblExpWarning.MaximumSize = new Size(w, 0);
+            btnClose.Padding = ThemePalette.ScalePadding(form, 14, 4, 14, 4);
+            btnReset.Padding = ThemePalette.ScalePadding(form, 10, 4, 10, 4);
+            ThemePalette.Apply(form);
+            ThemePalette.EnsureFormFitsContent(form);
+            ThemePalette.ClampFormToWorkingArea(form);
+        };
+        form.Shown += (_, _) =>
+        {
+            ThemePalette.EnsureFormFitsContent(form);
+            ThemePalette.ClampFormToWorkingArea(form);
+        };
 
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);

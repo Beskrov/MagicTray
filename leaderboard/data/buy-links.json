@@ -1,0 +1,4 @@
+{
+  "note": "Optional affiliate/store buy links keyed by laptopModel or systemFamily (case-insensitive). Example: \"HONOR MagicBook Pro 16 (DRA-XX)\": { \"url\": \"https://example.com/...\", \"label\": \"Ozon\" }. Column appears automatically once at least one link is present.",
+  "links": {}
+}

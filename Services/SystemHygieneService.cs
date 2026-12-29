@@ -707,23 +707,59 @@ internal static class SystemHygieneService
                 : L.T("↺ Откатить всё", "↺ Rollback all", "↺ 全部还原");
 
             int cardW = Math.Max(ThemePalette.Scale(form, 400), scroll.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - ThemePalette.Scale(form, 8));
-            foreach (var item in items.Where(i => i.Exists))
+            // Not-yet-disabled (active) services always listed first, already disabled below.
+            var sortedItems = items
+                .Where(i => i.Exists)
+                .OrderBy(i => i.IsDisabledOrStopped ? 1 : 0)
+                .ThenBy(i => i.VendorGroup, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(i => i.DisplayName, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var item in sortedItems)
             {
-                var card = new Panel { Tag = "card", Width = cardW, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = ThemePalette.ScalePadding(form, 10, 8, 10, 8), Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6) };
+                var card = new Panel
+                {
+                    Tag = "card",
+                    Width = cardW,
+                    MinimumSize = new Size(cardW, 0),
+                    MaximumSize = new Size(cardW, 0),
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Padding = ThemePalette.ScalePadding(form, 10, 8, 10, 8),
+                    Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 6)
+                };
                 var box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Tag = "card", Dock = DockStyle.Fill };
-                string statusBadge = item.IsDisabledOrStopped
-                    ? L.T("[уже отключено]", "[disabled]", "[已禁用]")
-                    : L.T("[активно]", "[enabled]", "[运行中]");
+                var titleRow = new FlowLayoutPanel
+                {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = true,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    MaximumSize = new Size(cardW - ThemePalette.Scale(form, 24), 0),
+                    Tag = "card",
+                    Margin = Padding.Empty
+                };
                 var cb = new CheckBox
                 {
-                    Text = $"[{item.VendorGroup}] {item.DisplayName}  {statusBadge}",
+                    Text = $"[{item.VendorGroup}] {item.DisplayName}",
                     Checked = !item.IsDisabledOrStopped,
                     Enabled = true,
                     AutoSize = true,
-                    MaximumSize = new Size(cardW - ThemePalette.Scale(form, 24), 0)
+                    MaximumSize = new Size(cardW - ThemePalette.Scale(form, 120), 0),
+                    Margin = ThemePalette.ScalePadding(form, 0, 0, 6, 0)
                 };
                 cb.CheckedChanged += (_, _) => SyncActionButtons();
-                box.Controls.Add(cb);
+                var lblStatus = new Label
+                {
+                    Text = item.IsDisabledOrStopped
+                        ? L.T("✓ уже отключено", "✓ disabled", "✓ 已禁用")
+                        : L.T("● активно", "● active", "● 运行中"),
+                    Font = ThemePalette.SmallFont,
+                    Tag = item.IsDisabledOrStopped ? "success" : "warning",
+                    AutoSize = true,
+                    Margin = ThemePalette.ScalePadding(form, 0, 3, 0, 0)
+                };
+                titleRow.Controls.AddRange([cb, lblStatus]);
+                box.Controls.Add(titleRow);
                 box.Controls.Add(new Label
                 {
                     Text = item.Description,
@@ -863,18 +899,69 @@ internal static class SystemHygieneService
         };
 
         RenderList();
+        int lastHygieneScrollW = -1;
+        void SyncHygieneResponsiveWidths()
+        {
+            if (form.IsDisposed || scroll.IsDisposed || stack.IsDisposed) return;
+            int w = scroll.ClientSize.Width;
+            if (w <= 40 || w == lastHygieneScrollW) return;
+            lastHygieneScrollW = w;
+            int cardW = Math.Max(ThemePalette.Scale(form, 400), w - SystemInformation.VerticalScrollBarWidth - ThemePalette.Scale(form, 8));
+            stack.SuspendLayout();
+            try
+            {
+                foreach (Control c in stack.Controls)
+                {
+                    if (c is Panel p && Equals(p.Tag, "card"))
+                    {
+                        p.MinimumSize = new Size(cardW, 0);
+                        p.MaximumSize = new Size(cardW, 0);
+                        p.Width = cardW;
+                        foreach (Control sub in p.Controls)
+                        {
+                            if (sub is FlowLayoutPanel flp)
+                            {
+                                foreach (Control itemCtrl in flp.Controls)
+                                {
+                                    if (itemCtrl is Label desc)
+                                        desc.MaximumSize = new Size(Math.Max(200, cardW - ThemePalette.Scale(form, 36)), 0);
+                                    else if (itemCtrl is FlowLayoutPanel titleRow)
+                                        titleRow.MaximumSize = new Size(Math.Max(200, cardW - ThemePalette.Scale(form, 24)), 0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                stack.ResumeLayout(true);
+            }
+        }
+        scroll.Resize += (_, _) => SyncHygieneResponsiveWidths();
+        form.SizeChanged += (_, _) =>
+        {
+            if (form.IsDisposed || outer.IsDisposed || form.WindowState == FormWindowState.Minimized) return;
+            int hdrW = Math.Max(ThemePalette.Scale(form, 320), outer.ClientSize.Width - ThemePalette.Scale(form, 12));
+            if (lblHeader.MaximumSize.Width != hdrW)
+                lblHeader.MaximumSize = new Size(hdrW, 0);
+        };
+
         ThemePalette.Apply(form);
         ThemePalette.ClampFormToWorkingArea(form);
         form.Shown += (_, _) =>
         {
             lblHeader.MaximumSize = new Size(Math.Max(ThemePalette.Scale(form, 320), outer.ClientSize.Width - ThemePalette.Scale(form, 12)), 0);
             RenderList();
+            SyncHygieneResponsiveWidths();
             ThemePalette.EnsureFormFitsContent(form);
             ThemePalette.ClampFormToWorkingArea(form);
         };
         form.DpiChanged += (_, _) =>
         {
             ThemePalette.Apply(form);
+            lastHygieneScrollW = -1;
+            SyncHygieneResponsiveWidths();
             ThemePalette.EnsureFormFitsContent(form);
             ThemePalette.ClampFormToWorkingArea(form);
         };

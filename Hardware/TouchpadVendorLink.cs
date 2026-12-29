@@ -1,7 +1,10 @@
 // Copyright (c) MagicTray Contributors. Licensed under GPL-3.0.
 
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace MagicTray;
@@ -126,12 +129,83 @@ internal static class TouchpadVendorLink
         }
     }
 
+    private static readonly Regex HwidVidPidRegex = new(
+        @"VID_([0-9A-Fa-f]{4}).*?PID_([0-9A-Fa-f]{4})",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly string[] HwidRegistryPaths =
+    [
+        @"SOFTWARE\HONOR\HWID",
+        @"SOFTWARE\Huawei\HWID"
+    ];
+
+    internal static IReadOnlyList<(ushort Vendor, ushort Product)> ParseHwidVendorProductPairs(IEnumerable<string> rawEntries)
+    {
+        var result = new List<(ushort Vendor, ushort Product)>();
+        var seen = new HashSet<(ushort, ushort)>();
+        foreach (string entry in rawEntries)
+        {
+            if (string.IsNullOrWhiteSpace(entry))
+                continue;
+            foreach (Match m in HwidVidPidRegex.Matches(entry))
+            {
+                if (ushort.TryParse(m.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort vid)
+                    && ushort.TryParse(m.Groups[2].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort pid)
+                    && seen.Add((vid, pid)))
+                {
+                    result.Add((vid, pid));
+                }
+            }
+        }
+        return result;
+    }
+
+    private static IReadOnlyList<(ushort Vendor, ushort Product)> DiscoverDynamicForcePadDevices()
+    {
+        var raw = new List<string>();
+        foreach (string regPath in HwidRegistryPaths)
+        {
+            try
+            {
+                using var key = Registry.LocalMachine.OpenSubKey(regPath);
+                if (key is null)
+                    continue;
+                foreach (string name in key.GetValueNames())
+                {
+                    if (!name.StartsWith("GoodixForcePad", StringComparison.OrdinalIgnoreCase)
+                        && !name.Contains("ForcePad", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (key.GetValue(name) is string str && !string.IsNullOrWhiteSpace(str))
+                        raw.Add(str);
+                }
+            }
+            catch { }
+        }
+        return ParseHwidVendorProductPairs(raw);
+    }
+
+    private static (ushort Vendor, ushort Product)[] GetCandidateDevices()
+    {
+        var dynamicDevices = DiscoverDynamicForcePadDevices();
+        if (dynamicDevices.Count == 0)
+            return SupportedDevices;
+
+        var merged = new List<(ushort, ushort)>(dynamicDevices.Count + SupportedDevices.Length);
+        var seen = new HashSet<(ushort, ushort)>();
+        foreach (var d in dynamicDevices)
+            if (seen.Add(d)) merged.Add(d);
+        foreach (var d in SupportedDevices)
+            if (seen.Add(d)) merged.Add(d);
+        return merged.ToArray();
+    }
+
     private static HidDeviceInfo? FindDeviceCore()
     {
         try
         {
+            var candidates = GetCandidateDevices();
             return HidDevice.Enumerate().FirstOrDefault(device =>
-                SupportedDevices.Contains((device.VendorId, device.ProductId))
+                candidates.Contains((device.VendorId, device.ProductId))
                 && device.UsagePage == VendorUsagePage
                 && device.Usage == VendorUsage
                 && device.OutputReportLength >= 3);
@@ -150,8 +224,9 @@ internal static class TouchpadVendorLink
     {
         try
         {
+            var candidates = GetCandidateDevices();
             var items = HidDevice.Enumerate()
-                .Where(d => SupportedDevices.Contains((d.VendorId, d.ProductId))
+                .Where(d => candidates.Contains((d.VendorId, d.ProductId))
                     || d.UsagePage == 0x000D)
                 .Select(d => $"VID={d.VendorId:X4},PID={d.ProductId:X4},UP={d.UsagePage:X4},U={d.Usage:X4},In={d.InputReportLength},Out={d.OutputReportLength}")
                 .Distinct(StringComparer.Ordinal)

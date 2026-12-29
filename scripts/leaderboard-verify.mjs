@@ -1,0 +1,619 @@
+// Copyright (c) MagicTray Contributors. Licensed under GPL-3.0.
+// Strict validator, canonical HMAC-SHA256 verifier, and JSON store updater for MagicTray Laptop Leaderboard.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const MIN_BENCH_VERSION = 1;
+export const MAX_ENTRIES = 5000;
+export const ALLOWED_TAGS = [
+  'age_1_2y',
+  'age_2_3y',
+  'age_3y_plus',
+  'age_6_12m',
+  'age_lt_6m',
+  'brand_new',
+  'cooling_pad',
+  'custom_power_limits',
+  'dust_cleaned',
+  'repaste_cpu',
+  'repaste_gpu',
+  'stock_unserviced',
+  'thermal_mod',
+  'undervolt',
+];
+const ALLOWED_TAGS_SET = new Set(ALLOWED_TAGS);
+const ALLOWED_PRESETS = new Set(['Standard', 'Deep']);
+const ALLOWED_GPU_TYPES = new Set(['dGPU', 'iGPU']);
+const ALLOWED_POWER_SOURCES = new Set(['AC', 'Battery']);
+
+/**
+ * Rounds a number using MidpointRounding.AwayFromZero (matching C# Math.Round(..., MidpointRounding.AwayFromZero)).
+ */
+function roundAwayFromZero(value, digits) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const factor = 10 ** digits;
+  const scaled = Math.abs(value) * factor;
+  // Tiny epsilon avoids binary float representation glitches (e.g., 1.005 * 100 = 100.49999999999999).
+  const rounded = Math.floor(scaled + 0.5 + 1e-12) / factor;
+  const signed = value < 0 ? -rounded : rounded;
+  return Object.is(signed, -0) ? 0 : signed;
+}
+
+function cleanString(value, maxLen = 120) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function cleanNullableString(value, maxLen = 120) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') return null;
+  const s = cleanString(value, maxLen);
+  return s.length > 0 ? s : null;
+}
+
+function cleanNullableInt(value, min, max) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) return undefined;
+  if (value < min || value > max) return undefined;
+  return value;
+}
+
+function cleanNullableNumber(value, min, max, digits) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  if (value < min || value > max) return undefined;
+  return roundAwayFromZero(value, digits);
+}
+
+export function normalizeTags(rawTags) {
+  if (!Array.isArray(rawTags)) return [];
+  const unique = new Set();
+  for (const t of rawTags) {
+    if (typeof t !== 'string') continue;
+    const norm = t.trim().toLowerCase();
+    if (ALLOWED_TAGS_SET.has(norm)) unique.add(norm);
+  }
+  return Array.from(unique).sort();
+}
+
+/**
+ * Extracts raw JSON string from a GitHub Issue Form body or plain issue body.
+ */
+export function extractJsonFromIssueBody(body) {
+  if (typeof body !== 'string' || !body.trim()) return null;
+  body = body.replace(/^\uFEFF/, '');
+
+  // Prefer fenced ```json ... ``` blocks (GitHub Issue Forms render: json produces these).
+  const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let match;
+  while ((match = fencedRegex.exec(body)) !== null) {
+    const candidate = match[1].trim();
+    if (candidate.startsWith('{') && candidate.endsWith('}')) {
+      return candidate;
+    }
+  }
+
+  // Fallback: locate the first top-level JSON object containing "benchVersion".
+  const start = body.indexOf('{');
+  const end = body.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    const candidate = body.slice(start, end + 1).trim();
+    if (candidate.includes('"benchVersion"')) return candidate;
+  }
+
+  return null;
+}
+
+/**
+ * Produces the EXACT canonical JSON byte-for-byte identical to C# LaptopCheckupService.BuildCanonicalLeaderboardPayload.
+ * All 72 signed camelCase properties in strict alphabetical order (excluding "sig").
+ */
+export function buildCanonicalPayload(p) {
+  const numOrNull = (val, digits = 1) => {
+    if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) return null;
+    const rounded = roundAwayFromZero(val, digits);
+    return Number.isInteger(rounded) ? Math.trunc(rounded) : rounded;
+  };
+  const intOrNull = (val) => (typeof val === 'number' && Number.isInteger(val) ? val : null);
+  const strOrNull = (val) => (typeof val === 'string' ? val : null);
+
+  const ordered = {
+    appVersion: typeof p.appVersion === 'string' ? p.appVersion : '',
+    batteryDesignWh: intOrNull(p.batteryDesignWh),
+    batteryDropPct: numOrNull(p.batteryDropPct, 1),
+    batteryDropWh: numOrNull(p.batteryDropWh, 2),
+    benchVersion: p.benchVersion,
+    biosMode: strOrNull(p.biosMode),
+    biosVersion: strOrNull(p.biosVersion),
+    chargerPowerNote: strOrNull(p.chargerPowerNote),
+    comboScore: intOrNull(p.comboScore),
+    coolDownDropC: intOrNull(p.coolDownDropC),
+    coolingScore: intOrNull(p.coolingScore),
+    cpu: typeof p.cpu === 'string' ? p.cpu : '',
+    cpuAvgW: numOrNull(p.cpuAvgW, 1),
+    cpuEppPercent: intOrNull(p.cpuEppPercent),
+    cpuMaxGhz: numOrNull(p.cpuMaxGhz, 2),
+    cpuMaxMhz: intOrNull(p.cpuMaxMhz),
+    cpuMaxPercent: intOrNull(p.cpuMaxPercent),
+    cpuMaxW: numOrNull(p.cpuMaxW, 1),
+    cpuMedianC: intOrNull(p.cpuMedianC),
+    cpuMedianGhz: numOrNull(p.cpuMedianGhz, 2),
+    cpuMultiScore: intOrNull(p.cpuMultiScore),
+    cpuPeakC: intOrNull(p.cpuPeakC),
+    cpuScore: intOrNull(p.cpuScore),
+    cpuSingleScore: intOrNull(p.cpuSingleScore),
+    cpuStabilityPct: numOrNull(p.cpuStabilityPct, 1),
+    cpuTopology: strOrNull(p.cpuTopology),
+    cpuTurboMode: strOrNull(p.cpuTurboMode),
+    displayOutput: strOrNull(p.displayOutput),
+    displaySpec: strOrNull(p.displaySpec),
+    gpu: typeof p.gpu === 'string' ? p.gpu : '',
+    gpuAvgW: numOrNull(p.gpuAvgW, 1),
+    gpuClockLimitMhz: intOrNull(p.gpuClockLimitMhz),
+    gpuCoreOffsetMhz: p.gpuCoreOffsetMhz ?? 0,
+    gpuDriver: strOrNull(p.gpuDriver),
+    gpuMaxMhz: intOrNull(p.gpuMaxMhz),
+    gpuMaxW: numOrNull(p.gpuMaxW, 1),
+    gpuMedianC: intOrNull(p.gpuMedianC),
+    gpuMedianMhz: intOrNull(p.gpuMedianMhz),
+    gpuMemOffsetMhz: p.gpuMemOffsetMhz ?? 0,
+    gpuPeakC: intOrNull(p.gpuPeakC),
+    gpuPkgW: numOrNull(p.gpuPkgW, 1),
+    gpuScore: intOrNull(p.gpuScore),
+    gpuSharedVramGb: intOrNull(p.gpuSharedVramGb),
+    gpuStabilityPct: numOrNull(p.gpuStabilityPct, 1),
+    gpuType: typeof p.gpuType === 'string' ? p.gpuType : '',
+    gpuVramGb: intOrNull(p.gpuVramGb),
+    igpuPowerMode: strOrNull(p.igpuPowerMode),
+    initialCpuC: intOrNull(p.initialCpuC),
+    initialGpuC: intOrNull(p.initialGpuC),
+    laptopModel: typeof p.laptopModel === 'string' ? p.laptopModel : '',
+    ocEnabled: Boolean(p.ocEnabled),
+    onboardDgpu: strOrNull(p.onboardDgpu),
+    onboardDgpuState: strOrNull(p.onboardDgpuState),
+    osVersion: strOrNull(p.osVersion),
+    panelInfo: strOrNull(p.panelInfo),
+    powerPlan: strOrNull(p.powerPlan),
+    powerSource: typeof p.powerSource === 'string' && p.powerSource.trim() ? p.powerSource : 'AC',
+    preset: typeof p.preset === 'string' ? p.preset : '',
+    ramChannels: strOrNull(p.ramChannels),
+    ramFormFactor: strOrNull(p.ramFormFactor),
+    ramGb: p.ramGb ?? 0,
+    ramMhz: intOrNull(p.ramMhz),
+    ramType: strOrNull(p.ramType),
+    ssdModel: strOrNull(p.ssdModel),
+    storageSummary: strOrNull(p.storageSummary),
+    supportedRefreshRates: strOrNull(p.supportedRefreshRates),
+    systemFamily: typeof p.systemFamily === 'string' ? p.systemFamily : '',
+    tags: normalizeTags(p.tags),
+    vbiosTgpW: intOrNull(p.vbiosTgpW),
+    vbsHvci: strOrNull(p.vbsHvci),
+    vramErrors: p.vramErrors ?? 0,
+    vramMb: p.vramMb ?? 0,
+    wifiAdapter: strOrNull(p.wifiAdapter),
+  };
+
+  return JSON.stringify(ordered);
+}
+
+export function computeHmacSignature(payload, hmacKey) {
+  if (!hmacKey || typeof hmacKey !== 'string') return null;
+  const canonical = buildCanonicalPayload(payload);
+  return crypto.createHmac('sha256', Buffer.from(hmacKey, 'utf8'))
+    .update(Buffer.from(canonical, 'utf8'))
+    .digest('hex')
+    .toLowerCase();
+}
+
+export function verifyHmacSignature(payload, hmacKey) {
+  const sig = typeof payload.sig === 'string' ? payload.sig.trim().toLowerCase() : null;
+  if (!sig) return { status: 'missing', verified: false };
+  if (!/^[0-9a-f]{64}$/.test(sig)) return { status: 'malformed', verified: false };
+  if (!hmacKey) return { status: 'no_server_key', verified: false };
+
+  const expected = computeHmacSignature(payload, hmacKey);
+  const a = Buffer.from(sig, 'hex');
+  const b = Buffer.from(expected, 'hex');
+  const ok = a.length === b.length && crypto.timingSafeEqual(a, b);
+  return { status: ok ? 'valid' : 'mismatch', verified: ok };
+}
+
+/**
+ * Validates payload schema and physical sanity limits.
+ * Returns { ok: true, entry } or { ok: false, errors: string[] }.
+ */
+export function validateSubmissionPayload(raw) {
+  const errors = [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, errors: ['Payload must be a JSON object.'] };
+  }
+
+  const benchVersion = cleanNullableInt(raw.benchVersion, MIN_BENCH_VERSION, 100);
+  if (benchVersion === null || benchVersion === undefined) {
+    errors.push(`benchVersion must be an integer >= ${MIN_BENCH_VERSION}.`);
+  }
+
+  const appVersion = cleanString(raw.appVersion, 32);
+  if (!/^\d+\.\d+\.\d+$/.test(appVersion)) {
+    errors.push('appVersion must follow 3-part SemVer (e.g., 1.7.0).');
+  }
+
+  const laptopModel = cleanString(raw.laptopModel, 100);
+  if (!laptopModel || laptopModel.length < 2) errors.push('laptopModel is required.');
+
+  const cpu = cleanString(raw.cpu, 120);
+  if (!cpu || cpu.length < 3) errors.push('cpu is required.');
+
+  const gpu = cleanString(raw.gpu, 120);
+  if (!gpu || gpu.length < 3) errors.push('gpu is required.');
+
+  const gpuType = cleanString(raw.gpuType, 16);
+  if (!ALLOWED_GPU_TYPES.has(gpuType)) errors.push('gpuType must be "dGPU" or "iGPU".');
+
+  const preset = cleanString(raw.preset, 24);
+  if (!ALLOWED_PRESETS.has(preset)) errors.push('preset must be "Standard" or "Deep".');
+
+  const powerSource = cleanString(raw.powerSource ?? 'AC', 16);
+  if (!ALLOWED_POWER_SOURCES.has(powerSource)) errors.push('powerSource must be "AC" or "Battery".');
+
+  const ramGb = cleanNullableInt(raw.ramGb, 2, 1024);
+  if (ramGb === null || ramGb === undefined) errors.push('ramGb must be between 2 and 1024.');
+
+  const cpuSingleScore = cleanNullableInt(raw.cpuSingleScore, 1, 50000);
+  const cpuMultiScore = cleanNullableInt(raw.cpuMultiScore, 1, 500000);
+  const cpuScore = cleanNullableInt(raw.cpuScore, 1, 500000);
+  const gpuScore = cleanNullableInt(raw.gpuScore, 1, 50000000);
+  const comboScore = cleanNullableInt(raw.comboScore, 1, 50000000);
+  const coolingScore = cleanNullableInt(raw.coolingScore, 0, 100);
+  const coolDownDropC = cleanNullableInt(raw.coolDownDropC, -20, 90);
+  const cpuStabilityPct = cleanNullableNumber(raw.cpuStabilityPct, 0, 100, 1);
+  const gpuStabilityPct = cleanNullableNumber(raw.gpuStabilityPct, 0, 100, 1);
+
+  if (cpuSingleScore === undefined) errors.push('cpuSingleScore out of range.');
+  if (cpuMultiScore === undefined) errors.push('cpuMultiScore out of range.');
+  if (cpuScore === undefined) errors.push('cpuScore out of range.');
+  if (gpuScore === undefined) errors.push('gpuScore out of range.');
+  if (comboScore === undefined) errors.push('comboScore out of range.');
+  if (coolingScore === undefined) errors.push('coolingScore must be 0..100 or null.');
+  if (coolDownDropC === undefined) errors.push('coolDownDropC out of range (-20..90).');
+  if (cpuStabilityPct === undefined) errors.push('cpuStabilityPct out of range (0..100).');
+  if (gpuStabilityPct === undefined) errors.push('gpuStabilityPct out of range (0..100).');
+
+  if (cpuSingleScore === null && cpuMultiScore === null && cpuScore === null && gpuScore === null && comboScore === null) {
+    errors.push('At least one benchmark score (cpuScore, gpuScore, or comboScore) is required.');
+  }
+  if (comboScore !== null && !(cpuSingleScore > 0 && cpuMultiScore > 0 && gpuScore > 0)) {
+    errors.push('comboScore requires all 3 components (cpuSingleScore, cpuMultiScore, and gpuScore).');
+  }
+
+  const cpuPeakC = cleanNullableInt(raw.cpuPeakC, 15, 120);
+  const cpuMedianC = cleanNullableInt(raw.cpuMedianC, 15, 120);
+  const gpuPeakC = cleanNullableInt(raw.gpuPeakC, 15, 115);
+  const gpuMedianC = cleanNullableInt(raw.gpuMedianC, 15, 115);
+  const initialCpuC = cleanNullableInt(raw.initialCpuC, 10, 115);
+  const initialGpuC = cleanNullableInt(raw.initialGpuC, 10, 110);
+  if (cpuPeakC === undefined) errors.push('cpuPeakC out of range (15..120).');
+  if (cpuMedianC === undefined) errors.push('cpuMedianC out of range (15..120).');
+  if (gpuPeakC === undefined) errors.push('gpuPeakC out of range (15..115).');
+  if (gpuMedianC === undefined) errors.push('gpuMedianC out of range (15..115).');
+  if (initialCpuC === undefined) errors.push('initialCpuC out of range.');
+  if (initialGpuC === undefined) errors.push('initialGpuC out of range.');
+
+  const cpuAvgW = cleanNullableNumber(raw.cpuAvgW, 0.5, 350, 1);
+  const cpuMaxW = cleanNullableNumber(raw.cpuMaxW, 0.5, 450, 1);
+  const cpuMedianGhz = cleanNullableNumber(raw.cpuMedianGhz, 0.2, 9.0, 2);
+  const cpuMaxGhz = cleanNullableNumber(raw.cpuMaxGhz, 0.2, 9.0, 2);
+  const gpuAvgW = cleanNullableNumber(raw.gpuAvgW, 1.0, 450, 1);
+  const gpuMaxW = cleanNullableNumber(raw.gpuMaxW, 1.0, 600, 1);
+  const gpuPkgW = cleanNullableNumber(raw.gpuPkgW, 1.0, 350, 1);
+  const gpuMedianMhz = cleanNullableInt(raw.gpuMedianMhz, 50, 5000);
+  const gpuMaxMhz = cleanNullableInt(raw.gpuMaxMhz, 50, 5000);
+  const gpuVramGb = cleanNullableInt(raw.gpuVramGb, 1, 128);
+  const gpuSharedVramGb = cleanNullableInt(raw.gpuSharedVramGb, 1, 512);
+  const vbiosTgpW = cleanNullableInt(raw.vbiosTgpW, 5, 350);
+  if (cpuAvgW === undefined) errors.push('cpuAvgW out of range.');
+  if (cpuMaxW === undefined) errors.push('cpuMaxW out of range.');
+  if (cpuMedianGhz === undefined) errors.push('cpuMedianGhz out of range.');
+  if (cpuMaxGhz === undefined) errors.push('cpuMaxGhz out of range.');
+  if (gpuAvgW === undefined) errors.push('gpuAvgW out of range.');
+  if (gpuMaxW === undefined) errors.push('gpuMaxW out of range.');
+  if (gpuPkgW === undefined) errors.push('gpuPkgW out of range.');
+  if (gpuMedianMhz === undefined) errors.push('gpuMedianMhz out of range.');
+  if (gpuMaxMhz === undefined) errors.push('gpuMaxMhz out of range.');
+  if (gpuVramGb === undefined) errors.push('gpuVramGb out of range.');
+  if (gpuSharedVramGb === undefined) errors.push('gpuSharedVramGb out of range.');
+  if (vbiosTgpW === undefined) errors.push('vbiosTgpW out of range.');
+
+  const vramMb = cleanNullableInt(raw.vramMb ?? 0, 0, 65536);
+  const vramErrors = cleanNullableInt(raw.vramErrors ?? 0, 0, 1000000);
+  const gpuCoreOffsetMhz = cleanNullableInt(raw.gpuCoreOffsetMhz ?? 0, -1000, 1000);
+  const gpuMemOffsetMhz = cleanNullableInt(raw.gpuMemOffsetMhz ?? 0, -2000, 3000);
+  if (vramMb === undefined) errors.push('vramMb out of range.');
+  if (vramErrors === undefined) errors.push('vramErrors out of range.');
+  if (gpuCoreOffsetMhz === undefined) errors.push('gpuCoreOffsetMhz out of range.');
+  if (gpuMemOffsetMhz === undefined) errors.push('gpuMemOffsetMhz out of range.');
+
+  const ramMhz = cleanNullableInt(raw.ramMhz, 400, 20000);
+  const cpuEppPercent = cleanNullableInt(raw.cpuEppPercent, 0, 100);
+  const cpuMaxPercent = cleanNullableInt(raw.cpuMaxPercent, 1, 100);
+  const cpuMaxMhz = cleanNullableInt(raw.cpuMaxMhz, 0, 12000);
+  const gpuClockLimitMhz = cleanNullableInt(raw.gpuClockLimitMhz, 0, 5000);
+  const batteryDropPct = cleanNullableNumber(raw.batteryDropPct, 0, 100, 1);
+  const batteryDropWh = cleanNullableNumber(raw.batteryDropWh, 0, 250, 2);
+  if (ramMhz === undefined) errors.push('ramMhz out of range.');
+  if (cpuEppPercent === undefined) errors.push('cpuEppPercent out of range.');
+  if (cpuMaxPercent === undefined) errors.push('cpuMaxPercent out of range.');
+  if (cpuMaxMhz === undefined) errors.push('cpuMaxMhz out of range.');
+  if (gpuClockLimitMhz === undefined) errors.push('gpuClockLimitMhz out of range.');
+  if (batteryDropPct === undefined) errors.push('batteryDropPct out of range.');
+  if (batteryDropWh === undefined) errors.push('batteryDropWh out of range.');
+
+  // Reject any accidental PII leak patterns (Windows profile paths or email addresses).
+  const serializedForPiiCheck = JSON.stringify(raw);
+  if (/[A-Za-z]:\\Users\\[^\\"\s]+/i.test(serializedForPiiCheck)) {
+    errors.push('Payload appears to contain a user profile path — rejected for privacy.');
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  const batteryDesignWh = cleanNullableInt(raw.batteryDesignWh, 10, 200);
+  const vbsHvciRaw = cleanNullableString(raw.vbsHvci, 8);
+  const vbsHvci = vbsHvciRaw === 'On' || vbsHvciRaw === 'Off' ? vbsHvciRaw : null;
+  const onboardDgpu = gpuType === 'dGPU' ? null : cleanNullableString(raw.onboardDgpu, 120);
+  const onboardDgpuStateRaw = cleanNullableString(raw.onboardDgpuState, 16);
+  const onboardDgpuState = onboardDgpu && (onboardDgpuStateRaw === 'disabled' || onboardDgpuStateRaw === 'idle')
+    ? onboardDgpuStateRaw
+    : null;
+
+  const normalized = {
+    benchVersion,
+    appVersion,
+    laptopModel,
+    systemFamily: cleanString(raw.systemFamily ?? '', 100),
+    cpu,
+    cpuTopology: cleanNullableString(raw.cpuTopology, 32),
+    gpu,
+    gpuType,
+    gpuVramGb,
+    gpuSharedVramGb: gpuType === 'iGPU' ? gpuSharedVramGb : null,
+    ramGb,
+    ramType: cleanNullableString(raw.ramType, 32),
+    ramMhz,
+    ramChannels: cleanNullableString(raw.ramChannels, 32),
+    ramFormFactor: cleanNullableString(raw.ramFormFactor, 48),
+    displaySpec: cleanNullableString(raw.displaySpec, 80),
+    panelInfo: cleanNullableString(raw.panelInfo, 96),
+    supportedRefreshRates: cleanNullableString(raw.supportedRefreshRates, 64),
+    displayOutput: cleanNullableString(raw.displayOutput, 64),
+    ssdModel: cleanNullableString(raw.ssdModel, 100),
+    storageSummary: cleanNullableString(raw.storageSummary, 160),
+    osVersion: cleanNullableString(raw.osVersion, 80),
+    biosVersion: cleanNullableString(raw.biosVersion, 48),
+    batteryDesignWh: batteryDesignWh ?? null,
+    wifiAdapter: cleanNullableString(raw.wifiAdapter, 80),
+    vbsHvci,
+    gpuDriver: cleanNullableString(raw.gpuDriver, 48),
+    preset,
+    powerSource,
+    chargerPowerNote: cleanNullableString(raw.chargerPowerNote, 64),
+    batteryDropPct,
+    batteryDropWh,
+    biosMode: cleanNullableString(raw.biosMode, 48),
+    powerPlan: cleanNullableString(raw.powerPlan, 64),
+    igpuPowerMode: ['Power Saving', 'Balanced', 'Max Performance'].includes(cleanNullableString(raw.igpuPowerMode, 32))
+      ? cleanNullableString(raw.igpuPowerMode, 32)
+      : null,
+    cpuTurboMode: cleanNullableString(raw.cpuTurboMode, 48),
+    cpuEppPercent,
+    cpuMaxPercent,
+    cpuMaxMhz,
+    ocEnabled: Boolean(raw.ocEnabled),
+    gpuClockLimitMhz: gpuClockLimitMhz && gpuClockLimitMhz > 0 ? gpuClockLimitMhz : null,
+    gpuCoreOffsetMhz,
+    gpuMemOffsetMhz,
+    vbiosTgpW,
+    cpuSingleScore,
+    cpuMultiScore,
+    cpuScore,
+    gpuScore,
+    comboScore,
+    coolDownDropC,
+    coolingScore,
+    cpuStabilityPct,
+    gpuStabilityPct,
+    cpuPeakC,
+    cpuMedianC,
+    gpuPeakC,
+    gpuMedianC,
+    initialCpuC,
+    initialGpuC,
+    cpuAvgW,
+    cpuMaxW,
+    cpuMedianGhz,
+    cpuMaxGhz,
+    gpuAvgW,
+    gpuMaxW,
+    gpuPkgW: gpuType === 'iGPU' ? gpuPkgW : null,
+    onboardDgpu,
+    onboardDgpuState,
+    gpuMedianMhz,
+    gpuMaxMhz,
+    vramMb,
+    vramErrors,
+    tags: normalizeTags(raw.tags),
+  };
+
+  return { ok: true, entry: normalized };
+}
+
+/**
+ * Computes a short stable fingerprint of the canonical payload to prevent duplicate merges.
+ */
+export function computeEntryFingerprint(payload) {
+  const canonical = buildCanonicalPayload(payload);
+  return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 16);
+}
+
+/**
+ * CLI entrypoint used by .github/workflows/leaderboard-intake.yml
+ */
+function runCli() {
+  const mode = process.argv[2] || 'ingest';
+  if (mode !== 'ingest') {
+    console.error(`Unknown mode: ${mode}`);
+    process.exit(2);
+  }
+
+  const issueBody = process.env.ISSUE_BODY || '';
+  const issueNumber = Number.parseInt(process.env.ISSUE_NUMBER || '0', 10) || 0;
+  const issueAuthor = cleanString(process.env.ISSUE_AUTHOR || '', 48);
+  const issueUrl = cleanString(process.env.ISSUE_URL || '', 200);
+  const manualApproved = process.env.MANUAL_APPROVED === 'true';
+  const hmacKey = process.env.MAGIC_TRAY_LEADERBOARD_HMAC_KEY || '';
+  const dataPath = process.env.LEADERBOARD_DATA_PATH || path.join('leaderboard', 'data', 'entries.json');
+  const outputPath = process.env.RESULT_JSON_PATH || '';
+
+  const writeResult = (res) => {
+    const json = JSON.stringify(res, null, 2);
+    if (outputPath) {
+      fs.writeFileSync(outputPath, json, 'utf8');
+    } else {
+      console.log(json);
+    }
+  };
+
+  const rawJson = extractJsonFromIssueBody(issueBody);
+  if (!rawJson) {
+    writeResult({
+      decision: 'invalid',
+      verified: false,
+      sigStatus: 'missing',
+      errors: ['No valid JSON payload block found in the issue body.'],
+    });
+    return;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    writeResult({
+      decision: 'invalid',
+      verified: false,
+      sigStatus: 'missing',
+      errors: [`JSON parse error: ${err.message}`],
+    });
+    return;
+  }
+
+  const validation = validateSubmissionPayload(parsed);
+  if (!validation.ok) {
+    writeResult({
+      decision: 'invalid',
+      verified: false,
+      sigStatus: 'checked',
+      errors: validation.errors,
+    });
+    return;
+  }
+
+  // Verify signature strictly against the original parsed object so field tampering is caught.
+  const sigCheck = verifyHmacSignature(parsed, hmacKey);
+  if (sigCheck.status === 'mismatch' || sigCheck.status === 'malformed') {
+    writeResult({
+      decision: 'invalid',
+      verified: false,
+      sigStatus: sigCheck.status,
+      errors: ['Cryptographic signature (sig) does not match payload contents. Please submit unmodified JSON generated by an official MagicTray release.'],
+    });
+    return;
+  }
+
+  if (!sigCheck.verified && !manualApproved) {
+    writeResult({
+      decision: 'needs_review',
+      verified: false,
+      sigStatus: sigCheck.status,
+      errors: [],
+    });
+    return;
+  }
+
+  const fingerprint = computeEntryFingerprint(parsed);
+  const nowIso = new Date().toISOString();
+
+  let store = { schemaVersion: 1, updatedAt: nowIso, entries: [] };
+  if (fs.existsSync(dataPath)) {
+    try {
+      const existing = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+      if (existing && Array.isArray(existing.entries)) {
+        store = existing;
+      }
+    } catch {
+      // Fall back to fresh store only if empty/uninitialized.
+    }
+  }
+
+  const duplicate = store.entries.find(
+    (e) => e.fingerprint === fingerprint || (issueNumber > 0 && e.issueNumber === issueNumber)
+  );
+  if (duplicate) {
+    writeResult({
+      decision: 'duplicate',
+      verified: Boolean(duplicate.verified),
+      sigStatus: sigCheck.status,
+      entryId: duplicate.id,
+      errors: [],
+    });
+    return;
+  }
+
+  const record = {
+    id: `${issueNumber > 0 ? `gh-${issueNumber}-` : ''}${fingerprint.slice(0, 8)}`,
+    fingerprint,
+    submittedAt: nowIso,
+    issueNumber: issueNumber || null,
+    issueUrl: issueUrl || null,
+    submitter: issueAuthor || null,
+    verified: sigCheck.verified,
+    ...validation.entry,
+  };
+
+  store.entries.unshift(record);
+  if (store.entries.length > MAX_ENTRIES) {
+    store.entries = store.entries.slice(0, MAX_ENTRIES);
+  }
+  store.schemaVersion = 1;
+  store.updatedAt = nowIso;
+
+  fs.mkdirSync(path.dirname(dataPath), { recursive: true });
+  fs.writeFileSync(dataPath, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
+
+  writeResult({
+    decision: 'accepted',
+    verified: sigCheck.verified,
+    sigStatus: sigCheck.status,
+    entryId: record.id,
+    laptopModel: record.laptopModel,
+    gpuType: record.gpuType,
+    comboScore: record.comboScore,
+    cpuSingleScore: record.cpuSingleScore,
+    cpuMultiScore: record.cpuMultiScore,
+    gpuScore: record.gpuScore,
+    coolingScore: record.coolingScore,
+    errors: [],
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  runCli();
+}

@@ -114,6 +114,94 @@ internal static class AudioOutputSwitchService
         return string.Join(Environment.NewLine, lines);
     }
 
+    internal static IReadOnlyList<AudioOutputEndpoint> ListActiveRenderEndpoints(out string? defaultId)
+    {
+        defaultId = null;
+        CoreAudio.IMMDeviceEnumerator? enumerator = null;
+        IntPtr collectionPtr = IntPtr.Zero;
+        CoreAudio.IMMDeviceCollection? collection = null;
+        CoreAudio.IMMDevice? currentDefault = null;
+
+        try
+        {
+            enumerator = CoreAudio.CreateEnumerator();
+            if (CoreAudio.IsComSuccess(enumerator.GetDefaultAudioEndpoint(CoreAudio.DataFlowRender, CoreAudio.RoleConsole, out currentDefault))
+                && currentDefault is not null)
+            {
+                _ = currentDefault.GetId(out defaultId);
+            }
+
+            int hr = enumerator.EnumAudioEndpoints(CoreAudio.DataFlowRender, CoreAudio.DeviceStateActive, out collectionPtr);
+            if (!CoreAudio.IsComSuccess(hr) || collectionPtr == IntPtr.Zero)
+                return [];
+
+            collection = Marshal.GetObjectForIUnknown(collectionPtr) as CoreAudio.IMMDeviceCollection;
+            if (collection is null || !CoreAudio.IsComSuccess(collection.GetCount(out uint count)))
+                return [];
+
+            var list = new List<AudioOutputEndpoint>((int)count);
+            for (uint i = 0; i < count; i++)
+            {
+                CoreAudio.IMMDevice? dev = null;
+                try
+                {
+                    if (!CoreAudio.IsComSuccess(collection.Item(i, out dev)) || dev is null)
+                        continue;
+                    if (!CoreAudio.IsComSuccess(dev.GetId(out string? id)) || string.IsNullOrWhiteSpace(id))
+                        continue;
+                    string name = ReadEndpointFriendlyName(dev, id);
+                    list.Add(new AudioOutputEndpoint(id, name, InferEndpointKind(name)));
+                }
+                finally
+                {
+                    ReleaseCom(dev);
+                }
+            }
+
+            return list
+                .OrderBy(e => e.FriendlyName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(e => e.Id, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("ListActiveRenderEndpoints failed", ex);
+            return [];
+        }
+        finally
+        {
+            ReleaseCom(currentDefault);
+            ReleaseCom(collection);
+            if (collectionPtr != IntPtr.Zero)
+                Marshal.Release(collectionPtr);
+            ReleaseCom(enumerator);
+        }
+    }
+
+    internal static bool TrySetDefaultRenderById(string endpointId)
+    {
+        if (string.IsNullOrWhiteSpace(endpointId))
+            return false;
+        CoreAudio.IPolicyConfig? policy = null;
+        try
+        {
+            policy = CoreAudio.CreatePolicyConfig();
+            int c = policy.SetDefaultEndpoint(endpointId, CoreAudio.RoleConsole);
+            int m = policy.SetDefaultEndpoint(endpointId, CoreAudio.RoleMultimedia);
+            int cm = policy.SetDefaultEndpoint(endpointId, CoreAudio.RoleCommunications);
+            return CoreAudio.IsComSuccess(c) || CoreAudio.IsComSuccess(m) || CoreAudio.IsComSuccess(cm);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("TrySetDefaultRenderById failed", ex);
+            return false;
+        }
+        finally
+        {
+            ReleaseCom(policy);
+        }
+    }
+
     internal static AudioSwitchResult CycleDefaultOutput()
     {
         CoreAudio.IMMDeviceEnumerator? enumerator = null;
@@ -126,14 +214,14 @@ internal static class AudioOutputSwitchService
         {
             enumerator = CoreAudio.CreateEnumerator();
             string? currentId = null;
-            if (enumerator.GetDefaultAudioEndpoint(CoreAudio.DataFlowRender, CoreAudio.RoleConsole, out currentDefault) == 0
+            if (CoreAudio.IsComSuccess(enumerator.GetDefaultAudioEndpoint(CoreAudio.DataFlowRender, CoreAudio.RoleConsole, out currentDefault))
                 && currentDefault is not null)
             {
                 _ = currentDefault.GetId(out currentId);
             }
 
             int hr = enumerator.EnumAudioEndpoints(CoreAudio.DataFlowRender, CoreAudio.DeviceStateActive, out collectionPtr);
-            if (hr != 0 || collectionPtr == IntPtr.Zero)
+            if (!CoreAudio.IsComSuccess(hr) || collectionPtr == IntPtr.Zero)
             {
                 return new AudioSwitchResult(
                     AudioSwitchStatus.Failed,
@@ -161,10 +249,10 @@ internal static class AudioOutputSwitchService
                 CoreAudio.IMMDevice? dev = null;
                 try
                 {
-                    if (collection.Item(i, out dev) != 0 || dev is null)
+                    if (!CoreAudio.IsComSuccess(collection.Item(i, out dev)) || dev is null)
                         continue;
 
-                    if (dev.GetId(out string? id) != 0 || string.IsNullOrWhiteSpace(id))
+                    if (!CoreAudio.IsComSuccess(dev.GetId(out string? id)) || string.IsNullOrWhiteSpace(id))
                         continue;
 
                     string name = ReadEndpointFriendlyName(dev, id);
@@ -195,7 +283,7 @@ internal static class AudioOutputSwitchService
             int setConsole = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleConsole);
             int setMedia = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleMultimedia);
             int setComm = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleCommunications);
-            if (setConsole != 0 && setMedia != 0 && setComm != 0)
+            if (!CoreAudio.IsComSuccess(setConsole) && !CoreAudio.IsComSuccess(setMedia) && !CoreAudio.IsComSuccess(setComm))
             {
                 return new AudioSwitchResult(
                     AudioSwitchStatus.Failed,
@@ -235,7 +323,6 @@ internal static class AudioOutputSwitchService
         AudioOutputEndpoint? pendingTarget = null;
         IReadOnlyList<AudioOutputEndpoint> resultEndpoints;
         int nextIdx;
-        CancellationToken token;
         long gen;
 
         long now = Environment.TickCount64;
@@ -280,14 +367,14 @@ internal static class AudioOutputSwitchService
                 pendingTarget = sorted[pickedIdx];
             }
 
-            _applyDebounceCts?.Cancel();
-            _applyDebounceCts?.Dispose();
-            _applyDebounceCts = new CancellationTokenSource();
-            token = _applyDebounceCts.Token;
+            CancellationTokenSource cts;
+            try { _applyDebounceCts?.Cancel(); } catch (ObjectDisposedException) { }
+            cts = new CancellationTokenSource();
+            _applyDebounceCts = cts;
             gen = ++_applyGeneration;
+            _ = ApplyTargetDebouncedAsync(pendingTarget, gen, cts, onError);
         }
 
-        _ = ApplyTargetDebouncedAsync(pendingTarget, gen, token, onError);
         return new AudioSwitchResult(AudioSwitchStatus.Switched, pendingTarget, resultEndpoints, nextIdx);
     }
 
@@ -303,14 +390,14 @@ internal static class AudioOutputSwitchService
         {
             enumerator = CoreAudio.CreateEnumerator();
             string? currentId = null;
-            if (enumerator.GetDefaultAudioEndpoint(CoreAudio.DataFlowRender, CoreAudio.RoleConsole, out currentDefault) == 0
+            if (CoreAudio.IsComSuccess(enumerator.GetDefaultAudioEndpoint(CoreAudio.DataFlowRender, CoreAudio.RoleConsole, out currentDefault))
                 && currentDefault is not null)
             {
                 _ = currentDefault.GetId(out currentId);
             }
 
             int hr = enumerator.EnumAudioEndpoints(CoreAudio.DataFlowRender, CoreAudio.DeviceStateActive, out collectionPtr);
-            if (hr != 0 || collectionPtr == IntPtr.Zero)
+            if (!CoreAudio.IsComSuccess(hr) || collectionPtr == IntPtr.Zero)
             {
                 return (
                     AudioSwitchStatus.Failed,
@@ -336,9 +423,9 @@ internal static class AudioOutputSwitchService
                 CoreAudio.IMMDevice? dev = null;
                 try
                 {
-                    if (collection.Item(i, out dev) != 0 || dev is null)
+                    if (!CoreAudio.IsComSuccess(collection.Item(i, out dev)) || dev is null)
                         continue;
-                    if (dev.GetId(out string? id) != 0 || string.IsNullOrWhiteSpace(id))
+                    if (!CoreAudio.IsComSuccess(dev.GetId(out string? id)) || string.IsNullOrWhiteSpace(id))
                         continue;
                     string name = ReadEndpointFriendlyName(dev, id);
                     list.Add(new AudioOutputEndpoint(id, name, InferEndpointKind(name)));
@@ -384,62 +471,69 @@ internal static class AudioOutputSwitchService
     private static async Task ApplyTargetDebouncedAsync(
         AudioOutputEndpoint target,
         long generation,
-        CancellationToken token,
+        CancellationTokenSource cts,
         Action<string>? onError)
     {
         try
         {
-            await Task.Delay(ApplyDebounceMs, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-
-        await ApplyGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (token.IsCancellationRequested || generation != Volatile.Read(ref _applyGeneration))
-                return;
-
-            CoreAudio.IPolicyConfig? policy = null;
+            CancellationToken token = cts.Token;
             try
             {
-                policy = CoreAudio.CreatePolicyConfig();
-                int setConsole = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleConsole);
-                int setMedia = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleMultimedia);
-                int setComm = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleCommunications);
-                if (setConsole != 0 && setMedia != 0 && setComm != 0)
-                {
-                    onError?.Invoke($"PolicyConfig failed (0x{setConsole:X8})");
-                }
-                else
-                {
-                    AppLog.Info($"AudioOutput: switched to '{target.FriendlyName}' [{target.Kind}]");
-                }
+                await Task.Delay(ApplyDebounceMs, token).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (OperationCanceledException)
             {
-                AppLog.Error("Audio output fast apply failed", ex);
-                onError?.Invoke(L.T("Ошибка переключения аудиовыхода.", "Audio output switch error.", "切换音频输出时出错。"));
+                return;
+            }
+
+            await ApplyGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (token.IsCancellationRequested || generation != Volatile.Read(ref _applyGeneration))
+                    return;
+
+                CoreAudio.IPolicyConfig? policy = null;
+                try
+                {
+                    policy = CoreAudio.CreatePolicyConfig();
+                    int setConsole = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleConsole);
+                    int setMedia = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleMultimedia);
+                    int setComm = policy.SetDefaultEndpoint(target.Id, CoreAudio.RoleCommunications);
+                    if (!CoreAudio.IsComSuccess(setConsole) && !CoreAudio.IsComSuccess(setMedia) && !CoreAudio.IsComSuccess(setComm))
+                    {
+                        onError?.Invoke($"PolicyConfig failed (0x{setConsole:X8})");
+                    }
+                    else
+                    {
+                        AppLog.Info($"AudioOutput: switched to '{target.FriendlyName}' [{target.Kind}]");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Error("Audio output fast apply failed", ex);
+                    onError?.Invoke(L.T("Ошибка переключения аудиовыхода.", "Audio output switch error.", "切换音频输出时出错。"));
+                }
+                finally
+                {
+                    ReleaseCom(policy);
+                }
             }
             finally
             {
-                ReleaseCom(policy);
+                ApplyGate.Release();
             }
         }
         finally
         {
             lock (SessionGate)
             {
-                if (generation == _applyGeneration)
+                if (ReferenceEquals(_applyDebounceCts, cts))
                 {
-                    _applyDebounceCts?.Dispose();
                     _applyDebounceCts = null;
                     _sessionLastTick = Environment.TickCount64;
                 }
             }
-            ApplyGate.Release();
+            cts.Dispose();
         }
     }
 
@@ -449,7 +543,7 @@ internal static class AudioOutputSwitchService
         CoreAudio.IPropertyStore? store = null;
         try
         {
-            if (dev.OpenPropertyStore(CoreAudio.StgmRead, out storePtr) != 0 || storePtr == IntPtr.Zero)
+            if (!CoreAudio.IsComSuccess(dev.OpenPropertyStore(CoreAudio.StgmRead, out storePtr)) || storePtr == IntPtr.Zero)
                 return fallbackId;
 
             store = Marshal.GetObjectForIUnknown(storePtr) as CoreAudio.IPropertyStore;
@@ -483,7 +577,7 @@ internal static class AudioOutputSwitchService
         CoreAudio.PROPVARIANT pv = default;
         try
         {
-            if (store.GetValue(ref key, out pv) == 0)
+            if (CoreAudio.IsComSuccess(store.GetValue(ref key, out pv)))
                 return pv.ReadUnicodeString();
         }
         finally

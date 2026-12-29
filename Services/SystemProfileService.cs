@@ -102,6 +102,7 @@ internal sealed class SystemProfileService : IDisposable
         public bool AppliedGpuOc { get; set; }
         public bool AppliedFpsCap { get; set; }
         public uint? PreviousGlobalFpsCap { get; set; }
+        public int ActiveSlot { get; set; } = -1;
     }
 
     private static readonly HashSet<string> ProtectedProcessNames = new(StringComparer.OrdinalIgnoreCase)
@@ -110,7 +111,10 @@ internal sealed class SystemProfileService : IDisposable
         "system", "wininit", "taskmgr", "MagicTray"
     };
 
-    private static string AppDataDir => AppPaths.DataDir;
+    internal static string? DataDirOverrideForTest { get; set; }
+    internal static Func<long>? CurrentBootMinuteUtcOverrideForTest { get; set; }
+
+    private static string AppDataDir => DataDirOverrideForTest ?? AppPaths.DataDir;
 
     internal static string ConfigPath => Path.Combine(AppDataDir, "system_profiles.json");
     private static string BaselinePath => Path.Combine(AppDataDir, "session_profile_baseline.json");
@@ -133,6 +137,9 @@ internal sealed class SystemProfileService : IDisposable
     private readonly Lock _powerDebounceLock = new();
     private System.Windows.Forms.Timer? _scheduleTimer;
     private int _deferredAutoTriggerSlot = -1;
+    private int _pendingGpuTuningRestore;
+    private int _gpuTuningRestoreInFlight;
+    private int _cpuReassertGeneration;
     private bool _disposed;
     private bool _isManagerDialogOpen;
 
@@ -156,6 +163,270 @@ internal sealed class SystemProfileService : IDisposable
             return slotIndex >= 0 && slotIndex < _profiles.Count ? CloneProfile(_profiles[slotIndex]) : null;
     }
 
+    private static bool ProfileControlsCpu(SystemProfile p)
+        => p.CpuTurboMode.HasValue || p.CpuMaxFreqMhz > 0 || p.CpuEppPercent >= 0 || p.CpuMaxThrottlePercent > 0;
+
+    private static void ApplyProfileCpuSettings(SystemProfile p)
+    {
+        var turbo = p.CpuTurboMode ?? GpuController.TurboBoostMode;
+        uint freq = p.CpuMaxFreqMhz > 0 ? (uint)p.CpuMaxFreqMhz : 0u;
+        uint epp = p.CpuEppPercent >= 0 ? (uint)p.CpuEppPercent : 50u;
+        uint throttle = p.CpuMaxThrottlePercent > 0 ? (uint)p.CpuMaxThrottlePercent : 100u;
+        bool passiveCooling = p.CpuEppPercent >= 70
+            || p.CpuTurboMode == GpuController.CpuTurboMode.Disabled
+            || (turbo == GpuController.CpuTurboMode.Efficient && p.CpuMaxFreqMhz is > 0 and <= 2800);
+        GpuController.ApplyTemporaryCpuProfile(turbo, freq, epp, throttle, passiveCooling);
+    }
+
+    internal static bool ShouldReassertProfileCpuSettings(SystemProfile profile, GpuController.CpuPowerAuditState audit)
+    {
+        if (!ProfileControlsCpu(profile))
+            return false;
+        if (profile.CpuMaxFreqMhz > 0)
+        {
+            int actualFreq = audit.MaxFreqMhz.GetValueOrDefault();
+            if (actualFreq != profile.CpuMaxFreqMhz)
+                return true;
+        }
+        if (profile.CpuEppPercent >= 0 && audit.PerfEppPercent.HasValue)
+        {
+            int expectedEpp = Math.Clamp(profile.CpuEppPercent, 0, 100);
+            if (audit.PerfEppPercent.Value != expectedEpp)
+                return true;
+        }
+        return false;
+    }
+
+    private void ScheduleCpuPowerReassert(int slotIndex, SystemProfile profile)
+    {
+        if (!ProfileControlsCpu(profile) || (profile.CpuMaxFreqMhz <= 0 && profile.CpuEppPercent < 0))
+            return;
+
+        int gen = Interlocked.Increment(ref _cpuReassertGeneration);
+        var snapshot = CloneProfile(profile);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(600).ConfigureAwait(false);
+                if (_disposed || Volatile.Read(ref _cpuReassertGeneration) != gen)
+                    return;
+                if (_activeSlot != slotIndex || BenchmarkGuard.IsActive)
+                    return;
+                bool onAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+                var audit = GpuController.ReadCpuPowerAuditState(onAc);
+                if (!ShouldReassertProfileCpuSettings(snapshot, audit))
+                    return;
+
+                ApplyProfileCpuSettings(snapshot);
+                AppLog.Info($"Reasserted profile '{snapshot.Name}' CPU limits after OEM overlay reset (freq={snapshot.CpuMaxFreqMhz} MHz, epp={snapshot.CpuEppPercent}%).");
+            }
+            catch { }
+        });
+    }
+
+    private static void PrimeSessionOverridesFromProfile(SystemProfile p)
+    {
+        GpuController.CpuTurboMode? turbo = ProfileControlsCpu(p) ? (p.CpuTurboMode ?? GpuController.TurboBoostMode) : null;
+        int? maxFreq = ProfileControlsCpu(p) && p.CpuMaxFreqMhz > 0 ? p.CpuMaxFreqMhz : null;
+        GpuController.SetSessionOverrides(turbo, maxFreq, p.IgpuMode);
+    }
+
+    private void ClearActiveSlotState()
+    {
+        _activeSlot = -1;
+        _activeProfileFullName = null;
+        _activeProfileShortName = null;
+        GpuController.ClearSessionOverrides();
+    }
+
+    /// <summary>
+    /// Синхронизирует аппаратные параметры питания/CPU/iGPU на старте:
+    /// если в этой же сессии Windows восстановлен ActiveSlot — повторно применяет его CPU/iGPU
+    /// без пробуждения спящей dGPU, без UAC и без уведомлений; иначе применяет базовую политику.
+    /// </summary>
+    internal void SyncStartupPowerState()
+    {
+        int slot = _activeSlot;
+        SystemProfile? profile = slot >= 0 ? GetProfileSlotSnapshot(slot) : null;
+        if (profile is null)
+        {
+            GpuController.ApplyTurboBoostPolicy();
+            return;
+        }
+
+        // #99: Apply iGPU/Windows Power Overlay BEFORE CPU power settings so OEM overlay transitions do not wipe PROCFREQMAX/PERFEPP.
+        if (profile.IgpuMode.HasValue)
+            GpuController.ApplyIntegratedGpuPowerMode(profile.IgpuMode.Value, persist: false);
+
+        if (ProfileControlsCpu(profile))
+        {
+            ApplyProfileCpuSettings(profile);
+            ScheduleCpuPowerReassert(slot, profile);
+        }
+        else
+        {
+            GpuController.ApplyTurboBoostPolicy();
+        }
+
+        ActiveStateChanged?.Invoke();
+    }
+
+    internal static bool HasProfileGpuOc(SystemProfile p)
+        => p.ApplyGpuOc && (p.GpuCoreOffsetMhz != 0 || p.GpuMemOffsetMhz != 0);
+
+    internal static bool HasProfileGpuClockOrOcTuning(SystemProfile p)
+        => HasProfileGpuOc(p) || p.GpuClockLimitMhz > 0;
+
+    internal static bool ShouldRestoreProfileGpuTuning(
+        bool featureEnabled,
+        bool safeModeAllowed,
+        bool hasDiscreteNvidiaGpu,
+        bool benchmarkActive,
+        bool autoBatterySaverActive,
+        bool profileAppliesGpuOc,
+        int coreOffsetMhz,
+        int memOffsetMhz,
+        int clockLimitMhz,
+        GpuController.DgpuPowerState dgpuState)
+    {
+        if (!featureEnabled || !safeModeAllowed || !hasDiscreteNvidiaGpu || benchmarkActive || autoBatterySaverActive)
+            return false;
+        bool hasOc = profileAppliesGpuOc && (coreOffsetMhz != 0 || memOffsetMhz != 0);
+        bool hasClockCap = clockLimitMhz > 0;
+        if (!hasOc && !hasClockCap)
+            return false;
+        // Strict D3cold non-wake: only restore when dGPU is already Active (D0).
+        return dgpuState == GpuController.DgpuPowerState.Active;
+    }
+
+    internal bool HasPendingProfileGpuTuningRestore => Volatile.Read(ref _pendingGpuTuningRestore) != 0;
+
+    internal void ClearPendingProfileGpuTuningRestore()
+        => Interlocked.Exchange(ref _pendingGpuTuningRestore, 0);
+
+    private SystemProfile? ResolveProfileForGpuTuningRestore()
+    {
+        int slot = _activeSlot;
+        if (slot < 0)
+            slot = HardwareSettings.LastProfileGpuTuningSlot;
+        if (slot < 0)
+            return null;
+        var p = GetProfileSlotSnapshot(slot);
+        if (p is null || !HasProfileGpuClockOrOcTuning(p))
+            return null;
+        return p;
+    }
+
+    internal void ScheduleProfileGpuTuningRestore(bool autoBatterySaverActive)
+    {
+        if (!HardwareSettings.ExperimentalRestoreProfileGpuTuning
+            || !SafeModePolicy.IsFeatureAllowed(SafeModeFeature.RestoreProfileGpuTuning)
+            || !HardwareCapabilities.Current.HasDiscreteNvidiaGpu)
+        {
+            Interlocked.Exchange(ref _pendingGpuTuningRestore, 0);
+            return;
+        }
+
+        var profile = ResolveProfileForGpuTuningRestore();
+        if (profile is null)
+        {
+            Interlocked.Exchange(ref _pendingGpuTuningRestore, 0);
+            return;
+        }
+
+        if (BenchmarkGuard.IsActive || autoBatterySaverActive)
+        {
+            Interlocked.Exchange(ref _pendingGpuTuningRestore, 1);
+            return;
+        }
+
+        var dgpuState = GpuController.GetDgpuPowerState();
+        if (!ShouldRestoreProfileGpuTuning(
+                featureEnabled: true,
+                safeModeAllowed: true,
+                hasDiscreteNvidiaGpu: true,
+                benchmarkActive: false,
+                autoBatterySaverActive: false,
+                profileAppliesGpuOc: profile.ApplyGpuOc,
+                coreOffsetMhz: profile.GpuCoreOffsetMhz,
+                memOffsetMhz: profile.GpuMemOffsetMhz,
+                clockLimitMhz: profile.GpuClockLimitMhz,
+                dgpuState: dgpuState))
+        {
+            // Keep deferred until dGPU wakes naturally — NEVER wake a D3cold sleeping dGPU.
+            Interlocked.Exchange(ref _pendingGpuTuningRestore, 1);
+            return;
+        }
+
+        TriggerQuietProfileGpuTuningRestore(profile);
+    }
+
+    internal void TryRestorePendingProfileGpuTuningOnDgpuWake(bool autoBatterySaverActive)
+    {
+        if (Volatile.Read(ref _pendingGpuTuningRestore) == 0)
+            return;
+        ScheduleProfileGpuTuningRestore(autoBatterySaverActive);
+    }
+
+    private void TriggerQuietProfileGpuTuningRestore(SystemProfile profile)
+    {
+        if (Interlocked.CompareExchange(ref _gpuTuningRestoreInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (BenchmarkGuard.IsActive || !SafeModePolicy.IsFeatureAllowed(SafeModeFeature.RestoreProfileGpuTuning))
+                    return;
+                if (GpuController.GetDgpuPowerState(bypassCache: true) != GpuController.DgpuPowerState.Active)
+                {
+                    Interlocked.Exchange(ref _pendingGpuTuningRestore, 1);
+                    return;
+                }
+
+                bool anyApplied = false;
+                if (HasProfileGpuOc(profile))
+                {
+                    bool ocOk = await PrivilegedHardware.TryRunGpuOcTaskAsync(profile.GpuCoreOffsetMhz, profile.GpuMemOffsetMhz, Elevation.Never).ConfigureAwait(false);
+                    if (!ocOk && ExtendedTools.IsAdmin())
+                        ocOk = GpuOverclockController.TrySetOffsetsDirect(profile.GpuCoreOffsetMhz, profile.GpuMemOffsetMhz, out _);
+                    if (ocOk)
+                    {
+                        GpuOverclockController.ClearPendingOcResetOnWake();
+                        GpuOverclockController.UpdateCachedOffsets(profile.GpuCoreOffsetMhz, profile.GpuMemOffsetMhz);
+                        anyApplied = true;
+                    }
+                }
+                if (profile.GpuClockLimitMhz > 0)
+                {
+                    bool limOk = await PrivilegedHardware.TryRunGpuClockLimitTaskAsync(profile.GpuClockLimitMhz, Elevation.Never).ConfigureAwait(false);
+                    if (!limOk && ExtendedTools.IsAdmin())
+                        limOk = GpuOverclockController.TrySetGpuClockLimitDirect(profile.GpuClockLimitMhz, out _);
+                    if (limOk)
+                    {
+                        GpuOverclockController.UpdateCachedClockLimit(profile.GpuClockLimitMhz);
+                        anyApplied = true;
+                    }
+                }
+                if (anyApplied)
+                {
+                    Interlocked.Exchange(ref _pendingGpuTuningRestore, 0);
+                    AppLog.Info($"Restored profile '{profile.Name}' dGPU tuning ({profile.GpuCoreOffsetMhz:+#;-#;0}/{profile.GpuMemOffsetMhz:+#;-#;0} MHz, cap={profile.GpuClockLimitMhz} MHz).");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Quiet profile dGPU tuning restore failed", ex);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _gpuTuningRestoreInFlight, 0);
+            }
+        });
+    }
+
     internal bool ReapplyActiveSlotQuiet()
     {
         int slot = _activeSlot;
@@ -169,6 +440,7 @@ internal sealed class SystemProfileService : IDisposable
     }
 
     internal event Action? ActiveStateChanged;
+    internal event Action? ManualProfileChanged;
 
     internal static bool ResolveScenariosEnabled(object? rawRegistryValue)
     {
@@ -184,22 +456,9 @@ internal sealed class SystemProfileService : IDisposable
         {
             if (SafeModeService.IsShiftSafeStartup)
                 return false;
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(SettingsRegPath);
-                return ResolveScenariosEnabled(key?.GetValue(ScenariosEnabledRegValue));
-            }
-            catch { return false; }
+            return ResolveScenariosEnabled(AppSettingsStore.GetValue(ScenariosEnabledRegValue));
         }
-        set
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(SettingsRegPath);
-                key?.SetValue(ScenariosEnabledRegValue, value ? 1 : 0, RegistryValueKind.DWord);
-            }
-            catch { }
-        }
+        set => AppSettingsStore.SetBool(ScenariosEnabledRegValue, value);
     }
 
     internal SystemProfileService(Action<string> notify, Action updateTrayIcon)
@@ -207,8 +466,8 @@ internal sealed class SystemProfileService : IDisposable
         _notify = notify;
         _updateTrayIcon = updateTrayIcon;
 
-        RestoreBaselineIfRebooted();
         ReloadFromDisk();
+        RestoreBaselineIfRebooted();
 
         // Unknown (-1) until the first startup/resume reconciliation so booting on battery triggers OnBattery scenarios.
         _appliedOnAc = -1;
@@ -698,6 +957,77 @@ internal sealed class SystemProfileService : IDisposable
         return defs.Select(p => (p.SlotIndex, p.Name)).ToList();
     }
 
+    internal sealed record AutoPowerProfileOverrides(
+        string? ProfileName,
+        bool ControlsDgpu,
+        bool ControlsRefreshRate,
+        bool ControlsDrr,
+        bool ControlsTurboBoost,
+        bool ControlsIgpu,
+        bool ControlsAdaptiveBrightness,
+        bool ControlsBrightness,
+        bool ControlsRemoteWork,
+        bool ControlsPowerMode = false)
+    {
+        internal static readonly AutoPowerProfileOverrides None = new(null, false, false, false, false, false, false, false, false, false);
+        internal bool HasAny =>
+            ControlsDgpu
+            || ControlsRefreshRate
+            || ControlsDrr
+            || ControlsTurboBoost
+            || ControlsIgpu
+            || ControlsAdaptiveBrightness
+            || ControlsBrightness
+            || ControlsRemoteWork;
+    }
+
+    internal static SystemProfile? GetProfileSnapshotForUi(int slotIndex)
+    {
+        if (slotIndex is < 0 or >= MaxSlots)
+            return null;
+
+        try
+        {
+            string? rawJson = AtomicFileWriter.ReadAllTextWithBackupFallback(ConfigPath, static s => !string.IsNullOrWhiteSpace(s));
+            if (rawJson is not null)
+            {
+                var loaded = JsonSerializer.Deserialize<List<SystemProfile>>(rawJson);
+                if (loaded is { Count: > 0 })
+                    return loaded.FirstOrDefault(p => p.SlotIndex == slotIndex);
+            }
+        }
+        catch { }
+
+        return CreateHardwareDefaults(HardwareCapabilities.Current).FirstOrDefault(p => p.SlotIndex == slotIndex);
+    }
+
+    internal static AutoPowerProfileOverrides ComputeAutoPowerOverrides(SystemProfile? profile)
+    {
+        if (profile is null)
+            return AutoPowerProfileOverrides.None;
+
+        bool controlsTurbo = profile.CpuTurboMode.HasValue
+            || profile.CpuMaxFreqMhz > 0
+            || profile.CpuMaxThrottlePercent > 0
+            || profile.CpuEppPercent >= 0;
+        bool controlsHz = profile.RefreshRateHz != 0;
+        string name = string.IsNullOrWhiteSpace(profile.Name)
+            ? L.T($"Профиль #{profile.SlotIndex + 1}", $"Profile #{profile.SlotIndex + 1}", $"方案 #{profile.SlotIndex + 1}")
+            : profile.Name.Trim();
+
+        return new AutoPowerProfileOverrides(
+            ProfileName: name,
+            ControlsDgpu: profile.DgpuAction != ProfileDgpuAction.Unchanged,
+            ControlsRefreshRate: controlsHz,
+            ControlsDrr: controlsHz,
+            ControlsTurboBoost: controlsTurbo,
+            ControlsIgpu: profile.IgpuMode.HasValue,
+            ControlsAdaptiveBrightness: false,
+            ControlsBrightness: false,
+            ControlsRemoteWork: false,
+            ControlsPowerMode: profile.PowerMode != ProfilePowerMode.Unchanged);
+    }
+
     private void SaveToDisk()
     {
         try
@@ -715,6 +1045,8 @@ internal sealed class SystemProfileService : IDisposable
 
     private static long GetCurrentBootMinuteUtc()
     {
+        if (CurrentBootMinuteUtcOverrideForTest is { } ov)
+            return ov();
         var bootUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
         return new DateTimeOffset(bootUtc).ToUnixTimeSeconds() / 60;
     }
@@ -726,27 +1058,65 @@ internal sealed class SystemProfileService : IDisposable
     internal static bool IsFromPreviousBoot(long savedBootMinuteUtc, long currentBootMinuteUtc)
         => Math.Abs(currentBootMinuteUtc - savedBootMinuteUtc) >= 2;
 
-    private void RestoreBaselineIfRebooted()
+    internal static bool TryResolveSameBootActiveSlot(
+        SessionBaseline? baseline,
+        long currentBootMinuteUtc,
+        int profileCount,
+        out int slotIndex)
+    {
+        slotIndex = -1;
+        if (baseline is null || IsFromPreviousBoot(baseline.BootMinuteUtc, currentBootMinuteUtc))
+            return false;
+        if (baseline.ActiveSlot < 0 || baseline.ActiveSlot >= profileCount)
+            return false;
+        slotIndex = baseline.ActiveSlot;
+        return true;
+    }
+
+    private void PersistBaselineActiveSlot(int slotIndex)
     {
         try
         {
             string? rawBaseline = AtomicFileWriter.ReadAllTextWithBackupFallback(BaselinePath, static s => !string.IsNullOrWhiteSpace(s));
             if (rawBaseline is null)
                 return;
+            var baseline = JsonSerializer.Deserialize<SessionBaseline>(rawBaseline);
+            if (baseline is null || baseline.ActiveSlot == slotIndex)
+                return;
+            baseline.ActiveSlot = slotIndex;
+            AtomicFileWriter.WriteAllTextAtomic(BaselinePath, JsonSerializer.Serialize(baseline));
+        }
+        catch { }
+    }
+
+    private void RestoreBaselineIfRebooted()
+    {
+        try
+        {
+            string? rawBaseline = AtomicFileWriter.ReadAllTextWithBackupFallback(BaselinePath, static s => !string.IsNullOrWhiteSpace(s));
+            if (rawBaseline is null)
+            {
+                ClearActiveSlotState();
+                return;
+            }
 
             var baseline = JsonSerializer.Deserialize<SessionBaseline>(rawBaseline);
             if (baseline is null)
             {
-                File.Delete(BaselinePath);
+                AtomicFileWriter.DeleteWithBackup(BaselinePath);
+                ClearActiveSlotState();
                 return;
             }
 
-            if (IsFromPreviousBoot(baseline.BootMinuteUtc, GetCurrentBootMinuteUtc()))
+            long currentBootMinuteUtc = GetCurrentBootMinuteUtc();
+            if (IsFromPreviousBoot(baseline.BootMinuteUtc, currentBootMinuteUtc))
             {
                 AppLog.Info("Reboot detected after temporary session profile; restoring baseline power/display settings.");
+                ClearActiveSlotState();
                 GpuController.ApplyTurboBoostPolicy();
                 GpuController.ResetBaselineProcessorPowerSettings();
                 GpuController.ApplyIntegratedGpuPowerMode(baseline.IgpuMode, persist: false);
+                GpuController.ClearSessionIgpuOverride();
                 if (baseline.RefreshRateHz > 0)
                     GpuController.SetDisplayRefreshRateExact(baseline.RefreshRateHz);
                 if (baseline.AppliedFpsCap
@@ -754,11 +1124,35 @@ internal sealed class SystemProfileService : IDisposable
                     && GpuController.IsDgpuEnabled()
                     && !GpuController.IsDgpuCurrentlySleeping())
                     GpuOverclockController.TrySetGlobalFpsCap(baseline.PreviousGlobalFpsCap ?? 0u, out _);
-                File.Delete(BaselinePath);
+                AtomicFileWriter.DeleteWithBackup(BaselinePath);
+                return;
+            }
+
+            if (SafeModeService.IsShiftSafeStartup)
+            {
+                ClearActiveSlotState();
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (TryResolveSameBootActiveSlot(baseline, currentBootMinuteUtc, _profiles.Count, out int restoredSlot))
+                {
+                    var p = _profiles[restoredSlot];
+                    _activeSlot = restoredSlot;
+                    _activeProfileFullName = p.Name;
+                    _activeProfileShortName = FormatShortProfileName(p.Name);
+                    PrimeSessionOverridesFromProfile(p);
+                }
+                else
+                {
+                    ClearActiveSlotState();
+                }
             }
         }
         catch (Exception ex)
         {
+            ClearActiveSlotState();
             AppLog.Error("Failed to check/restore session profile baseline", ex);
         }
     }
@@ -841,15 +1235,19 @@ internal sealed class SystemProfileService : IDisposable
 
     internal void ApplyProfileSlot(int slotIndex, string? triggerReason = null, bool isUnattendedAutoTrigger = false)
     {
-        if (isUnattendedAutoTrigger && IsAppProfileOverrideActive?.Invoke() == true)
+        if (isUnattendedAutoTrigger && (IsAppProfileOverrideActive?.Invoke() == true || BenchmarkGuard.IsActive))
         {
             Interlocked.Exchange(ref _deferredAutoTriggerSlot, slotIndex);
-            AppLog.Info($"SystemProfileService: deferred auto-trigger slot {slotIndex} ('{triggerReason}') while app profile is active.");
+            string guardReason = BenchmarkGuard.IsActive ? "benchmark active" : "app profile active";
+            AppLog.Info($"SystemProfileService: deferred auto-trigger slot {slotIndex} ('{triggerReason}') while {guardReason}.");
             return;
         }
 
         if (!isUnattendedAutoTrigger)
+        {
             Interlocked.Exchange(ref _deferredAutoTriggerSlot, -1);
+            ManualProfileChanged?.Invoke();
+        }
 
         SystemProfile? profile;
         lock (_gate)
@@ -864,9 +1262,10 @@ internal sealed class SystemProfileService : IDisposable
     internal void ResetActiveProfile()
     {
         Interlocked.Exchange(ref _deferredAutoTriggerSlot, -1);
-        _activeSlot = -1;
-        _activeProfileShortName = null;
-        _activeProfileFullName = null;
+        Interlocked.Exchange(ref _pendingGpuTuningRestore, 0);
+        HardwareSettings.LastProfileGpuTuningSlot = -1;
+        ClearActiveSlotState();
+        ManualProfileChanged?.Invoke();
         _ = Task.Run(async () =>
         {
             await _applyGate.WaitAsync().ConfigureAwait(false);
@@ -876,12 +1275,13 @@ internal sealed class SystemProfileService : IDisposable
                 if (File.Exists(BaselinePath))
                 {
                     baseline = JsonSerializer.Deserialize<SessionBaseline>(File.ReadAllText(BaselinePath));
-                    File.Delete(BaselinePath);
+                    AtomicFileWriter.DeleteWithBackup(BaselinePath);
                 }
 
                 GpuController.ApplyTurboBoostPolicy();
                 GpuController.ResetBaselineProcessorPowerSettings();
                 GpuController.ApplyIntegratedGpuPowerMode(baseline?.IgpuMode ?? GpuController.IgpuPowerMode, persist: false);
+                GpuController.ClearSessionIgpuOverride();
                 if (baseline is { RefreshRateHz: > 0 })
                     GpuController.SetDisplayRefreshRateExact(baseline.RefreshRateHz);
                 if (baseline is { AppliedFpsCap: true }
@@ -1094,8 +1494,14 @@ internal sealed class SystemProfileService : IDisposable
                     if (ok)
                     {
                         GpuController.InvalidateDgpuStateCache();
+                        TrayCommandPopup.NotifyDgpuStateSynced();
                         appliedParts.Add("dGPU ON");
                     }
+                }
+                else if (p.DgpuAction == ProfileDgpuAction.Disable && !GpuController.HasActiveIntegratedGpu())
+                {
+                    AppLog.Info($"SystemProfileService: dGPU disable skipped ({triggerReason}): no active integrated GPU.");
+                    _notify(GpuController.GetNoActiveIntegratedGpuReason());
                 }
                 else if (p.DgpuAction == ProfileDgpuAction.Disable && !GpuController.HasMonitorOnNvidia())
                 {
@@ -1135,6 +1541,7 @@ internal sealed class SystemProfileService : IDisposable
                             if (ok)
                             {
                                 GpuController.InvalidateDgpuStateCache();
+                                TrayCommandPopup.NotifyDgpuStateSynced();
                                 appliedParts.Add("dGPU OFF");
                             }
                         }
@@ -1142,25 +1549,19 @@ internal sealed class SystemProfileService : IDisposable
                 }
             }
 
-            // 3. Настройка CPU (временно, без перезаписи дефолта в реестре MagicTray)
-            if (p.CpuTurboMode.HasValue || p.CpuMaxFreqMhz > 0 || p.CpuEppPercent >= 0 || p.CpuMaxThrottlePercent > 0)
-            {
-                var turbo = p.CpuTurboMode ?? GpuController.TurboBoostMode;
-                uint freq = p.CpuMaxFreqMhz > 0 ? (uint)p.CpuMaxFreqMhz : 0u;
-                uint epp = p.CpuEppPercent >= 0 ? (uint)p.CpuEppPercent : 50u;
-                uint throttle = p.CpuMaxThrottlePercent > 0 ? (uint)p.CpuMaxThrottlePercent : 100u;
-                bool passiveCooling = p.CpuEppPercent >= 70
-                    || p.CpuTurboMode == GpuController.CpuTurboMode.Disabled
-                    || (turbo == GpuController.CpuTurboMode.Efficient && p.CpuMaxFreqMhz is > 0 and <= 2800);
-                GpuController.ApplyTemporaryCpuProfile(turbo, freq, epp, throttle, passiveCooling);
-                appliedParts.Add("CPU");
-            }
-
-            // 4. Встроенная графика iGPU (Intel / AMD, временно)
+            // 3. Встроенная графика iGPU и Windows Power Overlay — применяем ДО настроек CPU (#99),
+            // чтобы реакция Intel IPF / OEM-схемы на смену Power Overlay не обнулила PROCFREQMAX/PERFEPP.
             if (p.IgpuMode.HasValue)
             {
                 GpuController.ApplyIntegratedGpuPowerMode(p.IgpuMode.Value, persist: false);
                 appliedParts.Add("iGPU");
+            }
+
+            // 4. Настройка CPU (временно, без перезаписи дефолта в реестре MagicTray)
+            if (ProfileControlsCpu(p))
+            {
+                ApplyProfileCpuSettings(p);
+                appliedParts.Add("CPU");
             }
 
             // 4б. Безопасное подавление бесполезных фоновых триггеров GPU/iGPU в тихом режиме (с возвратом при сбросе)
@@ -1195,76 +1596,47 @@ internal sealed class SystemProfileService : IDisposable
                 await RestoreSuppressedServicesIfAnyAsync();
             }
 
-            // 5. Разгон NVIDIA GPU: в автосценарии не будим спящую видеокарту без необходимости.
-            if (ShouldApplyGpuOcOnProfile(
-                hw.HasDiscreteNvidiaGpu,
-                p.ApplyGpuOc,
-                p.DgpuAction,
-                GpuController.IsDgpuEnabled(bypassCache: true),
-                GpuController.IsDgpuCurrentlySleeping(),
-                isAuto))
+            // 5. Разгон (ApplyGpuOc) и потолок частоты/FPS NVIDIA GPU (#100: потолок частоты работает независимо от флага разгона,
+            // строго не будим спящую D3cold dGPU ради ограничения частоты — откладываем до естественного пробуждения).
+            bool deferGpuTuningUntilWake = false;
+            if (hw.HasDiscreteNvidiaGpu)
             {
-                bool ocOk = await PrivilegedHardware.TryRunGpuOcTaskAsync(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz, Elevation.Never);
-                if (!ocOk && ExtendedTools.IsAdmin())
-                    ocOk = GpuOverclockController.TrySetOffsetsDirect(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz, out _);
-                if (!ocOk && !isAuto)
-                    ocOk = GpuOverclockController.TrySetOffsetsWithElevation(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz, out _);
-                if (ocOk)
+                bool dgpuOn = GpuController.IsDgpuEnabled(bypassCache: true);
+                bool dgpuSleeping = dgpuOn && GpuController.IsDgpuCurrentlySleeping();
+
+                // 5a. Смещения разгона (+Core / +Mem): управляются флагом ApplyGpuOc.
+                if (ShouldApplyGpuOcOnProfile(
+                    hw.HasDiscreteNvidiaGpu,
+                    p.ApplyGpuOc,
+                    p.DgpuAction,
+                    dgpuOn,
+                    dgpuSleeping,
+                    isAuto))
                 {
-                    GpuOverclockController.ClearPendingOcResetOnWake();
-                    GpuOverclockController.UpdateCachedOffsets(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz);
-                    appliedParts.Add(L.T(
-                        $"Разгон +{p.GpuCoreOffsetMhz}/+{p.GpuMemOffsetMhz} МГц",
-                        $"OC +{p.GpuCoreOffsetMhz}/+{p.GpuMemOffsetMhz} MHz",
-                        $"超频 +{p.GpuCoreOffsetMhz}/+{p.GpuMemOffsetMhz} MHz"));
-                }
-                if (p.GpuFpsCap > 0 && !GpuController.IsDgpuCurrentlySleeping())
-                    GpuOverclockController.TrySetGlobalFpsCap((uint)p.GpuFpsCap, out _);
-                else if (p.GpuFpsCap <= 0)
-                    RestoreBaselineFpsCapIfApplied();
-                if (p.GpuClockLimitMhz > 0)
-                {
-                    bool limOk = await PrivilegedHardware.TryRunGpuClockLimitTaskAsync(p.GpuClockLimitMhz, Elevation.Never);
-                    if (!limOk && ExtendedTools.IsAdmin())
-                        limOk = GpuOverclockController.TrySetGpuClockLimitDirect(p.GpuClockLimitMhz, out _);
-                    if (!limOk && !isAuto)
-                        limOk = GpuOverclockController.TrySetGpuClockLimitWithElevation(p.GpuClockLimitMhz, out _);
-                    if (limOk)
+                    bool ocOk = await PrivilegedHardware.TryRunGpuOcTaskAsync(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz, Elevation.Never);
+                    if (!ocOk && ExtendedTools.IsAdmin())
+                        ocOk = GpuOverclockController.TrySetOffsetsDirect(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz, out _);
+                    if (!ocOk && !isAuto)
+                        ocOk = GpuOverclockController.TrySetOffsetsWithElevation(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz, out _);
+                    if (ocOk)
                     {
-                        GpuOverclockController.UpdateCachedClockLimit(p.GpuClockLimitMhz);
-                        appliedParts.Add($"≤{p.GpuClockLimitMhz} MHz");
+                        GpuOverclockController.ClearPendingOcResetOnWake();
+                        GpuOverclockController.UpdateCachedOffsets(p.GpuCoreOffsetMhz, p.GpuMemOffsetMhz);
+                        appliedParts.Add(L.T(
+                            $"Разгон +{p.GpuCoreOffsetMhz}/+{p.GpuMemOffsetMhz} МГц",
+                            $"OC +{p.GpuCoreOffsetMhz}/+{p.GpuMemOffsetMhz} MHz",
+                            $"超频 +{p.GpuCoreOffsetMhz}/+{p.GpuMemOffsetMhz} MHz"));
                     }
                 }
-                else if (GpuOverclockController.LastKnownClockLimitMhz > 0 || GpuOverclockController.PendingClockLimitResetOnWake)
+                else if (ShouldResetGpuOcOnProfile(
+                    hw.HasDiscreteNvidiaGpu,
+                    p.ApplyGpuOc,
+                    GpuOverclockController.LastKnownCoreMhz,
+                    GpuOverclockController.LastKnownMemMhz,
+                    currentClockLimitMhz: 0)
+                    || (!p.ApplyGpuOc && GpuOverclockController.PendingOcResetOnWake))
                 {
-                    if (!GpuController.IsDgpuCurrentlySleeping())
-                    {
-                        bool limResetOk = await PrivilegedHardware.TryRunGpuClockLimitTaskAsync(0, Elevation.Never)
-                            || (ExtendedTools.IsAdmin() && GpuOverclockController.TrySetGpuClockLimitDirect(0, out _));
-                        if (limResetOk)
-                            GpuOverclockController.UpdateCachedClockLimit(0);
-                    }
-                    else
-                    {
-                        GpuOverclockController.MarkPendingClockLimitResetOnWake();
-                        GpuOverclockController.UpdateCachedClockLimit(0);
-                    }
-                }
-            }
-            else if (ShouldResetGpuOcOnProfile(
-                hw.HasDiscreteNvidiaGpu,
-                p.ApplyGpuOc,
-                GpuOverclockController.LastKnownCoreMhz,
-                GpuOverclockController.LastKnownMemMhz,
-                GpuOverclockController.LastKnownClockLimitMhz)
-                || (hw.HasDiscreteNvidiaGpu && !p.ApplyGpuOc && (GpuOverclockController.PendingOcResetOnWake || GpuOverclockController.PendingClockLimitResetOnWake)))
-            {
-                bool dgpuOn = GpuController.IsDgpuEnabled();
-                if (dgpuOn && !GpuController.IsDgpuCurrentlySleeping())
-                {
-                    if (GpuOverclockController.LastKnownCoreMhz != 0
-                        || GpuOverclockController.LastKnownMemMhz != 0
-                        || GpuOverclockController.PendingOcResetOnWake)
+                    if (dgpuOn && !dgpuSleeping)
                     {
                         bool resetOk = await PrivilegedHardware.TryRunGpuOcTaskAsync(0, 0, Elevation.Never);
                         if (!resetOk && ExtendedTools.IsAdmin())
@@ -1278,40 +1650,72 @@ internal sealed class SystemProfileService : IDisposable
                             appliedParts.Add(L.T("Разгон сброшен (0/0)", "OC reset (0/0)", "已重置超频 (0/0)"));
                         }
                     }
-                    if (GpuOverclockController.LastKnownClockLimitMhz > 0 || GpuOverclockController.PendingClockLimitResetOnWake)
-                    {
-                        bool resetLimOk = await PrivilegedHardware.TryRunGpuClockLimitTaskAsync(0, Elevation.Never)
-                            || (ExtendedTools.IsAdmin() && GpuOverclockController.TrySetGpuClockLimitDirect(0, out _));
-                        if (resetLimOk)
-                            GpuOverclockController.UpdateCachedClockLimit(0);
-                    }
-                }
-                else if (dgpuOn)
-                {
-                    // dGPU спит в D3cold: не будим сейчас, но планируем обнуление частот при следующем выходе в D0.
-                    if (GpuOverclockController.LastKnownCoreMhz != 0 || GpuOverclockController.LastKnownMemMhz != 0 || GpuOverclockController.PendingOcResetOnWake)
+                    else if (dgpuOn)
                     {
                         GpuOverclockController.MarkPendingOcResetOnWake();
                         GpuOverclockController.UpdateCachedOffsets(0, 0);
                     }
-                    if (GpuOverclockController.LastKnownClockLimitMhz > 0 || GpuOverclockController.PendingClockLimitResetOnWake)
+                    else
+                    {
+                        GpuOverclockController.ClearPendingOcResetOnWake();
+                        GpuOverclockController.ClearCachedOffsets();
+                    }
+                }
+
+                // 5b. Потолок частоты ядра GPU (GpuClockLimitMhz): независим от ApplyGpuOc (#100).
+                if (p.DgpuAction != ProfileDgpuAction.Disable && p.GpuClockLimitMhz > 0)
+                {
+                    if (dgpuOn && !dgpuSleeping)
+                    {
+                        bool limOk = await PrivilegedHardware.TryRunGpuClockLimitTaskAsync(p.GpuClockLimitMhz, Elevation.Never);
+                        if (!limOk && ExtendedTools.IsAdmin())
+                            limOk = GpuOverclockController.TrySetGpuClockLimitDirect(p.GpuClockLimitMhz, out _);
+                        if (!limOk && !isAuto)
+                            limOk = GpuOverclockController.TrySetGpuClockLimitWithElevation(p.GpuClockLimitMhz, out _);
+                        if (limOk)
+                        {
+                            GpuOverclockController.ClearPendingClockLimitResetOnWake();
+                            GpuOverclockController.UpdateCachedClockLimit(p.GpuClockLimitMhz);
+                            appliedParts.Add($"GPU ≤{p.GpuClockLimitMhz} MHz");
+                        }
+                    }
+                    else if (dgpuOn && dgpuSleeping)
+                    {
+                        // Strict D3cold non-wake: defer clock cap until dGPU wakes naturally.
+                        deferGpuTuningUntilWake = true;
+                    }
+                }
+                else if (GpuOverclockController.LastKnownClockLimitMhz > 0 || GpuOverclockController.PendingClockLimitResetOnWake)
+                {
+                    if (dgpuOn && !dgpuSleeping)
+                    {
+                        bool resetLimOk = await PrivilegedHardware.TryRunGpuClockLimitTaskAsync(0, Elevation.Never)
+                            || (ExtendedTools.IsAdmin() && GpuOverclockController.TrySetGpuClockLimitDirect(0, out _));
+                        if (!resetLimOk && !isAuto)
+                            resetLimOk = GpuOverclockController.TrySetGpuClockLimitWithElevation(0, out _);
+                        if (resetLimOk)
+                        {
+                            GpuOverclockController.ClearPendingClockLimitResetOnWake();
+                            GpuOverclockController.UpdateCachedClockLimit(0);
+                        }
+                    }
+                    else if (dgpuOn)
                     {
                         GpuOverclockController.MarkPendingClockLimitResetOnWake();
                         GpuOverclockController.UpdateCachedClockLimit(0);
                     }
+                    else
+                    {
+                        GpuOverclockController.ClearPendingClockLimitResetOnWake();
+                        GpuOverclockController.UpdateCachedClockLimit(0);
+                    }
                 }
-                else
-                {
-                    // dGPU отключена: энергосброс сам обнулил разгон.
-                    GpuOverclockController.ClearPendingOcResetOnWake();
-                    GpuOverclockController.ClearPendingClockLimitResetOnWake();
-                    GpuOverclockController.ClearCachedOffsets();
-                }
-                RestoreBaselineFpsCapIfApplied();
-            }
-            else if (!p.ApplyGpuOc || p.GpuFpsCap == 0)
-            {
-                RestoreBaselineFpsCapIfApplied();
+
+                // 5c. Лимит FPS GPU (GpuFpsCap): независим от ApplyGpuOc.
+                if (p.DgpuAction != ProfileDgpuAction.Disable && p.GpuFpsCap > 0 && dgpuOn && !dgpuSleeping)
+                    GpuOverclockController.TrySetGlobalFpsCap((uint)p.GpuFpsCap, out _);
+                else if (p.GpuFpsCap <= 0 || p.DgpuAction == ProfileDgpuAction.Disable)
+                    RestoreBaselineFpsCapIfApplied();
             }
 
             // 6. Частота обновления экрана (Гц)
@@ -1341,6 +1745,12 @@ internal sealed class SystemProfileService : IDisposable
             _activeSlot = p.SlotIndex;
             _activeProfileFullName = p.Name;
             _activeProfileShortName = FormatShortProfileName(p.Name);
+            Interlocked.Exchange(ref _pendingGpuTuningRestore, deferGpuTuningUntilWake ? 1 : 0);
+            HardwareSettings.LastProfileGpuTuningSlot = HasProfileGpuClockOrOcTuning(p)
+                ? p.SlotIndex
+                : -1;
+            PersistBaselineActiveSlot(p.SlotIndex);
+            ScheduleCpuPowerReassert(p.SlotIndex, p);
             _updateTrayIcon();
             ActiveStateChanged?.Invoke();
 
@@ -1510,14 +1920,27 @@ internal sealed class SystemProfileService : IDisposable
                 : L.T("dGPU: Выкл.", "dGPU: Off", "独显：关"));
         }
 
-        if (hw.HasDiscreteNvidiaGpu && p.ApplyGpuOc && p.DgpuAction != ProfileDgpuAction.Disable)
+        if (hw.HasDiscreteNvidiaGpu && p.DgpuAction != ProfileDgpuAction.Disable)
         {
-            string fps = p.GpuFpsCap > 0 ? $", ≤{p.GpuFpsCap} FPS" : "";
-            string clk = p.GpuClockLimitMhz > 0 ? $", ≤{p.GpuClockLimitMhz} MHz" : "";
-            parts.Add(L.T(
-                $"Разгон GPU: {p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} МГц{fps}{clk}",
-                $"GPU OC: {p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} MHz{fps}{clk}",
-                $"显卡超频：{p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} MHz{fps}{clk}"));
+            if (p.ApplyGpuOc)
+            {
+                string fps = p.GpuFpsCap > 0 ? $", ≤{p.GpuFpsCap} FPS" : "";
+                string clk = p.GpuClockLimitMhz > 0 ? $", ≤{p.GpuClockLimitMhz} MHz" : "";
+                parts.Add(L.T(
+                    $"Разгон GPU: {p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} МГц{fps}{clk}",
+                    $"GPU OC: {p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} MHz{fps}{clk}",
+                    $"显卡超频：{p.GpuCoreOffsetMhz:+#;-#;0}/{p.GpuMemOffsetMhz:+#;-#;0} MHz{fps}{clk}"));
+            }
+            else if (p.GpuClockLimitMhz > 0 || p.GpuFpsCap > 0)
+            {
+                var lims = new List<string>(2);
+                if (p.GpuClockLimitMhz > 0) lims.Add($"≤{p.GpuClockLimitMhz} MHz");
+                if (p.GpuFpsCap > 0) lims.Add($"≤{p.GpuFpsCap} FPS");
+                parts.Add(L.T(
+                    $"Лимит GPU: {string.Join(", ", lims)}",
+                    $"GPU cap: {string.Join(", ", lims)}",
+                    $"显卡限制：{string.Join(", ", lims)}"));
+            }
         }
 
         if (p.RefreshRateHz == -1)
@@ -1567,22 +1990,77 @@ internal sealed class SystemProfileService : IDisposable
             || name.Equals("Gaming", StringComparison.OrdinalIgnoreCase)
             || name.Equals("游戏模式", StringComparison.OrdinalIgnoreCase))
         {
-            string gamingCapStr = GpuController.FormatGamingCapGhz((uint)ComputeGamingProfileMaxMhz(hw.HasDiscreteNvidiaGpu));
-            return hw.HasDiscreteNvidiaGpu
-                ? L.T(
-                    $"Зачем: отдаёт теплопакет видеокарте RTX (потолок CPU {gamingCapStr} ГГц убирает лишний нагрев и троттлинг + включает безопасный разгон GPU) ради более высокого и ровного FPS.",
-                    $"Why: frees shared thermal headroom for the RTX GPU ({gamingCapStr} GHz CPU cap prevents thermal throttling + enables safe GPU OC) for steadier, higher gaming FPS.",
-                    $"设计思路：限制 CPU 峰值在 {gamingCapStr} GHz 并开启安全显卡超频，把共享散热功耗让给独立显卡，换取更稳更高的游戏帧率。")
-                : L.T(
-                    $"Зачем: отдаёт теплопакет встроенной графике (потолок CPU {gamingCapStr} ГГц убирает лишний нагрев и троттлинг) ради более ровного FPS в играх.",
-                    $"Why: frees shared thermal headroom for the integrated GPU ({gamingCapStr} GHz CPU cap prevents throttling) for steadier gaming FPS.",
-                    $"设计思路：限制 CPU 峰值在 {gamingCapStr} GHz，把共享散热功耗留给核显，换取更稳的游戏帧率。");
+            string cpuPartRu;
+            string cpuPartEn;
+            string cpuPartZh;
+            if (p.CpuMaxFreqMhz > 0)
+            {
+                string capStr = GpuController.FormatGamingCapGhz((uint)p.CpuMaxFreqMhz);
+                cpuPartRu = $"потолок CPU {capStr} ГГц убирает лишний нагрев и троттлинг";
+                cpuPartEn = $"{capStr} GHz CPU cap prevents thermal throttling";
+                cpuPartZh = $"将 CPU 限制在 {capStr} GHz 以避免过热降频";
+            }
+            else if (p.CpuTurboMode == GpuController.CpuTurboMode.GamingCap)
+            {
+                string capStr = GpuController.CurrentGamingCapGhzLabel;
+                cpuPartRu = $"потолок CPU {capStr} ГГц убирает лишний нагрев и троттлинг";
+                cpuPartEn = $"{capStr} GHz CPU cap prevents thermal throttling";
+                cpuPartZh = $"将 CPU 限制在 {capStr} GHz 以避免过热降频";
+            }
+            else if (p.CpuTurboMode == GpuController.CpuTurboMode.Disabled)
+            {
+                cpuPartRu = "Turbo Boost CPU отключён ради минимального нагрева";
+                cpuPartEn = "CPU Turbo Boost disabled for minimal heat";
+                cpuPartZh = "关闭 CPU 睿频以降低发热";
+            }
+            else if (p.CpuTurboMode == GpuController.CpuTurboMode.Efficient)
+            {
+                cpuPartRu = "мягкий Turbo Boost CPU сглаживает пики нагрева";
+                cpuPartEn = "Efficient CPU Turbo Boost smooths heat spikes";
+                cpuPartZh = "CPU 高效睿频以平滑温度峰值";
+            }
+            else
+            {
+                cpuPartRu = "полный Turbo Boost CPU без потолка частоты";
+                cpuPartEn = "full CPU Turbo Boost without a clock cap";
+                cpuPartZh = "CPU 全速睿频无频率上限";
+            }
+
+            bool hasActiveGpuTuning = hw.HasDiscreteNvidiaGpu
+                && p.DgpuAction != ProfileDgpuAction.Disable
+                && (HasProfileGpuOc(p) || p.GpuClockLimitMhz > 0 || p.GpuFpsCap > 0);
+
+            if (hw.HasDiscreteNvidiaGpu)
+            {
+                return hasActiveGpuTuning
+                    ? L.T(
+                        $"Зачем: отдаёт теплопакет видеокарте RTX ({cpuPartRu} + включён разгон/лимит GPU) ради более высокого и ровного FPS.",
+                        $"Why: frees shared thermal headroom for the RTX GPU ({cpuPartEn} + GPU tuning enabled) for steadier, higher gaming FPS.",
+                        $"设计思路：{cpuPartZh}并启用显卡调校，将共享散热功耗留给独立显卡以换取更稳更高的帧率。")
+                    : L.T(
+                        $"Зачем: игровой баланс для видеокарты RTX ({cpuPartRu}, разгон GPU не применяется) ради ровного FPS.",
+                        $"Why: gaming balance for the RTX GPU ({cpuPartEn}, GPU OC off) for steady gaming FPS.",
+                        $"设计思路：针对独立显卡的游戏平衡配置（{cpuPartZh}，未启用显卡超频），换取稳定帧率。");
+            }
+
+            return L.T(
+                $"Зачем: отдаёт теплопакет встроенной графике ({cpuPartRu}) ради более ровного FPS в играх.",
+                $"Why: frees shared thermal headroom for the integrated GPU ({cpuPartEn}) for steadier gaming FPS.",
+                $"设计思路：{cpuPartZh}，把共享散热功耗留给核显以换取更稳的游戏帧率。");
         }
 
         if (name.Equals("Максимум (Работа)", StringComparison.OrdinalIgnoreCase)
             || name.Equals("Maximum (Work)", StringComparison.OrdinalIgnoreCase)
             || name.Equals("高性能办公", StringComparison.OrdinalIgnoreCase))
         {
+            if (p.CpuMaxFreqMhz > 0)
+            {
+                string capStr = GpuController.FormatGamingCapGhz((uint)p.CpuMaxFreqMhz);
+                return L.T(
+                    $"Зачем: рабочий профиль с ручным потолком CPU {capStr} ГГц — стабильная скорость в тяжёлых задачах с контролем нагрева.",
+                    $"Why: work profile with custom {capStr} GHz CPU cap — steady speed under heavy workloads with controlled thermals.",
+                    $"设计思路：工作配置（自定义 CPU 上限 {capStr} GHz），在重负载下兼顾稳定速度与温控。");
+            }
             return L.T(
                 "Зачем: снимает потолок частоты CPU (полный Turbo Boost + EPP 0) без разгона GPU — максимум скорости для рендера, компиляции, архивов и процессорозависимых задач.",
                 "Why: removes the CPU clock cap (full Turbo Boost + EPP 0) without GPU OC — maximum CPU speed for rendering, compiling, and CPU-bound tasks.",
@@ -1676,39 +2154,50 @@ internal sealed class SystemProfileService : IDisposable
         CancellationTokenSource cts;
         lock (_powerDebounceLock)
         {
-            _powerDebounceCts?.Cancel();
-            _powerDebounceCts?.Dispose();
+            try { _powerDebounceCts?.Cancel(); } catch (ObjectDisposedException) { }
             cts = new CancellationTokenSource();
             _powerDebounceCts = cts;
         }
 
-        _ = DebouncedEvaluatePowerLineAsync(delayMs, cts.Token);
+        _ = DebouncedEvaluatePowerLineAsync(delayMs, cts);
     }
 
-    private async Task DebouncedEvaluatePowerLineAsync(int delayMs, CancellationToken token)
+    private async Task DebouncedEvaluatePowerLineAsync(int delayMs, CancellationTokenSource cts)
     {
         try
         {
-            await Task.Delay(Math.Max(0, delayMs), token).ConfigureAwait(false);
+            CancellationToken token = cts.Token;
+            try
+            {
+                await Task.Delay(Math.Max(0, delayMs), token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (_disposed || !ScenariosEnabled || token.IsCancellationRequested || !SessionContext.IsActiveConsoleSession())
+                return;
+
+            bool onAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+            _ = ReconcilePowerState(onAc);
         }
-        catch (OperationCanceledException)
+        finally
         {
-            return;
+            lock (_powerDebounceLock)
+            {
+                if (ReferenceEquals(_powerDebounceCts, cts))
+                    _powerDebounceCts = null;
+            }
+            cts.Dispose();
         }
-
-        if (_disposed || !ScenariosEnabled || token.IsCancellationRequested || !SessionContext.IsActiveConsoleSession())
-            return;
-
-        bool onAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
-        _ = ReconcilePowerState(onAc);
     }
 
     internal bool ReconcilePowerState(bool onAc)
     {
         lock (_powerDebounceLock)
         {
-            _powerDebounceCts?.Cancel();
-            _powerDebounceCts?.Dispose();
+            try { _powerDebounceCts?.Cancel(); } catch (ObjectDisposedException) { }
             _powerDebounceCts = null;
         }
 
@@ -1937,7 +2426,7 @@ internal sealed class SystemProfileService : IDisposable
             Margin = ThemePalette.ScalePadding(form, 0, 0, 0, 4)
         };
         topPanel.Controls.Add(lblTopDesc);
-        var tip = new ToolTip { AutoPopDelay = 12000, InitialDelay = 250 };
+        var tip = new ThemePalette.WrappedToolTip { AutoPopDelay = 12000, InitialDelay = 250 };
         form.Disposed += (_, _) => tip.Dispose();
         var cbScenariosGlobal = new CheckBox
         {
@@ -2715,8 +3204,7 @@ internal sealed class SystemProfileService : IDisposable
         _disposed = true;
         lock (_powerDebounceLock)
         {
-            _powerDebounceCts?.Cancel();
-            _powerDebounceCts?.Dispose();
+            try { _powerDebounceCts?.Cancel(); } catch (ObjectDisposedException) { }
             _powerDebounceCts = null;
         }
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
