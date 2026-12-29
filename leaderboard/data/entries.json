@@ -197,7 +197,7 @@
       "displaySpec": "3072x1920@165Hz",
       "panelInfo": "TMA2024 · 16.3\" · 3072x1920 · 8-bit · HDR",
       "supportedRefreshRates": "60 / 120 / 165 Hz",
-      "displayOutput": "External (dGPU)",
+      "displayOutput": "Internal (dGPU)",
       "ssdModel": "WD PC SN740 SDDPNQD-1T00-1036 (NVMe)",
       "storageSummary": "WD PC SN740 SDDPNQD-1T00-1036 1 TB (NVMe) + XG7000-1TB 2242 1 TB (NVMe)",
       "osVersion": "Windows 11 26H2",

@@ -217,13 +217,15 @@ jobs:
               ].join('\n');
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
             } else if (res.decision === 'duplicate') {
-              const body = [
-                `ℹ️ This exact benchmark result is already recorded on the leaderboard (\`${res.entryId}\`).`,
-                '',
-                `View live table: ${lbUrl}`,
-              ].join('\n');
-              await github.rest.issues.createComment({ owner, repo, issue_number, body });
-              await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: 'completed' });
+              if (!res.sameIssue) {
+                const body = [
+                  `ℹ️ This exact benchmark result is already recorded on the leaderboard (\`${res.entryId}\`).`,
+                  '',
+                  `View live table: ${lbUrl}`,
+                ].join('\n');
+                await github.rest.issues.createComment({ owner, repo, issue_number, body });
+                await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: 'completed' });
+              }
             } else if (res.decision === 'needs_review') {
               await removeLabelQuiet('invalid-submission');
               await addLabels(['leaderboard', 'needs-review']);

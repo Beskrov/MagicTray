@@ -763,6 +763,7 @@ function runCli() {
   if (duplicate) {
     writeResult({
       decision: 'duplicate',
+      sameIssue: issueNumber > 0 && duplicate.issueNumber === issueNumber,
       verified: Boolean(duplicate.verified),
       sigStatus: sigCheck.status,
       entryId: duplicate.id,
