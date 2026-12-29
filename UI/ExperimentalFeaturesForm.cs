@@ -509,7 +509,6 @@ internal sealed class ExperimentalFeaturesForm : Form
                 }
                 case "interface_system":
                     BuildWindowLayoutProtectionCard();
-                    BuildPortableUsbCard();
                     BuildDeckConstructorCard();
                     BuildVbsHvciCard();
                     BuildOfficeCard();
@@ -1981,27 +1980,6 @@ internal sealed class ExperimentalFeaturesForm : Form
             officeTip.Dispose();
         };
         flow.Controls.Add(lnkOfficeIso);
-    }
-
-    private void BuildPortableUsbCard()
-    {
-        var card = CreateFeatureCard(
-            L.T("Портативная версия (на флешку)", "Portable USB Copy", "便携版（写入 U 盘）"),
-            L.T("Готово: создаёт переносимую копию с очищенным конфигом (без следов и привязки к текущему ПК).", "Ready: creates a portable copy with a sanitized config (no personal data or hardware bindings).", "就绪：创建含脱敏配置的便携版（不含隐私数据与本机硬件绑定）。"),
-            "accent",
-            L.T("переносит язык, тему, стандартный стиль трея и безопасные общие настройки; вырезает BIOS/PowerModeMask, кэш Гц/.icc, разгон/ID dGPU, камеру/MFT, пути .exe, историю буфера, автозапуск и задачи Планировщика.", "copies language, theme, standard tray style, and safe options; strips BIOS/PowerModeMask, Hz/.icc caches, dGPU OC/ID, camera/MFT caches, .exe paths, clipboard history, startup, and scheduled tasks.", "仅迁移语言、主题、标准托盘样式与安全选项；自动剔除 BIOS/掩码、刷新率/.icc 缓存、显卡超频/ID、摄像头缓存、.exe 路径、剪贴板历史、自启与计划任务。"),
-            L.T("минимальный — существующие файлы на флешке не удаляются, перезаписывается только MagicTray.exe.", "minimal — existing drive files are untouched; only MagicTray.exe is updated.", "极低 — 不会删除目标文件夹中的其他文件，仅覆盖 MagicTray.exe。"));
-
-        var btn = new Button
-        {
-            Text = L.T("Создать портативную версию (на флешку)...", "Create portable version (USB)...", "创建便携版（写入 U 盘）..."),
-            Font = ThemePalette.SmallFont,
-            AutoSize = true,
-            Padding = ThemePalette.ScalePadding(this, 10, 3, 10, 3),
-            Margin = ThemePalette.ScalePadding(this, 0, 2, 0, 0)
-        };
-        btn.Click += (_, _) => PortableExportService.ShowCreatePortableInteractive(this, _notify);
-        card.Controls.Add(btn);
     }
 
     private void BuildDeckConstructorCard()

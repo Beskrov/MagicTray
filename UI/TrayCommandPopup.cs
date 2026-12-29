@@ -5734,6 +5734,11 @@ internal sealed class TrayCommandPopup : Form
             tip: L.T("Бэкап настроек приложения (.json), драйверов и калибровки (.zip), а также системное восстановление Windows.",
                 "Backup MagicTray settings (.json), drivers & color calibration (.zip), or Windows System Backup.",
                 "备份 MagicTray 设置 (.json)、驱动程序 (.zip) 与 Windows 系统备份。"));
+        AddTool($"📦 {L.T("Портативная на флешку...", "Portable USB copy...", "便携版（写入 U 盘）...")}",
+            () => RunModalChild(() => PortableExportService.ShowCreatePortableInteractive(SafeModalOwner, _notify), hideWhileOpen: false),
+            tip: L.T("Создаёт переносимую копию MagicTray на флешку с очищенными настройками (без следов в системе и с опцией автозапуска проверки ноутбука).",
+                "Creates a standalone portable MagicTray copy on a USB drive with sanitized settings (no host leftovers and optional auto-start Laptop Checkup).",
+                "在 U 盘创建含脱敏设置的 MagicTray 便携副本（不留系统痕迹，并可选启动时自动打开验机向导）。"));
         AddTool($"📌 {L.T("Ярлык «Обведи и найди»...", "Circle Search shortcut...", "画圈搜索快捷方式...")}", () => CloseAndRun(() => CircleSearchShortcutService.CreateAndRevealShortcut(_notify)), tip: L.T("Создаёт ярлык быстрого запуска «Обведи и найди» (удобно закрепить на панели задач).", "Creates a quick launch shortcut for Circle to Search (pin to taskbar).", "创建画圈搜索快捷方式，便于固定到任务栏。"));
         AddTool($"🌀 {L.T("Контроль потребления и шума...", "Power & noise control...", "功耗与噪音控制...")}", () => RunStandaloneModal(() => FanNoiseDiagnosticsService.ShowDialog(_notify, () => _profiles.ApplyProfileSlot(1))), tip: L.T("Диагностика нагрева и шума в простое, анализ долгой загрузки Windows и безопасная чистка телеметрии.", "Diagnose idle heat/noise, slow Windows boot causes, and clean allowlisted telemetry services.", "诊断空闲发热与风扇噪音、分析 Windows 启动慢原因并清理遥测服务。"));
         bool overlayActive = LiveTelemetryMiniMonitorForm.IsOverlayModeActive;

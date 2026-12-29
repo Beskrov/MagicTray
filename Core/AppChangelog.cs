@@ -17,13 +17,13 @@ internal static class AppChangelog
             "2026-12-29",
             () => L.T(
                 "• Точное определение встроенного экрана в режиме dGPU: при переключении встроенной матрицы ноутбука напрямую на дискретную видеокарту (MUX / Advanced Optimus) бенчмарк и отчёты теперь корректно определяют её как «Встроенный (dGPU)», а не как внешний монитор.\r\n" +
-                "• Уведомления о переключении режимов BIOS и аккуратные окна: возвращены всплывающие уведомления при смене режимов питания BIOS из Пульта и меню трея; исправлена прокрутка и обрезка верхнего блока в окне отправки результата в онлайн-таблицу; полосы прокрутки в диалогах теперь автоматически адаптируются под тёмную тему.\r\n" +
+                "• Уведомления о переключении режимов BIOS, портативная копия в «Сервисе» и аккуратные окна: возвращены всплывающие уведомления при смене режимов питания BIOS из Пульта и меню трея; кнопка «Портативная на флешку...» перенесена из «Экспериментального» в основной раздел «Сервис»; исправлена прокрутка и обрезка верхнего блока в окне отправки результата в онлайн-таблицу; полосы прокрутки в диалогах теперь автоматически адаптируются под тёмную тему.\r\n" +
                 "• Оптимизация системных вызовов для чистоты проверок антивирусов: убраны дублирующиеся и устаревшие системные вызовы клавиатуры и проверки процессов для более спокойной эвристической оценки сборок.",
                 "• Accurate Internal Display Detection in dGPU Mode: when a laptop's built-in screen is switched directly to the discrete GPU (MUX / Advanced Optimus), benchmarks and reports now accurately identify it as \"Internal (dGPU)\" instead of an external monitor.\r\n" +
-                "• BIOS Mode Switch Toasts & Cleaner Dialogs: restored toast notifications when switching BIOS power modes from the Control Deck and tray menu; fixed top clipping and unnecessary scrolling in the Online Leaderboard submit dialog; dialog scrollbars now follow dark mode cleanly.\r\n" +
+                "• BIOS Mode Switch Toasts, Portable USB Copy in Tools & Cleaner Dialogs: restored toast notifications when switching BIOS power modes from the Control Deck and tray menu; moved \"Portable USB copy...\" from Experimental into the main Tools & Service tab; fixed top clipping and unnecessary scrolling in the Online Leaderboard submit dialog; dialog scrollbars now follow dark mode cleanly.\r\n" +
                 "• Antivirus Heuristic Hygiene: consolidated duplicate and legacy keyboard and process-inspection system calls to keep unsigned builds cleaner under heuristic antivirus scanners.",
                 "• 独显直连内置屏识别修复：当笔记本内置屏幕切换至独显直连（MUX / Advanced Optimus）时，基准测试与报告现已准确识别为“内置屏 (dGPU)”，不再误判为外接显示器。\r\n" +
-                "• BIOS 模式切换提示与界面优化：恢复从控制台与托盘菜单切换 BIOS 性能模式时的弹窗通知；修复在线榜单提交窗口顶部裁切与多余滚动条问题；所有对话框滚动条现已适配深色主题。\r\n" +
+                "• BIOS 模式切换提示、便携版移至工具页与界面优化：恢复从控制台与托盘菜单切换 BIOS 性能模式时的弹窗通知；将“便携版（写入 U 盘）...”从实验性功能移至主工具与维护页；修复在线榜单提交窗口顶部裁切与多余滚动条问题；所有对话框滚动条现已适配深色主题。\r\n" +
                 "• 杀软误报优化：精简合并重复与旧版键盘及进程查询系统调用，进一步降低开源未签名版本在启发式安全检测中的误报概率。")),
         new(
             "1.7.2",
