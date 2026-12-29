@@ -131,6 +131,7 @@ jobs:
             if (res.decision === 'accepted') {
               await removeLabelQuiet('needs-review');
               await removeLabelQuiet('invalid-submission');
+              await removeLabelQuiet('outlier-review');
               const acceptedLabels = ['leaderboard', res.verified ? 'verified' : 'community-approved'];
               if (Array.isArray(res.diagLabels) && res.diagLabels.length) {
                 for (const dl of res.diagLabels) acceptedLabels.push(dl);
@@ -226,6 +227,25 @@ jobs:
                 await github.rest.issues.createComment({ owner, repo, issue_number, body });
                 await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: 'completed' });
               }
+            } else if (res.decision === 'outlier_review') {
+              await removeLabelQuiet('invalid-submission');
+              const outlierLabels = ['leaderboard', 'needs-review', 'outlier-review'];
+              if (Array.isArray(res.diagLabels) && res.diagLabels.length) {
+                for (const dl of res.diagLabels) outlierLabels.push(dl);
+              }
+              await addLabels(outlierLabels);
+              const o = res.outlier || {};
+              const metric = o.metric || 'score';
+              const body = [
+                `### 🔎 Queued for Manual Review (Unusually High Result)`,
+                '',
+                `Your submission is **+${o.pctAbove ?? '?'}%** above the median for identical hardware and BIOS mode (\`${metric}\`: **${o.actual ?? '?'}** vs median **${o.median ?? '?'}** across **${o.distinctUsers ?? '?'}** unique verified users).`,
+                `A maintainer will verify it and approve with the \`approve-leaderboard\` label if everything looks legitimate.`,
+                '',
+                `---`,
+                `*Результат отправлен на ручную проверку: показатель \`${metric}\` (**${o.actual ?? '?'}**) на **+${o.pctAbove ?? '?'}%** выше медианы (**${o.median ?? '?'}**) по **${o.distinctUsers ?? '?'}** уникальным пользователям с таким же железом и режимом BIOS. Владелец может одобрить публикацию меткой \`approve-leaderboard\`.*`,
+              ].join('\n');
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
             } else if (res.decision === 'needs_review') {
               await removeLabelQuiet('invalid-submission');
               await addLabels(['leaderboard', 'needs-review']);

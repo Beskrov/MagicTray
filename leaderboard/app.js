@@ -164,8 +164,8 @@ const I18N = {
     tags: {
       brand_new: 'Brand new',
       dust_cleaned: 'Dust cleaned',
-      repaste_cpu: 'CPU repasted',
-      repaste_gpu: 'GPU repasted',
+      repaste_cpu: 'CPU repasted / PTM7950',
+      repaste_gpu: 'GPU repasted / PTM7950',
       stock_unserviced: 'Long unserviced',
       age_lt_6m: 'Under 6m',
       age_6_12m: '6–12m',
@@ -175,7 +175,7 @@ const I18N = {
       undervolt: 'Undervolt',
       custom_power_limits: 'Custom TDP / PL',
       cooling_pad: 'Cooling pad',
-      thermal_mod: 'Liquid metal / PTM7950 / cooling mod',
+      thermal_mod: 'Liquid metal / cooling mod',
     },
     labels: {
       combo: 'Combo Score',
@@ -402,8 +402,8 @@ const I18N = {
     tags: {
       brand_new: 'Новый ноутбук',
       dust_cleaned: 'После чистки',
-      repaste_cpu: 'Паста CPU',
-      repaste_gpu: 'Паста GPU',
+      repaste_cpu: 'Паста / PTM7950 (CPU)',
+      repaste_gpu: 'Паста / PTM7950 (GPU)',
       stock_unserviced: 'Без обслуж.',
       age_lt_6m: 'До 6 мес.',
       age_6_12m: '6–12 мес.',
@@ -413,7 +413,7 @@ const I18N = {
       undervolt: 'Андервольт',
       custom_power_limits: 'Лимиты TDP',
       cooling_pad: 'Подставка',
-      thermal_mod: 'ЖМ / PTM7950 / доработка СО',
+      thermal_mod: 'Жидкий металл / мод охлаждения',
     },
     labels: {
       combo: 'Общий балл (Combo)',
@@ -640,8 +640,8 @@ const I18N = {
     tags: {
       brand_new: '全新机器',
       dust_cleaned: '刚清灰',
-      repaste_cpu: '已换 CPU 硅脂',
-      repaste_gpu: '已换 GPU 硅脂',
+      repaste_cpu: 'CPU 硅脂 / 相变片',
+      repaste_gpu: 'GPU 硅脂 / 相变片',
       stock_unserviced: '长期未清灰',
       age_lt_6m: '6 个月内',
       age_6_12m: '6–12 个月',
@@ -651,7 +651,7 @@ const I18N = {
       undervolt: '降压',
       custom_power_limits: '自定义功耗墙',
       cooling_pad: '散热底座',
-      thermal_mod: '液金 / 相变片 / 散热改装',
+      thermal_mod: '液金 / 散热改装',
     },
     labels: {
       combo: '综合分 (Combo)',
@@ -744,6 +744,7 @@ const state = {
   lang: detectInitialLang(),
   theme: localStorage.getItem('mt_lb_theme') || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
   view: 'runs',
+  stockOnlyByView: { runs: false, models: true },
   sortKey: 'comboScore',
   sortDir: 'desc',
   selectedItem: null,
@@ -933,6 +934,56 @@ function extractBrand(entry) {
   return firstToken || 'Other';
 }
 
+function extractLaptopDiagonalClass(entry) {
+  const dispOut = (entry?.displayOutput || '').trim().toLowerCase();
+  if (dispOut.startsWith('external')) return '';
+  const panelInfo = entry?.panelInfo || '';
+  const m = String(panelInfo).match(/(\d{1,2}(?:\.\d)?)\s*"/);
+  if (!m) return '';
+  const inches = Number.parseFloat(m[1]);
+  if (!Number.isFinite(inches) || inches < 10 || inches > 18.5) return '';
+  if (inches <= 12.6) return `${Math.round(inches)}"`;
+  if (inches <= 13.7) return '13"';
+  if (inches <= 14.7) return '14"';
+  if (inches <= 15.7) return '15"';
+  if (inches <= 16.6) return '16"';
+  if (inches <= 17.6) return '17"';
+  return '18"';
+}
+
+function getModelFilterKey(entry) {
+  const m = (entry?.laptopModel || '').trim();
+  if (!m) return '';
+  const diag = extractLaptopDiagonalClass(entry);
+  if (!diag) return m;
+  const num = diag.replace('"', '');
+  const alreadyHasDiag = new RegExp(`\\b${num}(?:\\.\\d)?\\s*"|\\b${num}\\b`).test(m);
+  return alreadyHasDiag ? m : `${m} ${diag}`;
+}
+
+function formatDisplayModelName(row) {
+  const rawModel = (row?.laptopModel || '').trim();
+  const fam = (row?.systemFamily || '').trim();
+  const diag = extractLaptopDiagonalClass(row);
+  if (fam && !rawModel.toLowerCase().includes(fam.toLowerCase())) {
+    if (diag) {
+      const num = diag.replace('"', '');
+      const hasDiag = new RegExp(`\\b${num}(?:\\.\\d)?\\s*"|\\b${num}\\b`).test(`${fam} ${rawModel}`);
+      if (!hasDiag) return `${fam} ${diag} (${rawModel})`;
+    }
+    return `${fam} (${rawModel})`;
+  }
+  return getModelFilterKey(row);
+}
+
+function formatDisplayCpuName(cpuName) {
+  if (!cpuName) return '';
+  return String(cpuName)
+    .replace(/\s+(?:w\/|with)\s+(?:Radeon|AMD\s+Radeon|Vega|Intel\s+(?:UHD|Iris|Arc))[\s\S]*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function isCpuCapped(e) {
   const turbo = (e.cpuTurboMode || '').trim();
   const turboDisabled = /^(?:disabled|off)$/i.test(turbo) || /откл|выкл|禁用/i.test(turbo);
@@ -1038,7 +1089,7 @@ function populateTopSelects() {
   const modelCounts = new Map();
   for (const e of state.entries) {
     if (curBrand !== 'all' && extractBrand(e) !== curBrand) continue;
-    const m = e.laptopModel || '';
+    const m = getModelFilterKey(e);
     if (m) modelCounts.set(m, (modelCounts.get(m) || 0) + 1);
   }
   const models = Array.from(modelCounts.keys()).sort((a, b) => a.localeCompare(b));
@@ -1103,7 +1154,7 @@ function getFilteredEntries() {
   return state.entries.filter((e) => {
     if (state.customSlice && !state.customSlice.ids.has(e.id)) return false;
     if (brand !== 'all' && extractBrand(e) !== brand) return false;
-    if (model !== 'all' && e.laptopModel !== model) return false;
+    if (model !== 'all' && getModelFilterKey(e) !== model) return false;
     if (gpuType !== 'all' && e.gpuType !== gpuType) return false;
     if (stockOnly && !isPureStock(e)) return false;
     if (verifiedOnly && !e.verified) return false;
@@ -1124,6 +1175,7 @@ function getFilteredEntries() {
       const hay = [
         e.laptopModel,
         e.systemFamily,
+        extractLaptopDiagonalClass(e),
         e.cpu,
         e.gpu,
         e.submitter ? `@${e.submitter}` : '',
@@ -1151,15 +1203,18 @@ function buildModelMedians(entries) {
   const cpuOnlyGrouping = state.colFilters.runType === 'cpu';
   const groups = new Map();
   for (const e of entries) {
+    const diag = extractLaptopDiagonalClass(e);
     const key = cpuOnlyGrouping
       ? [
           (e.laptopModel || '').toLowerCase(),
+          diag,
           (e.cpu || '').toLowerCase(),
           (e.biosMode || '').toLowerCase(),
           `v${e.benchVersion || 1}`,
         ].join('|')
       : [
           (e.laptopModel || '').toLowerCase(),
+          diag,
           (e.cpu || '').toLowerCase(),
           (e.gpu || '').toLowerCase(),
           e.gpuType || '',
@@ -1359,7 +1414,7 @@ function renderKpis() {
     updEl.title = state.updatedAt ? tr.updatedAt(fmtDate(state.updatedAt)) : '';
   }
 
-  const models = new Set(entries.map((e) => (e.laptopModel || '').toLowerCase()).filter(Boolean));
+  const models = new Set(entries.map((e) => getModelFilterKey(e).toLowerCase()).filter(Boolean));
   const gpus = new Set(entries.map((e) => (e.gpu || '').toLowerCase()).filter(Boolean));
   const cpus = new Set(entries.map((e) => (e.cpu || '').toLowerCase()).filter(Boolean));
   document.getElementById('kpiModels').textContent = fmtNum(models.size);
@@ -1399,11 +1454,7 @@ function renderKpis() {
   }
   const leaderScore = topCombo ? topCombo.comboScore : (topGpu ? topGpu.gpuScore : (topCpu ? topCpu.cpuMultiScore : null));
   document.getElementById('kpiLeaders').textContent = leaderScore ? fmtNum(leaderScore) : '—';
-  const leaderName = leader
-    ? (leader.systemFamily && !leader.laptopModel.toLowerCase().includes(leader.systemFamily.toLowerCase())
-        ? `${leader.systemFamily} (${leader.laptopModel})`
-        : leader.laptopModel)
-    : '—';
+  const leaderName = leader ? formatDisplayModelName(leader) : '—';
   document.getElementById('kpiLeaderModel').textContent = leaderName;
 
   const setMini = (btnId, valId, chipId, entry, valText, chipFull, accentCls, unitText = '') => {
@@ -1505,9 +1556,7 @@ function renderHeaderFilterState(compareBaseRow = null) {
   if (cf.ver !== 'all') pills.push([`v${cf.ver}`, 'ver', null]);
 
   if (compareBaseRow) {
-    const cmpLabel = compareBaseRow.systemFamily && !compareBaseRow.laptopModel.toLowerCase().includes(compareBaseRow.systemFamily.toLowerCase())
-      ? `${compareBaseRow.systemFamily} (${compareBaseRow.laptopModel})`
-      : compareBaseRow.laptopModel;
+    const cmpLabel = formatDisplayModelName(compareBaseRow);
     const cmpBtn = el('button', 'pill-btn', `☑ ${tr.comparingVs(cmpLabel)} ×`);
     cmpBtn.type = 'button';
     cmpBtn.addEventListener('click', () => {
@@ -1643,6 +1692,7 @@ function openColPopover(type, anchorBtn) {
     pop.appendChild(buildSelect(opts, cf.cpuCap, (v) => {
       cf.cpuCap = v;
       if (v === 'capped') {
+        state.stockOnlyByView[state.view] = false;
         const chk = document.getElementById('chkStockOnly');
         if (chk) chk.checked = false;
       }
@@ -1661,6 +1711,7 @@ function openColPopover(type, anchorBtn) {
     pop.appendChild(buildSelect(opts, cf.gpuTune, (v) => {
       cf.gpuTune = v;
       if (v === 'oc' || v === 'limited') {
+        state.stockOnlyByView[state.view] = false;
         const chk = document.getElementById('chkStockOnly');
         if (chk) chk.checked = false;
       }
@@ -1844,9 +1895,7 @@ function renderTable() {
     // Laptop, Hardware & Author
     const tdHw = el('td');
     const nameRow = el('div', 'model-name');
-    const displayModel = row.systemFamily && !row.laptopModel.toLowerCase().includes(row.systemFamily.toLowerCase())
-      ? `${row.systemFamily} (${row.laptopModel})`
-      : row.laptopModel;
+    const displayModel = formatDisplayModelName(row);
     nameRow.appendChild(el('span', '', displayModel));
     if (row.verified) {
       nameRow.appendChild(el('span', 'pill pill-green', `✓ ${tr.verifiedBadge}`));
@@ -1868,7 +1917,7 @@ function renderTable() {
     const gpuText = row._cpuOnlyGroup
       ? ''
       : [row.gpu, vramBadge, tgpText].filter(Boolean).join(' · ');
-    tdHw.appendChild(el('div', 'hw-line', [row.cpu, gpuText, ramText].filter(Boolean).join(' • ')));
+    tdHw.appendChild(el('div', 'hw-line', [gpuText ? formatDisplayCpuName(row.cpu) : row.cpu, gpuText, ramText].filter(Boolean).join(' • ')));
 
     if (!row._isGroup && (row.submitter || row.submittedAt)) {
       const meta = el('div', 'meta-line');
@@ -2068,6 +2117,7 @@ function buildDetailValueNode(label, val, mapDisplayFn = null) {
         });
         state.customSlice = { label: `${label}: ${dispVal}`, ids };
         if (opt.entries.some((e) => !isPureStock(e))) {
+          state.stockOnlyByView[state.view] = false;
           const chk = document.getElementById('chkStockOnly');
           if (chk) chk.checked = false;
         }
@@ -2108,9 +2158,7 @@ function openDetailModal(item) {
   const tr = t();
   const L = tr.labels;
 
-  const titleModel = item.systemFamily && !item.laptopModel.toLowerCase().includes(item.systemFamily.toLowerCase())
-    ? `${item.systemFamily} (${item.laptopModel})`
-    : item.laptopModel;
+  const titleModel = formatDisplayModelName(item);
   document.getElementById('modalTitle').textContent = titleModel;
   const subParts = [
     item.verified ? `✓ ${tr.verifiedBadge}` : tr.unverifiedBadge,
@@ -2374,7 +2422,7 @@ async function copyTextToClipboard(text) {
 function buildCopySummaryText(item) {
   const shareUrl = buildDirectShareUrl(item);
   const parts = [
-    `${item.systemFamily ? `${item.systemFamily} (${item.laptopModel})` : item.laptopModel} | ${item.cpu} | ${item.gpu} (${item.gpuType}${item.gpuVramGb ? ` ${item.gpuVramGb}GB` : ''})`,
+    `${formatDisplayModelName(item)} | ${formatDisplayCpuName(item.cpu)} | ${item.gpu} (${item.gpuType}${item.gpuVramGb ? ` ${item.gpuVramGb}GB` : ''})`,
     `Combo: ${fmtNum(item.comboScore)} | SC: ${fmtNum(item.cpuSingleScore)} | MC: ${fmtNum(item.cpuMultiScore)} | GPU: ${fmtNum(item.gpuScore)} | Cooling: ${item.coolingScore ?? '—'}/100`,
     `CPU: ${formatMedMaxPair(item.cpuMedianGhz, item.cpuMaxGhz, 'GHz', 2) || '—'} · ${formatMedMaxPair(item.cpuAvgW, item.cpuMaxW, 'W', 1) || '—'} · ${formatMedMaxPair(item.cpuMedianC, item.cpuPeakC, '°C', 0) || '—'}`,
     `GPU: ${formatMedMaxPair(item.gpuMedianMhz, item.gpuMaxMhz, 'MHz', 0) || '—'} · ${formatMedMaxPair(item.gpuAvgW, item.gpuMaxW, 'W', 1) || '—'} · ${formatMedMaxPair(item.gpuMedianC, item.gpuPeakC, '°C', 0) || '—'}`,
@@ -2413,6 +2461,8 @@ function wireEvents() {
         x.classList.toggle('active', active);
         x.setAttribute('aria-selected', active ? 'true' : 'false');
       });
+      const chkStock = document.getElementById('chkStockOnly');
+      if (chkStock) chkStock.checked = Boolean(state.stockOnlyByView[state.view]);
       renderTable();
     });
   });
@@ -2424,7 +2474,10 @@ function wireEvents() {
   ['inpSearch', 'selModel', 'selGpuType', 'chkStockOnly', 'chkVerifiedOnly'].forEach((id) => {
     const node = document.getElementById(id);
     if (!node) return;
-    node.addEventListener(id === 'inpSearch' ? 'input' : 'change', renderTable);
+    node.addEventListener(id === 'inpSearch' ? 'input' : 'change', () => {
+      if (id === 'chkStockOnly') state.stockOnlyByView[state.view] = node.checked;
+      renderTable();
+    });
   });
   document.getElementById('selBenchVer')?.addEventListener('change', (ev) => {
     state.colFilters.ver = ev.target.value || 'all';
@@ -2440,7 +2493,8 @@ function wireEvents() {
     document.getElementById('selGpuType').value = 'all';
     const selVer = document.getElementById('selBenchVer');
     if (selVer) selVer.value = 'all';
-    document.getElementById('chkStockOnly').checked = true;
+    state.stockOnlyByView = { runs: false, models: true };
+    document.getElementById('chkStockOnly').checked = state.view === 'models';
     document.getElementById('chkVerifiedOnly').checked = false;
     state.compareKey = null;
     state.customSlice = null;
@@ -2546,7 +2600,7 @@ function wireEvents() {
     if (selBrand) selBrand.value = 'all';
     populateTopSelects();
     const selModel = document.getElementById('selModel');
-    if (selModel && grp.laptopModel) selModel.value = grp.laptopModel;
+    if (selModel && grp.laptopModel) selModel.value = getModelFilterKey(grp);
     const selGpu = document.getElementById('selGpuType');
     if (selGpu && !grp._cpuOnlyGroup && grp.gpuType) selGpu.value = grp.gpuType;
     state.colFilters.bios = grp.biosMode || 'all';
@@ -2584,6 +2638,7 @@ function tryOpenFromUrlParams() {
     const found = state.entries.find((e) => e.id === runId);
     if (!found) return;
     if (!isPureStock(found)) {
+      state.stockOnlyByView.runs = false;
       const chk = document.getElementById('chkStockOnly');
       if (chk) chk.checked = false;
     }
@@ -2604,12 +2659,15 @@ function tryOpenFromUrlParams() {
       x.classList.toggle('active', active);
       x.setAttribute('aria-selected', active ? 'true' : 'false');
     });
+    const chkInit = document.getElementById('chkStockOnly');
+    if (chkInit) chkInit.checked = Boolean(state.stockOnlyByView.models);
     let groups = buildModelMedians(getFilteredEntries());
     let grp = groups.find((g) => g._groupKey === medianKey);
     if (!grp) {
       const chk = document.getElementById('chkStockOnly');
       if (chk && chk.checked) {
         chk.checked = false;
+        state.stockOnlyByView.models = false;
         groups = buildModelMedians(getFilteredEntries());
         grp = groups.find((g) => g._groupKey === medianKey);
       }

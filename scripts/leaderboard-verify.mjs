@@ -11,6 +11,8 @@ export const MIN_APP_VERSION = '1.7.2';
 export const MAX_ENTRIES = 5000;
 export const MAX_DAILY_SUBMISSIONS_PER_USER = 8;
 export const DAILY_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const OUTLIER_MIN_DISTINCT_USERS = 5;
+export const OUTLIER_MAX_RATIO_ABOVE_MEDIAN = 1.45;
 
 export function compareSemver(a, b) {
   const parse = (v) => String(v || '').trim().replace(/^v/i, '').split('.').map((x) => Number.parseInt(x, 10) || 0);
@@ -379,6 +381,10 @@ export function validateSubmissionPayload(raw) {
     errors.push('comboScore requires all 3 components (cpuSingleScore, cpuMultiScore, and gpuScore).');
   }
 
+  for (const formulaErr of verifyScoreFormulas({ cpuSingleScore, cpuMultiScore, cpuScore, gpuScore, comboScore })) {
+    errors.push(formulaErr);
+  }
+
   const cpuPeakC = cleanNullableInt(raw.cpuPeakC, 15, 120);
   const cpuMedianC = cleanNullableInt(raw.cpuMedianC, 15, 120);
   const gpuPeakC = cleanNullableInt(raw.gpuPeakC, 15, 115);
@@ -539,6 +545,136 @@ export function validateSubmissionPayload(raw) {
   };
 
   return { ok: true, entry: normalized };
+}
+
+export function verifyScoreFormulas(entry) {
+  const errors = [];
+  if (!entry || typeof entry !== 'object') return errors;
+  const { cpuSingleScore, cpuMultiScore, cpuScore, gpuScore, comboScore } = entry;
+
+  if (cpuSingleScore > 0 && cpuMultiScore > 0 && cpuScore !== null && cpuScore !== undefined) {
+    const expectedCpu = Math.max(1, Math.round(Math.pow(cpuSingleScore, 0.25) * Math.pow(cpuMultiScore, 0.75)));
+    const tolCpu = Math.max(5, Math.round(expectedCpu * 0.02));
+    if (Math.abs(cpuScore - expectedCpu) > tolCpu) {
+      errors.push(`cpuScore (${cpuScore}) does not match formula from SC/MC (expected ~${expectedCpu} ±${tolCpu}).`);
+    }
+  }
+
+  if (cpuSingleScore > 0 && cpuMultiScore > 0 && gpuScore > 0 && comboScore !== null && comboScore !== undefined) {
+    const expectedCombo = Math.max(
+      1,
+      Math.round(Math.pow(cpuSingleScore, 0.15) * Math.pow(cpuMultiScore, 0.35) * Math.pow(gpuScore, 0.50) * 1.35)
+    );
+    const tolCombo = Math.max(10, Math.round(expectedCombo * 0.02));
+    if (Math.abs(comboScore - expectedCombo) > tolCombo) {
+      errors.push(`comboScore (${comboScore}) does not match formula from SC/MC/GPU (expected ~${expectedCombo} ±${tolCombo}).`);
+    }
+  }
+
+  return errors;
+}
+
+function normalizePeerKey(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/\(r\)/g, '')
+    .replace(/\(tm\)/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function medianOf(values) {
+  const sorted = values.filter((v) => typeof v === 'number' && Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function extractDiagonalClass(panelInfo, displayOutput) {
+  const dispOut = String(displayOutput || '').trim().toLowerCase();
+  if (dispOut.startsWith('external')) return '';
+  const m = String(panelInfo || '').match(/(\d{1,2}(?:\.\d)?)\s*"/);
+  if (!m) return '';
+  const inches = Number.parseFloat(m[1]);
+  if (!Number.isFinite(inches) || inches < 10 || inches > 18.5) return '';
+  if (inches <= 12.6) return `${Math.round(inches)}"`;
+  if (inches <= 13.7) return '13"';
+  if (inches <= 14.7) return '14"';
+  if (inches <= 15.7) return '15"';
+  if (inches <= 16.6) return '16"';
+  if (inches <= 17.6) return '17"';
+  return '18"';
+}
+
+export function checkUpperOutlier(entries, candidate) {
+  const none = { isOutlier: false, metric: null, actual: null, median: null, pctAbove: 0, distinctUsers: 0 };
+  if (!Array.isArray(entries) || !candidate || typeof candidate !== 'object') return none;
+
+  const targetKey = [
+    normalizePeerKey(candidate.laptopModel),
+    extractDiagonalClass(candidate.panelInfo, candidate.displayOutput),
+    normalizePeerKey(candidate.cpu),
+    normalizePeerKey(candidate.gpu),
+    String(candidate.gpuType || '').toLowerCase(),
+    normalizePeerKey(candidate.biosMode || ''),
+    String(candidate.powerSource || 'AC').toUpperCase(),
+    String(candidate.benchVersion ?? MIN_BENCH_VERSION),
+  ].join('|');
+
+  const peers = entries.filter((e) => {
+    if (!e || e.verified !== true) return false;
+    if (!String(e.submitter || '').trim()) return false;
+    const key = [
+      normalizePeerKey(e.laptopModel),
+      extractDiagonalClass(e.panelInfo, e.displayOutput),
+      normalizePeerKey(e.cpu),
+      normalizePeerKey(e.gpu),
+      String(e.gpuType || '').toLowerCase(),
+      normalizePeerKey(e.biosMode || ''),
+      String(e.powerSource || 'AC').toUpperCase(),
+      String(e.benchVersion ?? MIN_BENCH_VERSION),
+    ].join('|');
+    return key === targetKey;
+  });
+
+  if (peers.length < OUTLIER_MIN_DISTINCT_USERS) return none;
+
+  for (const metric of ['comboScore', 'cpuMultiScore', 'gpuScore']) {
+    const candidateVal = candidate[metric];
+    if (!(typeof candidateVal === 'number' && candidateVal > 0)) continue;
+
+    const perUser = new Map();
+    for (const p of peers) {
+      const val = p[metric];
+      if (!(typeof val === 'number' && val > 0)) continue;
+      const author = String(p.submitter).trim().toLowerCase();
+      if (!perUser.has(author)) perUser.set(author, []);
+      perUser.get(author).push(val);
+    }
+
+    if (perUser.size < OUTLIER_MIN_DISTINCT_USERS) continue;
+
+    const userMedians = [];
+    for (const vals of perUser.values()) {
+      const m = medianOf(vals);
+      if (m !== null) userMedians.push(m);
+    }
+    const groupMedian = medianOf(userMedians);
+    if (groupMedian === null || !(groupMedian > 0)) continue;
+
+    if (candidateVal > groupMedian * OUTLIER_MAX_RATIO_ABOVE_MEDIAN) {
+      return {
+        isOutlier: true,
+        metric,
+        actual: candidateVal,
+        median: Math.round(groupMedian),
+        pctAbove: Math.round((candidateVal / groupMedian - 1) * 100),
+        distinctUsers: userMedians.length,
+      };
+    }
+  }
+
+  return none;
 }
 
 /**
@@ -783,6 +919,21 @@ function runCli() {
         errors: [
           `Daily submission limit reached (${MAX_DAILY_SUBMISSIONS_PER_USER} runs per 24 hours per GitHub account). Please try again tomorrow.`,
         ],
+      });
+      return;
+    }
+  }
+
+  if (!manualApproved) {
+    const outlier = checkUpperOutlier(store.entries, validation.entry);
+    if (outlier.isOutlier) {
+      writeResult({
+        decision: 'outlier_review',
+        verified: sigCheck.verified,
+        sigStatus: sigCheck.status,
+        outlier,
+        diagLabels: extractDiagnosticLabels(issueBody),
+        errors: [],
       });
       return;
     }
