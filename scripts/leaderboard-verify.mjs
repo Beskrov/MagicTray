@@ -381,10 +381,6 @@ export function validateSubmissionPayload(raw) {
     errors.push('comboScore requires all 3 components (cpuSingleScore, cpuMultiScore, and gpuScore).');
   }
 
-  for (const formulaErr of verifyScoreFormulas({ cpuSingleScore, cpuMultiScore, cpuScore, gpuScore, comboScore })) {
-    errors.push(formulaErr);
-  }
-
   const cpuPeakC = cleanNullableInt(raw.cpuPeakC, 15, 120);
   const cpuMedianC = cleanNullableInt(raw.cpuMedianC, 15, 120);
   const gpuPeakC = cleanNullableInt(raw.gpuPeakC, 15, 115);
@@ -862,6 +858,19 @@ function runCli() {
       errors: [],
     });
     return;
+  }
+
+  if (!manualApproved) {
+    const formulaErrors = verifyScoreFormulas(validation.entry);
+    if (formulaErrors.length > 0) {
+      writeResult({
+        decision: 'invalid',
+        verified: sigCheck.verified,
+        sigStatus: sigCheck.status,
+        errors: formulaErrors,
+      });
+      return;
+    }
   }
 
   if (!manualApproved && compareSemver(validation.entry.appVersion, MIN_APP_VERSION) < 0) {
