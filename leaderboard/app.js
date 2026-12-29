@@ -166,6 +166,7 @@ const I18N = {
       dust_cleaned: 'Dust cleaned',
       repaste_cpu: 'CPU repasted / PTM7950',
       repaste_gpu: 'GPU repasted / PTM7950',
+      repaste_both: 'CPU+GPU repasted / PTM7950',
       stock_unserviced: 'Long unserviced',
       age_lt_6m: 'Under 6m',
       age_6_12m: '6–12m',
@@ -404,6 +405,7 @@ const I18N = {
       dust_cleaned: 'После чистки',
       repaste_cpu: 'Паста / PTM7950 (CPU)',
       repaste_gpu: 'Паста / PTM7950 (GPU)',
+      repaste_both: 'Паста / PTM7950 (CPU+GPU)',
       stock_unserviced: 'Без обслуж.',
       age_lt_6m: 'До 6 мес.',
       age_6_12m: '6–12 мес.',
@@ -642,6 +644,7 @@ const I18N = {
       dust_cleaned: '刚清灰',
       repaste_cpu: 'CPU 硅脂 / 相变片',
       repaste_gpu: 'GPU 硅脂 / 相变片',
+      repaste_both: 'CPU+GPU 硅脂 / 相变片',
       stock_unserviced: '长期未清灰',
       age_lt_6m: '6 个月内',
       age_6_12m: '6–12 个月',
@@ -723,6 +726,7 @@ const TAG_CLASS_MAP = {
   dust_cleaned: 'pill-teal',
   repaste_cpu: 'pill-teal',
   repaste_gpu: 'pill-teal',
+  repaste_both: 'pill-teal',
   stock_unserviced: 'pill-amber',
   age_lt_6m: 'pill-indigo',
   age_6_12m: 'pill-indigo',
@@ -991,6 +995,26 @@ function isCpuCapped(e) {
     || (e.cpuMaxPercent && e.cpuMaxPercent > 0 && e.cpuMaxPercent < 100)
     || turboDisabled
     || (e.cpuEppPercent !== null && e.cpuEppPercent !== undefined && e.cpuEppPercent >= 65);
+}
+
+function collapseDisplayTags(tags) {
+  if (!Array.isArray(tags) || tags.length === 0) return [];
+  const hasCpu = tags.includes('repaste_cpu');
+  const hasGpu = tags.includes('repaste_gpu');
+  if (!hasCpu || !hasGpu) return tags;
+  const out = [];
+  let emitted = false;
+  for (const tg of tags) {
+    if (tg === 'repaste_cpu' || tg === 'repaste_gpu') {
+      if (!emitted) {
+        out.push('repaste_both');
+        emitted = true;
+      }
+      continue;
+    }
+    out.push(tg);
+  }
+  return out;
 }
 
 function hasTuningTag(e) {
@@ -2050,7 +2074,7 @@ function renderTable() {
     }
 
     if (Array.isArray(row.tags)) {
-      row.tags.forEach((tag) => {
+      collapseDisplayTags(row.tags).forEach((tag) => {
         condWrap.appendChild(el('span', `pill ${TAG_CLASS_MAP[tag] || 'pill-muted'}`, tr.tags[tag] || tag));
       });
     }
@@ -2293,7 +2317,7 @@ function openDetailModal(item) {
       [L.cpuCap, cpuCapText],
       [L.gpuOc, ocText],
       [L.preset, `${item.preset} (v${item.benchVersion})${item.appVersion ? ` · MagicTray v${item.appVersion}` : ''}`],
-      [L.tags, Array.isArray(item.tags) && item.tags.length ? item.tags.map((tg) => tr.tags[tg] || tg).join(', ') : '—'],
+      [L.tags, Array.isArray(item.tags) && item.tags.length ? collapseDisplayTags(item.tags).map((tg) => tr.tags[tg] || tg).join(', ') : '—'],
     ]));
   }
 
