@@ -13,6 +13,16 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.7.5",
+            "2026-12-29",
+            () => L.T(
+                "• Плавная и честная оценка охлаждения (0–100): убрана резкая ступенька на 95 °C (теперь более горячий ноутбук никогда не получает балл выше более холодного), 1-секундные пики без просадки больше не помечаются как перегрев, учитывается реальная доля сброса тепла после нагрузки, а видеокарты с запасом по температуре не штрафуются за штатный предел напряжения. В комбо-тесте теперь учитываются оба чипа с аварийным приоритетом худшего узла.\r\n" +
+                "• Единая цветовая шкала везде: зелёный от 80+, жёлтый 60–79, красный ниже 60 — одинаково в карточке бенчмарка, истории прогонов, итогах, отчётах и онлайн-таблице (и карточка в режиме Комбо теперь всегда показывает ту же цифру, что и итоги).",
+                "• Smooth & Fair Cooling Score (0–100): removed the 95 °C scoring cliff so a hotter laptop never outscores a cooler one, stopped brief 1-second peaks without throttling from triggering false warnings, switched cool-down scoring to relative heat recovery, and avoided false power-target penalties on cool GPUs hitting voltage limits. Combo tests now blend both chips while enforcing the worse chip's score if cooling is critical.\r\n" +
+                "• Unified Color Scale Everywhere: green for 80+, amber for 60–79, red below 60 across the benchmark card, run history table, summary, HTML reports, and Online Leaderboard (with exact Combo score parity on the KPI card).",
+                "• 平滑且公平的散热评分 (0–100)：移除 95 °C 处的评分跳变（更热机型不再高于更凉机型），不再因无降频的瞬时峰值误报过热，降温评分改为按相对回落比例计算，并避免因电压墙导致低温显卡被误扣分。组合测试同时考量双芯片，出现严重过热时仍以较差一端为准。\r\n" +
+                "• 全界面统一色阶：80+ 绿色、60–79 黄色、60 以下红色，基准卡片、历史记录、报告与在线榜单完全一致（组合卡片同步显示最终合成评分）。")),
+        new(
             "1.7.4",
             "2026-12-29",
             () => L.T(

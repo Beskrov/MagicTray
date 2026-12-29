@@ -898,8 +898,8 @@ function applyTranslations() {
 
 function coolingPillClass(score) {
   if (score === null || score === undefined) return 'pill-muted';
-  if (score >= 90) return 'pill-green';
-  if (score >= 70) return 'pill-amber';
+  if (score >= 80) return 'pill-green';
+  if (score >= 60) return 'pill-amber';
   return 'pill-red';
 }
 

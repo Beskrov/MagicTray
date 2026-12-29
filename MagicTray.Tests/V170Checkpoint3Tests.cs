@@ -4182,15 +4182,15 @@ public class V170Checkpoint3Tests
         state.ThermalSlotResults[ThermalBaselineSlot.Cpu] = cpuRun;
         state.ThermalSlotResults[ThermalBaselineSlot.Gpu] = gpuRun;
 
-        Assert.Equal(72, LaptopCheckupService.ResolveEffectiveCoolingScore(state));
+        Assert.Equal(79, LaptopCheckupService.ResolveEffectiveCoolingScore(state));
         var payload = LaptopCheckupService.BuildLeaderboardPayload(state);
-        Assert.Equal(72, payload.CoolingScore);
+        Assert.Equal(79, payload.CoolingScore);
         var tab4 = LaptopCheckupService.EvaluateStepTab(4, state);
-        Assert.Equal("72/100", tab4.ScoreText);
+        Assert.Equal("79/100", tab4.ScoreText);
         string plain = LaptopCheckupService.BuildPlainTextReport(state);
-        Assert.Contains("72/100", plain);
+        Assert.Contains("79/100", plain);
         string html = LaptopCheckupService.BuildHtmlReport(state);
-        Assert.Contains("72/100", html);
+        Assert.Contains("79/100", html);
 
         // Pre-run tuning detection: clean stock vs active limits/Afterburner
         var cleanAudit = new ThermalRuntimeAuditSnapshot(Guid.Empty, 2, 100, 0, "Performance", true, 0, 0, 0, "Balanced");
@@ -6194,7 +6194,7 @@ public class V170Checkpoint3Tests
             fanAsymmetry: false, fansNotSpinning: false, gpuTdrDetected: false,
             vramErrorCount: 0, avgGpuTempC: 88);
 
-        Assert.Equal(100, spikeWithCoolPlateau);
+        Assert.InRange(spikeWithCoolPlateau, 94, 100);
         Assert.True(hotPlateau < spikeWithCoolPlateau);
 
         // CoolDownDropC must be measured from endCpu (76), NOT from early spike peakCpu (92).
@@ -8585,7 +8585,7 @@ public class V170Checkpoint3Tests
 
         Assert.Equal(CoolingVerdict.Normal, highPowerRes.Verdict);
         Assert.True(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(highPowerRes));
-        Assert.InRange(highPowerRes.CoolingScore ?? 0, 84, 92);
+        Assert.InRange(highPowerRes.CoolingScore ?? 0, 77, 83);
         var prevLang = L.OverrideForTests;
         try
         {

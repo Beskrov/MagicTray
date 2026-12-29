@@ -3209,12 +3209,17 @@ internal static partial class LaptopCheckupService
                     $"−{Math.Min(35.0, (worstDrop - 5.0) * 1.4):0.#}：性能回落 {worstDrop:0.0}%（降频）。"));
             bool checkCpu = tr.LoadProfile != ThermalLoadProfile.GpuD3d11;
             bool checkGpu = tr.LoadProfile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu;
+            bool cpuIntentionallyCapped = IsCpuIntentionallyCapped(tr.CpuTurboBoostMode, tr.CpuMaxFreqMhz);
             bool healthyHighPowerCpuCeiling = IsHealthyHighPowerThermalCeiling(tr);
-            if (checkCpu && (tr.SustainedCpuTempC ?? tr.PeakCpuTempC) is { } cpuT && cpuT > 82)
+            bool cpuStressed = IsCoolingThermalStress(
+                tr.PeakCpuTempC, tr.SustainedCpuTempC, tr.ThroughputDropPercent,
+                tr.CpuBaseClockPercent, tr.CoolDownDropC, tr.CoolDownDurationSeconds,
+                cpuIntentionallyCapped);
+            if (checkCpu && (tr.SustainedCpuTempC ?? tr.PeakCpuTempC) is { } cpuT && cpuT > 78)
             {
                 if (healthyHighPowerCpuCeiling)
                 {
-                    double softPen = Math.Min(14.0, (cpuT - 82) * 0.70);
+                    double softPen = Math.Min(22.0, (cpuT - 78) * 0.90);
                     string wPart = tr.SustainedCpuWatts.HasValue ? $" / {tr.SustainedCpuWatts.Value:0.0} {L.T("Вт", "W", "W")}" : "";
                     penalties.Add(L.T(
                         $"−{softPen:0.#}: высокая температура при стабильной мощности ({cpuT} °C{wPart} — штатный тепловой потолок Turbo).",
@@ -3223,26 +3228,31 @@ internal static partial class LaptopCheckupService
                 }
                 else
                 {
-                    penalties.Add(L.T($"−{Math.Min(28.0, (cpuT - 82) * 1.8):0.#}: высокая температура CPU ({cpuT} °C).",
-                        $"−{Math.Min(28.0, (cpuT - 82) * 1.8):0.#}: high CPU temperature ({cpuT} °C).",
-                        $"−{Math.Min(28.0, (cpuT - 82) * 1.8):0.#}：CPU 温度偏高（{cpuT} °C）。"));
+                    double tempPen = cpuStressed
+                        ? Math.Min(32.0, (cpuT - 78) * 1.45)
+                        : Math.Min(22.0, (cpuT - 78) * 0.90);
+                    penalties.Add(L.T($"−{tempPen:0.#}: высокая температура CPU ({cpuT} °C).",
+                        $"−{tempPen:0.#}: high CPU temperature ({cpuT} °C).",
+                        $"−{tempPen:0.#}：CPU 温度偏高（{cpuT} °C）。"));
                 }
             }
-            if (checkGpu && (tr.AvgGpuTempC ?? tr.PeakGpuTempC) is { } gpuT && gpuT > 78)
-                penalties.Add(L.T($"−{Math.Min(25.0, (gpuT - 78) * 1.9):0.#}: высокая температура GPU ({gpuT} °C).",
-                    $"−{Math.Min(25.0, (gpuT - 78) * 1.9):0.#}: high GPU temperature ({gpuT} °C).",
-                    $"−{Math.Min(25.0, (gpuT - 78) * 1.9):0.#}：GPU 温度偏高（{gpuT} °C）。"));
+            int gpuDetailBaseC = tr.GpuTargetIsDiscrete == false ? 84 : 76;
+            double gpuDetailRate = tr.GpuTargetIsDiscrete == false ? 1.3 : 1.8;
+            if (checkGpu && (tr.AvgGpuTempC ?? tr.PeakGpuTempC) is { } gpuT && gpuT > gpuDetailBaseC)
+                penalties.Add(L.T($"−{Math.Min(26.0, (gpuT - gpuDetailBaseC) * gpuDetailRate):0.#}: высокая температура GPU ({gpuT} °C).",
+                    $"−{Math.Min(26.0, (gpuT - gpuDetailBaseC) * gpuDetailRate):0.#}: high GPU temperature ({gpuT} °C).",
+                    $"−{Math.Min(26.0, (gpuT - gpuDetailBaseC) * gpuDetailRate):0.#}：GPU 温度偏高（{gpuT} °C）。"));
             else if (tr.LoadProfile == ThermalLoadProfile.GpuD3d11
                      && tr.GpuTargetIsDiscrete == false
                      && !(tr.AvgGpuTempC ?? tr.PeakGpuTempC).HasValue
                      && (tr.SustainedCpuTempC ?? tr.PeakCpuTempC) is { } socT
-                     && socT > 85)
-                penalties.Add(L.T($"−{Math.Min(25.0, (socT - 85) * 1.8):0.#}: высокая температура кристалла iGPU/SoC ({socT} °C).",
-                    $"−{Math.Min(25.0, (socT - 85) * 1.8):0.#}: high iGPU/SoC die temperature ({socT} °C).",
-                    $"−{Math.Min(25.0, (socT - 85) * 1.8):0.#}：核显/SoC 芯片温度偏高（{socT} °C）。"));
+                     && socT > 84)
+                penalties.Add(L.T($"−{Math.Min(26.0, (socT - 84) * 1.3):0.#}: высокая температура кристалла iGPU/SoC ({socT} °C).",
+                    $"−{Math.Min(26.0, (socT - 84) * 1.3):0.#}: high iGPU/SoC die temperature ({socT} °C).",
+                    $"−{Math.Min(26.0, (socT - 84) * 1.3):0.#}：核显/SoC 芯片温度偏高（{socT} °C）。"));
             if (checkCpu && tr.CpuBaseClockPercent is { } basePct && basePct < 95.0)
             {
-                if (IsCpuIntentionallyCapped(tr.CpuTurboBoostMode, tr.CpuMaxFreqMhz))
+                if (cpuIntentionallyCapped)
                 {
                     metrics.Add((L.T("Ограничение CPU на тесте", "CPU cap during test", "测试时 CPU 限频"),
                         L.T("активен лимит частоты/Turbo (штраф за базовую частоту не начисляется)",
@@ -3259,7 +3269,8 @@ internal static partial class LaptopCheckupService
             if (checkGpu && tr.GpuTgpPercent is { } tgpPct && tgpPct < GpuTgpPenaltyThresholdPercent)
             {
                 bool nonMaxBiosMode = IsPowerSavingOrSmartPowerMode(tr.PowerModeLabel);
-                if (!tr.OnAcPower || tr.GpuClockLimitMhz > 0 || nonMaxBiosMode)
+                bool gpuPowerIntentionallyLimited = !tr.OnAcPower || tr.GpuClockLimitMhz > 0 || nonMaxBiosMode;
+                if (gpuPowerIntentionallyLimited)
                 {
                     string reasonText = !tr.OnAcPower
                         ? L.T("работа от батареи (штраф за TGP не начисляется)",
@@ -3274,20 +3285,24 @@ internal static partial class LaptopCheckupService
                                 $"当前处于“{FormatPowerModeLabel(tr.PowerModeLabel)}”模式（不扣 TGP 分）");
                     metrics.Add((L.T("Лимит мощности GPU", "GPU power cap", "GPU 功耗限制"), reasonText));
                 }
-                else
+                else if (ShouldPenalizeGpuTgp(tgpPct, tr.AvgGpuTempC ?? tr.PeakGpuTempC, tr.GpuThroughputDropPercent, false))
                 {
                     penalties.Add(L.T($"−{Math.Min(18.0, (GpuTgpPenaltyThresholdPercent - tgpPct) * 0.6):0.#}: GPU ниже лимита мощности TGP ({tgpPct:0.0}%).",
                         $"−{Math.Min(18.0, (GpuTgpPenaltyThresholdPercent - tgpPct) * 0.6):0.#}: GPU below TGP target ({tgpPct:0.0}%).",
                         $"−{Math.Min(18.0, (GpuTgpPenaltyThresholdPercent - tgpPct) * 0.6):0.#}：GPU 低于 TGP 目标（{tgpPct:0.0}%）。"));
                 }
             }
-            bool coolDownAppliesDetail = tr.LoadProfile == ThermalLoadProfile.GpuD3d11
-                ? (tr.PeakGpuTempC is >= 65 || (!tr.PeakGpuTempC.HasValue && tr.PeakCpuTempC is >= 70))
-                : tr.PeakCpuTempC is >= 70;
-            if (tr.CoolDownDropC.HasValue && tr.CoolDownDurationSeconds >= 15 && coolDownAppliesDetail && tr.CoolDownDropC.Value < 12)
-                penalties.Add(L.T($"−{Math.Min(12.0, (12 - tr.CoolDownDropC.Value) * 1.0):0.#}: медленное остывание (ΔT −{tr.CoolDownDropC.Value} °C).",
-                    $"−{Math.Min(12.0, (12 - tr.CoolDownDropC.Value) * 1.0):0.#}: slow cool-down recovery (ΔT −{tr.CoolDownDropC.Value} °C).",
-                    $"−{Math.Min(12.0, (12 - tr.CoolDownDropC.Value) * 1.0):0.#}：降温偏慢（ΔT −{tr.CoolDownDropC.Value} °C）。"));
+            int? coolPeakDetail = tr.LoadProfile == ThermalLoadProfile.GpuD3d11
+                ? (tr.PeakGpuTempC ?? tr.PeakCpuTempC)
+                : tr.PeakCpuTempC;
+            if (ComputeCoolDownRecoveryRatio(coolPeakDetail, tr.CoolDownDropC, tr.CoolDownDurationSeconds) is { } recDetail && recDetail < 0.42)
+            {
+                double cdPen = Math.Min(12.0, (0.42 - recDetail) * 30.0);
+                int recPct = (int)Math.Round(recDetail * 100.0);
+                penalties.Add(L.T($"−{cdPen:0.#}: медленное остывание (ΔT −{tr.CoolDownDropC} °C, сброс {recPct}%).",
+                    $"−{cdPen:0.#}: slow cool-down recovery (ΔT −{tr.CoolDownDropC} °C, {recPct}% recovered).",
+                    $"−{cdPen:0.#}：降温偏慢（ΔT −{tr.CoolDownDropC} °C，回落 {recPct}%）。"));
+            }
             if (tr.VramErrorCount > 0)
                 penalties.Add(L.T($"Обнаружены ошибки видеопамяти VRAM: {tr.VramErrorCount}.",
                     $"VRAM errors detected: {tr.VramErrorCount}.",
@@ -3553,6 +3568,55 @@ internal static partial class LaptopCheckupService
         return null;
     }
 
+    internal static double? ComputeCoolDownRecoveryRatio(int? peakTempC, int? coolDownDropC, int coolDownDurationSeconds)
+    {
+        if (!coolDownDropC.HasValue || coolDownDurationSeconds < 15 || !peakTempC.HasValue || peakTempC.Value < 70)
+            return null;
+        return coolDownDropC.Value / Math.Max(15.0, peakTempC.Value - 40.0);
+    }
+
+    internal static bool IsCoolingThermalStress(
+        int? peakCpuTempC,
+        int? sustainedCpuTempC,
+        double? cpuThroughputDropPercent,
+        double? cpuBaseClockPercent,
+        int? coolDownDropC,
+        int coolDownDurationSeconds,
+        bool cpuIntentionallyCapped = false)
+    {
+        int? effCpu = sustainedCpuTempC ?? peakCpuTempC;
+        bool severeTemp = effCpu is >= 103 || peakCpuTempC is >= 105;
+        bool realDrop = cpuThroughputDropPercent is >= 5.0;
+        bool lowClock = !cpuIntentionallyCapped && cpuBaseClockPercent is < 92.0;
+        bool badCoolHot = effCpu is >= 90
+            && ComputeCoolDownRecoveryRatio(peakCpuTempC ?? effCpu, coolDownDropC, coolDownDurationSeconds) is { } rec
+            && rec < 0.33;
+        return severeTemp || realDrop || lowClock || badCoolHot;
+    }
+
+    internal static bool ShouldPenalizeGpuTgp(
+        double? gpuTgpPercent,
+        int? effectiveGpuTempC,
+        double? gpuThroughputDropPercent,
+        bool gpuPowerIntentionallyLimited)
+    {
+        if (gpuPowerIntentionallyLimited || gpuTgpPercent is null || gpuTgpPercent.Value >= GpuTgpPenaltyThresholdPercent)
+            return false;
+        // Voltage-wall safe check for 140W RTX 4050/4060/4070 laptops running cool without throttling.
+        return gpuTgpPercent.Value <= 60.0 || effectiveGpuTempC is >= 82 || gpuThroughputDropPercent is >= 5.0;
+    }
+
+    internal static int? CombineCoolingScores(int? cpuScore, int? gpuScore)
+        => (cpuScore, gpuScore) switch
+        {
+            (int c, int g) => Math.Min(c, g) < 65
+                ? Math.Min(c, g)
+                : (int)Math.Round(0.75 * Math.Min(c, g) + 0.25 * Math.Max(c, g), MidpointRounding.AwayFromZero),
+            (int c, null) => c,
+            (null, int g) => g,
+            _ => null
+        };
+
     internal static bool IsHealthyHighPowerThermalCeiling(
         ThermalLoadProfile profile,
         int? peakCpuTempC,
@@ -3561,7 +3625,8 @@ internal static partial class LaptopCheckupService
         double? cpuBaseClockPercent,
         double? sustainedCpuWatts,
         int? coolDownDropC,
-        int coolDownDurationSeconds)
+        int coolDownDurationSeconds,
+        bool cpuIntentionallyCapped = false)
     {
         if (profile == ThermalLoadProfile.GpuD3d11)
             return false;
@@ -3569,27 +3634,13 @@ internal static partial class LaptopCheckupService
         int? effCpu = sustainedCpuTempC ?? peakCpuTempC;
         if (effCpu is null || effCpu.Value < 95 || effCpu.Value > 102)
             return false;
-        if (peakCpuTempC is >= 104)
-            return false;
-        if (sustainedCpuWatts is null)
+        if (peakCpuTempC is >= 105)
             return false;
 
-        bool highPowerPath =
-            sustainedCpuWatts.Value >= 55.0
-            && (cpuThroughputDropPercent is null or < 10.0)
-            && (cpuBaseClockPercent is null or >= 100.0)
-            && (coolDownDurationSeconds >= 15
-                ? coolDownDropC is not < 18
-                : (sustainedCpuWatts.Value >= 60.0 && cpuThroughputDropPercent is not >= 8.0));
-
-        bool efficiencyCeilingPath =
-            sustainedCpuWatts.Value >= 28.0
-            && (cpuThroughputDropPercent is null or < 5.0)
-            && (cpuBaseClockPercent is null or >= 92.0)
-            && coolDownDurationSeconds >= 15
-            && coolDownDropC is >= 20;
-
-        return highPowerPath || efficiencyCeilingPath;
+        return !IsCoolingThermalStress(
+            peakCpuTempC, sustainedCpuTempC, cpuThroughputDropPercent,
+            cpuBaseClockPercent, coolDownDropC, coolDownDurationSeconds,
+            cpuIntentionallyCapped);
     }
 
     internal static bool IsHealthyHighPowerThermalCeiling(ThermalLoadTestResult tr)
@@ -3601,7 +3652,8 @@ internal static partial class LaptopCheckupService
             tr.CpuBaseClockPercent,
             tr.SustainedCpuWatts,
             tr.CoolDownDropC,
-            tr.CoolDownDurationSeconds);
+            tr.CoolDownDurationSeconds,
+            IsCpuIntentionallyCapped(tr.CpuTurboBoostMode, tr.CpuMaxFreqMhz));
 
     internal static int ComputeCoolingScore(
         ThermalLoadProfile profile,
@@ -3643,52 +3695,50 @@ internal static partial class LaptopCheckupService
         if (worstDrop >= 5.0)
             score -= Math.Min(35.0, (worstDrop - 5.0) * 1.4);
 
-        // Temperature headroom (CPU / GPU)
+        // Temperature headroom (CPU / GPU) — smooth monotonic curve from 78 °C (zero cliff at 95 °C)
         bool checkCpu = profile != ThermalLoadProfile.GpuD3d11;
         bool checkGpu = profile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu;
-        bool healthyHighPowerCeiling = IsHealthyHighPowerThermalCeiling(
-            profile, peakCpuTempC, sustainedCpuTempC, cpuThroughputDropPercent,
-            cpuBaseClockPercent, sustainedCpuWatts, coolDownDropC, coolDownDurationSeconds);
-        if (checkCpu && (sustainedCpuTempC ?? peakCpuTempC) is { } cpuT)
+        double cpuTempPen = 0.0;
+        if (checkCpu && (sustainedCpuTempC ?? peakCpuTempC) is { } cpuT && cpuT > 78)
         {
-            if (cpuT > 82)
-            {
-                score -= healthyHighPowerCeiling
-                    ? Math.Min(14.0, (cpuT - 82) * 0.70)
-                    : Math.Min(28.0, (cpuT - 82) * 1.8);
-            }
-            else if (cpuT <= 75)
-            {
-                score += 0.0;
-            }
+            bool stressed = IsCoolingThermalStress(
+                peakCpuTempC, sustainedCpuTempC, cpuThroughputDropPercent,
+                cpuBaseClockPercent, coolDownDropC, coolDownDurationSeconds,
+                cpuIntentionallyCapped);
+            cpuTempPen = stressed
+                ? Math.Min(32.0, (cpuT - 78) * 1.45)
+                : Math.Min(22.0, (cpuT - 78) * 0.90);
         }
-        int gpuCoolBaselineC = gpuTargetIsDiscrete == false ? 86 : 78;
+        double gpuTempPen = 0.0;
+        int gpuCoolBaselineC = gpuTargetIsDiscrete == false ? 84 : 76;
         if (checkGpu && (avgGpuTempC ?? peakGpuTempC) is { } gpuT && gpuT > gpuCoolBaselineC)
-            score -= Math.Min(25.0, (gpuT - gpuCoolBaselineC) * (gpuTargetIsDiscrete == false ? 1.4 : 1.9));
+            gpuTempPen = Math.Min(26.0, (gpuT - gpuCoolBaselineC) * (gpuTargetIsDiscrete == false ? 1.3 : 1.8));
         else if (profile == ThermalLoadProfile.GpuD3d11
                  && gpuTargetIsDiscrete == false
                  && !avgGpuTempC.HasValue
                  && !peakGpuTempC.HasValue
                  && (sustainedCpuTempC ?? peakCpuTempC) is { } socT
-                 && socT > 85)
-            score -= Math.Min(25.0, (socT - 85) * 1.8);
+                 && socT > 84)
+            gpuTempPen = Math.Min(26.0, (socT - 84) * 1.3);
+
+        if (profile == ThermalLoadProfile.CpuAndGpu && cpuTempPen > 0 && gpuTempPen > 0)
+            score -= Math.Max(cpuTempPen, gpuTempPen) + 0.35 * Math.Min(cpuTempPen, gpuTempPen);
+        else
+            score -= cpuTempPen + gpuTempPen;
 
         // Power/clock realization (% Base Clock / % VBIOS TGP)
         if (checkCpu && !cpuIntentionallyCapped && cpuBaseClockPercent is { } basePct && basePct < 95.0)
             score -= Math.Min(18.0, (95.0 - basePct) * 0.55);
         bool gpuPowerIntentionallyLimited = !onAcPower || gpuClockLimitMhz > 0 || IsPowerSavingOrSmartPowerMode(powerModeLabel);
-        if (checkGpu && !gpuPowerIntentionallyLimited && gpuTgpPercent is { } tgpPct && tgpPct < GpuTgpPenaltyThresholdPercent)
-            score -= Math.Min(18.0, (GpuTgpPenaltyThresholdPercent - tgpPct) * 0.6);
+        if (checkGpu && ShouldPenalizeGpuTgp(gpuTgpPercent, avgGpuTempC ?? peakGpuTempC, gpuThroughputDropPercent, gpuPowerIntentionallyLimited))
+            score -= Math.Min(18.0, (GpuTgpPenaltyThresholdPercent - gpuTgpPercent!.Value) * 0.6);
 
-        // Cool-down recovery rate (only when enough cool-down duration was observed)
-        bool coolDownApplies = profile == ThermalLoadProfile.GpuD3d11
-            ? (peakGpuTempC is >= 65 || (!peakGpuTempC.HasValue && peakCpuTempC is >= 70))
-            : peakCpuTempC is >= 70;
-        if (coolDownDropC.HasValue && coolDownDurationSeconds >= 15 && coolDownApplies)
-        {
-            if (coolDownDropC.Value < 12)
-                score -= Math.Min(12.0, (12 - coolDownDropC.Value) * 1.0);
-        }
+        // Relative cool-down recovery rate (fraction of heat above 40 °C dropped after load)
+        int? coolPeak = profile == ThermalLoadProfile.GpuD3d11
+            ? (peakGpuTempC ?? peakCpuTempC)
+            : peakCpuTempC;
+        if (ComputeCoolDownRecoveryRatio(coolPeak, coolDownDropC, coolDownDurationSeconds) is { } rec && rec < 0.42)
+            score -= Math.Min(12.0, (0.42 - rec) * 30.0);
 
         if (vramErrorCount > 0)
             score = Math.Min(score - 25.0, 65.0);
@@ -4034,7 +4084,7 @@ internal static partial class LaptopCheckupService
         var cpuSlot = state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Cpu);
         var gpuSlot = state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Gpu);
         if (cpuSlot?.CoolingScore is { } cCs && gpuSlot?.CoolingScore is { } gCs)
-            return Math.Min(cCs, gCs);
+            return CombineCoolingScores(cCs, gCs);
         return state.ThermalResult?.CoolingScore ?? gpuSlot?.CoolingScore ?? cpuSlot?.CoolingScore;
     }
 
@@ -5136,19 +5186,19 @@ internal static partial class LaptopCheckupService
         // only flag thermal throttling on SingleCore when hitting critical >=103 C or real throughput drop >=15%.
         bool cpuThermalThrottle = profile == ThermalLoadProfile.SingleCore
             ? (peakCpu is >= 103 || throughputDrop is >= 15.0)
-            : (!healthyHighPowerCpuCeiling
-                && (sustainedCpu is >= 95
-                    || (sustainedCpu is >= 92 && throughputDrop is >= 15.0)
-                    || (peakCpu is >= 95 && throughputDrop is >= 12.0)
-                    || peakCpu is >= 100));
+            : (sustainedCpu is >= 103
+               || peakCpu is >= 105
+               || (sustainedCpu is >= 95 && !healthyHighPowerCpuCeiling)
+               || (peakCpu is >= 95 && throughputDrop is >= 12.0)
+               || (sustainedCpu is >= 92 && throughputDrop is >= 12.0));
         bool isIntegratedGpu = gpuTargetIsDiscrete == false;
         bool gpuThermalThrottle = isIntegratedGpu
             ? (avgGpuTemp is >= 95 || peakGpu is >= 100 || gpuDrop is >= 15.0)
-            : (avgGpuTemp is >= 87 || peakGpu is >= 92 || gpuDrop is >= 25.0);
-        bool coolDownAppliesForVerdict = profile == ThermalLoadProfile.GpuD3d11
-            ? (peakGpu is >= 65 || (!peakGpu.HasValue && peakCpu is >= 70))
-            : peakCpu is >= 70;
-        bool coolDownOkForExcellent = !coolDownAppliesForVerdict || coolDownDrop is null or >= 12;
+            : (avgGpuTemp is >= 87 || peakGpu is >= 92 || gpuDrop is >= 20.0);
+        int? coolPeakForVerdict = profile == ThermalLoadProfile.GpuD3d11
+            ? (peakGpu ?? peakCpu)
+            : peakCpu;
+        bool coolDownOkForExcellent = ComputeCoolDownRecoveryRatio(coolPeakForVerdict, coolDownDrop, coolDur) is null or >= 0.42;
 
         var verdict = CoolingVerdict.Unknown;
         if (interruptedBySuspend)
@@ -6462,13 +6512,7 @@ internal static partial class LaptopCheckupService
         int? compCpu = ComputeCompositeCpuScore(sc, mc);
         int? gpuScore = gpuRun.GpuScore;
         int? comboScore = ComputeOverallPerformanceScore(sc, mc, gpuScore);
-        int? cooling = (cpuMcRun.CoolingScore, gpuRun.CoolingScore) switch
-        {
-            (int c1, int c2) => Math.Min(c1, c2),
-            (int c1, null) => c1,
-            (null, int c2) => c2,
-            _ => null
-        };
+        int? cooling = CombineCoolingScores(cpuMcRun.CoolingScore, gpuRun.CoolingScore);
         int? maxFan = new[] { cpuMcRun.Fan1MaxRpm, cpuMcRun.Fan2MaxRpm, gpuRun.Fan1MaxRpm, gpuRun.Fan2MaxRpm }
             .Where(x => x.HasValue)
             .Select(x => x!.Value)
@@ -8655,13 +8699,8 @@ internal static partial class LaptopCheckupService
         int? gpuScore = cleanGpuRun?.GpuScore;
         int? comboScore = ComputeOverallPerformanceScore(cpuSingleScore, cpuMultiScore, gpuScore);
         int? coolingScore = comboRun?.CoolingScore
-            ?? ((cleanCpuRun?.CoolingScore, cleanGpuRun?.CoolingScore) switch
-            {
-                (int c, int g) => Math.Min(c, g),
-                (int c, null) => c,
-                (null, int g) => g,
-                _ => primary?.CoolingScore ?? cpuRun?.CoolingScore ?? gpuRun?.CoolingScore
-            });
+            ?? CombineCoolingScores(cleanCpuRun?.CoolingScore, cleanGpuRun?.CoolingScore)
+            ?? primary?.CoolingScore ?? cpuRun?.CoolingScore ?? gpuRun?.CoolingScore;
         int? coolDownDropC = (cleanGpuRun?.CoolDownDropC, cleanCpuRun?.CoolDownDropC, comboRun?.CoolDownDropC) switch
         {
             (_, _, int cd) => cd,

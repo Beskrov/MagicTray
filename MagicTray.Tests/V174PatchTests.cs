@@ -30,7 +30,7 @@ public sealed class V174PatchTests
 
         Assert.True(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(briRes));
         Assert.Equal(CoolingVerdict.Normal, briRes.Verdict);
-        Assert.Equal(87, briRes.CoolingScore);
+        Assert.Equal(80, briRes.CoolingScore);
 
         // FRI-HXX profile: 31.7 W ultrabook Ryzen 7 7840HS @ 100 °C, 0% drop, 95% base clock, -59 °C cool-down.
         var friSamples = new List<ThermalSamplePoint>();
@@ -54,11 +54,14 @@ public sealed class V174PatchTests
 
         Assert.True(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(friRes));
         Assert.Equal(CoolingVerdict.Normal, friRes.Verdict);
-        Assert.Equal(87, friRes.CoolingScore);
+        Assert.Equal(80, friRes.CoolingScore);
 
-        // Dusty/clogged laptop < 28 W must NOT qualify for healthy thermal ceiling.
+        // Healthy low-watt ultrabook (18 W, fast cool-down, steady clock) now qualifies cleanly.
+        Assert.True(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(
+            ThermalLoadProfile.AllCoreCooling, 100, 98, 0.5, 95.0, 18.0, 40, 20));
+        // Weak cool-down (< 33% recovery) at 100 °C must NOT qualify for healthy thermal ceiling.
         Assert.False(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(
-            ThermalLoadProfile.AllCoreCooling, 100, 100, 0.5, 95.0, 22.0, 40, 20));
+            ThermalLoadProfile.AllCoreCooling, 100, 100, 0.5, 95.0, 22.0, 15, 20));
         // >= 5% drop at 35 W must NOT qualify for efficiency ceiling path.
         Assert.False(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(
             ThermalLoadProfile.AllCoreCooling, 100, 100, 6.0, 96.0, 35.0, 35, 20));

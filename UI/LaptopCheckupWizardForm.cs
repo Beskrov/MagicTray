@@ -7363,7 +7363,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             }
             else if (fe.ColumnIndex == 7 && entry.CoolingScore is { } cs)
             {
-                fe.CellStyle.ForeColor = cs >= 90 ? cGood : (cs >= 70 ? cWarn : cBad);
+                fe.CellStyle.ForeColor = cs >= 80 ? cGood : (cs >= 60 ? cWarn : cBad);
                 fe.CellStyle.Font = ThemePalette.SmallBoldFont;
             }
             else if (fe.ColumnIndex == 8)
@@ -8852,12 +8852,15 @@ internal sealed class LaptopCheckupWizardForm : Form
                 coolSrc = null;
 
             activeCoolingDetailsResult = coolSrc?.CoolingScore.HasValue == true ? coolSrc : null;
-            bool showCoolingBadge = activeCoolingDetailsResult is { CoolingScore: not null };
-            if (activeCoolingDetailsResult is { CoolingScore: { } cScore } cs)
+            int? displayedCoolScore = mode is BenchmarkRunMode.ComboSequential or BenchmarkRunMode.ComboCoolingSoak
+                ? LaptopCheckupService.ResolveEffectiveCoolingScore(_state)
+                : activeCoolingDetailsResult?.CoolingScore;
+            bool showCoolingBadge = activeCoolingDetailsResult is not null && displayedCoolScore.HasValue;
+            if (activeCoolingDetailsResult is { } cs && displayedCoolScore is { } cScore)
             {
                 bool isDarkBadge = ThemePalette.Current.IsDark;
                 bool isGood = cs.Verdict is CoolingVerdict.Excellent or CoolingVerdict.Normal && cScore >= 80;
-                bool isBad = cs.Verdict is CoolingVerdict.OverheatAutoStop or CoolingVerdict.GpuTdrDetected or CoolingVerdict.FanAnomaly || cScore < 50;
+                bool isBad = cs.Verdict is CoolingVerdict.OverheatAutoStop or CoolingVerdict.GpuTdrDetected or CoolingVerdict.FanAnomaly || cScore < 60;
                 string shortVerdict = cs.Verdict switch
                 {
                     CoolingVerdict.Excellent => L.T("Отлично", "Excellent", "优秀"),
