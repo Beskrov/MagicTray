@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 export const MIN_BENCH_VERSION = 1;
 export const MAX_ENTRIES = 5000;
+export const MAX_DAILY_SUBMISSIONS_PER_USER = 8;
+export const DAILY_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const ALLOWED_TAGS = [
   'age_1_2y',
   'age_2_3y',
@@ -463,22 +465,45 @@ export function computeEntryFingerprint(payload) {
   return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 16);
 }
 
+export function countRecentSubmissionsByAuthor(entries, author, nowMs = Date.now(), windowMs = DAILY_RATE_LIMIT_WINDOW_MS) {
+  if (!Array.isArray(entries) || !author) return 0;
+  const target = String(author).trim().toLowerCase();
+  if (!target) return 0;
+  const cutoff = nowMs - windowMs;
+  let count = 0;
+  for (const e of entries) {
+    if (!e || typeof e !== 'object') continue;
+    if (String(e.submitter || '').trim().toLowerCase() !== target) continue;
+    const ts = Date.parse(e.submittedAt || '');
+    if (Number.isFinite(ts) && ts >= cutoff) count += 1;
+  }
+  return count;
+}
+
+export function removeEntriesForIssue(entries, issueNumber) {
+  if (!Array.isArray(entries) || !(issueNumber > 0)) {
+    return { remaining: Array.isArray(entries) ? entries : [], removedIds: [] };
+  }
+  const prefix = `gh-${issueNumber}-`;
+  const remaining = [];
+  const removedIds = [];
+  for (const e of entries) {
+    const match = e && (e.issueNumber === issueNumber || (typeof e.id === 'string' && e.id.startsWith(prefix)));
+    if (match) {
+      removedIds.push(e.id || `#${issueNumber}`);
+    } else {
+      remaining.push(e);
+    }
+  }
+  return { remaining, removedIds };
+}
+
 /**
  * CLI entrypoint used by .github/workflows/leaderboard-intake.yml
  */
 function runCli() {
   const mode = process.argv[2] || 'ingest';
-  if (mode !== 'ingest') {
-    console.error(`Unknown mode: ${mode}`);
-    process.exit(2);
-  }
-
-  const issueBody = process.env.ISSUE_BODY || '';
   const issueNumber = Number.parseInt(process.env.ISSUE_NUMBER || '0', 10) || 0;
-  const issueAuthor = cleanString(process.env.ISSUE_AUTHOR || '', 48);
-  const issueUrl = cleanString(process.env.ISSUE_URL || '', 200);
-  const manualApproved = process.env.MANUAL_APPROVED === 'true';
-  const hmacKey = process.env.MAGIC_TRAY_LEADERBOARD_HMAC_KEY || '';
   const dataPath = process.env.LEADERBOARD_DATA_PATH || path.join('leaderboard', 'data', 'entries.json');
   const outputPath = process.env.RESULT_JSON_PATH || '';
 
@@ -490,6 +515,54 @@ function runCli() {
       console.log(json);
     }
   };
+
+  if (mode === 'remove') {
+    const manualRemoval = process.env.MANUAL_REMOVAL === 'true';
+    if (!manualRemoval || !(issueNumber > 0)) {
+      writeResult({
+        decision: 'unauthorized',
+        removedCount: 0,
+        removedIds: [],
+        errors: ['Only repository maintainers may remove entries via the remove-leaderboard label.'],
+      });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    let store = { schemaVersion: 1, updatedAt: nowIso, entries: [] };
+    if (fs.existsSync(dataPath)) {
+      try {
+        const existing = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+        if (existing && Array.isArray(existing.entries)) store = existing;
+      } catch {}
+    }
+    const { remaining, removedIds } = removeEntriesForIssue(store.entries, issueNumber);
+    if (removedIds.length > 0) {
+      store.entries = remaining;
+      store.schemaVersion = 1;
+      store.updatedAt = nowIso;
+      fs.mkdirSync(path.dirname(dataPath), { recursive: true });
+      fs.writeFileSync(dataPath, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
+    }
+    writeResult({
+      decision: removedIds.length > 0 ? 'removed' : 'not_found',
+      removedCount: removedIds.length,
+      removedIds,
+      errors: [],
+    });
+    return;
+  }
+
+  if (mode !== 'ingest') {
+    console.error(`Unknown mode: ${mode}`);
+    process.exit(2);
+  }
+
+  const issueBody = process.env.ISSUE_BODY || '';
+  const issueAuthor = cleanString(process.env.ISSUE_AUTHOR || '', 48);
+  const repoOwner = cleanString(process.env.REPO_OWNER || '', 48);
+  const issueUrl = cleanString(process.env.ISSUE_URL || '', 200);
+  const manualApproved = process.env.MANUAL_APPROVED === 'true';
+  const hmacKey = process.env.MAGIC_TRAY_LEADERBOARD_HMAC_KEY || '';
 
   const rawJson = extractJsonFromIssueBody(issueBody);
   if (!rawJson) {
@@ -575,6 +648,22 @@ function runCli() {
       errors: [],
     });
     return;
+  }
+
+  const isOwnerExempt = Boolean(repoOwner && issueAuthor && issueAuthor.toLowerCase() === repoOwner.toLowerCase());
+  if (!manualApproved && !isOwnerExempt && issueAuthor) {
+    const recentCount = countRecentSubmissionsByAuthor(store.entries, issueAuthor, Date.now());
+    if (recentCount >= MAX_DAILY_SUBMISSIONS_PER_USER) {
+      writeResult({
+        decision: 'rate_limited',
+        verified: sigCheck.verified,
+        sigStatus: sigCheck.status,
+        errors: [
+          `Daily submission limit reached (${MAX_DAILY_SUBMISSIONS_PER_USER} runs per 24 hours per GitHub account). Please try again tomorrow.`,
+        ],
+      });
+      return;
+    }
   }
 
   const record = {

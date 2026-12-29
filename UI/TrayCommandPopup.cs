@@ -406,6 +406,22 @@ internal sealed class TrayCommandPopup : Form
             }
         }
 
+        bool batBusy = false;
+        void SetBatteryButtonsBusy(bool busy)
+        {
+            batBusy = busy;
+            if (batFlow.IsDisposed)
+                return;
+            foreach (var (_, btn) in batBtns)
+            {
+                if (!btn.IsDisposed)
+                    btn.Enabled = !busy;
+            }
+            if (!btnOnce.IsDisposed)
+                btnOnce.Enabled = !busy;
+            batFlow.UseWaitCursor = busy;
+        }
+
         foreach (var def in BatteryModeButtons)
         {
             var capturedMode = def.Mode;
@@ -422,20 +438,28 @@ internal sealed class TrayCommandPopup : Form
                 tip.SetToolTip(b, def.TipFactory());
             b.Click += async (_, _) =>
             {
-                await HardwareCommand.ApplyAsync(
-                    () => PrivilegedHardware.TryRunBatteryTaskAsync(capturedMode),
-                    "--set-battery-mode",
-                    capturedMode.ToString(),
-                    L.T("Не удалось изменить режим батареи.", "Could not change battery mode.", "无法更改电池模式。"),
-                    () =>
-                    {
-                        HardwareSettings.BatteryProtection = capturedMode;
-                        HardwareSettings.PreferredBatteryProtection = capturedMode;
-                        HardwareSettings.ChargeOnceReturnMode = null;
-                        BatteryProtectionMenu.NotifyProtectionStateChanged();
-                        if (!batFlow.IsDisposed && batFlow.FindForm() is not { IsDisposed: true } and not { Disposing: true })
-                            syncAllBatteryUi();
-                    });
+                if (batBusy)
+                    return;
+                SetBatteryButtonsBusy(true);
+                try
+                {
+                    await HardwareCommand.ApplyAsync(
+                        () => PrivilegedHardware.TryRunBatteryTaskAsync(capturedMode),
+                        "--set-battery-mode",
+                        capturedMode.ToString(),
+                        L.T("Не удалось изменить режим батареи.", "Could not change battery mode.", "无法更改电池模式。"),
+                        () =>
+                        {
+                            HardwareSettings.BatteryProtection = capturedMode;
+                            HardwareSettings.PreferredBatteryProtection = capturedMode;
+                            HardwareSettings.ChargeOnceReturnMode = null;
+                            BatteryProtectionMenu.NotifyProtectionStateChanged();
+                        });
+                }
+                finally
+                {
+                    SetBatteryButtonsBusy(false);
+                }
             };
             batBtns.Add((capturedMode, b));
             batFlow.Controls.Add(b);
@@ -450,12 +474,20 @@ internal sealed class TrayCommandPopup : Form
         }
         btnOnce.Click += async (_, _) =>
         {
-            await BatteryProtectionMenu.ToggleChargeOnceAsync(
-                HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home,
-                HardwareSettings.ChargeOnceReturnMode,
-                notify);
-            if (!batFlow.IsDisposed && batFlow.FindForm() is not { IsDisposed: true } and not { Disposing: true })
-                syncAllBatteryUi();
+            if (batBusy)
+                return;
+            SetBatteryButtonsBusy(true);
+            try
+            {
+                await BatteryProtectionMenu.ToggleChargeOnceAsync(
+                    HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home,
+                    HardwareSettings.ChargeOnceReturnMode,
+                    notify);
+            }
+            finally
+            {
+                SetBatteryButtonsBusy(false);
+            }
         };
         batFlow.Controls.Add(btnOnce);
 

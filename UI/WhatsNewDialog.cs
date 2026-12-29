@@ -44,10 +44,11 @@ internal static class WhatsNewDialog
         Action openChangelog,
         bool isTestMode)
     {
+        string displayVer = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.7.1";
         var form = new Form
         {
             Name = "WhatsNewDialog",
-            Text = L.T("Что нового в MagicTray v1.7.0", "What's New in MagicTray v1.7.0", "MagicTray v1.7.0 更新亮点"),
+            Text = L.T($"Что нового в MagicTray v{displayVer}", $"What's New in MagicTray v{displayVer}", $"MagicTray v{displayVer} 更新亮点"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
             MinimizeBox = false,
@@ -74,7 +75,7 @@ internal static class WhatsNewDialog
         var lblTitle = new Label
         {
             Name = "lblWhatsNewTitle",
-            Text = L.T("✨ MagicTray обновлён до v1.7.0", "✨ MagicTray updated to v1.7.0", "✨ MagicTray 已更新至 v1.7.0"),
+            Text = L.T($"✨ MagicTray обновлён до v{displayVer}", $"✨ MagicTray updated to v{displayVer}", $"✨ MagicTray 已更新至 v{displayVer}"),
             Font = ThemePalette.TitleFont,
             AutoSize = true,
             MaximumSize = new Size(contentW, 0),

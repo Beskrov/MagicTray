@@ -3687,16 +3687,17 @@ internal sealed class LaptopCheckupWizardForm : Form
         {
             Name = "btnAdminSensorsTile",
             Text = L.T("🛡 Датчики (Админ) — перезапуск", "🛡 Sensors (Admin) — restart", "🛡 传感器（管理员）— 重启"),
-            Font = ThemePalette.SmallFont,
+            Font = ThemePalette.SmallBoldFont,
+            Tag = "warning",
             AutoSize = true,
             Enabled = !_loadRunning && !BenchmarkGuard.IsActive,
-            Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3),
+            Padding = ThemePalette.ScalePadding(this, 10, 4, 10, 4),
             Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 3)
         };
         SetTip(btn, L.T(
-            "Перезапустит программу от администратора, чтобы показать скрытые датчики SMART и вентиляторов (недоступно во время идущего теста).",
-            "Restarts MagicTray as Administrator to unlock hidden SMART and fan sensors (disabled while a test is running).",
-            "以管理员身份重启程序，以读取隐藏的 SMART 和风扇传感器（测试运行期间不可用）。"));
+            "Перезапустит MagicTray от имени администратора для чтения защищённых датчиков Windows:\n• Температура процессора (CPU) и обороты кулеров (RPM)\n• Ресурс, износ и объём записи SSD (S.M.A.R.T.)\n• Журнал критических сбоев и синих экранов за 30 дней\n(Недоступно во время идущего теста.)",
+            "Restarts MagicTray as Administrator to unlock protected Windows sensors:\n• CPU temperature and fan speeds (RPM)\n• SSD health, wear level and total writes (S.M.A.R.T.)\n• 30-day critical crash and BSOD history\n(Disabled while a test is running.)",
+            "以管理员身份重启 MagicTray，解锁受保护的 Windows 硬件传感器：\n• CPU 温度与风扇转速 (RPM)\n• SSD 健康度、损耗与写入量 (S.M.A.R.T.)\n• 近 30 天严重崩溃与蓝屏记录\n（测试运行期间不可用。）"));
         btn.Click += (_, _) =>
         {
             if (_isTestMode || _loadRunning || BenchmarkGuard.IsActive) return;
@@ -3726,6 +3727,126 @@ internal sealed class LaptopCheckupWizardForm : Form
     }
 
     private readonly List<Button> _adminRestartButtons = [];
+    private bool _skipTuningWarningThisSession;
+
+    private bool ConfirmPreRunTuningWarning(IReadOnlyList<string> tuningItems)
+    {
+        if (_isTestMode || _skipTuningWarningThisSession || tuningItems.Count == 0)
+            return true;
+
+        using var dlg = new Form
+        {
+            Name = "PreRunTuningWarningDialog",
+            Text = L.T(
+                "Обнаружены ограничения или тюнинг перед тестом",
+                "Active Tuning or Limits Detected",
+                "检测到活跃的性能限制或调校设置"),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            StartPosition = FormStartPosition.CenterParent,
+            AutoScaleMode = AutoScaleMode.Dpi,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink
+        };
+
+        int innerW = ThemePalette.Scale(dlg, 460);
+        var root = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = ThemePalette.ScalePadding(dlg, 16, 14, 16, 14)
+        };
+
+        var lblHead = new Label
+        {
+            Text = L.T(
+                "⚠ Перед запуском теста активны пользовательские настройки чипов:",
+                "⚠ Custom chip limits or tuning are currently active:",
+                "⚠ 开始测试前检测到以下自定义芯片限制或调校："),
+            Font = ThemePalette.BoldFont,
+            AutoSize = true,
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+        };
+
+        var lblList = new Label
+        {
+            Text = string.Join("\n", tuningItems.Select(x => $"• {x}")),
+            Font = ThemePalette.SmallBoldFont,
+            AutoSize = true,
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 4, 0, 0, 10)
+        };
+
+        var lblNote = new Label
+        {
+            Text = L.T(
+                "Результат такого прогона получит специальную пометку (не «Сток») в истории и в онлайн-таблице, чтобы честно отличаться от заводских настроек.\n\nПродолжить тест с текущими настройками?",
+                "This run will carry a custom-tuning badge (instead of Stock) in your history and on the Online Leaderboard so factory comparisons stay fair.\n\nContinue with current settings?",
+                "本次测试将在本地历史与在线榜单中带有调校标记（非「默认」），以保证与原厂状态公平对比。\n\n是否继续使用当前设置开始测试？"),
+            Font = ThemePalette.SmallFont,
+            Tag = "muted",
+            AutoSize = true,
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 10)
+        };
+
+        var chkSkip = new CheckBox
+        {
+            Text = L.T("Не спрашивать повторно до закрытия окна", "Don't ask again until this window closes", "关闭窗口前不再提示"),
+            Font = ThemePalette.SmallFont,
+            AutoSize = true,
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 10)
+        };
+
+        var btns = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = Padding.Empty
+        };
+        var btnContinue = new Button
+        {
+            Text = L.T("Продолжить тест", "Continue test", "继续测试"),
+            Tag = "primary",
+            DialogResult = DialogResult.OK,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(dlg, 12, 4, 12, 4),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 8, 0)
+        };
+        var btnCancel = new Button
+        {
+            Text = L.T("Отмена", "Cancel", "取消"),
+            DialogResult = DialogResult.Cancel,
+            AutoSize = true,
+            Padding = ThemePalette.ScalePadding(dlg, 12, 4, 12, 4),
+            Margin = Padding.Empty
+        };
+        btns.Controls.AddRange([btnContinue, btnCancel]);
+
+        root.Controls.AddRange([lblHead, lblList, lblNote, chkSkip, btns]);
+        dlg.Controls.Add(root);
+        dlg.AcceptButton = btnContinue;
+        dlg.CancelButton = btnCancel;
+        ThemePalette.Apply(dlg);
+        dlg.Shown += (_, _) =>
+        {
+            ThemePalette.EnsureFormFitsContent(dlg);
+            ThemePalette.ClampFormToWorkingArea(dlg);
+        };
+
+        bool ok = dlg.ShowDialog(this) == DialogResult.OK;
+        if (ok && chkSkip.Checked)
+            _skipTuningWarningThisSession = true;
+        return ok;
+    }
 
     private void SetAdminRestartButtonsEnabled(bool enabled)
     {
@@ -6177,12 +6298,12 @@ internal sealed class LaptopCheckupWizardForm : Form
         var btnSubmitLeaderboard = new Button
         {
             Name = "btnThermalSubmitLeaderboard",
-            Text = L.T("🏆 В онлайн-таблицу ноутбуков…", "🏆 Submit to Online Leaderboard…", "🏆 提交到在线笔记本榜单…"),
+            Text = L.T("🏆 Отправить результат в онлайн-таблицу…", "🏆 Submit Result to Online Leaderboard…", "🏆 提交结果到在线榜单…"),
             Font = ThemePalette.SmallBoldFont,
             Tag = "primary",
             Enabled = false,
             AutoSize = true,
-            Padding = ThemePalette.ScalePadding(this, 12, 4, 12, 4),
+            Padding = ThemePalette.ScalePadding(this, 14, 5, 14, 5),
             Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 2)
         };
         btnSubmitLeaderboard.Click += (_, _) => ShowLeaderboardSubmitDialog();
@@ -9284,7 +9405,7 @@ internal sealed class LaptopCheckupWizardForm : Form
         flow.SuspendLayout();
         try
         {
-            pnlStep5SummaryHost.Controls.AddRange([lblStep5EmptyHint, pnlCompareOverrideBanner, tablesPairRow, pnlLeaderboardHero]);
+            pnlStep5SummaryHost.Controls.AddRange([lblStep5EmptyHint, pnlCompareOverrideBanner, pnlLeaderboardHero, tablesPairRow]);
             flow.Controls.AddRange([step5SubTabBar, pnlStep5SummaryHost, pnlStep5HistoryHost]);
             RefreshBaselineUi();
         }
@@ -9322,6 +9443,13 @@ internal sealed class LaptopCheckupWizardForm : Form
             var preset = LaptopCheckupService.ResolvePresetForMode(SelectedMode(), savedIsDeepPreset);
             var stages = LaptopCheckupService.BuildBenchmarkStagesForMode(SelectedMode(), dgpuUsableForRun);
             bool isMultiStage = stages.Count > 1;
+
+            bool checkGpuTuningForRun = dgpuUsableForRun && SelectedMode() is not (BenchmarkRunMode.SingleCore or BenchmarkRunMode.MultiCore or BenchmarkRunMode.IntegratedGpu);
+            var tuningWarnings = await Task.Run(() => LaptopCheckupService.CapturePreRunTuningWarnings(checkGpuTuningForRun)).ConfigureAwait(true);
+            if (IsDisposed || Disposing)
+                return;
+            if (tuningWarnings.Count > 0 && !ConfirmPreRunTuningWarning(tuningWarnings))
+                return;
 
             int activeCoreOc = dgpuUsableForRun ? GpuOverclockController.LastKnownCoreMhz : 0;
             int activeMemOc = dgpuUsableForRun ? GpuOverclockController.LastKnownMemMhz : 0;
@@ -10064,7 +10192,8 @@ internal sealed class LaptopCheckupWizardForm : Form
                 AddKpiChip($"CPU 1C: {FmtReportScore(cleanRepPerf.CpuSingleScore.Value)}", neuBg, neuFg);
             if (cleanRepPerf.GpuScore is > 0)
                 AddKpiChip($"GPU: {FmtReportScore(cleanRepPerf.GpuScore.Value)}", gpuBg, gpuFg);
-            if (repCoolSrc?.CoolingScore is { } repCs)
+            int? repEffCs = LaptopCheckupService.ResolveEffectiveCoolingScore(_state);
+            if (repEffCs is { } repCs)
             {
                 (Color cBg, Color cFg) = repCs >= 80
                     ? (isDark ? (Color.FromArgb(20, 62, 42), Color.FromArgb(134, 239, 172)) : (Color.FromArgb(220, 252, 231), Color.FromArgb(22, 101, 52)))
@@ -10122,11 +10251,12 @@ internal sealed class LaptopCheckupWizardForm : Form
             ? L.T($"{LaptopCheckupService.FormatOutcomeLabel(_state.KeyboardOutcome)} · {_state.TestedKeysCount} кл.", $"{LaptopCheckupService.FormatOutcomeLabel(_state.KeyboardOutcome)} · {_state.TestedKeysCount} keys", $"{LaptopCheckupService.FormatOutcomeLabel(_state.KeyboardOutcome)} · {_state.TestedKeysCount} 键")
               + (_state.IsTouchpadVerified ? L.T(" · Мышь OK", " · Mouse OK", " · 鼠标正常") : "")
             : LaptopCheckupService.FormatOutcomeLabel(_state.KeyboardOutcome);
+        int? tileEffCool = LaptopCheckupService.ResolveEffectiveCoolingScore(_state);
         string tileCoolVal = _state.ThermalResult is { } trSum
             ? string.Join(" · ", new[]
             {
                 cleanRepPerf.OverallScore.HasValue ? L.T($"Балл {FmtReportScore(cleanRepPerf.OverallScore.Value)}", $"Score {FmtReportScore(cleanRepPerf.OverallScore.Value)}", $"总分 {FmtReportScore(cleanRepPerf.OverallScore.Value)}") : (trSum.ComboScore.HasValue ? L.T($"Балл {FmtReportScore(trSum.ComboScore.Value)}", $"Score {FmtReportScore(trSum.ComboScore.Value)}", $"分数 {FmtReportScore(trSum.ComboScore.Value)}") : ""),
-                trSum.CoolingScore.HasValue ? L.T($"Охл. {trSum.CoolingScore.Value}/100", $"Cool {trSum.CoolingScore.Value}/100", $"散热 {trSum.CoolingScore.Value}/100") : "",
+                tileEffCool.HasValue ? L.T($"Охл. {tileEffCool.Value}/100", $"Cool {tileEffCool.Value}/100", $"散热 {tileEffCool.Value}/100") : "",
                 trSum.PeakCpuTempC.HasValue ? $"CPU {trSum.PeakCpuTempC.Value}\u00A0°C" : "",
                 trSum.PeakGpuTempC.HasValue ? $"GPU {trSum.PeakGpuTempC.Value}\u00A0°C" : ""
             }.Where(x => !string.IsNullOrWhiteSpace(x)))
@@ -10681,6 +10811,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.CenterParent,
             AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScroll = true,
             AutoSize = false
         };
 
@@ -11082,6 +11213,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.CenterParent,
             AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScroll = true,
             AutoSize = false
         };
 
@@ -11232,9 +11364,9 @@ internal sealed class LaptopCheckupWizardForm : Form
         {
             Name = "lblLeaderboardIntro",
             Text = L.T(
-                "✓ Только обезличенные показатели (без серийных номеров, имён ПК/пользователя и путей). Для отправки понадобится бесплатный аккаунт GitHub.",
-                "✓ Anonymized metrics only (no serials, host/user names, or paths). A free GitHub account is required to submit.",
-                "✓ 仅包含脱敏性能数据（不含序列号、主机名/用户名或路径）。提交结果需要免费 GitHub 账号。"),
+                "✓ Обезличенно (без серийников и путей). Нужен бесплатный аккаунт GitHub (защита от подделок).\n1. Нажмите кнопку ниже → JSON скопируется и откроется GitHub.  2. Войдите, нажмите Ctrl+V в «Payload» → Create.",
+                "✓ Anonymized (no serials or paths). Free GitHub account required (anti-cheat protection).\n1. Click below → JSON copies & GitHub opens.  2. Sign in, press Ctrl+V in \"Payload\" → Create.",
+                "✓ 脱敏数据（无序列号或路径），需免费 GitHub 账号以防刷榜。\n1. 点击下方复制 JSON 并打开 GitHub。  2. 登录后在 “Payload” 框按 Ctrl+V → Create。"),
             AutoSize = true,
             MaximumSize = new Size(cardInnerW, 0),
             Font = ThemePalette.SmallFont,
@@ -11586,12 +11718,12 @@ internal sealed class LaptopCheckupWizardForm : Form
                 }
                 else
                 {
-                    string fallbackMsg = L.T(
-                        "JSON слишком длинный для URL — он скопирован в буфер обмена. Нажмите Ctrl+V в поле «Payload» открывшейся формы GitHub Issue.",
-                        "JSON is too long for a URL — it was copied to your clipboard. Press Ctrl+V in the Payload field of the opened GitHub Issue form.",
-                        "JSON 超出 URL 长度限制，已复制到剪贴板。请在打开的 GitHub Issue 表单 Payload 框中按 Ctrl+V 粘贴。");
-                    notify?.Invoke(fallbackMsg);
-                    MessageBox.Show(dlg, fallbackMsg, dlg.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    string pasteMsg = L.T(
+                        "Данные результата скопированы в буфер обмена! В открывшейся форме GitHub нажмите Ctrl+V в поле «Payload» и кнопку «Create».",
+                        "Benchmark data copied to your clipboard! In the opened GitHub form, press Ctrl+V in the \"Payload\" field and click \"Create\".",
+                        "测试数据已复制到剪贴板！请在打开的 GitHub 表单 “Payload” 框中按 Ctrl+V 粘贴并点击 “Create”。");
+                    notify?.Invoke(pasteMsg);
+                    MessageBox.Show(dlg, pasteMsg, dlg.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             }
             dlg.DialogResult = DialogResult.OK;

@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.7.1",
+            "2026-12-29",
+            () => L.T(
+                "• Онлайн-таблица и отправка результатов: исправлена ошибка входа на GitHub при отправке результата из программы, добавлена понятная пошаговая подсказка (Ctrl+V и зачем нужен бесплатный аккаунт GitHub), кнопка отправки вынесена сразу под график после теста, а на стороне таблицы добавлена защита от спама (суточный лимит отправок).\r\n" +
+                "• Единый балл охлаждения в Комбо-тесте: во всех окнах Мастера проверки, в отчётах и при отправке в онлайн-таблицу теперь всегда отображается одинаковый честный итог охлаждения по обоим этапам (CPU и GPU).\r\n" +
+                "• Удобство Мастера проверки и батареи: заметнее выделена кнопка перезапуска с правами администратора с понятным списком открываемых датчиков при наведении; добавлено предупреждение перед запуском теста, если активны ограничения CPU или разгон/тюнинг GPU (включая сторонние утилиты вроде MSI Afterburner); устранена короткая задержка интерфейса при нажатии «Зарядить до 100% один раз».",
+                "• Online Leaderboard & Submission: fixed a GitHub sign-in error when submitting results from the app, added a clear step-by-step guide (Ctrl+V and why a free GitHub account is needed), placed the submit button prominently right below the chart after a run, and added daily per-account spam protection on the leaderboard.\r\n" +
+                "• Consistent Combo Cooling Score: all Checkup Wizard screens, exported reports, and online leaderboard submissions now show the same combined cooling score across both CPU and GPU stages.\r\n" +
+                "• Checkup UX & Battery Responsiveness: made the Administrator sensors restart button easier to spot with a clear hover list of unlocked sensors, added a pre-run notice when CPU limits or GPU tuning (including MSI Afterburner offsets) are active, and eliminated the brief UI pause when clicking \"Charge to 100% once\".",
+                "• 在线榜单与提交流程：修复从应用提交成绩时登录 GitHub 触发服务器错误的问题，补充清晰的分步提示（Ctrl+V 粘贴及需要免费 GitHub 账号的原因），测试完成后将提交按钮显著置于图表下方，并在榜单侧增加单账号每日防刷限额。\r\n" +
+                "• 组合测试散热评分一致：验机向导各页面、导出报告及在线榜单提交现已统一显示 CPU 与 GPU 双阶段的综合散热评分。\r\n" +
+                "• 验机体验与电池响应：更醒目地突出管理员传感器重启按钮并在悬停时列出解锁项，新增测试前自定义芯片限频/超频（含 MSI Afterburner 偏移）提示，并消除点击“单次充满至 100%”时的界面短暂停顿。")),
+        new(
             "1.7.0",
             "2026-12-29",
             () => L.T(

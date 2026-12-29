@@ -3940,6 +3940,97 @@ internal static partial class LaptopCheckupService
             FormatIgpuPowerMode(cpu.IgpuPowerMode));
     }
 
+    internal static IReadOnlyList<string> DetectPreRunTuningItems(
+        ThermalRuntimeAuditSnapshot snap,
+        int savedGpuCoreOffsetMhz,
+        int savedGpuMemOffsetMhz,
+        int savedGpuClockLimitMhz,
+        bool includeGpu)
+    {
+        var items = new List<string>(6);
+        if (snap.CpuBoostMode == 0)
+            items.Add(L.T("CPU Turbo Boost отключён", "CPU Turbo Boost disabled", "CPU 睿频已关闭"));
+        if (snap.CpuMaxFreqMhz is > 0)
+            items.Add(L.T(
+                $"Ограничение частоты CPU: {snap.CpuMaxFreqMhz.Value} МГц",
+                $"CPU max frequency cap: {snap.CpuMaxFreqMhz.Value} MHz",
+                $"CPU 最大频率限制：{snap.CpuMaxFreqMhz.Value} MHz"));
+        if (snap.CpuMaxThrottlePercent is > 0 and < 100)
+            items.Add(L.T(
+                $"Ограничение мощности CPU: {snap.CpuMaxThrottlePercent.Value}%",
+                $"CPU max processor state: {snap.CpuMaxThrottlePercent.Value}%",
+                $"CPU 最大处理器状态：{snap.CpuMaxThrottlePercent.Value}%"));
+        if (snap.CpuEppPercent is >= 65)
+            items.Add(L.T(
+                $"Энергосберегающий профиль CPU (EPP {snap.CpuEppPercent.Value}%)",
+                $"Power-saving CPU preference (EPP {snap.CpuEppPercent.Value}%)",
+                $"CPU 节能偏好（EPP {snap.CpuEppPercent.Value}%）"));
+
+        if (includeGpu)
+        {
+            int effCore = snap.GpuOffsetsAvailable && (snap.GpuCoreOffsetMhz != 0 || snap.GpuMemOffsetMhz != 0)
+                ? snap.GpuCoreOffsetMhz
+                : savedGpuCoreOffsetMhz;
+            int effMem = snap.GpuOffsetsAvailable && (snap.GpuCoreOffsetMhz != 0 || snap.GpuMemOffsetMhz != 0)
+                ? snap.GpuMemOffsetMhz
+                : savedGpuMemOffsetMhz;
+            if (effCore != 0 || effMem != 0)
+            {
+                string srcTag = snap.GpuOffsetsAvailable
+                    && (snap.GpuCoreOffsetMhz != savedGpuCoreOffsetMhz || snap.GpuMemOffsetMhz != savedGpuMemOffsetMhz)
+                    ? L.T(" (сторонний тюнинг / Afterburner)", " (external tuning / Afterburner)", "（第三方调校 / Afterburner）")
+                    : "";
+                items.Add(L.T(
+                    $"Смещение частот GPU: ядро {effCore:+0;-0;0} / память {effMem:+0;-0;0} МГц{srcTag}",
+                    $"GPU clock offset: core {effCore:+0;-0;0} / mem {effMem:+0;-0;0} MHz{srcTag}",
+                    $"GPU 频率偏移：核心 {effCore:+0;-0;0} / 显存 {effMem:+0;-0;0} MHz{srcTag}"));
+            }
+            if (savedGpuClockLimitMhz > 0)
+                items.Add(L.T(
+                    $"Ограничение частоты GPU: {savedGpuClockLimitMhz} МГц",
+                    $"GPU clock limit: {savedGpuClockLimitMhz} MHz",
+                    $"GPU 频率上限：{savedGpuClockLimitMhz} MHz"));
+        }
+
+        return items;
+    }
+
+    internal static IReadOnlyList<string> CapturePreRunTuningWarnings(bool includeDiscreteGpu)
+    {
+        try
+        {
+            bool onAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+            var snap = CaptureRuntimeAuditSnapshot(onAc, probeNvidiaOffsets: includeDiscreteGpu);
+            int savedCore = includeDiscreteGpu ? GpuOverclockController.LastKnownCoreMhz : 0;
+            int savedMem = includeDiscreteGpu ? GpuOverclockController.LastKnownMemMhz : 0;
+            int savedLimit = includeDiscreteGpu ? GpuOverclockController.LastKnownClockLimitMhz : 0;
+            return DetectPreRunTuningItems(snap, savedCore, savedMem, savedLimit, includeDiscreteGpu);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Единый честный балл охлаждения по состоянию Мастера проверки:
+    /// в 3-этапном Комбо (CPU + GPU) берётся худшее из двух звеньев — min(CPU, GPU),
+    /// точно так же, как в карточке «Охлаждение (детали)» и в «Истории прогонов».
+    /// </summary>
+    internal static int? ResolveEffectiveCoolingScore(LaptopCheckupState state)
+    {
+        if (state.ThermalSlotResults.TryGetValue(ThermalBaselineSlot.CpuAndGpu, out var comboSlot)
+            && comboSlot.CoolingScore is { } comboCs)
+        {
+            return comboCs;
+        }
+        var cpuSlot = state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Cpu);
+        var gpuSlot = state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Gpu);
+        if (cpuSlot?.CoolingScore is { } cCs && gpuSlot?.CoolingScore is { } gCs)
+            return Math.Min(cCs, gCs);
+        return state.ThermalResult?.CoolingScore ?? gpuSlot?.CoolingScore ?? cpuSlot?.CoolingScore;
+    }
+
     internal static bool IsCriticalThermalFailure(ThermalLoadTestResult? tr)
         => tr is not null
            && (tr.InterruptedBySuspend
@@ -8201,13 +8292,14 @@ internal static partial class LaptopCheckupService
             case 4:
             {
                 var lvl = OutcomeToBadge(EvaluateThermalOutcome(state.ThermalResult));
+                int? effCool = ResolveEffectiveCoolingScore(state);
                 string? score = state.ThermalResult is { } tr
-                    ? (tr.CoolingScore.HasValue ? $"{tr.CoolingScore.Value}/100" : (tr.PeakCpuTempC.HasValue ? $"{tr.PeakCpuTempC.Value}°C" : null))
+                    ? (effCool.HasValue ? $"{effCool.Value}/100" : (tr.PeakCpuTempC.HasValue ? $"{tr.PeakCpuTempC.Value}°C" : null))
                     : null;
-                string tip = state.ThermalResult is { } trTip && trTip.CoolingScore.HasValue
-                    ? L.T($"Бенчмарк CPU / GPU • охлаждение: {trTip.CoolingScore.Value}/100.",
-                        $"CPU / GPU Benchmark • cooling: {trTip.CoolingScore.Value}/100.",
-                        $"CPU / GPU 基准测试 • 散热：{trTip.CoolingScore.Value}/100。")
+                string tip = effCool.HasValue
+                    ? L.T($"Бенчмарк CPU / GPU • охлаждение: {effCool.Value}/100.",
+                        $"CPU / GPU Benchmark • cooling: {effCool.Value}/100.",
+                        $"CPU / GPU 基准测试 • 散热：{effCool.Value}/100。")
                     : L.T("Бенчмарк CPU / GPU, графики телеметрии и сравнение с эталоном модели.",
                         "CPU / GPU Benchmark, live charts, and baseline comparison.",
                         "CPU / GPU 基准测试、实时曲线与基准对比。");
@@ -8555,7 +8647,14 @@ internal static partial class LaptopCheckupService
             : cleanCpuRun?.CpuScore;
         int? gpuScore = cleanGpuRun?.GpuScore;
         int? comboScore = ComputeOverallPerformanceScore(cpuSingleScore, cpuMultiScore, gpuScore);
-        int? coolingScore = comboRun?.CoolingScore ?? primary?.CoolingScore ?? cpuRun?.CoolingScore ?? gpuRun?.CoolingScore;
+        int? coolingScore = comboRun?.CoolingScore
+            ?? ((cleanCpuRun?.CoolingScore, cleanGpuRun?.CoolingScore) switch
+            {
+                (int c, int g) => Math.Min(c, g),
+                (int c, null) => c,
+                (null, int g) => g,
+                _ => primary?.CoolingScore ?? cpuRun?.CoolingScore ?? gpuRun?.CoolingScore
+            });
         int? coolDownDropC = (cleanGpuRun?.CoolDownDropC, cleanCpuRun?.CoolDownDropC, comboRun?.CoolDownDropC) switch
         {
             (_, _, int cd) => cd,
@@ -9033,13 +9132,16 @@ internal static partial class LaptopCheckupService
 
     internal static LeaderboardIssueUrlResult BuildLeaderboardIssueUrlResult(
         LeaderboardSubmissionPayload payload,
-        int maxUrlLength = MaxLeaderboardIssueUrlLength)
+        int maxUrlLength = MaxLeaderboardIssueUrlLength,
+        bool allowPayloadInUrl = false)
     {
         string rawTitle = $"[Benchmark] {payload.LaptopModel} ({payload.GpuType})";
         if (rawTitle.Length > 120)
             rawTitle = rawTitle[..120].TrimEnd();
         string baseUrl = $"{SettingsBackupService.GitHubNewIssueUrl}?template=leaderboard-submission.yml&title={Uri.EscapeDataString(rawTitle)}";
         string compactJson = SerializeLeaderboardCompactJson(payload);
+        if (!allowPayloadInUrl)
+            return new LeaderboardIssueUrlResult(baseUrl, false, compactJson);
         string fullUrl = $"{baseUrl}&payload={Uri.EscapeDataString(compactJson)}";
         return fullUrl.Length <= maxUrlLength
             ? new LeaderboardIssueUrlResult(fullUrl, true, compactJson)
@@ -9278,11 +9380,12 @@ internal static partial class LaptopCheckupService
             string runDispOut = FormatDisplayOutputLocalized(tr.DisplayOutput ?? s.DisplayOutput);
             string dispTail = string.IsNullOrWhiteSpace(runDispOut) ? "" : $" • {L.T("Экран", "Display", "屏幕")}: {runDispOut}";
             sb.AppendLine(L.T($"Питание теста: {runPowerText}{dispTail}", $"Test Power: {runPowerText}{dispTail}", $"测试供电：{runPowerText}{dispTail}"));
-            if (tr.CoolingScore.HasValue || tr.ComboScore.HasValue)
+            int? txtEffCool = ResolveEffectiveCoolingScore(state);
+            if (txtEffCool.HasValue || tr.ComboScore.HasValue)
             {
                 var scParts = new List<string>(2);
                 if (tr.ComboScore.HasValue) scParts.Add(L.T($"Производительность: {tr.ComboScore.Value}", $"Performance Score: {tr.ComboScore.Value}", $"性能评分：{tr.ComboScore.Value}"));
-                if (tr.CoolingScore.HasValue) scParts.Add(L.T($"Охлаждение: {tr.CoolingScore.Value}/100", $"Cooling Score: {tr.CoolingScore.Value}/100", $"散热评分：{tr.CoolingScore.Value}/100"));
+                if (txtEffCool.HasValue) scParts.Add(L.T($"Охлаждение: {txtEffCool.Value}/100", $"Cooling Score: {txtEffCool.Value}/100", $"散热评分：{txtEffCool.Value}/100"));
                 sb.AppendLine(string.Join(" • ", scParts));
             }
             if (tr.InitialCpuTempC.HasValue || tr.InitialGpuTempC.HasValue || tr.InitialBatteryTempC.HasValue)
@@ -9508,11 +9611,12 @@ internal static partial class LaptopCheckupService
               + (state.IsTouchpadVerified ? L.T(" · Мышь OK", " · Mouse OK", " · 鼠标正常") : "")
             : FormatOutcomeLabel(state.KeyboardOutcome);
         var cleanPerf = ComputeCleanPerformanceSummary(state);
+        int? htmlEffCool = ResolveEffectiveCoolingScore(state);
         string sumCoolText = state.ThermalResult is { } trSum
             ? string.Join(" · ", new[]
             {
                 cleanPerf.OverallScore.HasValue ? L.T($"Балл {FmtInt(cleanPerf.OverallScore.Value)}", $"Score {FmtInt(cleanPerf.OverallScore.Value)}", $"总分 {FmtInt(cleanPerf.OverallScore.Value)}") : (trSum.ComboScore.HasValue ? L.T($"Балл {FmtInt(trSum.ComboScore.Value)}", $"Score {FmtInt(trSum.ComboScore.Value)}", $"分数 {FmtInt(trSum.ComboScore.Value)}") : ""),
-                trSum.CoolingScore.HasValue ? L.T($"Охл. {trSum.CoolingScore.Value}/100", $"Cool {trSum.CoolingScore.Value}/100", $"散热 {trSum.CoolingScore.Value}/100") : "",
+                htmlEffCool.HasValue ? L.T($"Охл. {htmlEffCool.Value}/100", $"Cool {htmlEffCool.Value}/100", $"散热 {htmlEffCool.Value}/100") : "",
                 trSum.PeakCpuTempC.HasValue ? $"CPU {trSum.PeakCpuTempC.Value}\u00A0°C" : "",
                 trSum.PeakGpuTempC.HasValue ? $"GPU {trSum.PeakGpuTempC.Value}\u00A0°C" : ""
             }.Where(x => !string.IsNullOrWhiteSpace(x)))
@@ -9663,17 +9767,17 @@ internal static partial class LaptopCheckupService
             string htmlRunDisp = FormatDisplayOutputLocalized(tr.DisplayOutput ?? s.DisplayOutput);
             string htmlRunDispTail = string.IsNullOrWhiteSpace(htmlRunDisp) ? "" : $" • {L.T("Экран", "Display", "屏幕")}: {htmlRunDisp}";
             AddRow(L.T("Питание теста", "Test Power", "测试供电"), $"{htmlRunPower}{htmlRunDispTail}", tr.OnAcPower ? "ok" : (tr.BatteryDropWarning ? "warn" : "neutral"));
-            if (tr.CoolingScore.HasValue || tr.ComboScore.HasValue || cleanPerf.OverallScore.HasValue)
+            if (htmlEffCool.HasValue || tr.ComboScore.HasValue || cleanPerf.OverallScore.HasValue)
             {
                 var scParts = new List<string>(4);
                 int? mainScore = cleanPerf.OverallScore ?? tr.ComboScore;
                 if (mainScore.HasValue) scParts.Add(L.T($"Производительность: {FmtInt(mainScore.Value)}", $"Performance: {FmtInt(mainScore.Value)}", $"性能：{FmtInt(mainScore.Value)}"));
-                if (tr.CoolingScore.HasValue) scParts.Add(L.T($"Охлаждение: {tr.CoolingScore.Value}/100", $"Cooling: {tr.CoolingScore.Value}/100", $"散热：{tr.CoolingScore.Value}/100"));
+                if (htmlEffCool.HasValue) scParts.Add(L.T($"Охлаждение: {htmlEffCool.Value}/100", $"Cooling: {htmlEffCool.Value}/100", $"散热：{htmlEffCool.Value}/100"));
                 double? cpuEffHtml = ComputeEfficiencyPtsPerWatt(tr.CpuMultiScore, tr.SustainedCpuWatts ?? tr.PeakCpuWatts);
                 double? gpuEffHtml = ComputeEfficiencyPtsPerWatt(tr.GpuScore, tr.AvgGpuWatts ?? tr.PeakGpuWatts);
                 if (cpuEffHtml.HasValue) scParts.Add(L.T($"Эфф. CPU: {cpuEffHtml.Value:0} б/Вт", $"CPU eff.: {cpuEffHtml.Value:0} pts/W", $"CPU 能效：{cpuEffHtml.Value:0} 分/W"));
                 if (gpuEffHtml.HasValue) scParts.Add(L.T($"Эфф. GPU: {gpuEffHtml.Value:0} б/Вт", $"GPU eff.: {gpuEffHtml.Value:0} pts/W", $"GPU 能效：{gpuEffHtml.Value:0} 分/W"));
-                AddRow(L.T("Оценки", "Scores", "评分"), string.Join(" • ", scParts), tr.CoolingScore is >= 80 ? "ok" : tr.CoolingScore is >= 60 ? "warn" : "bad");
+                AddRow(L.T("Оценки", "Scores", "评分"), string.Join(" • ", scParts), htmlEffCool is >= 80 ? "ok" : htmlEffCool is >= 60 ? "warn" : "bad");
             }
             if (tr.Verdict != CoolingVerdict.Unknown || tr.GpuFallbackUnavailable)
                 AddRow(L.T("Вердикт охлаждения", "Cooling Verdict", "散热评估"), FormatCoolingVerdict(tr), BadgeFor(tOutcome));

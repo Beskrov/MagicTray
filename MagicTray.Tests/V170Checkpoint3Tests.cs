@@ -4111,7 +4111,15 @@ public class V170Checkpoint3Tests
         state.ThermalSlotResults[ThermalBaselineSlot.Gpu] = gpuRun;
         var payload = LaptopCheckupService.BuildLeaderboardPayload(state, tags: ["undervolt"], hmacKeyOverride: "unit-test-key");
 
-        var prefilled = LaptopCheckupService.BuildLeaderboardIssueUrlResult(payload);
+        // Default v1.7.1 behavior: always emit short URL without &payload= to avoid GitHub HTTP 500 login redirect cookie overflow.
+        var defaultShort = LaptopCheckupService.BuildLeaderboardIssueUrlResult(payload);
+        Assert.False(defaultShort.PayloadPrefilledInUrl);
+        Assert.DoesNotContain("&payload=", defaultShort.Url);
+        Assert.True(defaultShort.Url.Length <= 260, $"Expected short GitHub URL, got {defaultShort.Url.Length} chars");
+        Assert.Contains("template=leaderboard-submission.yml", defaultShort.Url);
+
+        // Explicit prefill mode still works when requested and within limit
+        var prefilled = LaptopCheckupService.BuildLeaderboardIssueUrlResult(payload, allowPayloadInUrl: true);
         Assert.True(prefilled.PayloadPrefilledInUrl);
         Assert.True(prefilled.Url.Length <= LaptopCheckupService.MaxLeaderboardIssueUrlLength);
         Assert.Contains("template=leaderboard-submission.yml", prefilled.Url);
@@ -4126,11 +4134,78 @@ public class V170Checkpoint3Tests
         }
 
         // Forced fallback when URL exceeds limit
-        var fallback = LaptopCheckupService.BuildLeaderboardIssueUrlResult(payload, maxUrlLength: 100);
+        var fallback = LaptopCheckupService.BuildLeaderboardIssueUrlResult(payload, maxUrlLength: 100, allowPayloadInUrl: true);
         Assert.False(fallback.PayloadPrefilledInUrl);
         Assert.DoesNotContain("&payload=", fallback.Url);
         Assert.Contains("template=leaderboard-submission.yml", fallback.Url);
         Assert.Equal(prefilled.CompactJson, fallback.CompactJson);
+        Assert.Equal(defaultShort.CompactJson, prefilled.CompactJson);
+    }
+
+    [Fact]
+    public void V171Hotfix_ComboCoolingScoreParity_AndPreRunTuningDetection()
+    {
+        var snap = LaptopCheckupService.CreateSyntheticSnapshotForTest() with
+        {
+            IsLaptop = true,
+            SystemVendor = "HONOR",
+            SystemModel = "FRI-HXX",
+            CpuName = "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics",
+            GpuSummary = "AMD Radeon 780M Graphics"
+        };
+
+        var cpuRun = LaptopCheckupService.CreateSyntheticThermalResultForTest() with
+        {
+            LoadProfile = ThermalLoadProfile.AllCoreCooling,
+            DurationSeconds = 120,
+            WarmupDurationSeconds = 60,
+            OnAcPower = true,
+            CompletedFullDuration = true,
+            CpuMultiScore = 8827,
+            CpuSingleScore = 1162,
+            CoolingScore = 72
+        };
+        var gpuRun = LaptopCheckupService.CreateSyntheticThermalResultForTest() with
+        {
+            LoadProfile = ThermalLoadProfile.GpuD3d11,
+            DurationSeconds = 120,
+            WarmupDurationSeconds = 60,
+            OnAcPower = true,
+            CompletedFullDuration = true,
+            GpuScore = 9475,
+            GpuAdapterName = "AMD Radeon 780M Graphics",
+            GpuTargetIsDiscrete = false,
+            CoolingScore = 100
+        };
+
+        var state = new LaptopCheckupState(snap) { ThermalResult = gpuRun };
+        state.ThermalSlotResults[ThermalBaselineSlot.Cpu] = cpuRun;
+        state.ThermalSlotResults[ThermalBaselineSlot.Gpu] = gpuRun;
+
+        Assert.Equal(72, LaptopCheckupService.ResolveEffectiveCoolingScore(state));
+        var payload = LaptopCheckupService.BuildLeaderboardPayload(state);
+        Assert.Equal(72, payload.CoolingScore);
+        var tab4 = LaptopCheckupService.EvaluateStepTab(4, state);
+        Assert.Equal("72/100", tab4.ScoreText);
+        string plain = LaptopCheckupService.BuildPlainTextReport(state);
+        Assert.Contains("72/100", plain);
+        string html = LaptopCheckupService.BuildHtmlReport(state);
+        Assert.Contains("72/100", html);
+
+        // Pre-run tuning detection: clean stock vs active limits/Afterburner
+        var cleanAudit = new ThermalRuntimeAuditSnapshot(Guid.Empty, 2, 100, 0, "Performance", true, 0, 0, 0, "Balanced");
+        Assert.Empty(LaptopCheckupService.DetectPreRunTuningItems(cleanAudit, 0, 0, 0, includeGpu: true));
+
+        var tunedAudit = new ThermalRuntimeAuditSnapshot(Guid.Empty, 0, 85, 3200, "Performance", true, 150, 400, 70, "Balanced");
+        var warnings = LaptopCheckupService.DetectPreRunTuningItems(tunedAudit, 0, 0, 2400, includeGpu: true);
+        Assert.True(warnings.Count >= 5, $"Expected >=5 tuning warnings, got {warnings.Count}");
+        Assert.Contains(warnings, w => w.Contains("Afterburner", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(warnings, w => w.Contains("2400", StringComparison.OrdinalIgnoreCase));
+
+        // 1.6.8 -> 1.7.1 upgrade still shows What's New dialog; 1.7.0 -> 1.7.1 stays quiet
+        Assert.True(WhatsNewDialog.ShouldShowAfterManualUpdate(true, isPortable: false, lastSeenVersion: null));
+        Assert.True(WhatsNewDialog.ShouldShowAfterManualUpdate(true, isPortable: false, lastSeenVersion: "1.6"));
+        Assert.False(WhatsNewDialog.ShouldShowAfterManualUpdate(true, isPortable: false, lastSeenVersion: "1.7"));
     }
 
     [Fact]

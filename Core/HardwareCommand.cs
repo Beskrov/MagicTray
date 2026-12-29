@@ -61,7 +61,7 @@ internal static class HardwareCommand
         startInfo.ArgumentList.Add(argument);
         startInfo.ArgumentList.Add(value);
 
-        using var process = Process.Start(startInfo)
+        using var process = await Task.Run(() => Process.Start(startInfo))
             ?? throw new InvalidOperationException(startFailedMessage);
         await process.WaitForExitAsync();
         if (process.ExitCode == 0)

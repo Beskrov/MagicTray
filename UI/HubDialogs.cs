@@ -2080,12 +2080,29 @@ internal static class HubDialogs
             };
             btnOnce.Click += async (_, _) =>
             {
-                await BatteryProtectionMenu.ToggleChargeOnceAsync(
-                    HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home,
-                    HardwareSettings.ChargeOnceReturnMode,
-                    notify);
-                btnOnce.Tag = HardwareSettings.ChargeOnceReturnMode.HasValue ? "warning" : null;
-                ThemePalette.Apply(btnOnce);
+                if (!btnOnce.Enabled)
+                    return;
+                btnOnce.Enabled = false;
+                batFlow.UseWaitCursor = true;
+                try
+                {
+                    await BatteryProtectionMenu.ToggleChargeOnceAsync(
+                        HardwareSettings.BatteryProtection ?? BatteryProtectionMode.Home,
+                        HardwareSettings.ChargeOnceReturnMode,
+                        notify);
+                    if (!btnOnce.IsDisposed)
+                    {
+                        btnOnce.Tag = HardwareSettings.ChargeOnceReturnMode.HasValue ? "warning" : null;
+                        ThemePalette.Apply(btnOnce);
+                    }
+                }
+                finally
+                {
+                    if (!batFlow.IsDisposed)
+                        batFlow.UseWaitCursor = false;
+                    if (!btnOnce.IsDisposed)
+                        btnOnce.Enabled = true;
+                }
             };
             batFlow.Controls.Add(btnOnce);
 

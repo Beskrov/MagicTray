@@ -24,7 +24,7 @@ jobs:
       (
         github.event.action == 'opened' ||
         (github.event.action == 'edited' && !contains(github.event.issue.labels.*.name, 'verified')) ||
-        (github.event.action == 'labeled' && (github.event.label.name == 'approve-leaderboard' || (github.event.label.name == 'leaderboard' && !contains(github.event.issue.labels.*.name, 'verified'))))
+        (github.event.action == 'labeled' && (github.event.label.name == 'approve-leaderboard' || github.event.label.name == 'remove-leaderboard' || (github.event.label.name == 'leaderboard' && !contains(github.event.issue.labels.*.name, 'verified'))))
       )
     runs-on: ubuntu-latest
     outputs:
@@ -45,7 +45,9 @@ jobs:
         with:
           script: |
             let manualApproved = false;
-            if (context.payload.action === 'labeled' && context.payload.label?.name === 'approve-leaderboard') {
+            let manualRemoval = false;
+            const lblName = context.payload.label?.name;
+            if (context.payload.action === 'labeled' && (lblName === 'approve-leaderboard' || lblName === 'remove-leaderboard')) {
               try {
                 const perm = await github.rest.repos.getCollaboratorPermissionLevel({
                   owner: context.repo.owner,
@@ -53,12 +55,16 @@ jobs:
                   username: context.actor,
                 });
                 const level = perm.data?.permission;
-                manualApproved = level === 'admin' || level === 'write' || level === 'maintain';
+                const isMaintainer = level === 'admin' || level === 'write' || level === 'maintain';
+                manualApproved = isMaintainer && lblName === 'approve-leaderboard';
+                manualRemoval = isMaintainer && lblName === 'remove-leaderboard';
               } catch {
                 manualApproved = false;
+                manualRemoval = false;
               }
             }
             core.setOutput('manual_approved', manualApproved ? 'true' : 'false');
+            core.setOutput('manual_removal', manualRemoval ? 'true' : 'false');
 
       - name: Validate, verify HMAC & update entries.json
         id: verify
@@ -66,24 +72,34 @@ jobs:
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          REPO_OWNER: ${{ github.repository_owner }}
           ISSUE_URL: ${{ github.event.issue.html_url }}
           MANUAL_APPROVED: ${{ steps.approval.outputs.manual_approved }}
+          MANUAL_REMOVAL: ${{ steps.approval.outputs.manual_removal }}
           MAGIC_TRAY_LEADERBOARD_HMAC_KEY: ${{ secrets.MAGIC_TRAY_LEADERBOARD_HMAC_KEY }}
           LEADERBOARD_DATA_PATH: leaderboard/data/entries.json
           RESULT_JSON_PATH: /tmp/leaderboard_result.json
         run: |
-          node scripts/leaderboard-verify.mjs ingest
+          if [ "$MANUAL_REMOVAL" = "true" ]; then
+            node scripts/leaderboard-verify.mjs remove
+          else
+            node scripts/leaderboard-verify.mjs ingest
+          fi
 
       - name: Commit updated leaderboard data
         id: commit
         run: |
           DECISION=$(node -e "const r = JSON.parse(require('fs').readFileSync('/tmp/leaderboard_result.json','utf8')); console.log(r.decision || 'invalid');")
           echo "decision=$DECISION" >> "$GITHUB_OUTPUT"
-          if [ "$DECISION" = "accepted" ] && [ -n "$(git status --porcelain leaderboard/data/entries.json)" ]; then
+          if { [ "$DECISION" = "accepted" ] || [ "$DECISION" = "removed" ]; } && [ -n "$(git status --porcelain leaderboard/data/entries.json)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add leaderboard/data/entries.json
-            git commit -m "leaderboard: add submission #${{ github.event.issue.number }}"
+            if [ "$DECISION" = "removed" ]; then
+              git commit -m "leaderboard: remove submission #${{ github.event.issue.number }}"
+            else
+              git commit -m "leaderboard: add submission #${{ github.event.issue.number }}"
+            fi
             git pull --rebase origin main
             git push origin main
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -144,6 +160,42 @@ jobs:
 
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
               await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: 'completed' });
+            } else if (res.decision === 'removed') {
+              await removeLabelQuiet('verified');
+              await removeLabelQuiet('community-approved');
+              await removeLabelQuiet('needs-review');
+              await removeLabelQuiet('remove-leaderboard');
+              const ids = (res.removedIds || []).map((id) => `\`${id}\``).join(', ');
+              const body = [
+                `### 🗑 Entry Removed from MagicTray Leaderboard`,
+                '',
+                `Removed ${res.removedCount} record(s): ${ids}. The live table is rebuilding now.`,
+                '',
+                `---`,
+                `*Запись удалена из онлайн-таблицы ноутбуков MagicTray (${ids}). Сайт пересобирается.*`,
+              ].join('\n');
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: 'not_planned' });
+            } else if (res.decision === 'not_found') {
+              await removeLabelQuiet('remove-leaderboard');
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body: `ℹ️ No published leaderboard entry was found for issue #${issue_number}.`,
+              });
+            } else if (res.decision === 'rate_limited') {
+              await addLabels(['leaderboard', 'needs-review']);
+              const errLines = (res.errors || ['Daily submission limit reached.']).map((e) => `- ${e}`).join('\n');
+              const body = [
+                `### ⏳ Daily Submission Limit Reached`,
+                '',
+                errLines,
+                '',
+                `---`,
+                `*Достигнут суточный лимит отправок с одного аккаунта GitHub (до 8 прогонов за 24 часа). Попробуйте снова завтра или дождитесь ручного одобрения.*`,
+              ].join('\n');
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
             } else if (res.decision === 'duplicate') {
               const body = [
                 `ℹ️ This exact benchmark result is already recorded on the leaderboard (\`${res.entryId}\`).`,
