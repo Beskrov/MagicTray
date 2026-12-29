@@ -6,6 +6,13 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      run_virustotal:
+        description: 'Run pre-release VirusTotal check on both binaries'
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -77,7 +84,7 @@ jobs:
             dist/SHA256SUMS.txt
 
       - name: Prepare Release Notes & VirusTotal Verification
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.run_virustotal == true)
         shell: pwsh
         env:
           VT_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
@@ -95,7 +102,7 @@ jobs:
             $sha = (Get-FileHash $a.Path -Algorithm SHA256).Hash.ToLowerInvariant()
             $sizeMb = [Math]::Round((Get-Item $a.Path).Length / 1MB, 2)
             $vtUrl = "https://www.virustotal.com/gui/file/$sha"
-            $vtCell = "[VirusTotal (SHA-256)]($vtUrl)"
+            $vtCell = "[Check on VirusTotal]($vtUrl)"
 
             if (-not [string]::IsNullOrWhiteSpace($env:VT_API_KEY)) {
               if ($idx -gt 0) { Start-Sleep -Seconds 16 }
@@ -142,19 +149,21 @@ jobs:
                   $susp = [int]$stats.suspicious
                   $total = $mal + $susp + [int]$stats.undetected + [int]$stats.harmless
                   if ($total -gt 0) {
-                    $vtCell = "[${mal}/${total} on VirusTotal]($vtUrl)"
-                    if ($mal -gt 0 -and $null -ne $resultsMap) {
-                      $flagged = @()
-                      foreach ($p in $resultsMap.PSObject.Properties) {
-                        if ($p.Value.category -in @('malicious', 'suspicious')) {
-                          $flagged += "$($p.Name)=$($p.Value.result)"
+                    if ($mal -eq 0) {
+                      $vtCell = "[0/${total} on VirusTotal]($vtUrl)"
+                    } else {
+                      $vtCell = "[Check on VirusTotal]($vtUrl)"
+                      if ($null -ne $resultsMap) {
+                        $flagged = @()
+                        foreach ($p in $resultsMap.PSObject.Properties) {
+                          if ($p.Value.category -in @('malicious', 'suspicious')) {
+                            $flagged += "$($p.Name)=$($p.Value.result)"
+                          }
                         }
+                        Write-Warning "VirusTotal reported ${mal}/${total} for $($a.Name): $($flagged -join '; ') ($vtUrl)"
                       }
-                      Write-Warning "VirusTotal reported ${mal}/${total} for $($a.Name): $($flagged -join '; ') ($vtUrl)"
                     }
                   }
-                } else {
-                  $vtCell = "[Submitted to VirusTotal]($vtUrl)"
                 }
               } catch {
                 Write-Warning "VirusTotal scan skipped for $($a.Name): $($_.Exception.Message)"
@@ -173,7 +182,11 @@ jobs:
             '',
             '| File | Size | SHA-256 | VirusTotal |',
             '| --- | ---: | --- | --- |'
-          ) + $rows
+          ) + $rows + @(
+            '',
+            '> **Note on antivirus false positives:** MagicTray is an unsigned open-source `.NET 10` single-file executable built reproducibly on GitHub Actions from public source code (zero telemetry, zero packers). Some heuristic/ML antivirus engines may occasionally show false positives on newly released unsigned `.NET` builds until reputation is established or false-positive reviews complete. You can always verify hashes, SLSA provenance, or compile from source yourself.',
+            '> **Примечание о ложных срабатываниях антивирусов:** MagicTray — открытое ПО без платной цифровой подписи (`.NET 10` single-file), собираемое прозрачно в GitHub Actions из открытого кода (без телеметрии и упаковщиков). На свежих сборках эвристические антивирусы иногда выдают ложные срабатывания до завершения проверки и накопления репутации. Всегда можно сверить `SHA-256`, аттестацию `SLSA` или собрать программу из исходников самостоятельно.'
+          )
 
           ($baseNotes.TrimEnd() + "`n" + ($secBlock -join "`n") + "`n") | Set-Content -Path 'dist/RELEASE_NOTES_GENERATED.md' -Encoding UTF8
 
