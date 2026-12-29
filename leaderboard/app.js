@@ -2244,7 +2244,7 @@ function openDetailModal(item) {
       [L.turbo, item.cpuTurboMode || '—'],
       [L.cpuCap, cpuCapText],
       [L.gpuOc, ocText],
-      [L.preset, `${item.preset} (v${item.benchVersion})`],
+      [L.preset, `${item.preset} (v${item.benchVersion})${item.appVersion ? ` · MagicTray v${item.appVersion}` : ''}`],
       [L.tags, Array.isArray(item.tags) && item.tags.length ? item.tags.map((tg) => tr.tags[tg] || tg).join(', ') : '—'],
     ]));
   }

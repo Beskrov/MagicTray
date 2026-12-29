@@ -7,9 +7,44 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIN_BENCH_VERSION = 1;
+export const MIN_APP_VERSION = '1.7.1';
 export const MAX_ENTRIES = 5000;
 export const MAX_DAILY_SUBMISSIONS_PER_USER = 8;
 export const DAILY_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export function compareSemver(a, b) {
+  const parse = (v) => String(v || '').trim().replace(/^v/i, '').split('.').map((x) => Number.parseInt(x, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da !== db) return da < db ? -1 : 1;
+  }
+  return 0;
+}
+
+export function purgeEntriesByAppVersion(entries, versions) {
+  if (!Array.isArray(entries)) return { remaining: [], removedIds: [] };
+  const targetSet = new Set(
+    (Array.isArray(versions) ? versions : [versions])
+      .map((v) => String(v || '').trim().replace(/^v/i, ''))
+      .filter(Boolean)
+  );
+  if (targetSet.size === 0) return { remaining: entries, removedIds: [] };
+  const remaining = [];
+  const removedIds = [];
+  for (const e of entries) {
+    const ver = String(e?.appVersion || '').trim().replace(/^v/i, '');
+    if (targetSet.has(ver)) {
+      removedIds.push(e.id || `v${ver}`);
+    } else {
+      remaining.push(e);
+    }
+  }
+  return { remaining, removedIds };
+}
 export const ALLOWED_TAGS = [
   'age_1_2y',
   'age_2_3y',
@@ -552,6 +587,29 @@ function runCli() {
     return;
   }
 
+  if (mode === 'purge-version') {
+    const versions = process.argv.slice(3).filter(Boolean);
+    if (versions.length === 0) {
+      console.error('Usage: node scripts/leaderboard-verify.mjs purge-version <ver1> [ver2 ...]');
+      process.exit(2);
+    }
+    const nowIso = new Date().toISOString();
+    let store = { schemaVersion: 1, updatedAt: nowIso, entries: [] };
+    if (fs.existsSync(dataPath)) {
+      const existing = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+      if (existing && Array.isArray(existing.entries)) store = existing;
+    }
+    const { remaining, removedIds } = purgeEntriesByAppVersion(store.entries, versions);
+    if (removedIds.length > 0) {
+      store.entries = remaining;
+      store.schemaVersion = 1;
+      store.updatedAt = nowIso;
+      fs.writeFileSync(dataPath, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
+    }
+    writeResult({ decision: 'purged', versions, removedCount: removedIds.length, removedIds });
+    return;
+  }
+
   if (mode !== 'ingest') {
     console.error(`Unknown mode: ${mode}`);
     process.exit(2);
@@ -617,6 +675,20 @@ function runCli() {
       verified: false,
       sigStatus: sigCheck.status,
       errors: [],
+    });
+    return;
+  }
+
+  if (!manualApproved && compareSemver(validation.entry.appVersion, MIN_APP_VERSION) < 0) {
+    writeResult({
+      decision: 'outdated_app',
+      verified: sigCheck.verified,
+      sigStatus: sigCheck.status,
+      appVersion: validation.entry.appVersion,
+      minAppVersion: MIN_APP_VERSION,
+      errors: [
+        `MagicTray v${validation.entry.appVersion} is outdated for leaderboard submissions (minimum accepted version: v${MIN_APP_VERSION}). Please update MagicTray and re-submit.`,
+      ],
     });
     return;
   }

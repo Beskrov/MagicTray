@@ -184,6 +184,22 @@ jobs:
                 issue_number,
                 body: `ℹ️ No published leaderboard entry was found for issue #${issue_number}.`,
               });
+            } else if (res.decision === 'outdated_app') {
+              await addLabels(['leaderboard', 'invalid-submission']);
+              const minVer = res.minAppVersion || '1.7.1';
+              const gotVer = res.appVersion || 'unknown';
+              const releaseUrl = `https://github.com/${owner}/${repo}/releases/latest`;
+              const body = [
+                `### 🔄 Please Update MagicTray Before Submitting`,
+                '',
+                `This run was recorded on **MagicTray v${gotVer}**, while the leaderboard currently requires **v${minVer}+** (to guarantee accurate benchmark & cooling scores across all submissions).`,
+                `Please update MagicTray via the in-app updater or download the latest release here: ${releaseUrl}`,
+                '',
+                `---`,
+                `*Этот результат снят на устаревшей версии **MagicTray v${gotVer}** (для таблицы требуется **v${minVer}+**, где исправлена точность расчётов бенчмарка). Обновите программу через «Проверить обновления» или скачайте свежий релиз: ${releaseUrl}*`,
+              ].join('\n');
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: 'not_planned' });
             } else if (res.decision === 'rate_limited') {
               await addLabels(['leaderboard', 'needs-review']);
               const errLines = (res.errors || ['Daily submission limit reached.']).map((e) => `- ${e}`).join('\n');
