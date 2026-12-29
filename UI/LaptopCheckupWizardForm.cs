@@ -3729,18 +3729,43 @@ internal sealed class LaptopCheckupWizardForm : Form
     private readonly List<Button> _adminRestartButtons = [];
     private bool _skipTuningWarningThisSession;
 
-    private bool ConfirmPreRunTuningWarning(IReadOnlyList<string> tuningItems)
+    private void RestartElevatedOnCurrentStep()
     {
-        if (_isTestMode || _skipTuningWarningThisSession || tuningItems.Count == 0)
+        if (_isTestMode || _loadRunning || BenchmarkGuard.IsActive) return;
+        try
+        {
+            string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
+            Process.Start(new ProcessStartInfo(exePath, BuildRestartElevatedArgsForStep(Environment.ProcessId, _stepIndex))
+            {
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+            Close();
+            Application.Exit();
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            _notify?.Invoke(L.T("Перезапуск от администратора отменён.", "Administrator restart cancelled.", "已取消管理员重启。"));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("LaptopCheckupWizardForm elevate restart failed", ex);
+            _notify?.Invoke(ex.Message);
+        }
+    }
+
+    private bool ConfirmPreRunTuningWarning(IReadOnlyList<string> tuningItems, bool missingAdmin)
+    {
+        if (_isTestMode || _skipTuningWarningThisSession || (tuningItems.Count == 0 && !missingAdmin))
             return true;
 
         using var dlg = new Form
         {
             Name = "PreRunTuningWarningDialog",
             Text = L.T(
-                "Обнаружены ограничения или тюнинг перед тестом",
-                "Active Tuning or Limits Detected",
-                "检测到活跃的性能限制或调校设置"),
+                "Проверка условий перед стартом теста",
+                "Pre-Run Benchmark Check",
+                "开始测试前检查"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
             MinimizeBox = false,
@@ -3751,7 +3776,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
 
-        int innerW = ThemePalette.Scale(dlg, 460);
+        int innerW = ThemePalette.Scale(dlg, 480);
         var root = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown,
@@ -3761,39 +3786,67 @@ internal sealed class LaptopCheckupWizardForm : Form
             Padding = ThemePalette.ScalePadding(dlg, 16, 14, 16, 14)
         };
 
-        var lblHead = new Label
+        if (missingAdmin)
         {
-            Text = L.T(
-                "⚠ Перед запуском теста активны пользовательские настройки чипов:",
-                "⚠ Custom chip limits or tuning are currently active:",
-                "⚠ 开始测试前检测到以下自定义芯片限制或调校："),
-            Font = ThemePalette.BoldFont,
-            AutoSize = true,
-            MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
-        };
+            root.Controls.Add(new Label
+            {
+                Text = L.T(
+                    "🛡 Программа запущена без прав администратора:",
+                    "🛡 MagicTray is running without administrator rights:",
+                    "🛡 当前未以管理员权限运行 MagicTray："),
+                Font = ThemePalette.BoldFont,
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 4)
+            });
+            root.Controls.Add(new Label
+            {
+                Text = L.T(
+                    "• Часть защищённых датчиков Windows будет недоступна (температура CPU и обороты кулеров RPM).\n• Вы можете перезапустить MagicTray от администратора прямо сейчас или продолжить без этих датчиков.",
+                    "• Some protected Windows sensors will not be recorded (CPU temperature and fan RPM).\n• You can restart as Administrator right now or continue without those sensors.",
+                    "• 部分受保护的 Windows 传感器（CPU 温度和风扇转速 RPM）将无法读取。\n• 您可以立即以管理员身份重启，或直接继续测试。"),
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(dlg, 4, 0, 0, tuningItems.Count > 0 ? 10 : 8)
+            });
+        }
 
-        var lblList = new Label
+        if (tuningItems.Count > 0)
         {
-            Text = string.Join("\n", tuningItems.Select(x => $"• {x}")),
-            Font = ThemePalette.SmallBoldFont,
-            AutoSize = true,
-            MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(dlg, 4, 0, 0, 10)
-        };
-
-        var lblNote = new Label
-        {
-            Text = L.T(
-                "Результат такого прогона получит специальную пометку (не «Сток») в истории и в онлайн-таблице, чтобы честно отличаться от заводских настроек.\n\nПродолжить тест с текущими настройками?",
-                "This run will carry a custom-tuning badge (instead of Stock) in your history and on the Online Leaderboard so factory comparisons stay fair.\n\nContinue with current settings?",
-                "本次测试将在本地历史与在线榜单中带有调校标记（非「默认」），以保证与原厂状态公平对比。\n\n是否继续使用当前设置开始测试？"),
-            Font = ThemePalette.SmallFont,
-            Tag = "muted",
-            AutoSize = true,
-            MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 10)
-        };
+            root.Controls.Add(new Label
+            {
+                Text = L.T(
+                    "⚠ Обнаружены активные ограничения или тюнинг чипов:",
+                    "⚠ Active chip limits or custom tuning detected:",
+                    "⚠ 检测到活跃的芯片限制或自定义调校："),
+                Font = ThemePalette.BoldFont,
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 5)
+            });
+            root.Controls.Add(new Label
+            {
+                Text = string.Join("\n", tuningItems.Select(x => $"• {x}")),
+                Font = ThemePalette.SmallBoldFont,
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(dlg, 4, 0, 0, 6)
+            });
+            root.Controls.Add(new Label
+            {
+                Text = L.T(
+                    "Такой прогон получит пометку тюнинга (не «Сток») в истории и в онлайн-таблице, чтобы сравнение с заводскими настройками оставалось честным.",
+                    "This run will carry a custom-tuning badge (instead of Stock) in your history and on the Online Leaderboard so factory comparisons stay fair.",
+                    "本次测试将在本地历史与在线榜单中带有调校标记（非「默认」），以保证与原厂状态公平对比。"),
+                Font = ThemePalette.SmallFont,
+                Tag = "muted",
+                AutoSize = true,
+                MaximumSize = new Size(innerW, 0),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+            });
+        }
 
         var chkSkip = new CheckBox
         {
@@ -3801,9 +3854,10 @@ internal sealed class LaptopCheckupWizardForm : Form
             Font = ThemePalette.SmallFont,
             AutoSize = true,
             MaximumSize = new Size(innerW, 0),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 10)
+            Margin = ThemePalette.ScalePadding(dlg, 0, 2, 0, 10)
         };
 
+        bool wantAdminRestart = false;
         var btns = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
@@ -3812,6 +3866,25 @@ internal sealed class LaptopCheckupWizardForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = Padding.Empty
         };
+        if (missingAdmin)
+        {
+            var btnRestartAdm = new Button
+            {
+                Text = L.T("🛡 Перезапустить от админа", "🛡 Restart as Admin", "🛡 管理员重启"),
+                Tag = "warning",
+                Font = ThemePalette.SmallBoldFont,
+                AutoSize = true,
+                Padding = ThemePalette.ScalePadding(dlg, 11, 4, 11, 4),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 8, 2)
+            };
+            btnRestartAdm.Click += (_, _) =>
+            {
+                wantAdminRestart = true;
+                dlg.DialogResult = DialogResult.Cancel;
+                dlg.Close();
+            };
+            btns.Controls.Add(btnRestartAdm);
+        }
         var btnContinue = new Button
         {
             Text = L.T("Продолжить тест", "Continue test", "继续测试"),
@@ -3819,7 +3892,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             DialogResult = DialogResult.OK,
             AutoSize = true,
             Padding = ThemePalette.ScalePadding(dlg, 12, 4, 12, 4),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 8, 0)
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 8, 2)
         };
         var btnCancel = new Button
         {
@@ -3831,7 +3904,7 @@ internal sealed class LaptopCheckupWizardForm : Form
         };
         btns.Controls.AddRange([btnContinue, btnCancel]);
 
-        root.Controls.AddRange([lblHead, lblList, lblNote, chkSkip, btns]);
+        root.Controls.AddRange([chkSkip, btns]);
         dlg.Controls.Add(root);
         dlg.AcceptButton = btnContinue;
         dlg.CancelButton = btnCancel;
@@ -3843,6 +3916,11 @@ internal sealed class LaptopCheckupWizardForm : Form
         };
 
         bool ok = dlg.ShowDialog(this) == DialogResult.OK;
+        if (wantAdminRestart)
+        {
+            RestartElevatedOnCurrentStep();
+            return false;
+        }
         if (ok && chkSkip.Checked)
             _skipTuningWarningThisSession = true;
         return ok;
@@ -7414,7 +7492,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             if (sel is null || !_state.Snapshot.IsLaptop || !LaptopCheckupService.IsHistoryEntryEligibleForLeaderboard(sel))
                 return;
             var payload = LaptopCheckupService.BuildLeaderboardPayloadFromHistoryEntry(sel, _state.Snapshot);
-            using var dlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify);
+            using var dlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify, checkupState: _state);
             dlg.ShowDialog(this);
         };
 
@@ -9448,8 +9526,17 @@ internal sealed class LaptopCheckupWizardForm : Form
             var tuningWarnings = await Task.Run(() => LaptopCheckupService.CapturePreRunTuningWarnings(checkGpuTuningForRun)).ConfigureAwait(true);
             if (IsDisposed || Disposing)
                 return;
-            if (tuningWarnings.Count > 0 && !ConfirmPreRunTuningWarning(tuningWarnings))
+            bool missingAdmin = !ExtendedTools.IsAdmin();
+            if ((tuningWarnings.Count > 0 || missingAdmin) && !ConfirmPreRunTuningWarning(tuningWarnings, missingAdmin))
                 return;
+
+            // Автолечение залипшего HUNTER после перезагрузки (возвращает полный теплопакет dGPU перед стартом теста).
+            if (checkGpuTuningForRun && HardwareCapabilities.Current.HasHonorWmi)
+            {
+                await Task.Run(() => BiosPowerModeController.TryHealStaleHunterAfterBoot()).ConfigureAwait(true);
+                if (IsDisposed || Disposing)
+                    return;
+            }
 
             int activeCoreOc = dgpuUsableForRun ? GpuOverclockController.LastKnownCoreMhz : 0;
             int activeMemOc = dgpuUsableForRun ? GpuOverclockController.LastKnownMemMhz : 0;
@@ -11135,7 +11222,7 @@ internal sealed class LaptopCheckupWizardForm : Form
         if (openLeaderboardAfter && canSubmit)
         {
             var payload = LaptopCheckupService.BuildLeaderboardPayloadFromHistoryEntry(entry, _state.Snapshot);
-            using var lbDlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify);
+            using var lbDlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify, checkupState: _state);
             lbDlg.ShowDialog(this);
         }
     }
@@ -11195,10 +11282,12 @@ internal sealed class LaptopCheckupWizardForm : Form
         LeaderboardSubmissionPayload payload,
         bool isTestMode,
         Action<string>? notify,
-        string? hmacKeyOverride = null)
+        string? hmacKeyOverride = null,
+        LaptopCheckupState? checkupState = null)
     {
         LeaderboardSubmissionPayload currentPayload = payload;
         string currentJson = LaptopCheckupService.SerializeLeaderboardJson(currentPayload);
+        string compatDiagnostics = LaptopCheckupService.BuildLeaderboardCompatibilityDiagnostics(checkupState, currentPayload);
 
         var dlg = new Form
         {
@@ -11521,17 +11610,41 @@ internal sealed class LaptopCheckupWizardForm : Form
         tagsPanel.Controls.Add(tblTagsGrid);
         tagsPanel.Controls.Add(ageRow);
 
-        // 3. Collapsible JSON Spoiler (hidden by default to keep dialog clean; 1-click expand to audit all 69 fields)
+        // 3. Collapsible JSON + Compatibility Diagnostics row
+        var jsonToolsRow = new FlowLayoutPanel
+        {
+            Name = "pnlLeaderboardJsonTools",
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MaximumSize = new Size(innerW, 0),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 5)
+        };
         var btnToggleJson = new Button
         {
             Name = "btnLeaderboardToggleJson",
-            Text = L.T("▸ Просмотр JSON (технические данные для проверки)", "▸ Preview JSON (technical payload audit)", "▸ 查看 JSON（核对提交数据）"),
+            Text = L.T("▸ Просмотр JSON и сводки", "▸ Preview JSON & Diagnostics", "▸ 查看 JSON 与诊断"),
             Font = ThemePalette.SmallBoldFont,
             TextAlign = ContentAlignment.MiddleLeft,
             AutoSize = true,
-            Padding = ThemePalette.ScalePadding(dlg, 10, 4, 10, 4),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
+            Padding = ThemePalette.ScalePadding(dlg, 9, 3, 9, 3),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 10, 2)
         };
+        var chkIncludeDiag = new CheckBox
+        {
+            Name = "chkLeaderboardIncludeDiagnostics",
+            Text = L.T(
+                "Приложить тех-сводку датчиков и ошибок (только в GitHub)",
+                "Attach sensor & error diagnostics (GitHub issue only)",
+                "附带传感器与错误摘要（仅保存在 GitHub 表单）"),
+            Checked = true,
+            AutoSize = true,
+            MaximumSize = new Size(Math.Max(ThemePalette.Scale(dlg, 200), innerW - ThemePalette.Scale(dlg, 185)), 0),
+            Font = ThemePalette.SmallFont,
+            Margin = ThemePalette.ScalePadding(dlg, 0, 4, 0, 2)
+        };
+        jsonToolsRow.Controls.AddRange([btnToggleJson, chkIncludeDiag]);
 
         var txtJson = new TextBox
         {
@@ -11545,17 +11658,47 @@ internal sealed class LaptopCheckupWizardForm : Form
             Text = currentJson,
             Width = innerW,
             Height = ThemePalette.Scale(dlg, BaseJsonHeight),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 4)
+        };
+
+        var txtDiag = new TextBox
+        {
+            Name = "txtLeaderboardDiagnostics",
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            WordWrap = true,
+            Visible = false,
+            Font = ThemePalette.SmallFont,
+            Text = compatDiagnostics,
+            Width = innerW,
+            Height = ThemePalette.Scale(dlg, 96),
             Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
         };
+
+        void SyncDiagnosticsPreviewVisibility()
+        {
+            txtDiag.Visible = txtJson.Visible && chkIncludeDiag.Checked;
+        }
 
         btnToggleJson.Click += (_, _) =>
         {
             txtJson.Visible = !txtJson.Visible;
+            SyncDiagnosticsPreviewVisibility();
             btnToggleJson.Text = txtJson.Visible
-                ? L.T("▾ Скрыть JSON", "▾ Hide JSON", "▾ 收起 JSON")
-                : L.T("▸ Просмотр JSON (технические данные для проверки)", "▸ Preview JSON (technical payload audit)", "▸ 查看 JSON（核对提交数据）");
+                ? L.T("▾ Скрыть JSON и сводку", "▾ Hide JSON & Diagnostics", "▾ 收起 JSON 与诊断")
+                : L.T("▸ Просмотр JSON и сводки", "▸ Preview JSON & Diagnostics", "▸ 查看 JSON 与诊断");
             ThemePalette.EnsureFormFitsContent(dlg);
             ThemePalette.ClampFormToWorkingArea(dlg);
+        };
+        chkIncludeDiag.CheckedChanged += (_, _) =>
+        {
+            SyncDiagnosticsPreviewVisibility();
+            if (txtJson.Visible)
+            {
+                ThemePalette.EnsureFormFitsContent(dlg);
+                ThemePalette.ClampFormToWorkingArea(dlg);
+            }
         };
 
         var lblSigStatus = new Label
@@ -11703,7 +11846,10 @@ internal sealed class LaptopCheckupWizardForm : Form
             if (!isTestMode)
             {
                 var urlResult = LaptopCheckupService.BuildLeaderboardIssueUrlResult(currentPayload);
-                _ = ThemePalette.TrySetClipboardText(currentJson);
+                string clipboardText = chkIncludeDiag.Checked
+                    ? LaptopCheckupService.BuildLeaderboardClipboardBundle(currentJson, compatDiagnostics)
+                    : currentJson;
+                _ = ThemePalette.TrySetClipboardText(clipboardText);
                 try
                 {
                     using var _ = Process.Start(new ProcessStartInfo(urlResult.Url) { UseShellExecute = true });
@@ -11731,7 +11877,7 @@ internal sealed class LaptopCheckupWizardForm : Form
         };
 
         btnBar.Controls.AddRange([btnConfirm, btnOpenLeaderboardSite, btnCancel]);
-        root.Controls.AddRange([previewCard, tagsPanel, btnToggleJson, txtJson, lblSigStatus, lnkStar, btnBar]);
+        root.Controls.AddRange([previewCard, tagsPanel, jsonToolsRow, txtJson, txtDiag, lblSigStatus, lnkStar, btnBar]);
         dlg.Controls.Add(root);
         dlg.CancelButton = btnCancel;
         dlg.AcceptButton = btnConfirm;
@@ -11765,8 +11911,12 @@ internal sealed class LaptopCheckupWizardForm : Form
                 chk.MaximumSize = new Size(colW, 0);
             ageRow.MaximumSize = new Size(cW, 0);
             cmbAge.Width = ThemePalette.Scale(dlg, 174);
+            jsonToolsRow.MaximumSize = new Size(w, 0);
+            chkIncludeDiag.MaximumSize = new Size(Math.Max(ThemePalette.Scale(dlg, 200), w - ThemePalette.Scale(dlg, 185)), 0);
             txtJson.Width = w;
             txtJson.Height = ThemePalette.Scale(dlg, BaseJsonHeight);
+            txtDiag.Width = w;
+            txtDiag.Height = ThemePalette.Scale(dlg, 96);
             lblSigStatus.MaximumSize = new Size(w, 0);
             lnkStar.MaximumSize = new Size(w, 0);
             btnBar.MaximumSize = new Size(w, 0);

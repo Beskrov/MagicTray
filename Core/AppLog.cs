@@ -49,7 +49,62 @@ internal static class AppLog
         return payload[..(MaxLineLength - TruncationSuffix.Length)] + TruncationSuffix;
     }
 
+    internal sealed record SessionIssueEntry(string Level, string Message, string? ExceptionType, int Count, DateTime LastSeenUtc);
+
+    private const int MaxSessionIssues = 24;
+    private static readonly List<SessionIssueEntry> SessionIssues = [];
+
+    internal static void ClearSessionIssuesForTests()
+    {
+        lock (SyncRoot)
+            SessionIssues.Clear();
+    }
+
+    internal static IReadOnlyList<SessionIssueEntry> GetSessionIssueSnapshot(int maxItems = 10)
+    {
+        lock (SyncRoot)
+        {
+            if (SessionIssues.Count == 0)
+                return [];
+            int take = Math.Clamp(maxItems, 1, SessionIssues.Count);
+            return SessionIssues.Skip(Math.Max(0, SessionIssues.Count - take)).ToList();
+        }
+    }
+
+    private static void RecordSessionIssueLocked(string level, string message, Exception? exception)
+    {
+        if (level != "ERROR" && level != "WARN")
+            return;
+        string cleanMsg = (message ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (cleanMsg.Length > 180)
+            cleanMsg = cleanMsg[..180] + "…";
+        string? exType = exception?.GetType().Name;
+        if (exception is System.Runtime.InteropServices.COMException comEx)
+            exType = $"{exType}(0x{comEx.HResult:X8})";
+        else if (exception is System.ComponentModel.Win32Exception winEx)
+            exType = $"{exType}({winEx.NativeErrorCode})";
+
+        DateTime nowUtc = DateTime.UtcNow;
+        for (int i = 0; i < SessionIssues.Count; i++)
+        {
+            var cur = SessionIssues[i];
+            if (cur.Level == level
+                && string.Equals(cur.Message, cleanMsg, StringComparison.Ordinal)
+                && string.Equals(cur.ExceptionType, exType, StringComparison.Ordinal))
+            {
+                SessionIssues[i] = cur with { Count = cur.Count + 1, LastSeenUtc = nowUtc };
+                return;
+            }
+        }
+        if (SessionIssues.Count >= MaxSessionIssues)
+            SessionIssues.RemoveAt(0);
+        SessionIssues.Add(new SessionIssueEntry(level, cleanMsg, exType, 1, nowUtc));
+    }
+
     internal static void Info(string message) => Write("INFO", message, null);
+
+    internal static void Warn(string message, Exception? exception = null)
+        => Write("WARN", message, exception);
 
     internal static void Error(string message, Exception? exception = null)
         => Write("ERROR", message, exception);
@@ -60,6 +115,7 @@ internal static class AppLog
         {
             lock (SyncRoot)
             {
+                RecordSessionIssueLocked(level, message, exception);
                 if (!_directoryCreated)
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);

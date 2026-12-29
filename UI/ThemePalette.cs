@@ -1100,6 +1100,7 @@ internal static class ThemePalette
                             btn.FlatAppearance.BorderColor = palette.Border;
                         if (btn.FlatAppearance.MouseOverBackColor != palette.ButtonHover) btn.FlatAppearance.MouseOverBackColor = palette.ButtonHover;
                     }
+                    AttachDarkDisabledButtonPainter(btn);
                     break;
                 case NumericUpDown nud:
                     if (nud.BackColor != palette.InputBackground) nud.BackColor = palette.InputBackground;
@@ -1243,6 +1244,35 @@ internal static class ThemePalette
         {
             if (sender is Control ctrl)
                 ApplyHandle(ctrl, Current.IsDark);
+        };
+    }
+
+    private static readonly ConditionalWeakTable<Button, object> DarkDisabledPaintAttached = new();
+    private static readonly SolidBrush DarkDisabledBtnBackBrush = new(Color.FromArgb(44, 48, 56));
+    private static readonly Pen DarkDisabledBtnBorderPen = new(Color.FromArgb(62, 68, 80), 1f);
+    private static readonly Color DarkDisabledBtnTextColor = Color.FromArgb(148, 158, 174);
+
+    private static void AttachDarkDisabledButtonPainter(Button btn)
+    {
+        if (DarkDisabledPaintAttached.TryGetValue(btn, out _))
+            return;
+        DarkDisabledPaintAttached.Add(btn, new object());
+        btn.Paint += static (sender, e) =>
+        {
+            if (sender is not Button b || b.Enabled || !Current.IsDark)
+                return;
+            var rect = new Rectangle(0, 0, b.Width, b.Height);
+            e.Graphics.FillRectangle(DarkDisabledBtnBackBrush, rect);
+            e.Graphics.DrawRectangle(DarkDisabledBtnBorderPen, 0, 0, Math.Max(0, b.Width - 1), Math.Max(0, b.Height - 1));
+            var textRect = Rectangle.Inflate(rect, -Math.Max(2, b.Padding.Left / 2), -1);
+            TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+            flags |= b.TextAlign switch
+            {
+                ContentAlignment.TopLeft or ContentAlignment.MiddleLeft or ContentAlignment.BottomLeft => TextFormatFlags.Left,
+                ContentAlignment.TopRight or ContentAlignment.MiddleRight or ContentAlignment.BottomRight => TextFormatFlags.Right,
+                _ => TextFormatFlags.HorizontalCenter
+            };
+            TextRenderer.DrawText(e.Graphics, b.Text, b.Font, textRect, DarkDisabledBtnTextColor, flags);
         };
     }
 

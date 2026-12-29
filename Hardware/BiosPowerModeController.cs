@@ -209,4 +209,102 @@ internal static class BiosPowerModeController
             return false;
         }
     }
+
+    internal static string ComputeCurrentBootStamp()
+    {
+        // Bucket boot UTC time to 2-minute granularity so TickCount64 jitter never looks like a fresh boot.
+        DateTime bootUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+        long bucket = bootUtc.Ticks / TimeSpan.FromMinutes(2).Ticks;
+        return bucket.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    internal static bool ShouldReassertStaleHunterAfterBoot(
+        bool hasHonorWmi,
+        bool hasDiscreteNvidiaGpu,
+        bool onAcPower,
+        bool hunterActive,
+        string? lastReassertBootStamp,
+        string currentBootStamp)
+    {
+        if (!hasHonorWmi || !hasDiscreteNvidiaGpu || !onAcPower || !hunterActive)
+            return false;
+        return !string.Equals(lastReassertBootStamp?.Trim(), currentBootStamp, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// На ряде ноутбуков HONOR с dGPU после перезагрузки Windows регистр режима остаётся в HUNTER,
+    /// но контроллер питания стартует с урезанным лимитом (~55–65 Вт GPU / ~60 Вт CPU).
+    /// Мягкий цикл Smart → пауза → HUNTER (строго без UAC) возвращает полный теплопакет 100–115 Вт.
+    /// </summary>
+    internal static bool TryHealStaleHunterAfterBoot(bool forceEvenIfReasserted = false)
+    {
+        try
+        {
+            if (AppPaths.IsPortable || SafeModeService.IsShiftSafeStartup)
+                return false;
+            var cap = HardwareCapabilities.Current;
+            bool onAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+            if (!cap.HasHonorWmi || !cap.HasDiscreteNvidiaGpu || !onAc)
+                return false;
+            if (PcManagerCompatService.ShouldYieldFirmwareHotkeys())
+                return false;
+
+            bool isFiveMode = cap.SupportsHonorWinModes;
+            int? liveRaw = ExtendedTools.IsAdmin() ? TryReadRawMode() : HardwareSettings.ActiveBiosPowerModeCode;
+            bool hunterActive = liveRaw.HasValue
+                ? IsHighPowerMode(FromRawCode(liveRaw.Value, isFiveMode))
+                : HardwareSettings.HunterModeActive;
+
+            string bootStamp = ComputeCurrentBootStamp();
+            if (!forceEvenIfReasserted && !ShouldReassertStaleHunterAfterBoot(
+                    cap.HasHonorWmi,
+                    cap.HasDiscreteNvidiaGpu,
+                    onAc,
+                    hunterActive,
+                    HardwareSettings.LastHunterReassertBootStamp,
+                    bootStamp))
+            {
+                return false;
+            }
+            if (!hunterActive)
+                return false;
+
+            byte targetCode = liveRaw is > 0 and <= 255
+                ? (byte)liveRaw.Value
+                : ToRawCode(isFiveMode ? HonorBiosPowerMode.UltimateHunter : HonorBiosPowerMode.Hunter, isFiveMode);
+
+            bool stepDownOk;
+            if (ExtendedTools.IsAdmin())
+                stepDownOk = TrySetRawMode(0);
+            else if (!isFiveMode)
+                stepDownOk = PrivilegedHardware.TryRunHunterTaskAsync(false, Elevation.Never).GetAwaiter().GetResult();
+            else
+                stepDownOk = PrivilegedHardware.TryRunBiosPowerModeTaskAsync(0, Elevation.Never).GetAwaiter().GetResult();
+
+            if (!stepDownOk)
+                return false;
+
+            Thread.Sleep(700);
+
+            bool stepUpOk;
+            if (ExtendedTools.IsAdmin())
+                stepUpOk = TrySetRawMode(targetCode);
+            else if (!isFiveMode)
+                stepUpOk = PrivilegedHardware.TryRunHunterTaskAsync(true, Elevation.Never).GetAwaiter().GetResult();
+            else
+                stepUpOk = PrivilegedHardware.TryRunBiosPowerModeTaskAsync(targetCode, Elevation.Never).GetAwaiter().GetResult();
+
+            if (stepUpOk)
+            {
+                HardwareSettings.LastHunterReassertBootStamp = bootStamp;
+                AppLog.Info($"BiosPowerMode: re-asserted HUNTER (code={targetCode}) after boot to restore full GPU/CPU power limits.");
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("BiosPowerMode: stale HUNTER heal skipped", ex);
+        }
+        return false;
+    }
 }

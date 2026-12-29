@@ -15,9 +15,8 @@ body:
     id: payload
     attributes:
       label: "Benchmark JSON Payload"
-      description: "Auto-filled by MagicTray (or paste the copied JSON if the URL exceeded browser limits)."
-      placeholder: '{"benchVersion":5,"appVersion":"1.7.0","laptopModel":"...","sig":"..."}'
-      render: json
+      description: "Paste the text copied by MagicTray (Ctrl+V). Do not edit the JSON block — modifying fields invalidates the signature."
+      placeholder: '{"benchVersion":1,"appVersion":"1.7.2","laptopModel":"...","sig":"..."}'
     validations:
       required: true
 

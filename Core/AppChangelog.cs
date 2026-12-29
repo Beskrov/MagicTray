@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.7.2",
+            "2026-12-29",
+            () => L.T(
+                "• Автовосстановление полной мощности HUNTER после перезагрузки: на ноутбуках HONOR с дискретной видеокартой после перезагрузки Windows контроллер питания мог оставлять урезанный лимит мощности GPU и CPU, хотя режим числился активным — теперь MagicTray автоматически восстанавливает полный теплопакет после загрузки и перед запуском бенчмарка.\r\n" +
+                "• Сбалансированный итоговый балл Combo (50% CPU / 50% GPU): уточнён равный баланс процессора и видеокарты в сводном рейтинге, чтобы реальная разница между встроенной и дискретной графикой отражалась точнее.\r\n" +
+                "• Умный предпросмотр перед тестом и диагностика совместимости: перед стартом бенчмарка без прав администратора выводится понятное предупреждение с кнопкой быстрого перезапуска от администратора; в окне отправки результата в онлайн-таблицу появилась отключаемая обезличенная тех-сводка датчиков и ошибок (попадает только в заявку GitHub и помогает ускорять поддержку новых моделей); улучшена читаемость отключённых кнопок в тёмной теме.",
+                "• Full HUNTER Power Recovery After Reboot: on HONOR laptops with discrete NVIDIA graphics, Windows reboots could leave GPU and CPU power limits stuck at the reduced Smart ceiling even while HUNTER appeared active — MagicTray now automatically restores full power headroom after boot and before running benchmarks.\r\n" +
+                "• Balanced 50% CPU / 50% GPU Combo Score: refined the overall benchmark score to an equal 50/50 CPU-to-GPU balance so differences between integrated and discrete graphics are reflected more accurately.\r\n" +
+                "• Pre-Run Admin Check, Compatibility Diagnostics & Dark Theme Polish: starting a benchmark without administrator rights now shows a clear notice with a 1-click \"Restart as Admin\" button; the Online Leaderboard submit dialog adds an optional anonymized sensor/error summary (GitHub issue only, never published on the site) to help expand laptop compatibility; improved contrast of disabled buttons in dark mode.",
+                "• 重启后自动恢复 HUNTER 满血功耗：部分搭载独显的 HONOR 笔记本在重启 Windows 后，虽然模式仍显示为 HUNTER，但显卡与处理器功耗上限可能停留在较低档位——MagicTray 现可在开机后及基准测试前自动恢复完整功耗上限。\r\n" +
+                "• 均衡的 50% CPU / 50% GPU 综合评分：优化综合分数权重为 CPU 与 GPU 各占 50%，更准确体现核显与独显机型的真实性能差距。\r\n" +
+                "• 开测前权限提醒、兼容性摘要与深色界面优化：非管理员启动基准测试时显示清晰提示并提供一键管理员重启；在线榜单提交窗口新增可选脱敏传感器与错误摘要（仅保存在 GitHub 表单，不公开至榜单网站），助力快速适配新机型；提升深色主题下禁用按钮的文字可读性。")),
+        new(
             "1.7.1",
             "2026-12-29",
             () => L.T(

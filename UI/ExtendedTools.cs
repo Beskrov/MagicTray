@@ -2274,38 +2274,36 @@ internal static class ExtendedTools
                         log.AppendLine(L.T("3. Для перезапуска служб (sppsvc, ClipSVC) запустите MagicTray от имени администратора или перезагрузите ПК.", "3. Run MagicTray as administrator (or reboot) to restart sppsvc/ClipSVC services.", "3. 请以管理员身份运行 MagicTray 或重启电脑以重启 sppsvc/ClipSVC 服务。"));
                     }
 
-                    // 4. Проверяем статус через ospp.vbs
-                    string[] osppPaths = {
-                        @"C:\Program Files\Microsoft Office\Office16\OSPP.VBS",
-                        @"C:\Program Files (x86)\Microsoft Office\Office16\OSPP.VBS"
-                    };
-                    string? ospp = osppPaths.FirstOrDefault(File.Exists);
-                    if (ospp is not null)
+                    // 4. Проверяем статус лицензии Office напрямую через WMI (read-only, без cscript/VBS)
+                    try
                     {
-                        var oemEncoding = AppPaths.GetConsoleOemEncoding();
-                        var p = new ProcessStartInfo("cscript.exe", $"//nologo \"{ospp}\" /dstatus")
+                        using var searcher = new ManagementObjectSearcher(
+                            "SELECT Name, LicenseStatus FROM SoftwareLicensingProduct WHERE ApplicationID = '0ff1ce15-a989-479d-af46-f275c6370663' AND PartialProductKey IS NOT NULL");
+                        var found = new List<string>(4);
+                        foreach (ManagementObject obj in searcher.Get())
                         {
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                            RedirectStandardOutput = true,
-                            RedirectStandardError = true,
-                            StandardOutputEncoding = oemEncoding,
-                            StandardErrorEncoding = oemEncoding
-                        };
-                        using var proc = Process.Start(p);
-                        string? outText = proc?.StandardOutput.ReadToEnd();
-                        proc?.WaitForExit(10000);
-                        if (!string.IsNullOrWhiteSpace(outText))
+                            using (obj)
+                            {
+                                string name = Convert.ToString(obj["Name"])?.Trim() ?? "";
+                                int st = Convert.ToInt32(obj["LicenseStatus"] ?? 0);
+                                string stLabel = st switch
+                                {
+                                    1 => L.T("Активирована", "Licensed", "已激活"),
+                                    2 or 3 or 4 => L.T("Льготный период", "Grace period", "宽限期"),
+                                    5 => L.T("Требует активации", "Notification", "需要激活"),
+                                    _ => L.T("Не активирована", "Unlicensed", "未激活")
+                                };
+                                if (!string.IsNullOrEmpty(name))
+                                    found.Add($"  {name} — {stLabel}");
+                            }
+                        }
+                        if (found.Count > 0)
                         {
-                            var lines = outText.Split('\n')
-                                .Select(l => l.Trim())
-                                .Where(l => l.StartsWith("LICENSE NAME:", StringComparison.OrdinalIgnoreCase)
-                                         || l.StartsWith("LICENSE STATUS:", StringComparison.OrdinalIgnoreCase))
-                                .Take(8);
-                            log.AppendLine(L.T("\nНайденные лицензии (OSPP):", "\nDetected licenses (OSPP):", "\n检测到的许可证 (OSPP)："));
-                            foreach (var l in lines) log.AppendLine("  " + l);
+                            log.AppendLine(L.T("\nНайденные лицензии Office:", "\nDetected Office licenses:", "\n检测到的 Office 许可证："));
+                            foreach (var line in found.Take(6)) log.AppendLine(line);
                         }
                     }
+                    catch { }
 
                     log.AppendLine(L.T(
                         "\nТеперь откройте Word или Excel — Office заново считает встроенную лицензию ноутбука.",

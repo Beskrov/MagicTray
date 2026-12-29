@@ -63,6 +63,7 @@ internal static class Program
         {
             return cliArgs[0] switch
         {
+            "--wake-noop" => 0,
             "--set-battery-mode" => Interactive(AlsoRegister(SetBatteryMode), value),
             "--set-power-unlock" => Interactive(AlsoRegister(SetPowerUnlock), value),
             "--set-gpu-oc" => SetGpuOcAndRegister(value ?? string.Empty),

@@ -214,9 +214,10 @@ internal static partial class ExperimentalController
             trigger.DaysInterval = 1;
             trigger.Enabled = true;
 
+            string wakeExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MagicTray.exe");
             action = definition.Actions.Create(0);
-            action.Path = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-            action.Arguments = "/c exit 0";
+            action.Path = wakeExe;
+            action.Arguments = "--wake-noop";
 
             folder.RegisterTaskDefinition(KvmWakeTaskName, definition, 6, null, null, 3, null);
             HardwareSettings.KvmWakeScheduleTime = formattedTime;

@@ -109,6 +109,7 @@ jobs:
                 }
 
                 $stats = $existing.data.attributes.last_analysis_stats
+                $resultsMap = $existing.data.attributes.last_analysis_results
                 if ($null -eq $stats) {
                   $fileBytes = (Get-Item $a.Path).Length
                   $uploadEndpoint = 'https://www.virustotal.com/api/v3/files'
@@ -116,15 +117,20 @@ jobs:
                     $uResp = Invoke-RestMethod -Uri 'https://www.virustotal.com/api/v3/files/upload_url' -Headers $headers -Method Get -TimeoutSec 30
                     $uploadEndpoint = $uResp.data
                   }
-                  $form = @{ file = Get-Item $a.Path }
-                  $upResp = Invoke-RestMethod -Uri $uploadEndpoint -Headers $headers -Method Post -Form $form -TimeoutSec 180
+                  $absPath = (Resolve-Path $a.Path).Path
+                  $rawUpload = & curl.exe -sS --fail -X POST "$uploadEndpoint" -H "x-apikey: $($env:VT_API_KEY)" -F "file=@$absPath"
+                  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawUpload)) {
+                    throw "curl upload failed with exit code $LASTEXITCODE"
+                  }
+                  $upResp = $rawUpload | ConvertFrom-Json
                   $analysisId = $upResp.data.id
                   if (-not [string]::IsNullOrWhiteSpace($analysisId)) {
-                    for ($attempt = 0; $attempt -lt 6; $attempt++) {
+                    for ($attempt = 0; $attempt -lt 8; $attempt++) {
                       Start-Sleep -Seconds 20
                       $anResp = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/analyses/$analysisId" -Headers $headers -Method Get -TimeoutSec 30
                       if ($anResp.data.attributes.status -eq 'completed') {
                         $stats = $anResp.data.attributes.stats
+                        $resultsMap = $anResp.data.attributes.results
                         break
                       }
                     }
@@ -137,8 +143,14 @@ jobs:
                   $total = $mal + $susp + [int]$stats.undetected + [int]$stats.harmless
                   if ($total -gt 0) {
                     $vtCell = "[${mal}/${total} on VirusTotal]($vtUrl)"
-                    if ($mal -ge 5) {
-                      Write-Warning "VirusTotal reported ${mal}/${total} detections for $($a.Name) ($vtUrl)"
+                    if ($mal -gt 0 -and $null -ne $resultsMap) {
+                      $flagged = @()
+                      foreach ($p in $resultsMap.PSObject.Properties) {
+                        if ($p.Value.category -in @('malicious', 'suspicious')) {
+                          $flagged += "$($p.Name)=$($p.Value.result)"
+                        }
+                      }
+                      Write-Warning "VirusTotal reported ${mal}/${total} for $($a.Name): $($flagged -join '; ') ($vtUrl)"
                     }
                   }
                 } else {

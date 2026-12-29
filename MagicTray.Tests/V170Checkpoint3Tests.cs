@@ -3371,7 +3371,7 @@ public class V170Checkpoint3Tests
         Assert.Equal(GpuStressTarget.Integrated, igpuSeq[2].Target);
         Assert.Contains("2560×1440", igpuSeq[2].LabelRu);
 
-        Assert.Equal(5407, LaptopCheckupService.ComputeOverallPerformanceScore(1600, 14000, 1800));
+        Assert.Equal(4895, LaptopCheckupService.ComputeOverallPerformanceScore(1600, 14000, 1800));
         Assert.Equal(8343, LaptopCheckupService.ComputeComboScore(14000, 1800));
         // #107: Strict Combo requires BOTH CPU and GPU (never masquerade a single standalone test as Combo).
         Assert.Null(LaptopCheckupService.ComputeComboScore(14000, null));
@@ -3428,8 +3428,8 @@ public class V170Checkpoint3Tests
         Assert.Equal(14000, perfBefore.CpuMultiScore);
         Assert.Equal(8140, perfBefore.CpuScore);
         Assert.Equal(1800, perfBefore.GpuScore);
-        Assert.Equal(5407, perfBefore.OverallScore);
-        Assert.Equal(5407, lbBefore.ComboScore);
+        Assert.Equal(4895, perfBefore.OverallScore);
+        Assert.Equal(4895, lbBefore.ComboScore);
 
         var throttledSoak = soakRes with
         {
@@ -4202,10 +4202,29 @@ public class V170Checkpoint3Tests
         Assert.Contains(warnings, w => w.Contains("Afterburner", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(warnings, w => w.Contains("2400", StringComparison.OrdinalIgnoreCase));
 
-        // 1.6.8 -> 1.7.1 upgrade still shows What's New dialog; 1.7.0 -> 1.7.1 stays quiet
+        // 1.6.8 -> 1.7.2 upgrade still shows What's New dialog; 1.7.0/1.7.1 -> 1.7.2 stays quiet
         Assert.True(WhatsNewDialog.ShouldShowAfterManualUpdate(true, isPortable: false, lastSeenVersion: null));
         Assert.True(WhatsNewDialog.ShouldShowAfterManualUpdate(true, isPortable: false, lastSeenVersion: "1.6"));
         Assert.False(WhatsNewDialog.ShouldShowAfterManualUpdate(true, isPortable: false, lastSeenVersion: "1.7"));
+
+        // v1.7.2: Stale HUNTER after reboot heuristic
+        Assert.True(BiosPowerModeController.ShouldReassertStaleHunterAfterBoot(true, true, true, true, null, "boot100"));
+        Assert.False(BiosPowerModeController.ShouldReassertStaleHunterAfterBoot(true, true, true, true, "boot100", "boot100"));
+        Assert.False(BiosPowerModeController.ShouldReassertStaleHunterAfterBoot(true, true, false, true, null, "boot100"));
+        Assert.False(BiosPowerModeController.ShouldReassertStaleHunterAfterBoot(true, true, true, false, null, "boot100"));
+
+        // v1.7.2: Compatibility diagnostics & clipboard bundle (no PII, clean <details> wrapper)
+        string diag = LaptopCheckupService.BuildLeaderboardCompatibilityDiagnostics(state, payload, "AliceSecret", "LAB-HOST-99");
+        Assert.Contains("App:", diag);
+        Assert.Contains("Platform:", diag);
+        Assert.Contains("Missing:", diag);
+        Assert.Contains("Errors(session):", diag);
+        Assert.DoesNotContain("AliceSecret", diag);
+        Assert.DoesNotContain("LAB-HOST-99", diag);
+        string bundle = LaptopCheckupService.BuildLeaderboardClipboardBundle(LaptopCheckupService.SerializeLeaderboardJson(payload), diag);
+        Assert.Contains("```json", bundle);
+        Assert.Contains("<details>", bundle);
+        Assert.Contains("```text", bundle);
     }
 
     [Fact]
@@ -9460,7 +9479,7 @@ public class V170Checkpoint3Tests
         Assert.Null(LaptopCheckupService.ComputeOverallPerformanceScore(950, null, null));
         Assert.Null(LaptopCheckupService.ComputeOverallPerformanceScore(950, 9300, null));
         Assert.Null(LaptopCheckupService.ComputeOverallPerformanceScore(null, null, 13960));
-        Assert.Equal(10646, LaptopCheckupService.ComputeOverallPerformanceScore(951, 9379, 13960));
+        Assert.Equal(10959, LaptopCheckupService.ComputeOverallPerformanceScore(951, 9379, 13960));
 
         var baseCpu = new ThermalBaselineRecord(
             DateTime.UtcNow.AddDays(-1), "DRA-XX", 120, 45, 95, null, 4200, 4100, true,
@@ -9479,7 +9498,7 @@ public class V170Checkpoint3Tests
         Assert.False(LaptopCheckupService.IsBaselineGpuDiscrete(baseIgpu, true));
         Assert.Null(LaptopCheckupService.ComputeBaselineComboScore(baseCpu, null, null));
         Assert.Null(LaptopCheckupService.ComputeBaselineComboScore(null, baseDgpu, null));
-        Assert.Equal(10646, LaptopCheckupService.ComputeBaselineComboScore(baseCpu, baseDgpu, null));
+        Assert.Equal(10959, LaptopCheckupService.ComputeBaselineComboScore(baseCpu, baseDgpu, null));
 
         // #108 & #109: STA UI checks (always-visible top strip above chart, baseline display before run, 4 cards hybrid vs 3 cards iGPU-only, cooling card in bottom left column).
         Exception? uiErr = null;
@@ -9662,7 +9681,7 @@ public class V170Checkpoint3Tests
             Assert.Equal(1, LaptopCheckupService.CurrentBenchVersion);
             Assert.Equal(13960, LaptopCheckupService.ComputeGpuScore(3489960.0, null));
             Assert.Equal(5961, LaptopCheckupService.ComputeGpuScore(1490220.0, null));
-            Assert.Equal(10646, LaptopCheckupService.ComputeOverallPerformanceScore(951, 9379, 13960));
+            Assert.Equal(10959, LaptopCheckupService.ComputeOverallPerformanceScore(951, 9379, 13960));
 
             // 2. Dedicated VRAM rounding (DXGI DedicatedVideoMemoryBytes -> GB) + real WDDM SharedSystemMemory for iGPU.
             Assert.Equal(8, LaptopCheckupService.ConvertDedicatedVramMbToGb(7957));
@@ -10212,7 +10231,7 @@ public class V170Checkpoint3Tests
         Assert.Null(LaptopCheckupService.ComputeOverallPerformanceScore(null, 9578, 21814));
         Assert.Null(LaptopCheckupService.ComputeOverallPerformanceScore(963, null, 21814));
         Assert.Null(LaptopCheckupService.ComputeOverallPerformanceScore(963, 9578, null));
-        Assert.Equal(13143, LaptopCheckupService.ComputeOverallPerformanceScore(963, 9578, 21814));
+        Assert.Equal(13826, LaptopCheckupService.ComputeOverallPerformanceScore(963, 9578, 21814));
 
         // BuildLeaderboardPayload must also leave ComboScore = null when Single-Core is missing.
         var snap = LaptopCheckupService.CreateSyntheticSnapshotForTest();
@@ -10233,8 +10252,8 @@ public class V170Checkpoint3Tests
         // With all 3 components (SC + MC + GPU), ComboScore is populated identically.
         twoCompState.ThermalSlotResults[ThermalBaselineSlot.Cpu] = twoCompState.ThermalSlotResults[ThermalBaselineSlot.Cpu] with { CpuSingleScore = 963 };
         var threeCompPayload = LaptopCheckupService.BuildLeaderboardPayload(twoCompState, hmacKeyOverride: "r19-key");
-        Assert.Equal(13143, threeCompPayload.ComboScore);
-        Assert.Equal(13143, LaptopCheckupService.ComputeCleanPerformanceSummary(twoCompState).OverallScore);
+        Assert.Equal(13826, threeCompPayload.ComboScore);
+        Assert.Equal(13826, LaptopCheckupService.ComputeCleanPerformanceSummary(twoCompState).OverallScore);
 
         // #145: Split overheat auto-stop thresholds (CPU >= 105 C, dGPU >= 92 C, iGPU >= 102 C, Battery >= 50 C).
         Assert.Equal(105, LaptopCheckupService.CpuOverheatThresholdC);
@@ -10274,7 +10293,7 @@ public class V170Checkpoint3Tests
                 scRun, mcRun, gpuRun, "HONOR DRA-XX", out bool autoSaved, histPath, basePath, snap);
             Assert.NotNull(comboEntry);
             Assert.True(autoSaved);
-            Assert.Equal(13143, comboEntry!.ComboScore);
+            Assert.Equal(13826, comboEntry!.ComboScore);
 
             var savedStore = LaptopCheckupService.LoadThermalBaselineStore(basePath);
             Assert.NotNull(savedStore.Cpu);
@@ -10283,7 +10302,7 @@ public class V170Checkpoint3Tests
             Assert.Equal(comboEntry.Id, savedStore.Cpu!.SourceHistoryId);
             Assert.Equal(comboEntry.Id, savedStore.Gpu!.SourceHistoryId);
             Assert.Equal(comboEntry.Id, savedStore.CpuAndGpu!.SourceHistoryId);
-            Assert.Equal(13143, savedStore.CpuAndGpu.ComboScore);
+            Assert.Equal(13826, savedStore.CpuAndGpu.ComboScore);
             Assert.True(LaptopCheckupService.IsHistoryEntryCurrentBaseline(comboEntry, savedStore));
 
             // #144b: Top-button TrySaveThermalBaselineFromResult with sourceHistoryId links star even > 10 min after capture.

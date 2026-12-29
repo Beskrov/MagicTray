@@ -3779,14 +3779,14 @@ internal static partial class LaptopCheckupService
 
     internal static int? ComputeOverallPerformanceScore(int? cpuSingleScore, int? cpuMultiScore, int? gpuScore)
     {
-        // Strict 3-component Combo formula (SC 20% + MC 35% + GPU 45%): never fabricate a Combo score from 1-2 components.
+        // Strict 3-component Combo formula (50% CPU = 15% SC + 35% MC, 50% GPU): never fabricate a Combo score from 1-2 components.
         if (cpuSingleScore is > 0 && cpuMultiScore is > 0 && gpuScore is > 0)
         {
             return Math.Max(1, (int)Math.Round(
-                Math.Pow(cpuSingleScore.Value, 0.20)
+                Math.Pow(cpuSingleScore.Value, 0.15)
                 * Math.Pow(cpuMultiScore.Value, 0.35)
-                * Math.Pow(gpuScore.Value, 0.45)
-                * 1.5));
+                * Math.Pow(gpuScore.Value, 0.50)
+                * 1.35));
         }
         return null;
     }
@@ -9129,6 +9129,90 @@ internal static partial class LaptopCheckupService
 
     internal static string SerializeLeaderboardCompactJson(LeaderboardSubmissionPayload payload)
         => JsonSerializer.Serialize(payload, LeaderboardCompactJsonOptions);
+
+    internal static string BuildLeaderboardCompatibilityDiagnostics(
+        LaptopCheckupState? state,
+        LeaderboardSubmissionPayload payload,
+        string? userNameOverride = null,
+        string? machineNameOverride = null)
+    {
+        string S(string? val) => SanitizeReportText(val, userNameOverride, machineNameOverride).Trim();
+        var sb = new StringBuilder();
+        string appVer = string.IsNullOrWhiteSpace(payload.AppVersion)
+            ? (System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.7.2")
+            : payload.AppVersion;
+        string storageMode = AppPaths.IsPortable ? "Portable-USB" : "Standard";
+        string buildKind = File.Exists(Path.Combine(AppContext.BaseDirectory, "coreclr.dll")) || (Environment.ProcessPath is { } ep && new FileInfo(ep).Length > 20 * 1024 * 1024)
+            ? "Standalone"
+            : "Lite";
+        bool isAdmin = ExtendedTools.IsAdmin();
+        long uptimeMin = Math.Max(0, Environment.TickCount64 / 60_000);
+        string taskStatus = AppPaths.IsPortable ? "Skipped(Portable)" : (PrivilegedHardware.AreTasksAvailableCached() ? "Ready" : "NotInstalled");
+
+        sb.AppendLine($"App: {appVer} | Storage: {storageMode} | Build: {buildKind} | Admin: {(isAdmin ? "Yes" : "No")} | SafeMode: {(SafeModeService.IsSafeMode ? "Yes" : "No")} | Task: {taskStatus} | Uptime: {uptimeMin}m");
+
+        var cap = HardwareCapabilities.Current;
+        string board = S(cap.BoardName);
+        sb.AppendLine($"Platform: {S(payload.LaptopModel)} | Family: {S(payload.SystemFamily)} | Board: {(string.IsNullOrWhiteSpace(board) ? "n/a" : board)} | Archetype: {cap.Archetype} | BIOS: {S(payload.BiosVersion ?? "n/a")} | OS: {S(payload.OsVersion ?? "n/a")}");
+
+        int? rawBiosCode = HardwareSettings.ActiveBiosPowerModeCode;
+        string rawBiosHex = rawBiosCode.HasValue ? $"0x{rawBiosCode.Value:X2}" : "n/a";
+        string oemPcMgr = PcManagerCompatService.IsOfficialManagerInstalled()
+            ? (PcManagerCompatService.ShouldYieldFirmwareHotkeys() ? "Running(Yield)" : "Installed")
+            : "Absent";
+        sb.AppendLine($"OEM/WMI: HWMI_0={(cap.HasHonorWmi ? "Yes" : "No")} | Modes={(cap.SupportsHonorWinModes ? "5" : (cap.HasHonorWmi ? "3" : "Generic"))} (raw={rawBiosHex}, label={S(payload.BiosMode)}) | PcManager={oemPcMgr} | PowerPlan={S(payload.PowerPlan ?? "n/a")}");
+
+        var missing = new List<string>(8);
+        if (payload.CpuMultiScore is > 0 && payload.CpuPeakC is null) missing.Add("CPU_Temp");
+        if (payload.CpuMultiScore is > 0 && payload.CpuAvgW is null) missing.Add("CPU_Watts");
+        if (payload.CpuMultiScore is > 0 && payload.CpuMedianGhz is null) missing.Add("CPU_Clock");
+        if (payload.GpuScore is > 0 && payload.GpuPeakC is null) missing.Add("GPU_Temp");
+        if (payload.GpuScore is > 0 && payload.GpuAvgW is null) missing.Add("GPU_Watts");
+        if (payload.GpuScore is > 0 && payload.GpuMedianMhz is null) missing.Add("GPU_Clock");
+        if (payload.GpuType == "dGPU" && payload.VbiosTgpW is null) missing.Add("dGPU_TGP");
+        if (state?.Snapshot.HardwareHealth is { } hh && hh.Fan1Rpm is null && hh.Fan2Rpm is null) missing.Add("Fan_RPM");
+        if (state?.Snapshot.HardwareHealth is { Disks.Count: > 0 } hhd && hhd.Disks.All(d => string.IsNullOrWhiteSpace(d.Details))) missing.Add("SSD_SMART");
+
+        var flags = new List<string>(6);
+        if (!isAdmin) flags.Add("no_admin");
+        if (cap.HasHonorWmi && rawBiosCode is { } rc && rc is not (0 or 1 or 3 or 4 or 5))
+            flags.Add($"unknown_bios_code=0x{rc:X2}");
+        if (oemPcMgr != "Absent") flags.Add("pc_manager_present");
+        if (payload.GpuType == "dGPU" && payload.VbiosTgpW is >= 90 && payload.GpuMaxW is > 0 and <= 68)
+            flags.Add("dgpu_power_cap_low");
+        if (state?.ThermalResult?.GpuDeviceRemovedTdr == true)
+            flags.Add("tdr_detected");
+        if (state?.ThermalResult?.SettingsChangedDuringTest == true)
+            flags.Add("settings_changed_mid_test");
+
+        sb.AppendLine($"Sensors: GPU={payload.GpuType} ({S(payload.Gpu)}) | Drv={S(payload.GpuDriver ?? "n/a")} | iGpuMode={S(payload.IgpuPowerMode ?? "n/a")} | DispOut={S(payload.DisplayOutput ?? "n/a")}");
+        sb.AppendLine($"Missing: {(missing.Count > 0 ? string.Join(", ", missing) : "none")}");
+        sb.AppendLine($"Flags: {(flags.Count > 0 ? string.Join(", ", flags) : "none")}");
+
+        var issues = AppLog.GetSessionIssueSnapshot(8);
+        if (issues.Count > 0)
+        {
+            sb.AppendLine("Errors(session):");
+            foreach (var it in issues)
+            {
+                string exPart = string.IsNullOrWhiteSpace(it.ExceptionType) ? "" : $" [{it.ExceptionType}]";
+                sb.AppendLine($"  [{it.Level}] (v{appVer}, x{it.Count}){exPart}: {S(it.Message)}");
+            }
+        }
+        else
+        {
+            sb.AppendLine("Errors(session): none");
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
+    internal static string BuildLeaderboardClipboardBundle(string formattedJson, string? compatibilityDiagnostics)
+    {
+        if (string.IsNullOrWhiteSpace(compatibilityDiagnostics))
+            return formattedJson;
+        return $"```json\n{formattedJson}\n```\n\n<details>\n<summary>Technical compatibility summary (anonymized, not published on site)</summary>\n\n```text\n{compatibilityDiagnostics}\n```\n</details>";
+    }
 
     internal static LeaderboardIssueUrlResult BuildLeaderboardIssueUrlResult(
         LeaderboardSubmissionPayload payload,

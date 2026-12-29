@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIN_BENCH_VERSION = 1;
-export const MIN_APP_VERSION = '1.7.1';
+export const MIN_APP_VERSION = '1.7.2';
 export const MAX_ENTRIES = 5000;
 export const MAX_DAILY_SUBMISSIONS_PER_USER = 8;
 export const DAILY_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -123,29 +123,78 @@ export function normalizeTags(rawTags) {
 /**
  * Extracts raw JSON string from a GitHub Issue Form body or plain issue body.
  */
+function extractBalancedJsonObject(text, startIdx) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(startIdx, i + 1);
+    }
+  }
+  return null;
+}
+
 export function extractJsonFromIssueBody(body) {
   if (typeof body !== 'string' || !body.trim()) return null;
   body = body.replace(/^\uFEFF/, '');
 
-  // Prefer fenced ```json ... ``` blocks (GitHub Issue Forms render: json produces these).
+  // Prefer fenced ```json ... ``` blocks containing a balanced JSON object.
   const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
   let match;
   while ((match = fencedRegex.exec(body)) !== null) {
     const candidate = match[1].trim();
-    if (candidate.startsWith('{') && candidate.endsWith('}')) {
-      return candidate;
+    if (candidate.startsWith('{')) {
+      const balanced = extractBalancedJsonObject(candidate, 0);
+      if (balanced && balanced.includes('"benchVersion"')) {
+        return balanced;
+      }
     }
   }
 
-  // Fallback: locate the first top-level JSON object containing "benchVersion".
-  const start = body.indexOf('{');
-  const end = body.lastIndexOf('}');
-  if (start >= 0 && end > start) {
-    const candidate = body.slice(start, end + 1).trim();
-    if (candidate.includes('"benchVersion"')) return candidate;
+  // Fallback: locate the first balanced top-level JSON object containing "benchVersion"
+  // (works cleanly even when a <details> diagnostics block follows the JSON).
+  let searchFrom = 0;
+  while (searchFrom < body.length) {
+    const start = body.indexOf('{', searchFrom);
+    if (start < 0) break;
+    const balanced = extractBalancedJsonObject(body, start);
+    if (balanced && balanced.includes('"benchVersion"')) {
+      return balanced;
+    }
+    searchFrom = start + 1;
   }
 
   return null;
+}
+
+export function extractDiagnosticLabels(body) {
+  if (typeof body !== 'string' || !body.trim()) return [];
+  const labels = [];
+  if (/\[ERROR\]/i.test(body)) labels.push('diag-error');
+  if (/unknown_bios_code=/i.test(body)) labels.push('diag-new-bios');
+  const isAdmin = /Admin:\s*Yes/i.test(body);
+  const missingMatch = body.match(/^Missing:\s*(.+)$/im);
+  if (isAdmin && missingMatch && missingMatch[1].trim().toLowerCase() !== 'none') {
+    labels.push('diag-sensor-gap');
+  }
+  return labels;
 }
 
 /**
@@ -771,6 +820,7 @@ function runCli() {
     cpuMultiScore: record.cpuMultiScore,
     gpuScore: record.gpuScore,
     coolingScore: record.coolingScore,
+    diagLabels: extractDiagnosticLabels(issueBody),
     errors: [],
   });
 }

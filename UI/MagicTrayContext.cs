@@ -870,6 +870,9 @@ internal sealed class MagicTrayContext : ApplicationContext
                 Interlocked.Exchange(ref _lastSensorRefresh, Environment.TickCount64);
         }
 
+        // Автолечение залипшего HUNTER после перезагрузки (возвращает полный теплопакет GPU/CPU без UAC).
+        BiosPowerModeController.TryHealStaleHunterAfterBoot();
+
         // Индикатор микрофона прошивка не восстанавливает: после перезагрузки
         // он мог остаться включённым при живом микрофоне.
         _micMute.Sync();

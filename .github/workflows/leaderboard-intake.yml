@@ -131,7 +131,11 @@ jobs:
             if (res.decision === 'accepted') {
               await removeLabelQuiet('needs-review');
               await removeLabelQuiet('invalid-submission');
-              await addLabels(['leaderboard', res.verified ? 'verified' : 'community-approved']);
+              const acceptedLabels = ['leaderboard', res.verified ? 'verified' : 'community-approved'];
+              if (Array.isArray(res.diagLabels) && res.diagLabels.length) {
+                for (const dl of res.diagLabels) acceptedLabels.push(dl);
+              }
+              await addLabels(acceptedLabels);
 
               const badge = res.verified
                 ? '✅ **Verified** (HMAC-SHA256 signature matched official MagicTray release)'

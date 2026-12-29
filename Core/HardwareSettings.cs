@@ -58,6 +58,7 @@ internal static class HardwareSettings
     private const string PowerModeMaskValue = "PowerModeMask";
     private const string ActiveBiosPowerModeCodeValue = "ActiveBiosPowerModeCode";
     private const string LastBiosVersionValue = "LastBiosVersion";
+    private const string LastHunterReassertBootStampValue = "LastHunterReassertBootStamp";
     private const string LastSeenWhatsNewVersionValue = "LastSeenWhatsNewVersion";
     private const string LastProfilesHardwareKeyValue = "LastProfilesHardwareKey";
     private const string BuiltInMinRefreshHzValue = "BuiltInMinRefreshHz";
@@ -729,6 +730,12 @@ internal static class HardwareSettings
     {
         get => ReadString(LastBiosVersionValue);
         set => WriteString(LastBiosVersionValue, value);
+    }
+
+    internal static string? LastHunterReassertBootStamp
+    {
+        get => ReadString(LastHunterReassertBootStampValue);
+        set => WriteString(LastHunterReassertBootStampValue, value);
     }
 
     internal static string? LastSeenWhatsNewVersion

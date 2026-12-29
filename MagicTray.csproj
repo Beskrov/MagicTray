@@ -6,10 +6,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>1.7.1</Version>
+    <Version>1.7.2</Version>
     <AssemblyName>MagicTray</AssemblyName>
     <Product>MagicTray</Product>
     <Title>MagicTray</Title>
+    <Authors>Beskrov</Authors>
+    <Company>MagicTray Contributors</Company>
+    <Description>Lightweight Windows tray utility, laptop checkup wizard, and CPU/GPU benchmark</Description>
+    <Copyright>Copyright (c) MagicTray Contributors. Licensed under GPL-3.0.</Copyright>
+    <RepositoryUrl>https://github.com/Beskrov/MagicTray</RepositoryUrl>
     <RootNamespace>MagicTray</RootNamespace>
     <ApplicationIcon>Assets\MagicTray.ico</ApplicationIcon>
 
