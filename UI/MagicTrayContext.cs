@@ -1459,7 +1459,7 @@ internal sealed class MagicTrayContext : ApplicationContext
             && (HardwareSettings.DustCleanSupported == true || HardwareSettings.CustomFanCurveSupported == true),
         "charge_turbo" => HardwareCapabilities.Current.HasHonorWmi && HardwareSettings.ChargeTurboSupported != false,
         "lid_power_on" => HardwareCapabilities.Current.HasHonorWmi && HardwareSettings.LidPowerOnSupported != false,
-        "charge_limit" or "power_mode" or "keyboard" or "drivers" => HardwareCapabilities.Current.HasHonorWmi,
+        "charge_limit" or "power_mode" or "keyboard" => HardwareCapabilities.Current.HasHonorWmi,
         "spatial_audio" => SpatialAudioController.IsSupported(),
         _ => true
     };
@@ -2830,15 +2830,24 @@ internal sealed class MagicTrayContext : ApplicationContext
                 return true;
 
             case "drivers":
-                if (!HardwareCapabilities.Current.HasHonorWmi) return false;
+            {
+                bool hasVendorCatalog = DriverManagerForm.ShouldScanVendorDriverCatalog(HardwareCapabilities.Current);
                 target.AddItem(
-                    L.T("Драйвера", "Drivers", "驱动程序"),
+                    hasVendorCatalog
+                        ? L.T("Обновления и драйверы...", "Updates & Drivers...", "更新与驱动...")
+                        : L.T("Обновления MagicTray...", "MagicTray Updates...", "MagicTray 更新..."),
                     () => ShowDriverManager(),
-                    tooltip: L.T(
-                        "Проверка и установка драйверов и прошивок с сервера HONOR.",
-                        "Check and install drivers and firmware from HONOR.",
-                        "从 HONOR 检查并安装驱动程序和固件。"));
+                    tooltip: hasVendorCatalog
+                        ? L.T(
+                            $"Сначала проверяет обновления MagicTray, затем драйверы и BIOS {HardwareCapabilities.Current.VendorBrandName}.",
+                            $"Checks MagicTray updates first, then {HardwareCapabilities.Current.VendorBrandName} drivers and BIOS.",
+                            $"先检查 MagicTray 更新，再检查 {HardwareCapabilities.Current.VendorBrandName} 驱动与 BIOS。")
+                        : L.T(
+                            "Проверка и установка новых версий MagicTray с GitHub.",
+                            "Check and install new MagicTray releases from GitHub.",
+                            "从 GitHub 检查并安装 MagicTray 新版本。"));
                 return true;
+            }
 
             case "unified_backup":
                 target.AddItem(

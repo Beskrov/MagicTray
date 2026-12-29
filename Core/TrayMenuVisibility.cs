@@ -76,7 +76,7 @@ internal static class TrayMenuVisibility
         new("create_color_profiles", "io", "Создать базовые профили экрана (EDID / sRGB / P3)...", "Create base display profiles (EDID / sRGB / P3)...", "创建基础屏幕色彩配置 (EDID / sRGB / P3)...", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: true),
 
         // --- Инструменты и обслуживание ---
-        new("drivers", "tools", "Драйвера и BIOS HONOR", "HONOR Drivers & BIOS", "HONOR 驱动与 BIOS", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
+        new("drivers", "tools", "Обновления и драйверы", "Updates & Drivers", "更新与驱动", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("keep_awake", "tools", "Уснуть через... (таймер сна)", "Sleep in... (sleep timer)", "定时休眠", TrayMenuPlacement.Main, RequiresBackground: true, RequiresAdmin: false),
         new("clipboard_history", "tools", "Буфер обмена Windows (панель и хоткей)", "Windows Clipboard History (flyout & hotkey)", "Windows 剪贴板历史（浮窗与快捷键）", TrayMenuPlacement.Extra, RequiresBackground: false, RequiresAdmin: false),
         new("circle_search", "tools", "Обведи и найди (OCR и поиск с экрана)", "Circle to Search (screen OCR & search)", "画圈搜索（屏幕文字识别与搜索）", TrayMenuPlacement.Hidden, RequiresBackground: false, RequiresAdmin: false),
@@ -452,7 +452,7 @@ internal static class TrayMenuVisibility
         new("circle_search", "Обведи и найди (OCR)", "Circle to Search (OCR)", "画圈搜索 (OCR)", false),
         new("clipboard_history", "История буфера обмена", "Clipboard History", "剪贴板历史", false),
         new("apps_uninstall", "Установка и удаление программ", "Programs & Apps", "应用与程序卸载", false),
-        new("drivers", "Драйверы и BIOS HONOR", "HONOR Drivers & BIOS", "驱动与 BIOS", false),
+        new("drivers", "Обновления и драйверы", "Updates & Drivers", "更新与驱动", false),
         new("power_actions", "Питание ПК (сон/перезагрузка)", "PC Power Actions", "电脑电源控制", true),
         new("keep_awake", "Таймер сна (Уснуть через...)", "Sleep Timer", "定时休眠", true),
         new("screen_off", "Чёрная шторка (погасить экран)", "Blackout Curtain (screen off)", "黑屏熄屏幕布", false),

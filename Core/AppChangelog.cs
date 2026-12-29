@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.7.4",
+            "2026-12-29",
+            () => L.T(
+                "• Универсальная оценка охлаждения (0–100): уточнена оценка теплового потолка под стабильной нагрузкой для тонких ноутбуков и энергоэффективных процессоров Intel и AMD (28–55 Вт) без реальной просадки частоты и производительности — теперь они получают справедливый балл, как и старшие игровые модели, а пыль и реальный перегрев по-прежнему штрафуются.\r\n" +
+                "• Обновления и драйверы (в 2 этапа): раздел переименован в «Обновления и драйверы» (в меню трея, конструкторе меню, пульте и заголовке окна; на обычных ПК — «Обновления MagicTray»). Сначала быстро проверяется новая версия самой программы, а драйверы и BIOS для HONOR и HUAWEI подгружаются вторым этапом.\r\n" +
+                "• Точный паспорт встроенного экрана и единая метка термопасты: в паспорте и отчётах приоритетно выбирается встроенная матрица ноутбука, даже если подключён внешний монитор; при отправке в онлайн-таблицу раздельные флажки замены пасты CPU и GPU объединены в один понятный пункт «Замена термопасты / PTM7950».",
+                "• Universal Cooling Score (0–100): refined steady-load thermal ceiling scoring for thin-and-light laptops and efficient Intel/AMD processors (28–55 W) that hold clocks and throughput without throttling, matching higher-wattage models while still penalizing real dust buildup and thermal throttling.\r\n" +
+                "• Updates & Drivers (2-Stage Check): renamed the section to \"Updates & Drivers\" across the tray menu, menu constructor, Control Deck, and window title (\"MagicTray Updates\" on non-HONOR/non-HUAWEI PCs). App updates are checked first so you can upgrade immediately while HONOR and HUAWEI driver catalogs scan in step 2.\r\n" +
+                "• Accurate Built-In Panel Info & Unified Repaste Tag: hardware reports now prioritize the laptop's built-in display even when an external monitor is attached; online leaderboard submission merges separate CPU/GPU repaste checkboxes into a single \"Repasted / PTM7950\" option.",
+                "• 通用散热评分 (0–100)：优化轻薄本与高能效 Intel / AMD 处理器（28–55 W）在满载稳定不降频时的温度上限判定，评分标准与高功耗机型保持一致，同时依然准确扣分于积灰与真实过热降频。\r\n" +
+                "• 更新与驱动（两阶段检查）：在托盘菜单、菜单自定义、控制台及窗口标题中统一更名为“更新与驱动”（非 HONOR / HUAWEI 电脑显示为“MagicTray 更新”）。先快速检查软件自身更新，第二步再扫描 HONOR 与 HUAWEI 官方驱动和 BIOS。\r\n" +
+                "• 准确内置屏识别与统一硅脂标签：即使连接外接显示器，硬件报告也优先读取笔记本内置屏幕信息；在线榜单提交界面将独立的 CPU/GPU 换硅脂选项合并为单一的“已更换硅脂 / 相变片”。")),
+        new(
             "1.7.3",
             "2026-12-29",
             () => L.T(

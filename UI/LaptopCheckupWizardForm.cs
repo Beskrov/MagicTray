@@ -11526,14 +11526,10 @@ internal sealed class LaptopCheckupWizardForm : Form
             "chkLeaderboardTagDustCleaned",
             "dust_cleaned",
             L.T("После чистки от пыли", "Dust cleaned", "刚清灰"));
-        var chkRepasteCpu = MakeTagCheck(
+        var chkRepaste = MakeTagCheck(
             "chkLeaderboardTagRepasteCpu",
             "repaste_cpu",
-            L.T("Замена термоинтерфейса CPU", "CPU repasted", "已更换 CPU 硅脂"));
-        var chkRepasteGpu = MakeTagCheck(
-            "chkLeaderboardTagRepasteGpu",
-            "repaste_gpu",
-            L.T("Замена термоинтерфейса GPU", "GPU repasted", "已更换 GPU 硅脂"));
+            L.T("Замена термопасты / PTM7950", "Repasted / PTM7950", "已更换硅脂 / 相变片"));
         var chkUnserviced = MakeTagCheck(
             "chkLeaderboardTagUnserviced",
             "stock_unserviced",
@@ -11553,15 +11549,14 @@ internal sealed class LaptopCheckupWizardForm : Form
         var chkThermalMod = MakeTagCheck(
             "chkLeaderboardTagThermalMod",
             "thermal_mod",
-            L.T("ЖМ / PTM7950 / доработка СО", "Liquid metal / PTM7950 / cooling mod", "液金 / 相变片 / 散热改装"));
+            L.T("Жидкий металл / мод охлаждения", "Liquid metal / cooling mod", "液金 / 散热改装"));
 
         CheckBox[] tagChecks =
         [
             chkBrandNew, chkDustCleaned,
-            chkRepasteCpu, chkRepasteGpu,
-            chkUnserviced, chkUndervolt,
-            chkPowerLimits, chkCoolingPad,
-            chkThermalMod
+            chkRepaste, chkUnserviced,
+            chkUndervolt, chkPowerLimits,
+            chkCoolingPad, chkThermalMod
         ];
         for (int ti = 0; ti < tagChecks.Length; ti++)
             tblTagsGrid.Controls.Add(tagChecks[ti], ti % 2, ti / 2);
@@ -11729,7 +11724,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             lblSigStatus.Visible = currentPayload.Sig is null;
         }
 
-        CheckBox[] freshOrServicedChecks = [chkBrandNew, chkDustCleaned, chkRepasteCpu, chkRepasteGpu];
+        CheckBox[] freshOrServicedChecks = [chkBrandNew, chkDustCleaned, chkRepaste];
         foreach (var chk in tagChecks)
         {
             var localChk = chk;

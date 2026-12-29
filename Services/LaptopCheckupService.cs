@@ -3217,9 +3217,9 @@ internal static partial class LaptopCheckupService
                     double softPen = Math.Min(14.0, (cpuT - 82) * 0.70);
                     string wPart = tr.SustainedCpuWatts.HasValue ? $" / {tr.SustainedCpuWatts.Value:0.0} {L.T("Вт", "W", "W")}" : "";
                     penalties.Add(L.T(
-                        $"−{softPen:0.#}: высокая температура при высокой мощности ({cpuT} °C{wPart} — штатный тепловой потолок Turbo).",
-                        $"−{softPen:0.#}: high temperature at high sustained power ({cpuT} °C{wPart} — normal Turbo thermal ceiling).",
-                        $"−{softPen:0.#}：高功耗下温度偏高（{cpuT} °C{wPart} — 正常睿频温度上限）。"));
+                        $"−{softPen:0.#}: высокая температура при стабильной мощности ({cpuT} °C{wPart} — штатный тепловой потолок Turbo).",
+                        $"−{softPen:0.#}: high temperature at steady power ({cpuT} °C{wPart} — normal Turbo thermal ceiling).",
+                        $"−{softPen:0.#}：稳定功耗下温度偏高（{cpuT} °C{wPart} — 正常睿频温度上限）。"));
                 }
                 else
                 {
@@ -3571,18 +3571,25 @@ internal static partial class LaptopCheckupService
             return false;
         if (peakCpuTempC is >= 104)
             return false;
-        if (cpuThroughputDropPercent is >= 10.0)
-            return false;
-        if (cpuBaseClockPercent is < 100.0)
-            return false;
-        if (sustainedCpuWatts is null || sustainedCpuWatts.Value < 55.0)
-            return false;
-        if (coolDownDurationSeconds >= 15 && coolDownDropC is < 18)
-            return false;
-        if (coolDownDurationSeconds < 15 && (sustainedCpuWatts.Value < 60.0 || cpuThroughputDropPercent is >= 8.0))
+        if (sustainedCpuWatts is null)
             return false;
 
-        return true;
+        bool highPowerPath =
+            sustainedCpuWatts.Value >= 55.0
+            && (cpuThroughputDropPercent is null or < 10.0)
+            && (cpuBaseClockPercent is null or >= 100.0)
+            && (coolDownDurationSeconds >= 15
+                ? coolDownDropC is not < 18
+                : (sustainedCpuWatts.Value >= 60.0 && cpuThroughputDropPercent is not >= 8.0));
+
+        bool efficiencyCeilingPath =
+            sustainedCpuWatts.Value >= 28.0
+            && (cpuThroughputDropPercent is null or < 5.0)
+            && (cpuBaseClockPercent is null or >= 92.0)
+            && coolDownDurationSeconds >= 15
+            && coolDownDropC is >= 20;
+
+        return highPowerPath || efficiencyCeilingPath;
     }
 
     internal static bool IsHealthyHighPowerThermalCeiling(ThermalLoadTestResult tr)
@@ -5711,9 +5718,9 @@ internal static partial class LaptopCheckupService
             "✓ 散热优秀 — 温度余量充足"),
         CoolingVerdict.Normal => IsHealthyHighPowerThermalCeiling(tr)
             ? L.T(
-                "✓ Штатный тепловой потолок Turbo (высокая мощность без просадки — охлаждение справляется)",
-                "✓ Normal Turbo thermal ceiling (high sustained power without throttling — cooling is healthy)",
-                "✓ 正常睿频温度上限（高功耗稳定无降频，散热工作正常）")
+                "✓ Штатный тепловой потолок Turbo (стабильная мощность без просадки — охлаждение справляется)",
+                "✓ Normal Turbo thermal ceiling (steady power without throttling — cooling is healthy)",
+                "✓ 正常睿频温度上限（功耗稳定无降频，散热工作正常）")
             : L.T(
                 "✓ Нормальное охлаждение (штатная работа под нагрузкой)",
                 "✓ Normal cooling performance under load",

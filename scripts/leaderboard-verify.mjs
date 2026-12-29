@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIN_BENCH_VERSION = 1;
-export const MIN_APP_VERSION = '1.7.2';
+export const MIN_APP_VERSION = '1.7.4';
 export const MAX_ENTRIES = 5000;
 export const MAX_DAILY_SUBMISSIONS_PER_USER = 8;
 export const DAILY_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;

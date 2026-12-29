@@ -5769,8 +5769,16 @@ internal sealed class TrayCommandPopup : Form
                 tip: hasAls
                     ? L.T("Уровень подсветки клавиатуры, авторегулировка по датчику света (ALS) и ночное расписание.", "Keyboard backlight brightness, ALS auto-backlight, and schedule.", "键盘背光亮度、光感自动背光与定时计划。")
                     : L.T("Уровень подсветки клавиатуры, умный таймер простоя и ночное расписание.", "Keyboard backlight brightness, idle timer, and schedule.", "键盘背光亮度、无操作关闭与定时计划。"));
-            AddTool($"⬇ {L.T($"Драйверы и BIOS {hw.VendorBrandName}...", $"{hw.VendorBrandName} Drivers & BIOS...", $"{hw.VendorBrandName} 驱动与 BIOS...")}", () => CloseAndRun(_openDrivers, onlyIfUnpinned: true), tip: L.T($"Проверка и скачивание актуальных драйверов и BIOS с серверов {hw.VendorBrandName}.", $"Check and download official {hw.VendorBrandName} drivers and BIOS updates.", $"从 {hw.VendorBrandName} 服务器检查并下载驱动与 BIOS 更新。"));
         }
+        bool hasVendorCatalog = DriverManagerForm.ShouldScanVendorDriverCatalog(hw);
+        AddTool(
+            hasVendorCatalog
+                ? $"⬇ {L.T("Обновления и драйверы...", "Updates & Drivers...", "更新与驱动...")}"
+                : $"⬇ {L.T("Обновления MagicTray...", "MagicTray Updates...", "MagicTray 更新...")}",
+            () => CloseAndRun(_openDrivers, onlyIfUnpinned: true),
+            tip: hasVendorCatalog
+                ? L.T($"Сначала проверяет обновления MagicTray, затем драйверы и BIOS {hw.VendorBrandName}.", $"Checks MagicTray updates first, then official {hw.VendorBrandName} drivers and BIOS.", $"先检查 MagicTray 更新，再检查 {hw.VendorBrandName} 官方驱动与 BIOS。")
+                : L.T("Проверка и установка свежих версий MagicTray с GitHub.", "Check and install the latest MagicTray release from GitHub.", "从 GitHub 检查并安装最新 MagicTray 版本。"));
         AddTool($"☰ {L.T("Конструктор меню трея...", "Tray menu constructor...", "托盘菜单布局...")}", () => RunStandaloneModal(_openConstructor), tip: L.T("Выбрать, какие пункты видны в основном меню трея, в «Доп. настройках» или скрыты.", "Choose which sections appear in Main tray menu, More settings, or Hidden.", "自定义各功能在主菜单、更多设置中的显示或隐藏。"));
         AddTool($"🎛 {L.T("Конструктор пульта...", "Control Deck constructor...", "控制台布局...")}", () => RunStandaloneModal(() => DeckLayoutSettings.ShowConstructorDialog(SafeModalOwner, () => { if (!IsDisposed && !Disposing) RebuildTab(0); })), tip: L.T("Настроить карточки и до 8 быстрых кнопок на первой вкладке «Пульт» (включая проверку ноутбука и бенчмарк).", "Customize cards and up to 8 pinned buttons on the first Deck tab (including Checkup & Benchmark).", "自定义首页“控制台”的卡片及最多 8 个快捷按钮（含验机与基准测试）。"));
         AddTool($"🎨 {L.T("Оформление и трей...", "Appearance & Tray...", "外观与托盘...")}",

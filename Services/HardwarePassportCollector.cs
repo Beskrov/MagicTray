@@ -387,6 +387,50 @@ internal static class HardwarePassportCollector
         return FormatRamFormFactorSummary(ramDetails, forms);
     }
 
+    internal static string NormalizeWmiMonitorInstanceKey(string? instanceName)
+    {
+        string raw = (instanceName ?? string.Empty).Trim();
+        if (raw.Length == 0)
+            return string.Empty;
+        raw = Regex.Replace(raw, @"_\d+$", string.Empty);
+        return raw.ToUpperInvariant();
+    }
+
+    internal static T? SelectPreferredMonitorValue<T>(
+        IReadOnlyList<(string InstanceName, bool Active, T Value)> candidates,
+        IReadOnlyCollection<string> internalInstanceKeys) where T : class
+    {
+        if (candidates.Count == 0)
+            return null;
+
+        if (internalInstanceKeys.Count > 0)
+        {
+            var normalizedInternal = internalInstanceKeys
+                .Select(NormalizeWmiMonitorInstanceKey)
+                .Where(k => k.Length > 0)
+                .ToHashSet(StringComparer.Ordinal);
+
+            foreach (var c in candidates)
+            {
+                if (c.Active && normalizedInternal.Contains(NormalizeWmiMonitorInstanceKey(c.InstanceName)))
+                    return c.Value;
+            }
+            foreach (var c in candidates)
+            {
+                if (normalizedInternal.Contains(NormalizeWmiMonitorInstanceKey(c.InstanceName)))
+                    return c.Value;
+            }
+        }
+
+        foreach (var c in candidates)
+        {
+            if (c.Active)
+                return c.Value;
+        }
+
+        return null;
+    }
+
     private static string? ReadInternalPanelInfo(string? fallbackDisplaySummary)
     {
         string? panelCode = null;
@@ -396,35 +440,57 @@ internal static class HardwarePassportCollector
         {
             var scope = new ManagementScope(@"\\.\root\wmi");
             scope.Connect();
-            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT ManufacturerName, ProductCodeID, Active FROM WmiMonitorID")))
+
+            // WmiMonitorBrightness is exposed strictly by built-in laptop panels (not external HDMI/DP/Type-C monitors).
+            var internalKeys = new HashSet<string>(StringComparer.Ordinal);
+            try
             {
-                foreach (ManagementBaseObject o in s.Get())
+                using var bs = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT InstanceName FROM WmiMonitorBrightness"));
+                foreach (ManagementBaseObject o in bs.Get())
                 {
                     using (o)
                     {
-                        if (o["Active"] is bool active && !active) continue;
-                        panelCode = FormatEdidPanelCode(o["ManufacturerName"] as ushort[], o["ProductCodeID"] as ushort[]);
-                        if (!string.IsNullOrWhiteSpace(panelCode))
-                            break;
+                        string key = NormalizeWmiMonitorInstanceKey(Convert.ToString(o["InstanceName"]));
+                        if (key.Length > 0)
+                            internalKeys.Add(key);
                     }
                 }
             }
+            catch { }
 
-            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT MaxHorizontalImageSize, MaxVerticalImageSize, Active FROM WmiMonitorBasicDisplayParams")))
+            var idCandidates = new List<(string InstanceName, bool Active, string Value)>();
+            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT InstanceName, ManufacturerName, ProductCodeID, Active FROM WmiMonitorID")))
             {
                 foreach (ManagementBaseObject o in s.Get())
                 {
                     using (o)
                     {
-                        if (o["Active"] is bool active && !active) continue;
+                        bool active = o["Active"] is not bool b || b;
+                        string? code = FormatEdidPanelCode(o["ManufacturerName"] as ushort[], o["ProductCodeID"] as ushort[]);
+                        if (!string.IsNullOrWhiteSpace(code))
+                            idCandidates.Add((Convert.ToString(o["InstanceName"]) ?? string.Empty, active, code));
+                    }
+                }
+            }
+            panelCode = SelectPreferredMonitorValue(idCandidates, internalKeys);
+
+            var diagCandidates = new List<(string InstanceName, bool Active, string Value)>();
+            using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT InstanceName, MaxHorizontalImageSize, MaxVerticalImageSize, Active FROM WmiMonitorBasicDisplayParams")))
+            {
+                foreach (ManagementBaseObject o in s.Get())
+                {
+                    using (o)
+                    {
+                        bool active = o["Active"] is not bool b || b;
                         int wCm = Convert.ToInt32(o["MaxHorizontalImageSize"] ?? 0);
                         int hCm = Convert.ToInt32(o["MaxVerticalImageSize"] ?? 0);
-                        diag = FormatPanelDiagonalInches(wCm, hCm);
-                        if (!string.IsNullOrWhiteSpace(diag))
-                            break;
+                        string? d = FormatPanelDiagonalInches(wCm, hCm);
+                        if (!string.IsNullOrWhiteSpace(d))
+                            diagCandidates.Add((Convert.ToString(o["InstanceName"]) ?? string.Empty, active, d));
                     }
                 }
             }
+            diag = SelectPreferredMonitorValue(diagCandidates, internalKeys);
         }
         catch { }
 

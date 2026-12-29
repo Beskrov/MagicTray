@@ -20,11 +20,9 @@ internal sealed class DriverManagerForm : Form
         LinkLabel VersionLink,
         bool HasUpdate);
 
-    private sealed record UpdateCheck(DriverCheckResult Drivers, ApplicationUpdateCheck? Application);
-
     private static readonly Lock UpdateCheckLock = new();
-    private static Task<UpdateCheck>? _firstUpdateCheckTask;
-    private static readonly TimeSpan InitialListTimeout = TimeSpan.FromSeconds(5);
+    private static Task<DriverCheckResult>? _firstDriverCheckTask;
+    private static Task<ApplicationUpdateCheck?>? _firstAppCheckTask;
 
     private static readonly Font TitleFont = new("Segoe UI", 11F, FontStyle.Bold);
     private static readonly Font SectionFont = new("Segoe UI", 9.25F, FontStyle.Bold);
@@ -88,7 +86,9 @@ internal sealed class DriverManagerForm : Form
         _midPrioBg = _colors.IsDark ? Color.FromArgb(35, 58, 86) : Color.FromArgb(219, 234, 254);
         _lowPrioBg = _colors.IsDark ? Color.FromArgb(52, 56, 66) : Color.FromArgb(232, 236, 242);
 
-        Text = L.T("MagicTray — BIOS и обновления драйверов", "MagicTray — BIOS & Driver Updates", "MagicTray — BIOS 与驱动程序更新");
+        Text = ShouldScanVendorDriverCatalog(HardwareCapabilities.Current)
+            ? L.T("MagicTray — Обновления и драйверы", "MagicTray — Updates & Drivers", "MagicTray — 更新与驱动")
+            : L.T("MagicTray — Обновления программы", "MagicTray — App Updates", "MagicTray — 应用更新");
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         ShowIcon = false;
@@ -223,13 +223,16 @@ internal sealed class DriverManagerForm : Form
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        _modelHeader.Text = $"{ReadModel()}  •  {L.T("Драйверы и прошивка BIOS", "Drivers & BIOS Firmware", "驱动程序与 BIOS 固件")}";
+        bool hasVendorCatalog = ShouldScanVendorDriverCatalog(HardwareCapabilities.Current);
+        _modelHeader.Text = hasVendorCatalog
+            ? $"{ReadModel()}  •  {L.T("Обновления MagicTray, драйверов и BIOS", "MagicTray, Drivers & BIOS Updates", "MagicTray、驱动与 BIOS 更新")}"
+            : $"{ReadModel()}  •  {L.T("Обновления MagicTray", "MagicTray Updates", "MagicTray 更新")}";
         _modelHeader.Font = TitleFont;
         _modelHeader.ForeColor = _colors.Foreground;
         _modelHeader.AutoSize = true;
         _modelHeader.Margin = new Padding(0, 0, 0, S(2));
 
-        _statusLabel.Text = L.T("Подготовка списка устройств…", "Preparing device list…", "正在准备设备列表…");
+        _statusLabel.Text = L.T("Проверка обновлений MagicTray…", "Checking MagicTray updates…", "正在检查 MagicTray 更新…");
         _statusLabel.Font = BoldFont;
         _statusLabel.ForeColor = _colors.MutedForeground;
         _statusLabel.AutoSize = true;
@@ -260,6 +263,8 @@ internal sealed class DriverManagerForm : Form
         _onlyUpdatesCheck.ForeColor = _colors.Foreground;
         _onlyUpdatesCheck.Margin = new Padding(S(8), S(6), 0, 0);
 
+        _updateAllButton.Visible = hasVendorCatalog;
+        _onlyUpdatesCheck.Visible = hasVendorCatalog;
         actions.Controls.AddRange([_updateAllButton, _refreshButton, _exportButton, _importButton, _onlyUpdatesCheck]);
 
         grid.Controls.Add(_modelHeader, 0, 0);
@@ -441,57 +446,41 @@ internal sealed class DriverManagerForm : Form
         SetCheckingLabel();
     }
 
+    internal static bool ShouldScanVendorDriverCatalog(HardwareProfile profile)
+        => profile.HasHonorWmi || profile.IsHonorOrHuaweiDevice;
+
     private async Task InitializeAsync()
     {
         if (_screenshotMode)
             return;
         _ = LoadSerialNumberAsync();
-        if (!_initialListRendered)
-        {
-            var loading = LoadInitialListAsync();
-            try { await loading.WaitAsync(InitialListTimeout); }
-            catch (TimeoutException) { }
-            catch (Exception exception) { AppLog.Error("Initial driver list failed", exception); }
-            if (IsDisposed) return;
-            try { await loading; }
-            catch { }
-        }
-        if (!IsDisposed)
-            await ScanAsync(force: false);
+        await ScanAsync(force: false);
     }
 
-    private async Task LoadInitialListAsync()
+    private async Task EnsureInitialDriverListLoadedAsync(CancellationToken cancellation)
     {
-        _refreshButton.Enabled = false;
+        if (_components.Count > 0)
+            return;
+        var initialTask = Interlocked.Exchange(ref _initialComponentsTask, null);
         try
         {
-            var initialTask = Interlocked.Exchange(ref _initialComponentsTask, null);
-            try
-            {
-                _components = initialTask is null
-                    ? await _service.BuildDeviceListAsync()
-                    : await initialTask;
-            }
-            catch (Exception exception)
-            {
-                AppLog.Error("Initial driver device inventory failed; retrying", exception);
-                _components = await _service.BuildDeviceListAsync();
-            }
-            if (_isFormClosed || IsDisposed)
-                return;
-            RenderRows(_components, [], null);
-            SetCheckingLabel();
+            _components = initialTask is null
+                ? await _service.BuildDeviceListAsync(cancellation)
+                : await initialTask.WaitAsync(cancellation);
         }
-        finally
+        catch (OperationCanceledException) { throw; }
+        catch (Exception exception)
         {
-            if (!_isFormClosed && !IsDisposed && !_downloadInProgress)
-                _refreshButton.Enabled = true;
+            AppLog.Error("Initial driver device inventory failed; retrying", exception);
+            _components = await _service.BuildDeviceListAsync(cancellation);
         }
     }
 
     private void SetCheckingLabel()
     {
-        _statusLabel.Text = L.T("Проверка обновлений на сервере HONOR…", "Checking updates on HONOR server…", "正在检查 HONOR 服务器更新…");
+        _statusLabel.Text = ShouldScanVendorDriverCatalog(HardwareCapabilities.Current)
+            ? L.T("Этап 2/2: проверка драйверов и BIOS…", "Step 2/2: checking drivers & BIOS…", "第 2/2 步：正在检查驱动与 BIOS…")
+            : L.T("Проверка обновлений MagicTray…", "Checking MagicTray updates…", "正在检查 MagicTray 更新…");
         _statusLabel.ForeColor = _colors.Accent;
     }
 
@@ -509,34 +498,40 @@ internal sealed class DriverManagerForm : Form
         }
     }
 
-    private Task<UpdateCheck> GetUpdateCheckTask(bool force, IReadOnlyList<DriverComponent> components)
+    private Task<ApplicationUpdateCheck?> GetAppUpdateCheckTask(bool force)
     {
         lock (UpdateCheckLock)
         {
-            if (!force && _firstUpdateCheckTask is { } cached)
+            if (!force && _firstAppCheckTask is { } cached)
             {
                 bool unusable = cached.IsFaulted
                     || cached.IsCanceled
-                    || (cached.IsCompletedSuccessfully && !cached.Result.Drivers.IsComplete);
+                    || (cached.IsCompletedSuccessfully && cached.Result is null);
                 if (!unusable)
                     return cached;
-                _firstUpdateCheckTask = null;
+                _firstAppCheckTask = null;
             }
-            _firstUpdateCheckTask = RunUpdateCheckAsync(components);
-            return _firstUpdateCheckTask;
+            _firstAppCheckTask = Task.Run(() => _applicationUpdateService.CheckAsync());
+            return _firstAppCheckTask;
         }
     }
 
-    private async Task<UpdateCheck> RunUpdateCheckAsync(IReadOnlyList<DriverComponent> components)
+    private Task<DriverCheckResult> GetDriverUpdateCheckTask(bool force, IReadOnlyList<DriverComponent> components)
     {
-        var driverTask = Task.Run(() => _service.CheckAsync(components));
-        var applicationTask = Task.Run(() => _applicationUpdateService.CheckAsync());
-        ApplicationUpdateCheck? application = null;
-        try { application = await applicationTask; }
-        catch (Exception exception) { AppLog.Error("Application update check failed", exception); }
-        if (application is not null)
-            ApplicationUpdateWatcher.Publish(application.Update);
-        return new UpdateCheck(await driverTask, application);
+        lock (UpdateCheckLock)
+        {
+            if (!force && _firstDriverCheckTask is { } cached)
+            {
+                bool unusable = cached.IsFaulted
+                    || cached.IsCanceled
+                    || (cached.IsCompletedSuccessfully && !cached.Result.IsComplete);
+                if (!unusable)
+                    return cached;
+                _firstDriverCheckTask = null;
+            }
+            _firstDriverCheckTask = Task.Run(() => _service.CheckAsync(components));
+            return _firstDriverCheckTask;
+        }
     }
 
     private async Task ScanAsync(bool force)
@@ -557,32 +552,106 @@ internal sealed class DriverManagerForm : Form
 
         _scanCancellation = new CancellationTokenSource();
         var cancellation = _scanCancellation.Token;
+        bool hasVendorCatalog = ShouldScanVendorDriverCatalog(HardwareCapabilities.Current);
         SetBusy(true);
-        SetCheckingLabel();
+        _statusLabel.Text = hasVendorCatalog
+            ? L.T("Этап 1/2: проверка обновлений MagicTray…", "Step 1/2: checking MagicTray updates…", "第 1/2 步：正在检查 MagicTray 更新…")
+            : L.T("Проверка обновлений MagicTray…", "Checking MagicTray updates…", "正在检查 MagicTray 更新…");
+        _statusLabel.ForeColor = _colors.Accent;
+        if (!_initialListRendered)
+            RenderRows(_components, _lastUpdates, _lastAppCheck);
         try
         {
-            var checkTask = GetUpdateCheckTask(force, _components);
-            var check = await checkTask.WaitAsync(cancellation);
+            // Этап 1: сначала проверяем саму MagicTray и сразу показываем кнопку обновления,
+            // не заставляя пользователя ждать долгий опрос списка драйверов и серверов вендора.
+            ApplicationUpdateCheck? applicationCheck = null;
+            try
+            {
+                applicationCheck = await GetAppUpdateCheckTask(force).WaitAsync(cancellation);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception appEx)
+            {
+                AppLog.Error("Application update check failed", appEx);
+            }
             cancellation.ThrowIfCancellationRequested();
             if (_isFormClosed || IsDisposed)
                 return;
-            var result = check.Drivers;
-            var applicationCheck = check.Application;
+
+            if (applicationCheck is not null)
+            {
+                _lastAppCheck = applicationCheck;
+                ApplicationUpdateWatcher.Publish(applicationCheck.Update);
+            }
+
+            RenderRows(_components, _lastUpdates, _lastAppCheck);
+
+            if (!hasVendorCatalog)
+            {
+                if (_lastAppCheck?.Update is { } appUpd)
+                {
+                    _statusLabel.Text = L.T(
+                        $"Доступно обновление MagicTray {appUpd.Version.ToString(3)}",
+                        $"MagicTray {appUpd.Version.ToString(3)} update available",
+                        $"发现 MagicTray {appUpd.Version.ToString(3)} 更新");
+                    _statusLabel.ForeColor = _updateColor;
+                }
+                else if (_lastAppCheck is not null)
+                {
+                    _statusLabel.Text = L.T("У вас установлена последняя версия MagicTray", "MagicTray is up to date", "MagicTray 已是最新版本");
+                    _statusLabel.ForeColor = _okColor;
+                }
+                else
+                {
+                    _statusLabel.Text = L.T("Не удалось проверить обновления MagicTray на GitHub", "Could not check MagicTray updates on GitHub", "无法从 GitHub 检查 MagicTray 更新");
+                    _statusLabel.ForeColor = _updateColor;
+                }
+                return;
+            }
+
+            // Этап 2: карточка MagicTray уже готова и кликабельна — подтягиваем драйверы и BIOS.
+            _statusLabel.Text = _lastAppCheck?.Update is { } pendingApp
+                ? L.T(
+                    $"Доступно обновление MagicTray {pendingApp.Version.ToString(3)} (можно обновить прямо сейчас) · Проверка драйверов и BIOS…",
+                    $"MagicTray {pendingApp.Version.ToString(3)} available (update now) · Checking drivers & BIOS…",
+                    $"MagicTray {pendingApp.Version.ToString(3)} 可更新（可立即升级）· 正在检查驱动与 BIOS…")
+                : L.T(
+                    "MagicTray проверен · Этап 2/2: проверка драйверов и BIOS…",
+                    "MagicTray checked · Step 2/2: checking drivers & BIOS…",
+                    "MagicTray 检查完成 · 第 2/2 步：正在检查驱动与 BIOS…");
+            _statusLabel.ForeColor = _lastAppCheck?.Update is not null ? _updateColor : _colors.Accent;
+
+            await EnsureInitialDriverListLoadedAsync(cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            if (_isFormClosed || IsDisposed)
+                return;
+            RenderRows(_components, _lastUpdates, _lastAppCheck);
+
+            var result = await GetDriverUpdateCheckTask(force, _components).WaitAsync(cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            if (_isFormClosed || IsDisposed)
+                return;
             if (!result.IsComplete)
             {
+                RenderRows(_components, _lastUpdates, _lastAppCheck);
                 string detailSuffix = string.IsNullOrWhiteSpace(result.FailureDetails)
                     ? string.Empty
                     : $" ({result.FailureDetails})";
-                _statusLabel.Text = L.T(
-                    $"Сервер HONOR не ответил{detailSuffix} — попробуйте позже или проверьте «Копировать диагностику»",
-                    $"HONOR server did not respond{detailSuffix} — try again later or check \"Copy diagnostics\"",
-                    $"荣耀服务器无响应{detailSuffix} — 请稍后再试或查看诊断日志");
+                _statusLabel.Text = _lastAppCheck?.Update is not null
+                    ? L.T(
+                        $"Доступно обновление MagicTray · Сервер драйверов не ответил{detailSuffix}",
+                        $"MagicTray update available · Driver server did not respond{detailSuffix}",
+                        $"MagicTray 有可用更新 · 驱动服务器无响应{detailSuffix}")
+                    : L.T(
+                        $"Сервер драйверов не ответил{detailSuffix} — попробуйте позже или проверьте «Копировать диагностику»",
+                        $"Driver server did not respond{detailSuffix} — try again later or check \"Copy diagnostics\"",
+                        $"驱动服务器无响应{detailSuffix} — 请稍后再试或查看诊断日志");
                 _statusLabel.ForeColor = _updateColor;
                 return;
             }
             _components = result.Components;
             _lastUpdates = result.Updates;
-            _lastAppCheck = applicationCheck;
+            applicationCheck = _lastAppCheck;
             RenderRows(_components, _lastUpdates, _lastAppCheck);
 
             var (count, optionalCount) = CountAvailableUpdates(_components, result.Updates, applicationCheck?.Update);
@@ -742,19 +811,21 @@ internal sealed class DriverManagerForm : Form
             if (bios is not null)
             {
                 _modelHeader.Text = $"{ReadModel()}  •  BIOS {bios.CurrentVersion}";
-                Text = $"{L.T("MagicTray — BIOS и обновления драйверов", "MagicTray — BIOS & Driver Updates", "MagicTray — BIOS 与驱动程序更新")}: {ReadModel()}";
+                Text = $"{L.T("MagicTray — Обновления и драйверы", "MagicTray — Updates & Drivers", "MagicTray — 更新与驱动")}: {ReadModel()}";
             }
 
-            // 1. Ключевой раздел: BIOS и сама утилита MagicTray.
+            // 1. Ключевой раздел: сначала сама утилита MagicTray, затем прошивка BIOS.
             bool showBios = bios is not null && (!onlyUpdates || updatesById.GetValueOrDefault(23)?.IsUpdate == true);
             bool showApp = !onlyUpdates || applicationCheck?.Update is not null;
             if (showBios || showApp)
             {
-                AddGroupHeader(L.T("1. Прошивка платы и утилита", "1. System Firmware & App", "1. 系统固件与工具"));
-                if (showBios && bios is not null)
-                    AddDriverCard(_cardsStack, bios, updatesById.GetValueOrDefault(23), isEven: false);
+                AddGroupHeader(showBios
+                    ? L.T("1. Приложение MagicTray и прошивка BIOS", "1. MagicTray App & System BIOS", "1. MagicTray 应用与系统 BIOS")
+                    : L.T("1. Приложение MagicTray", "1. MagicTray App", "1. MagicTray 应用"));
                 if (showApp)
-                    AddApplicationCard(applicationCheck, isEven: showBios);
+                    AddApplicationCard(applicationCheck, isEven: false);
+                if (showBios && bios is not null)
+                    AddDriverCard(_cardsStack, bios, updatesById.GetValueOrDefault(23), isEven: showApp);
             }
 
             // 2. Основные драйверы, отсортированные от наиболее важных к дополнительным.
@@ -1537,6 +1608,14 @@ internal sealed class DriverManagerForm : Form
     {
         if (!TryGetTransferToken(out var token))
             return;
+        // Stop any background driver scan immediately so it cannot re-render rows while MagicTray updates.
+        var activeScan = _scanCancellation;
+        _scanCancellation = null;
+        if (activeScan is not null)
+        {
+            try { activeScan.Cancel(); } catch (ObjectDisposedException) { }
+            try { activeScan.Dispose(); } catch (ObjectDisposedException) { }
+        }
         var versionText = link.Text;
         link.Enabled = false;
         link.Text = L.T("Загрузка… 0%", "Downloading… 0%", "正在下载… 0%");

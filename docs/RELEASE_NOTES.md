@@ -1,18 +1,18 @@
-## MagicTray v1.7.3 — Accurate dGPU Display Detection, Dialog Polish & AV Hygiene
+## MagicTray v1.7.4 — Universal Cooling Score, 2-Stage Updates & Leaderboard Polish
 
-A maintenance update for **v1.7** fixing built-in display detection in discrete GPU / MUX mode, restoring BIOS mode switch notifications, polishing dark-mode dialogs, and further cleaning up legacy system calls for antivirus scanners.
+A maintenance update for **v1.7** making the Cooling Score fair across both high-power and thin-and-light Intel/AMD laptops, speeding up app update checks with a clearer **Updates & Drivers** flow, prioritizing the built-in display in hardware reports, and unifying the repaste tag for the Online Leaderboard.
 
 ### Highlights (EN)
-- **Accurate Internal Display Detection (MUX / Advanced Optimus):** when a laptop's built-in panel runs directly on the discrete GPU, benchmarks and reports now properly label it as **Internal (dGPU)** instead of External.
-- **BIOS Mode Switch Notifications, Portable USB in Tools & Dark Scrollbars:** restored toast notifications when switching BIOS power modes from the Control Deck and tray menu; moved **Portable USB copy...** out of Experimental into the main **Service / Tools** tab; fixed top clipping in the Online Leaderboard submission dialog; enabled dark-themed scrollbars across dialogs in dark mode.
-- **Antivirus Heuristic Hygiene:** removed legacy keyboard simulation and duplicate low-level hook / process-query calls to minimize heuristic false positives on fresh unsigned builds.
+- **Universal Cooling Score (0–100):** refined steady-load thermal ceiling scoring for efficient Intel and AMD laptops (28–55 W) that maintain stable throughput without throttling — matching higher-wattage models while still flagging dust buildup and real thermal throttling.
+- **Updates & Drivers (2-Stage Check):** renamed across the tray menu, menu constructor, Control Deck, and window title (**MagicTray Updates** on non-HONOR/non-HUAWEI PCs). MagicTray checks for its own update first so you do not have to wait for driver scanning; HONOR and HUAWEI vendor catalogs check in step 2.
+- **Built-In Display Priority & Unified Repaste Tag:** hardware passports now prioritize the laptop's built-in screen when external monitors are connected; the leaderboard submit dialog merges separate CPU/GPU repaste checkboxes into a single **Repasted / PTM7950** tag.
 
 ### Основные изменения (RU)
-- **Точное определение встроенного экрана в режиме dGPU (MUX / Advanced Optimus):** когда встроенная матрица ноутбука переведена напрямую на дискретную видеокарту, бенчмарк и отчёты теперь корректно определяют её как **«Встроенный (dGPU)»**, а не как внешний монитор.
-- **Уведомления режимов BIOS, портативная копия в «Сервисе» и аккуратные тёмные диалоги:** возвращены всплывающие уведомления при переключении режимов мощности BIOS из Пульта и меню трея; создание **портативной версии на флешку** перенесено из «Экспериментального» в основной раздел **«Сервис»**; исправлена обрезка верха окна отправки результата в онлайн-таблицу; полосы прокрутки в диалогах подстраиваются под тёмную тему.
-- **Чистота проверок антивирусами:** убраны устаревшие вызовы имитации клавиш и дубли системных перехватов/запросов процессов для снижения ложных срабатываний эвристики на свежих сборках.
+- **Универсальная оценка охлаждения (0–100):** уточнена оценка штатного теплового потолка для тонких ноутбуков и энергоэффективных процессоров Intel и AMD (28–55 Вт) без реальной просадки частоты и производительности — теперь оценка справедлива для любых классов устройств, а пыль и реальный перегрев по-прежнему штрафуются.
+- **«Обновления и драйверы» (проверка в 2 этапа):** раздел переименован в меню трея, конструкторе меню, пульте и заголовке окна (на обычных ПК — **«Обновления MagicTray»**). Сначала быстро проверяется обновление самой программы, а драйверы и BIOS для HONOR и HUAWEI подгружаются вторым этапом.
+- **Приоритет встроенного экрана и единый тег термопасты:** паспорт железа приоритетно выбирает встроенную матрицу ноутбука при подключённых внешних мониторах; в окне отправки результата в онлайн-таблицу флажки замены пасты CPU и GPU объединены в один пункт **«Замена термопасты / PTM7950»**.
 
 ### 主要更新 (ZH)
-- **独显直连内置屏准确识别（MUX / Advanced Optimus）：** 当笔记本内置屏幕直连独显输出时，基准测试与报告现已准确标记为 **内置屏 (dGPU)**，不再误判为外接显示器。
-- **BIOS 模式切换通知、便携版移至工具页与深色滚动条：** 恢复从控制台与托盘菜单切换 BIOS 性能模式时的提示通知；将**便携版（写入 U 盘）**从实验性功能移至主**工具与维护**页；修复在线榜单提交窗口顶部裁切问题；对话框滚动条全面适配深色主题。
-- **降低杀软误报：** 移除旧版键盘模拟与重复底层系统调用，减少新版本在启发式安全引擎下的误报概率。
+- **通用散热评分 (0–100)：** 优化轻薄本与高能效 Intel / AMD 处理器（28–55 W）在满载稳定无降频时的温度上限评分，与高功耗机型标准统一，同时仍对积灰和真实降频严格扣分。
+- **“更新与驱动”两阶段检查：** 托盘菜单、菜单自定义、控制台及窗口标题统一更名（非 HONOR / HUAWEI 电脑显示为 **MagicTray 更新**）。优先检查软件本体更新，第二步再扫描 HONOR 与 HUAWEI 驱动和 BIOS。
+- **优先识别内置屏与统一硅脂标签：** 外接显示器时硬件报告仍优先读取笔记本内置屏幕；在线榜单提交窗口合并为统一的 **已更换硅脂 / 相变片** 标签。
