@@ -678,18 +678,11 @@ internal static class ExtendedTools
         private static readonly Guid SubEnergySaver = new("de830923-a562-41af-a086-e3a2c6bad2da");
         private static readonly Guid EnergySaverThreshold = new("e69653ca-cf7f-4f05-aa73-cb833fa90ad4");
 
-        private const byte VkLWin = 0x5B;
-        private const byte VkLControl = 0xA2;
-        private const byte VkLShift = 0xA0;
-        private const byte VkB = 0x42;
-        private const uint KeyEventfKeyUp = 0x0002;
-
         [DllImport("powrprof.dll")] private static extern uint PowerGetActiveScheme(IntPtr userRoot, out IntPtr activeGuid);
         [DllImport("powrprof.dll")] private static extern uint PowerReadDCValueIndex(IntPtr root, ref Guid scheme, ref Guid sub, ref Guid setting, out uint val);
         [DllImport("powrprof.dll")] private static extern uint PowerWriteDCValueIndex(IntPtr root, ref Guid scheme, ref Guid sub, ref Guid setting, uint val);
         [DllImport("powrprof.dll")] private static extern uint PowerSetActiveScheme(IntPtr root, ref Guid scheme);
         [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr hMem);
-        [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
         internal static int NormalizeEnergySaverPreset(int percent) => Math.Clamp(percent, 0, 100);
 
@@ -792,14 +785,7 @@ internal static class ExtendedTools
         {
             try
             {
-                keybd_event(VkLWin, 0, 0, UIntPtr.Zero);
-                keybd_event(VkLControl, 0, 0, UIntPtr.Zero);
-                keybd_event(VkLShift, 0, 0, UIntPtr.Zero);
-                keybd_event(VkB, 0, 0, UIntPtr.Zero);
-                keybd_event(VkB, 0, KeyEventfKeyUp, UIntPtr.Zero);
-                keybd_event(VkLShift, 0, KeyEventfKeyUp, UIntPtr.Zero);
-                keybd_event(VkLControl, 0, KeyEventfKeyUp, UIntPtr.Zero);
-                keybd_event(VkLWin, 0, KeyEventfKeyUp, UIntPtr.Zero);
+                _ = CentralKeyboardHook.SendWinCtrlShiftB();
                 Notify(L.T(
                     "Видеодрайвер и звук HDMI/USB-C перезапущены (Win+Ctrl+Shift+B).",
                     "Graphics driver & HDMI/USB-C display audio restarted (Win+Ctrl+Shift+B).",

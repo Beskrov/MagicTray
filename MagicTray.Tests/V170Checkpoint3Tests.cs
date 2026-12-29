@@ -4213,6 +4213,18 @@ public class V170Checkpoint3Tests
         Assert.False(BiosPowerModeController.ShouldReassertStaleHunterAfterBoot(true, true, false, true, null, "boot100"));
         Assert.False(BiosPowerModeController.ShouldReassertStaleHunterAfterBoot(true, true, true, false, null, "boot100"));
 
+        // v1.7.3: Built-in panel behind NVIDIA Advanced Optimus / MUX (DisplayPort_External) still resolves as Internal (dGPU)
+        var builtInIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            GpuController.ExtractMonitorEdidIdFromPath(@"DISPLAY\TMA2024\4&4b85a40&1&UID8388688_0")!
+        };
+        Assert.True(GpuController.IsInternalMonitorPathMatch(@"\\?\DISPLAY#TMA2024#5&2c9a123&0&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}", builtInIds));
+        Assert.False(GpuController.IsInternalMonitorPathMatch(@"\\?\DISPLAY#DELA1C2#5&2c9a123&0&UID260#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}", builtInIds));
+        Assert.True(GpuController.IsInternalDisplayTechnology(0x80000000u));
+        Assert.True(GpuController.IsInternalDisplayTechnology(11u));
+        Assert.True(GpuController.IsInternalDisplayTechnology(13u));
+        Assert.False(GpuController.IsInternalDisplayTechnology(10u));
+
         // v1.7.2: Compatibility diagnostics & clipboard bundle (no PII, clean <details> wrapper)
         string diag = LaptopCheckupService.BuildLeaderboardCompatibilityDiagnostics(state, payload, "AliceSecret", "LAB-HOST-99");
         Assert.Contains("App:", diag);

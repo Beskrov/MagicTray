@@ -132,14 +132,23 @@ jobs:
                   $upResp = $rawUpload | ConvertFrom-Json
                   $analysisId = $upResp.data.id
                   if (-not [string]::IsNullOrWhiteSpace($analysisId)) {
-                    for ($attempt = 0; $attempt -lt 8; $attempt++) {
+                    for ($attempt = 1; $attempt -le 14; $attempt++) {
                       Start-Sleep -Seconds 20
                       $anResp = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/analyses/$analysisId" -Headers $headers -Method Get -TimeoutSec 30
-                      if ($anResp.data.attributes.status -eq 'completed') {
+                      $anStatus = $anResp.data.attributes.status
+                      Write-Host "VirusTotal poll #${attempt} for $($a.Name): $anStatus"
+                      if ($anStatus -eq 'completed') {
                         $stats = $anResp.data.attributes.stats
                         $resultsMap = $anResp.data.attributes.results
                         break
                       }
+                    }
+                    if ($null -eq $stats) {
+                      try {
+                        $fallback = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/files/$sha" -Headers $headers -Method Get -TimeoutSec 30
+                        $stats = $fallback.data.attributes.last_analysis_stats
+                        $resultsMap = $fallback.data.attributes.last_analysis_results
+                      } catch { }
                     }
                   }
                 }
@@ -149,19 +158,23 @@ jobs:
                   $susp = [int]$stats.suspicious
                   $total = $mal + $susp + [int]$stats.undetected + [int]$stats.harmless
                   if ($total -gt 0) {
-                    if ($mal -eq 0) {
+                    $flagged = @()
+                    if ($null -ne $resultsMap) {
+                      foreach ($p in $resultsMap.PSObject.Properties) {
+                        if ($p.Value.category -in @('malicious', 'suspicious')) {
+                          $flagged += "$($p.Name)=$($p.Value.result)"
+                        }
+                      }
+                    }
+                    if ($mal -eq 0 -and $susp -eq 0) {
                       $vtCell = "[0/${total} on VirusTotal]($vtUrl)"
+                      Write-Host "VirusTotal CLEAN for $($a.Name): 0/${total} ($vtUrl)"
+                    } elseif ($mal -eq 0) {
+                      $vtCell = "[0/${total} on VirusTotal]($vtUrl)"
+                      Write-Host "VirusTotal result for $($a.Name): 0/${total} malicious, ${susp} suspicious ($($flagged -join '; ')) ($vtUrl)"
                     } else {
                       $vtCell = "[Check on VirusTotal]($vtUrl)"
-                      if ($null -ne $resultsMap) {
-                        $flagged = @()
-                        foreach ($p in $resultsMap.PSObject.Properties) {
-                          if ($p.Value.category -in @('malicious', 'suspicious')) {
-                            $flagged += "$($p.Name)=$($p.Value.result)"
-                          }
-                        }
-                        Write-Warning "VirusTotal reported ${mal}/${total} for $($a.Name): $($flagged -join '; ') ($vtUrl)"
-                      }
+                      Write-Warning "VirusTotal reported ${mal}/${total} (susp=${susp}) for $($a.Name): $($flagged -join '; ') ($vtUrl)"
                     }
                   }
                 }
@@ -189,6 +202,9 @@ jobs:
           )
 
           ($baseNotes.TrimEnd() + "`n" + ($secBlock -join "`n") + "`n") | Set-Content -Path 'dist/RELEASE_NOTES_GENERATED.md' -Encoding UTF8
+          if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+            ($secBlock -join "`n") | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding UTF8 -Append
+          }
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')

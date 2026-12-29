@@ -1270,6 +1270,8 @@ public sealed partial class UiLayoutGuardTests
                         fLb.Font = new Font("Segoe UI", 9f * scale, FontStyle.Regular);
                         _ = fLb.Handle;
                         ThemePalette.EnsureFormFitsContent(fLb, workingAreaOverride: wa);
+                        Assert.False(fLb.AutoScroll, $"LeaderboardPreviewDialog should fit without scrollbars [{lang}] at {scale}x");
+                        Assert.True(fLb.ClientSize.Height >= 450, $"LeaderboardPreviewDialog collapsed height too small ({fLb.ClientSize.Height}px) [{lang}] at {scale}x");
                         var lbIssues = ThemePalette.InspectLayoutOverflow(fLb);
                         Assert.True(
                             lbIssues.Count == 0,

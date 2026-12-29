@@ -404,6 +404,7 @@ internal static partial class NativeMethods
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint TokenQuery = 0x0008;
     private const int TokenElevationClass = 20;
+    private const int ErrorAccessDenied = 5;
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial IntPtr OpenProcess(
@@ -414,6 +415,14 @@ internal static partial class NativeMethods
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool CloseHandle(IntPtr hObject);
+
+    [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool QueryFullProcessImageNameW(
+        IntPtr hProcess,
+        uint dwFlags,
+        [Out] char[] lpExeName,
+        ref uint lpdwSize);
 
     [LibraryImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -458,6 +467,60 @@ internal static partial class NativeMethods
             {
                 _ = CloseHandle(hToken);
             }
+        }
+        finally
+        {
+            _ = CloseHandle(hProc);
+        }
+    }
+
+    internal static bool IsProcessElevatedOrHigherIntegrity(uint processId)
+    {
+        if (processId == 0)
+            return false;
+
+        IntPtr hProc = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+        if (hProc == IntPtr.Zero)
+            return Marshal.GetLastWin32Error() == ErrorAccessDenied;
+
+        try
+        {
+            if (!OpenProcessToken(hProc, TokenQuery, out IntPtr hToken))
+                return Marshal.GetLastWin32Error() == ErrorAccessDenied;
+
+            try
+            {
+                if (GetTokenInformation(hToken, TokenElevationClass, out uint elevated, sizeof(uint), out _))
+                    return elevated != 0;
+                return false;
+            }
+            finally
+            {
+                _ = CloseHandle(hToken);
+            }
+        }
+        finally
+        {
+            _ = CloseHandle(hProc);
+        }
+    }
+
+    internal static string TryGetProcessExeFileName(uint processId)
+    {
+        if (processId == 0)
+            return "";
+
+        IntPtr hProc = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+        if (hProc == IntPtr.Zero)
+            return "";
+
+        try
+        {
+            char[] buffer = new char[512];
+            uint cap = (uint)buffer.Length;
+            return QueryFullProcessImageNameW(hProc, 0, buffer, ref cap) && cap > 0
+                ? Path.GetFileName(new string(buffer, 0, (int)cap))
+                : "";
         }
         finally
         {

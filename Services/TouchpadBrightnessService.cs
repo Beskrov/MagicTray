@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-
 namespace MagicTray;
 
 internal enum TouchpadGestureAction
@@ -18,15 +16,11 @@ internal sealed class TouchpadBrightnessService : IDisposable
     private const byte DirectionUp = 0x01;
     private const byte DirectionDown = 0x02;
     private const int RepeatSuppressMilliseconds = 150;
-    private const byte VkVolumeDown = 0xAE;
-    private const byte VkVolumeUp = 0xAF;
-    private const uint KeyeventfKeyUp = 0x0002;
+    private const ushort VkVolumeDown = 0xAE;
+    private const ushort VkVolumeUp = 0xAF;
     // Шаг запасного пути WmiSetBrightness: мельче прошивочных 10%,
     // чтобы движение по краю тачпада меняло яркость плавно.
     private const int BrightnessStepPercent = 3;
-
-    [DllImport("user32.dll")]
-    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     internal static readonly int[] ReaderRecoveryDelaysMs = [500, 1500, 3000, 5000, 10000, 10000];
 
@@ -387,11 +381,10 @@ internal sealed class TouchpadBrightnessService : IDisposable
                         && now - _lastGesture.Time < RepeatSuppressMilliseconds)
                         return;
                     _lastGesture = (report[1], report[2], now);
-                    byte vk = action == TouchpadGestureAction.VolumeUp ? VkVolumeUp : VkVolumeDown;
+                    ushort vk = action == TouchpadGestureAction.VolumeUp ? VkVolumeUp : VkVolumeDown;
                     try
                     {
-                        keybd_event(vk, 0, 0, UIntPtr.Zero);
-                        keybd_event(vk, 0, KeyeventfKeyUp, UIntPtr.Zero);
+                        _ = CentralKeyboardHook.SendVirtualKeyTap(vk);
                     }
                     catch { }
                 }

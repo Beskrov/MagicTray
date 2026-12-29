@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Forms;
 
@@ -10,14 +9,12 @@ namespace MagicTray;
 
 /// <summary>
 /// Экспериментальный обработчик расширенных триггеров Fn+ (WMI-события прошивки HONOR BIOS
-/// и опциональный перехват системных мультимедиа-клавиш WH_KEYBOARD_LL) с поддержкой
-/// нескольких действий (цепочки) на одно нажатие, несмотря на возможные дубли со штатным BIOS/Windows.
+/// и опциональный перехват системных мультимедиа-клавиш через единый CentralKeyboardHook)
+/// с поддержкой нескольких действий (цепочки) на одно нажатие, несмотря на возможные дубли
+/// со штатным BIOS/Windows.
 /// </summary>
 internal static class ExperimentalFnTriggers
 {
-    private const int WhKeyboardLl = 13;
-    private const int WmKeyDown = 0x0100;
-    private const int WmSysKeyDown = 0x0104;
     private const int TriggerCooldownMs = 450;
     internal const int RapidAudioCycleCooldownMs = 40;
 
@@ -129,35 +126,12 @@ internal static class ExperimentalFnTriggers
             true)
     ];
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct KbdLlHookStruct
-    {
-        public uint vkCode;
-        public uint scanCode;
-        public uint flags;
-        public uint time;
-        public UIntPtr dwExtraInfo;
-    }
-
-    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-
     private static readonly Lock Gate = new();
     private static readonly ConcurrentDictionary<string, long> LastFiredTick = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> ActiveExecutions = new(StringComparer.OrdinalIgnoreCase);
     private static List<FnTriggerRule> _rules = [];
     private static Control? _uiDispatcher;
     private static Action<string>? _notify;
-    private static IntPtr _hookHandle;
-    private static LowLevelKeyboardProc? _hookProc;
     private static Action<uint>? _hidCaptureCallback;
     private static bool _rulesLoaded;
 
@@ -174,7 +148,7 @@ internal static class ExperimentalFnTriggers
     internal static void Shutdown()
     {
         _hidCaptureCallback = null;
-        UninstallKeyboardHook();
+        CentralKeyboardHook.SyncHookState();
     }
 
     internal static IReadOnlyList<FnTriggerRule> GetRulesSnapshot()
@@ -446,74 +420,28 @@ internal static class ExperimentalFnTriggers
         _ = Task.Run(RunAll);
     }
 
-    internal static bool IsHookActive => _hookHandle != IntPtr.Zero;
+    internal static bool NeedsKeyboardHook =>
+        (HardwareSettings.ExperimentalFnTriggersEnabled
+         && HardwareSettings.ExperimentalFnMultimediaHookEnabled
+         && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.FnMultimediaHook))
+        || _hidCaptureCallback is not null;
 
-    internal static void SyncHookState()
+    internal static bool IsHookActive => NeedsKeyboardHook && CentralKeyboardHook.IsHookActive;
+
+    internal static void SyncHookState() => CentralKeyboardHook.SyncHookState();
+
+    internal static bool HandleLowLevelKeyDown(uint vkCode)
     {
-        bool needRuntimeHook = HardwareSettings.ExperimentalFnTriggersEnabled
-            && HardwareSettings.ExperimentalFnMultimediaHookEnabled
-            && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.FnMultimediaHook);
-        bool needHook = needRuntimeHook || _hidCaptureCallback is not null;
+        if (!IsSupportedHookVirtualKey(vkCode))
+            return false;
 
-        void ApplyOnUiThread()
+        if (_hidCaptureCallback is { } capture)
         {
-            if (needHook && _hookHandle == IntPtr.Zero)
-                InstallKeyboardHook();
-            else if (!needHook && _hookHandle != IntPtr.Zero)
-                UninstallKeyboardHook();
+            capture(vkCode);
+            return true;
         }
 
-        var disp = _uiDispatcher;
-        if (disp is not null && !disp.IsDisposed && disp.IsHandleCreated && disp.InvokeRequired)
-        {
-            try { disp.BeginInvoke(ApplyOnUiThread); } catch { }
-            return;
-        }
-        ApplyOnUiThread();
-    }
-
-    private static void InstallKeyboardHook()
-    {
-        if (_hookHandle != IntPtr.Zero)
-            return;
-        _hookProc = HookCallback;
-        // Для глобального WH_KEYBOARD_LL в .NET 8+/Windows 11 допускается hMod = IntPtr.Zero.
-        _hookHandle = SetWindowsHookExW(WhKeyboardLl, _hookProc, IntPtr.Zero, 0);
-        if (_hookHandle == IntPtr.Zero)
-            AppLog.Error($"SetWindowsHookExW(WH_KEYBOARD_LL) failed: err={Marshal.GetLastWin32Error()}");
-        else
-            AppLog.Info("ExperimentalFnTriggers WH_KEYBOARD_LL installed.");
-    }
-
-    private static void UninstallKeyboardHook()
-    {
-        IntPtr h = Interlocked.Exchange(ref _hookHandle, IntPtr.Zero);
-        if (h != IntPtr.Zero)
-        {
-            _ = UnhookWindowsHookEx(h);
-            AppLog.Info("ExperimentalFnTriggers WH_KEYBOARD_LL removed.");
-        }
-        _hookProc = null;
-    }
-
-    private static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
-    {
-        if (nCode >= 0 && (wParam == (IntPtr)WmKeyDown || wParam == (IntPtr)WmSysKeyDown))
-        {
-            var info = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
-            if (IsSupportedHookVirtualKey(info.vkCode))
-            {
-                if (_hidCaptureCallback is { } capture)
-                {
-                    capture(info.vkCode);
-                    return (IntPtr)1;
-                }
-
-                if (TryHandleVirtualKey(info.vkCode, out bool suppress) && suppress)
-                    return (IntPtr)1;
-            }
-        }
-        return CallNextHookEx(_hookHandle, nCode, wParam, lParam);
+        return TryHandleVirtualKey(vkCode, out bool suppress) && suppress;
     }
 
     internal static Form BuildEditorFormForTest()

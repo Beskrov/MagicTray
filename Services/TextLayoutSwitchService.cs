@@ -48,11 +48,6 @@ internal sealed class TextLayoutSwitchService : IDisposable
     private const ushort VkLMenu = 0xA4;
     private const ushort VkRMenu = 0xA5;
 
-    private const uint ProcessQueryLimitedInformation = 0x1000;
-    private const uint TokenQuery = 0x0008;
-    private const int TokenElevationClass = 20;
-    private const int ErrorAccessDenied = 5;
-
     private const uint WmInputLangChangeRequest = 0x0050;
     private const int PrimaryLangRussian = 0x19;
     private const int PrimaryLangEnglish = 0x09;
@@ -86,18 +81,6 @@ internal sealed class TextLayoutSwitchService : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int GetKeyboardLayoutList(int nBuff, [Out] IntPtr[]? lpList);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass, out uint tokenInformation, int tokenInformationLength, out int returnLength);
 
     [StructLayout(LayoutKind.Explicit)]
     private struct INPUT
@@ -607,30 +590,7 @@ internal sealed class TextLayoutSwitchService : IDisposable
             if (pid == 0 || pid == (uint)Environment.ProcessId)
                 return false;
 
-            IntPtr hProc = OpenProcess(ProcessQueryLimitedInformation, false, pid);
-            if (hProc == IntPtr.Zero)
-                return Marshal.GetLastWin32Error() == ErrorAccessDenied;
-
-            try
-            {
-                if (!OpenProcessToken(hProc, TokenQuery, out IntPtr hTok))
-                    return Marshal.GetLastWin32Error() == ErrorAccessDenied;
-
-                try
-                {
-                    if (GetTokenInformation(hTok, TokenElevationClass, out uint elevated, sizeof(uint), out _))
-                        return elevated != 0;
-                    return false;
-                }
-                finally
-                {
-                    CloseHandle(hTok);
-                }
-            }
-            finally
-            {
-                CloseHandle(hProc);
-            }
+            return NativeMethods.IsProcessElevatedOrHigherIntegrity(pid);
         }
         catch
         {

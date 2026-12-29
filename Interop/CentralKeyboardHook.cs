@@ -41,6 +41,7 @@ internal static class CentralKeyboardHook
     private const uint VkLWin = 0x5B;
     private const uint VkRWin = 0x5C;
     private const uint VkF23 = 0x86;
+    private const uint VkB = 0x42;
     private const uint VkR = 0x52;
 
     private const uint InputKeyboard = 1;
@@ -183,6 +184,7 @@ internal static class CentralKeyboardHook
     internal static void SyncHookState()
     {
         bool needHook = _cleaningLockActive
+                        || ExperimentalFnTriggers.NeedsKeyboardHook
                         || (HardwareSettings.CopilotRemapMode != CopilotRemapMode.Disabled
                             && SafeModePolicy.IsFeatureAllowed(SafeModeFeature.FnMultimediaHook));
 
@@ -280,6 +282,34 @@ internal static class CentralKeyboardHook
         return sent == seq.Length;
     }
 
+    internal static bool SendVirtualKeyTap(ushort vk, bool extended = false)
+    {
+        var seq = new RawInput[]
+        {
+            MakeKeyInput(vk, keyUp: false, extended: extended),
+            MakeKeyInput(vk, keyUp: true, extended: extended)
+        };
+        uint sent = SendInput((uint)seq.Length, seq, Marshal.SizeOf<RawInput>());
+        return sent == seq.Length;
+    }
+
+    internal static bool SendWinCtrlShiftB()
+    {
+        var seq = new RawInput[]
+        {
+            MakeKeyInput((ushort)VkLWin, keyUp: false, extended: true),
+            MakeKeyInput((ushort)VkLControl, keyUp: false, extended: false),
+            MakeKeyInput((ushort)VkLShift, keyUp: false, extended: false),
+            MakeKeyInput((ushort)VkB, keyUp: false, extended: false),
+            MakeKeyInput((ushort)VkB, keyUp: true, extended: false),
+            MakeKeyInput((ushort)VkLShift, keyUp: true, extended: false),
+            MakeKeyInput((ushort)VkLControl, keyUp: true, extended: false),
+            MakeKeyInput((ushort)VkLWin, keyUp: true, extended: true)
+        };
+        uint sent = SendInput((uint)seq.Length, seq, Marshal.SizeOf<RawInput>());
+        return sent == seq.Length;
+    }
+
     private static RawInput MakeKeyInput(ushort vk, bool keyUp, bool extended)
     {
         uint flags = 0;
@@ -337,6 +367,9 @@ internal static class CentralKeyboardHook
                         _escHeldDuringClean = isDown;
                     return (IntPtr)1;
                 }
+
+                if (isDown && ExperimentalFnTriggers.HandleLowLevelKeyDown(info.vkCode))
+                    return (IntPtr)1;
 
                 var copilotMode = HardwareSettings.CopilotRemapMode;
                 if (copilotMode != CopilotRemapMode.Disabled

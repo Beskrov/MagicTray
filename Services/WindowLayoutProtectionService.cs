@@ -19,7 +19,6 @@ internal sealed class WindowLayoutProtectionService : IDisposable
     private const int SwShowMinimized = 2;
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
-    private const uint ProcessQueryLimitedInformation = 0x1000;
 
     internal sealed class SavedWindowEntry
     {
@@ -91,15 +90,6 @@ internal sealed class WindowLayoutProtectionService : IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
 
     private static readonly HashSet<string> IgnoredClassNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -420,23 +410,7 @@ internal sealed class WindowLayoutProtectionService : IDisposable
     }
 
     private static string TryGetProcessExeName(uint pid)
-    {
-        IntPtr hProc = OpenProcess(ProcessQueryLimitedInformation, false, pid);
-        if (hProc == IntPtr.Zero)
-            return "";
-        try
-        {
-            var sb = new StringBuilder(512);
-            uint cap = (uint)sb.Capacity;
-            return QueryFullProcessImageNameW(hProc, 0, sb, ref cap)
-                ? Path.GetFileName(sb.ToString())
-                : "";
-        }
-        finally
-        {
-            _ = CloseHandle(hProc);
-        }
-    }
+        => NativeMethods.TryGetProcessExeFileName(pid);
 
     private static TopologyLayoutStore LoadStore()
     {

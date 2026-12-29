@@ -1617,7 +1617,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                     }
                     else
                     {
-                        PowerUnlockMenu.Build(profSub, UpdateTrayIcon);
+                        PowerUnlockMenu.Build(profSub, UpdateTrayIcon, ShowGpuBalloon);
                         if (HardwareCapabilities.Current.SupportsHunterMode)
                         {
                             bool hunterActive = HardwareSettings.HunterModeActive;
@@ -1644,6 +1644,10 @@ internal sealed class MagicTrayContext : ApplicationContext
                                                 : HonorBiosPowerMode.Smart;
                                             BiosPowerModeController.SyncStateFromRawCode(BiosPowerModeController.ToRawCode(mode, isFiveMode), isFiveMode);
                                             UpdateTrayIcon();
+                                            ShowGpuBalloon(L.T(
+                                                $"Режим BIOS: {BiosPowerModeController.GetDisplayName(mode)}.",
+                                                $"BIOS mode: {BiosPowerModeController.GetDisplayName(mode)}.",
+                                                $"BIOS 模式：{BiosPowerModeController.GetDisplayName(mode)}。"));
                                         });
                                 },
                                 @checked: hunterActive,
@@ -1921,7 +1925,7 @@ internal sealed class MagicTrayContext : ApplicationContext
                 }
                 else
                 {
-                    PowerUnlockMenu.Build(target, UpdateTrayIcon);
+                    PowerUnlockMenu.Build(target, UpdateTrayIcon, ShowGpuBalloon);
                 }
                 return true;
 

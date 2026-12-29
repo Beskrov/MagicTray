@@ -1,21 +1,18 @@
-## MagicTray v1.7.2 — Full HUNTER Power Recovery, 50/50 Combo Balance & Pre-Run Checks
+## MagicTray v1.7.3 — Accurate dGPU Display Detection, Dialog Polish & AV Hygiene
 
-A quick update for **v1.7** fixing a real-hardware power cap issue after reboots on HONOR dGPU laptops, refining the Combo benchmark balance to a fair **50% CPU / 50% GPU**, and improving Checkup Wizard clarity and dark-mode polish.
+A maintenance update for **v1.7** fixing built-in display detection in discrete GPU / MUX mode, restoring BIOS mode switch notifications, polishing dark-mode dialogs, and further cleaning up legacy system calls for antivirus scanners.
 
 ### Highlights (EN)
-- **Full HUNTER Power Recovery After Reboot:** on HONOR laptops with discrete NVIDIA graphics, rebooting Windows could leave the GPU/CPU power ceiling stuck at a lower baseline even while HUNTER appeared enabled — MagicTray now automatically restores full power headroom after boot and before starting a benchmark.
-- **Balanced 50% CPU / 50% GPU Combo Score:** refined the overall benchmark score to an equal 50/50 CPU-to-GPU balance (keeping single-core responsiveness, multi-core throughput, and GPU power fairly represented).
-- **Pre-Run Admin Check & Optional Compatibility Summary:** starting a benchmark without administrator rights now warns clearly about unavailable CPU/fan sensors with a 1-click **"Restart as Admin"** button; the Online Leaderboard submit dialog includes an optional anonymized sensor/error diagnostics block (stored in the GitHub submission only, never published on the website) to speed up support for new laptop models.
-- **Dark-Mode Readability:** improved text contrast on disabled buttons across dark-theme dialogs and tabs.
+- **Accurate Internal Display Detection (MUX / Advanced Optimus):** when a laptop's built-in panel runs directly on the discrete GPU, benchmarks and reports now properly label it as **Internal (dGPU)** instead of External.
+- **BIOS Mode Switch Notifications & Dark Scrollbars:** restored toast notifications when switching BIOS power modes from the Control Deck and tray menu; fixed top clipping in the Online Leaderboard submission dialog; enabled dark-themed scrollbars across dialogs in dark mode.
+- **Antivirus Heuristic Hygiene:** removed legacy keyboard simulation and duplicate low-level hook / process-query calls to minimize heuristic false positives on fresh unsigned builds.
 
 ### Основные изменения (RU)
-- **Автовосстановление полной мощности HUNTER после перезагрузки:** на ноутбуках HONOR с дискретной графикой NVIDIA после перезагрузки Windows лимит мощности GPU/CPU мог оставаться урезанным, хотя режим числился включённым — теперь MagicTray автоматически возвращает полный теплопакет после загрузки системы и перед стартом бенчмарка.
-- **Честный баланс итогового балла Combo (`50% CPU / 50% GPU`):** сводный балл бенчмарка выровнен до равного вклада процессора и видеокарты, чтобы разница между встроенной и дискретной графикой отражалась нагляднее.
-- **Предупреждение о правах админа и тех-сводка совместимости:** при запуске бенчмарка без прав администратора теперь выводится понятное предупреждение о недоступных датчиках CPU/кулеров с кнопкой быстрого перезапуска от админа; в окне отправки в онлайн-таблицу добавлена отключаемая обезличенная сводка датчиков и ошибок (остаётся только в заявке GitHub, на сайт не попадает) для быстрой поддержки новых моделей.
-- **Читаемость в тёмной теме:** улучшен контраст текста на неактивных кнопках во всех окнах тёмной темы.
+- **Точное определение встроенного экрана в режиме dGPU (MUX / Advanced Optimus):** когда встроенная матрица ноутбука переведена напрямую на дискретную видеокарту, бенчмарк и отчёты теперь корректно определяют её как **«Встроенный (dGPU)»**, а не как внешний монитор.
+- **Уведомления режимов BIOS и аккуратные тёмные диалоги:** возвращены всплывающие уведомления при переключении режимов мощности BIOS из Пульта и меню трея; исправлена обрезка верха окна отправки результата в онлайн-таблицу; полосы прокрутки в диалогах подстраиваются под тёмную тему.
+- **Чистота проверок антивирусами:** убраны устаревшие вызовы имитации клавиш и дубли системных перехватов/запросов процессов для снижения ложных срабатываний эвристики на свежих сборках.
 
 ### 主要更新 (ZH)
-- **重启后自动恢复 HUNTER 满血功耗：** 修复部分 HONOR 独显笔记本在重启 Windows 后虽显示处于 HUNTER 模式但 GPU/CPU 功耗上限仍受限的问题，开机后与基准测试前自动恢复完整功耗空间。
-- **均衡的 50% CPU / 50% GPU 综合评分：** 调整综合评分权重至 CPU 与 GPU 各占 50%，更准确反映核显与独显机型的性能差距。
-- **开测前管理员权限提醒与可选兼容性摘要：** 非管理员启动测试时提供明确提示与一键管理员重启按钮；在线榜单提交窗口新增可选脱敏传感器与错误摘要（仅保留在 GitHub 表单中，不公开到榜单网页）。
-- **深色主题优化：** 提升深色模式下禁用按钮的文字对比度。
+- **独显直连内置屏准确识别（MUX / Advanced Optimus）：** 当笔记本内置屏幕直连独显输出时，基准测试与报告现已准确标记为 **内置屏 (dGPU)**，不再误判为外接显示器。
+- **BIOS 模式切换通知与深色滚动条：** 恢复从控制台与托盘菜单切换 BIOS 性能模式时的提示通知；修复在线榜单提交窗口顶部裁切问题；对话框滚动条全面适配深色主题。
+- **降低杀软误报：** 移除旧版键盘模拟与重复底层系统调用，减少新版本在启发式安全引擎下的误报概率。

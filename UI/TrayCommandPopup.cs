@@ -2661,6 +2661,10 @@ internal sealed class TrayCommandPopup : Form
                             {
                                 BiosPowerModeController.SyncStateFromRawCode(raw, true);
                                 _updateTrayIcon();
+                                _notify(L.T(
+                                    $"Режим BIOS: {BiosPowerModeController.GetDisplayName(captured)}.",
+                                    $"BIOS mode: {BiosPowerModeController.GetDisplayName(captured)}.",
+                                    $"BIOS 模式：{BiosPowerModeController.GetDisplayName(captured)}。"));
                             });
                         if (IsDisposed || Disposing || _closePending) return;
                         SyncWinBios();
@@ -2697,11 +2701,26 @@ internal sealed class TrayCommandPopup : Form
                 {
                     if (_lblBiosWarning is not null)
                         _lblBiosWarning.Visible = false;
+                    bool changed = false;
                     if (HardwareSettings.HunterModeActive)
-                        await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunHunterTaskAsync(false), "--set-hunter", "False", L.T("Не удалось выключить HUNTER.", "Failed to disable HUNTER.", "无法关闭 HUNTER。"), () => HardwareSettings.HunterModeActive = false);
+                    {
+                        await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunHunterTaskAsync(false), "--set-hunter", "False", L.T("Не удалось выключить HUNTER.", "Failed to disable HUNTER.", "无法关闭 HUNTER。"), () =>
+                        {
+                            BiosPowerModeController.SyncStateFromRawCode(0, false);
+                            changed = true;
+                        });
+                    }
                     if (HardwareSettings.PerformanceModeActive)
-                        await PowerUnlockMenu.ApplyModeAsync(_updateTrayIcon);
+                    {
+                        await PowerUnlockMenu.ApplyModeAsync(() =>
+                        {
+                            _updateTrayIcon();
+                            changed = true;
+                        });
+                    }
                     _updateTrayIcon();
+                    if (changed)
+                        _notify(L.T("Режим BIOS: Умный (Smart).", "BIOS mode: Smart.", "BIOS 模式：智能模式。"));
                     if (IsDisposed || Disposing || _closePending) return;
                     SyncBios();
                 };
@@ -2712,11 +2731,26 @@ internal sealed class TrayCommandPopup : Form
                 {
                     if (_lblBiosWarning is not null)
                         _lblBiosWarning.Visible = false;
+                    bool changed = false;
                     if (HardwareSettings.HunterModeActive)
-                        await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunHunterTaskAsync(false), "--set-hunter", "False", L.T("Не удалось выключить HUNTER.", "Failed to disable HUNTER.", "无法关闭 HUNTER。"), () => HardwareSettings.HunterModeActive = false);
+                    {
+                        await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunHunterTaskAsync(false), "--set-hunter", "False", L.T("Не удалось выключить HUNTER.", "Failed to disable HUNTER.", "无法关闭 HUNTER。"), () =>
+                        {
+                            BiosPowerModeController.SyncStateFromRawCode(0, false);
+                            changed = true;
+                        });
+                    }
                     if (!HardwareSettings.PerformanceModeActive)
-                        await PowerUnlockMenu.ApplyModeAsync(_updateTrayIcon);
+                    {
+                        await PowerUnlockMenu.ApplyModeAsync(() =>
+                        {
+                            _updateTrayIcon();
+                            changed = true;
+                        });
+                    }
                     _updateTrayIcon();
+                    if (changed && HardwareSettings.PerformanceModeActive)
+                        _notify(L.T("Режим BIOS: Производительный.", "BIOS mode: Performance.", "BIOS 模式：高性能模式。"));
                     if (IsDisposed || Disposing || _closePending) return;
                     SyncBios();
                 };
@@ -2740,9 +2774,11 @@ internal sealed class TrayCommandPopup : Form
                             _lblBiosWarning.Visible = false;
                         await HardwareCommand.ApplyAsync(() => PrivilegedHardware.TryRunHunterTaskAsync(target), "--set-hunter", target.ToString(), L.T("Не удалось переключить HUNTER.", "Failed to toggle HUNTER.", "无法切换 HUNTER。"), () =>
                         {
-                            HardwareSettings.HunterModeActive = target;
-                            if (target) HardwareSettings.PerformanceModeActive = false;
+                            BiosPowerModeController.SyncStateFromRawCode(target ? 3 : 0, false);
                             _updateTrayIcon();
+                            _notify(target
+                                ? L.T("Режим BIOS: HUNTER.", "BIOS mode: HUNTER.", "BIOS 模式：HUNTER。")
+                                : L.T("Режим BIOS: Умный (Smart).", "BIOS mode: Smart.", "BIOS 模式：智能模式。"));
                         });
                         if (IsDisposed || Disposing || _closePending) return;
                         SyncBios();

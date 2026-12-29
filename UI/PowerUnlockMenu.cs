@@ -5,11 +5,11 @@ internal static class PowerUnlockMenu
     internal static bool IsPerformanceMenuChecked(bool performanceActive, bool hunterActive)
         => performanceActive && !hunterActive;
 
-    internal static void Build(NativePopupMenu menu, Action modeChanged)
+    internal static void Build(NativePopupMenu menu, Action modeChanged, Action<string>? notify = null)
     {
         menu.AddItem(
             L.T("Производительный режим", "Performance mode", "高性能模式"),
-            async () => await ApplyModeAsync(modeChanged),
+            async () => await ApplyModeAsync(modeChanged, notify),
             @checked: IsPerformanceMenuChecked(HardwareSettings.PerformanceModeActive, HardwareSettings.HunterModeActive),
             tooltip: L.T(
                 "Галочка: производительный режим. Без галочки: умный режим (при активном HUNTER переключает в производительный). Также доступно через Fn+P.",
@@ -17,7 +17,7 @@ internal static class PowerUnlockMenu
                 "勾选：高性能模式。取消勾选：智能模式（开启 HUNTER 时将切回高性能模式）。也可用 Fn+P 切换。"));
     }
 
-    internal static Task ApplyModeAsync(Action modeChanged)
+    internal static Task ApplyModeAsync(Action modeChanged, Action<string>? notify = null)
     {
         bool switchingFromHunter = HardwareSettings.HunterModeActive;
         bool target = switchingFromHunter || !HardwareSettings.PerformanceModeActive;
@@ -41,6 +41,10 @@ internal static class PowerUnlockMenu
                 byte rawCode = target ? BiosPowerModeController.ToRawCode(appliedMode, isFiveMode) : (byte)0;
                 BiosPowerModeController.SyncStateFromRawCode(rawCode, isFiveMode);
                 modeChanged();
+                notify?.Invoke(L.T(
+                    $"Режим BIOS: {BiosPowerModeController.GetDisplayName(appliedMode)}.",
+                    $"BIOS mode: {BiosPowerModeController.GetDisplayName(appliedMode)}.",
+                    $"BIOS 模式：{BiosPowerModeController.GetDisplayName(appliedMode)}。"));
             });
     }
 }

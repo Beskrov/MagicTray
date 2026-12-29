@@ -893,6 +893,7 @@ internal static class ThemePalette
                         ApplyTitleBar(f.Handle, Current.IsDark);
                 };
             }
+            TrySetExplorerTheme(form, palette.IsDark);
 
             ApplyRecursive(form, palette, ref layoutAffected);
         }

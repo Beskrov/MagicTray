@@ -11302,14 +11302,14 @@ internal sealed class LaptopCheckupWizardForm : Form
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.CenterParent,
             AutoScaleMode = AutoScaleMode.Dpi,
-            AutoScroll = true,
+            AutoScroll = false,
             AutoSize = false
         };
 
-        const int BaseInnerWidth = 576;
+        const int BaseInnerWidth = 588;
         const int BaseJsonHeight = 148;
         int innerW = ThemePalette.Scale(dlg, BaseInnerWidth);
-        int cardPadH = ThemePalette.Scale(dlg, 12);
+        int cardPadH = ThemePalette.Scale(dlg, 10);
         int cardInnerW = Math.Max(ThemePalette.Scale(dlg, 280), innerW - cardPadH * 2 - ThemePalette.Scale(dlg, 4));
 
         var root = new FlowLayoutPanel
@@ -11319,7 +11319,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = ThemePalette.ScalePadding(dlg, 14, 12, 14, 12),
+            Padding = ThemePalette.ScalePadding(dlg, 12, 9, 12, 9),
             Margin = Padding.Empty
         };
 
@@ -11343,8 +11343,8 @@ internal sealed class LaptopCheckupWizardForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             MinimumSize = new Size(innerW, 0),
             MaximumSize = new Size(innerW, 0),
-            Padding = ThemePalette.ScalePadding(dlg, 12, 10, 12, 10),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+            Padding = ThemePalette.ScalePadding(dlg, 10, 7, 10, 7),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
         };
 
         var lblPreviewTitle = new Label
@@ -11371,7 +11371,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             Tag = "muted",
             AutoSize = true,
             MaximumSize = new Size(cardInnerW, 0),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 4)
         };
 
         var scoresStrip = new FlowLayoutPanel
@@ -11382,7 +11382,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             MaximumSize = new Size(cardInnerW, 0),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 5)
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 3)
         };
 
         void AddScorePill(string caption, string val, Color accentColor)
@@ -11395,8 +11395,8 @@ internal sealed class LaptopCheckupWizardForm : Form
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 Tag = "keep-color",
                 BackColor = isDark ? Color.FromArgb(30, 36, 48) : Color.FromArgb(241, 245, 249),
-                Padding = ThemePalette.ScalePadding(dlg, 9, 4, 9, 4),
-                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 6, 4)
+                Padding = ThemePalette.ScalePadding(dlg, 8, 3, 8, 3),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 6, 3)
             };
             pill.Controls.Add(new Label
             {
@@ -11477,8 +11477,8 @@ internal sealed class LaptopCheckupWizardForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             MinimumSize = new Size(innerW, 0),
             MaximumSize = new Size(innerW, 0),
-            Padding = ThemePalette.ScalePadding(dlg, 12, 9, 12, 9),
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+            Padding = ThemePalette.ScalePadding(dlg, 10, 6, 10, 6),
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
         };
 
         var lblTagsHeader = new Label
@@ -11688,17 +11688,13 @@ internal sealed class LaptopCheckupWizardForm : Form
             btnToggleJson.Text = txtJson.Visible
                 ? L.T("▾ Скрыть JSON и сводку", "▾ Hide JSON & Diagnostics", "▾ 收起 JSON 与诊断")
                 : L.T("▸ Просмотр JSON и сводки", "▸ Preview JSON & Diagnostics", "▸ 查看 JSON 与诊断");
-            ThemePalette.EnsureFormFitsContent(dlg);
-            ThemePalette.ClampFormToWorkingArea(dlg);
+            FitLeaderboardDialog();
         };
         chkIncludeDiag.CheckedChanged += (_, _) =>
         {
             SyncDiagnosticsPreviewVisibility();
             if (txtJson.Visible)
-            {
-                ThemePalette.EnsureFormFitsContent(dlg);
-                ThemePalette.ClampFormToWorkingArea(dlg);
-            }
+                FitLeaderboardDialog();
         };
 
         var lblSigStatus = new Label
@@ -11776,7 +11772,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             AutoSize = true,
             MaximumSize = new Size(innerW, 0),
             Font = ThemePalette.SmallFont,
-            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 8)
+            Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 5)
         };
         if (linkStart >= 0)
             lnkStar.LinkArea = new LinkArea(linkStart, repoLinkToken.Length);
@@ -11882,18 +11878,41 @@ internal sealed class LaptopCheckupWizardForm : Form
         dlg.CancelButton = btnCancel;
         dlg.AcceptButton = btnConfirm;
 
+        void FitLeaderboardDialog()
+        {
+            if (dlg.IsDisposed)
+                return;
+            dlg.AutoScroll = false;
+            dlg.AutoScrollPosition = Point.Empty;
+            ThemePalette.EnsureFormFitsContent(dlg);
+            ThemePalette.ClampFormToWorkingArea(dlg);
+            if (root.Bottom > dlg.ClientSize.Height)
+            {
+                var wa = dlg.IsHandleCreated ? Screen.FromControl(dlg).WorkingArea : Screen.FromPoint(Cursor.Position).WorkingArea;
+                int maxW = Math.Max(320, (int)Math.Floor(wa.Width * 0.92));
+                int chromeW = Math.Max(16, dlg.Width - dlg.ClientSize.Width);
+                int wantClientW = Math.Min(maxW - chromeW, root.Right + SystemInformation.VerticalScrollBarWidth + ThemePalette.Scale(dlg, 4));
+                if (wantClientW > dlg.ClientSize.Width)
+                    dlg.ClientSize = new Size(wantClientW, dlg.ClientSize.Height);
+                dlg.AutoScroll = true;
+                ThemePalette.TrySetExplorerTheme(dlg, ThemePalette.Current.IsDark);
+                dlg.AutoScrollPosition = Point.Empty;
+            }
+        }
+
         ThemePalette.Apply(dlg);
         dlg.Shown += (_, _) =>
         {
-            ThemePalette.EnsureFormFitsContent(dlg);
-            ThemePalette.ClampFormToWorkingArea(dlg);
-            if (!btnConfirm.IsDisposed && btnConfirm.CanFocus)
+            FitLeaderboardDialog();
+            if (!dlg.AutoScroll && !btnConfirm.IsDisposed && btnConfirm.CanFocus)
                 btnConfirm.Focus();
+            if (dlg.AutoScroll)
+                dlg.AutoScrollPosition = Point.Empty;
         };
         dlg.DpiChanged += (_, _) =>
         {
             int w = ThemePalette.Scale(dlg, BaseInnerWidth);
-            int padH = ThemePalette.Scale(dlg, 12);
+            int padH = ThemePalette.Scale(dlg, 10);
             int cW = Math.Max(ThemePalette.Scale(dlg, 280), w - padH * 2 - ThemePalette.Scale(dlg, 4));
             int colW = Math.Max(ThemePalette.Scale(dlg, 150), (cW - ThemePalette.Scale(dlg, 12)) / 2);
             previewCard.MinimumSize = new Size(w, 0);
@@ -11921,8 +11940,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             lnkStar.MaximumSize = new Size(w, 0);
             btnBar.MaximumSize = new Size(w, 0);
             ThemePalette.Apply(dlg);
-            ThemePalette.EnsureFormFitsContent(dlg);
-            ThemePalette.ClampFormToWorkingArea(dlg);
+            FitLeaderboardDialog();
         };
 
         return dlg;

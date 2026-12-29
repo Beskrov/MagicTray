@@ -4011,6 +4011,8 @@ internal static class GpuController
 
     private const uint DisplayConfigOutputTechnologyLvds = 6u;
     private const uint DisplayConfigOutputTechnologyDisplayPortEmbedded = 11u;
+    private const uint DisplayConfigOutputTechnologyUdiEmbedded = 13u;
+    private const int DisplayConfigDeviceInfoGetTargetName = 2;
     private const int DisplayConfigDeviceInfoGetAdapterName = 4;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -4023,6 +4025,19 @@ internal static class GpuController
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private unsafe struct DisplayConfigTargetDeviceName
+    {
+        public DisplayConfigDeviceInfoHeader header;
+        public uint flags;
+        public uint outputTechnology;
+        public ushort edidManufactureId;
+        public ushort edidProductCodeId;
+        public uint connectorInstance;
+        public fixed char monitorFriendlyDeviceName[64];
+        public fixed char monitorDevicePath[128];
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private unsafe struct DisplayConfigAdapterName
     {
         public DisplayConfigDeviceInfoHeader header;
@@ -4031,6 +4046,70 @@ internal static class GpuController
 
     [DllImport("user32.dll")]
     private static extern int DisplayConfigGetDeviceInfo(ref DisplayConfigAdapterName requestPacket);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DisplayConfigTargetDeviceName requestPacket);
+
+    private static IReadOnlyCollection<string>? _cachedWmiBrightnessPanelIds;
+    private static long _cachedWmiBrightnessPanelTick;
+
+    internal static string? ExtractMonitorEdidIdFromPath(string? pathOrInstance)
+    {
+        if (string.IsNullOrWhiteSpace(pathOrInstance))
+            return null;
+        string norm = pathOrInstance.Replace('#', '\\');
+        int idx = norm.IndexOf("DISPLAY\\", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+            return null;
+        int start = idx + "DISPLAY\\".Length;
+        int end = norm.IndexOf('\\', start);
+        string id = (end > start ? norm[start..end] : norm[start..]).Trim();
+        return id.Length >= 3 ? id.ToUpperInvariant() : null;
+    }
+
+    internal static bool IsInternalDisplayTechnology(uint outputTechnology)
+        => (outputTechnology & DisplayConfigOutputTechnologyInternal) != 0
+           || outputTechnology is DisplayConfigOutputTechnologyDisplayPortEmbedded
+               or DisplayConfigOutputTechnologyLvds
+               or DisplayConfigOutputTechnologyUdiEmbedded;
+
+    internal static bool IsInternalMonitorPathMatch(string? monitorDevicePath, IReadOnlyCollection<string>? wmiBrightnessPanelIds)
+    {
+        if (wmiBrightnessPanelIds is null || wmiBrightnessPanelIds.Count == 0)
+            return false;
+        string? edidId = ExtractMonitorEdidIdFromPath(monitorDevicePath);
+        return !string.IsNullOrEmpty(edidId) && wmiBrightnessPanelIds.Contains(edidId);
+    }
+
+    private static IReadOnlyCollection<string> ReadBuiltInBrightnessPanelIdsCached()
+    {
+        long now = Environment.TickCount64;
+        var cached = _cachedWmiBrightnessPanelIds;
+        if (cached is not null && now - Interlocked.Read(ref _cachedWmiBrightnessPanelTick) < 30_000)
+            return cached;
+
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT InstanceName FROM WmiMonitorBrightness WHERE Active=True");
+            using var results = searcher.Get();
+            foreach (ManagementBaseObject item in results)
+            {
+                using (item)
+                {
+                    string? inst = Convert.ToString(item["InstanceName"]);
+                    string? id = ExtractMonitorEdidIdFromPath(inst);
+                    if (!string.IsNullOrEmpty(id))
+                        set.Add(id);
+                }
+            }
+        }
+        catch { }
+
+        _cachedWmiBrightnessPanelIds = set;
+        Interlocked.Exchange(ref _cachedWmiBrightnessPanelTick, now);
+        return set;
+    }
 
     internal static string? FormatDisplayOutputTopology(IReadOnlyList<ActiveDisplayPathSummary> activePaths)
     {
@@ -4118,9 +4197,39 @@ internal static class GpuController
                 adapterCache[adapterKey] = isDgpu;
             }
 
-            bool isInternal = t.outputTechnology is DisplayConfigOutputTechnologyInternal
-                or DisplayConfigOutputTechnologyDisplayPortEmbedded
-                or DisplayConfigOutputTechnologyLvds;
+            bool isInternal = IsInternalDisplayTechnology(t.outputTechnology);
+            if (!isInternal)
+            {
+                // NVIDIA Advanced Optimus / MUX switches can expose the built-in eDP laptop panel with
+                // DisplayPort-External outputTechnology; verify against WmiMonitorBrightness (internal panels only).
+                try
+                {
+                    var treq = new DisplayConfigTargetDeviceName
+                    {
+                        header = new DisplayConfigDeviceInfoHeader
+                        {
+                            type = DisplayConfigDeviceInfoGetTargetName,
+                            size = sizeof(DisplayConfigTargetDeviceName),
+                            adapterId = t.adapterId,
+                            id = t.id
+                        }
+                    };
+                    if (DisplayConfigGetDeviceInfo(ref treq) == 0)
+                    {
+                        if (IsInternalDisplayTechnology(treq.outputTechnology))
+                        {
+                            isInternal = true;
+                        }
+                        else
+                        {
+                            string devPath = new string(treq.monitorDevicePath).TrimEnd('\0');
+                            if (IsInternalMonitorPathMatch(devPath, ReadBuiltInBrightnessPanelIdsCached()))
+                                isInternal = true;
+                        }
+                    }
+                }
+                catch { }
+            }
             summaries.Add(new ActiveDisplayPathSummary(isInternal, isDgpu));
         }
 
