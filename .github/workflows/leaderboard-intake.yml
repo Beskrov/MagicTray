@@ -17,11 +17,14 @@ concurrency:
 jobs:
   process-submission:
     if: >-
-      contains(github.event.issue.labels.*.name, 'leaderboard') &&
+      (
+        contains(github.event.issue.labels.*.name, 'leaderboard') ||
+        startsWith(github.event.issue.title, '[Benchmark]')
+      ) &&
       (
         github.event.action == 'opened' ||
         (github.event.action == 'edited' && !contains(github.event.issue.labels.*.name, 'verified')) ||
-        (github.event.action == 'labeled' && github.event.label.name == 'approve-leaderboard')
+        (github.event.action == 'labeled' && (github.event.label.name == 'approve-leaderboard' || (github.event.label.name == 'leaderboard' && !contains(github.event.issue.labels.*.name, 'verified'))))
       )
     runs-on: ubuntu-latest
     outputs:
@@ -112,7 +115,7 @@ jobs:
             if (res.decision === 'accepted') {
               await removeLabelQuiet('needs-review');
               await removeLabelQuiet('invalid-submission');
-              await addLabels([res.verified ? 'verified' : 'community-approved']);
+              await addLabels(['leaderboard', res.verified ? 'verified' : 'community-approved']);
 
               const badge = res.verified
                 ? '✅ **Verified** (HMAC-SHA256 signature matched official MagicTray release)'
@@ -151,7 +154,7 @@ jobs:
               await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: 'completed' });
             } else if (res.decision === 'needs_review') {
               await removeLabelQuiet('invalid-submission');
-              await addLabels(['needs-review']);
+              await addLabels(['leaderboard', 'needs-review']);
               const body = [
                 `### 🕒 Queued for Maintainer Review`,
                 '',
@@ -163,7 +166,7 @@ jobs:
               ].join('\n');
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
             } else {
-              await addLabels(['invalid-submission']);
+              await addLabels(['leaderboard', 'invalid-submission']);
               const errLines = (res.errors || ['Unknown validation error.']).map((e) => `- ${e}`).join('\n');
               const body = [
                 `### ⚠️ Submission Could Not Be Accepted`,
