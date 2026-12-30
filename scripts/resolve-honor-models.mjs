@@ -68,10 +68,28 @@ export function entryHasDgpu(entry) {
   return entry?.gpuType === 'dGPU' || Boolean(entry?.onboardDgpu);
 }
 
-export function makeCatalogKey(laptopModel, hasDgpu) {
+export function extractModelCpuTier(cpuName) {
+  const src = String(cpuName || '').toUpperCase().replace(/UITRA/g, 'ULTRA');
+  if (/\bULTRA\s*X?\s*9\b/.test(src)) return 'u9';
+  if (/\bULTRA\s*X?\s*7\b/.test(src)) return 'u7';
+  if (/\bULTRA\s*X?\s*5\b/.test(src)) return 'u5';
+  if (/\bRYZEN(?:\s+AI)?\s*9\b|\bR9\b/.test(src)) return 'r9';
+  if (/\bRYZEN(?:\s+AI)?\s*7\b|\bR7\b/.test(src)) return 'r7';
+  if (/\bRYZEN(?:\s+AI)?\s*5\b|\bR5\b/.test(src)) return 'r5';
+  if (/\bRYZEN(?:\s+AI)?\s*3\b|\bR3\b/.test(src)) return 'r3';
+  if (/\bI9\b|\bCORE\s*(?:\(TM\)\s*)?9\b/.test(src)) return 'i9';
+  if (/\bI7\b|\bCORE\s*(?:\(TM\)\s*)?7\b/.test(src)) return 'i7';
+  if (/\bI5\b|\bCORE\s*(?:\(TM\)\s*)?5\b/.test(src)) return 'i5';
+  if (/\bI3\b|\bCORE\s*(?:\(TM\)\s*)?3\b/.test(src)) return 'i3';
+  return '';
+}
+
+export function makeCatalogKey(laptopModel, hasDgpu, cpuName = '') {
   const base = String(laptopModel || '').trim().toLowerCase();
   if (!base) return '';
-  return `${base}|${hasDgpu ? 'dgpu' : 'igpu'}`;
+  const gpuTag = hasDgpu ? 'dgpu' : 'igpu';
+  const tier = extractModelCpuTier(cpuName);
+  return tier ? `${base}|${gpuTag}|${tier}` : `${base}|${gpuTag}`;
 }
 
 function escapeRegex(s) {
@@ -345,7 +363,7 @@ async function main() {
     if (!isHonorEntry(e)) continue;
     const rawModel = String(e?.laptopModel || '').trim();
     if (!rawModel) continue;
-    const key = makeCatalogKey(rawModel, entryHasDgpu(e));
+    const key = makeCatalogKey(rawModel, entryHasDgpu(e), e.cpu);
     if (!uniqueTargets.has(key)) {
       uniqueTargets.set(key, e);
     }

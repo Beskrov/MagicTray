@@ -1161,6 +1161,22 @@ function cleanDisplaySystemFamily(val) {
     .trim();
 }
 
+function extractModelCpuTier(cpuName) {
+  const src = String(cpuName || '').toUpperCase().replace(/UITRA/g, 'ULTRA');
+  if (/\bULTRA\s*X?\s*9\b/.test(src)) return 'u9';
+  if (/\bULTRA\s*X?\s*7\b/.test(src)) return 'u7';
+  if (/\bULTRA\s*X?\s*5\b/.test(src)) return 'u5';
+  if (/\bRYZEN(?:\s+AI)?\s*9\b|\bR9\b/.test(src)) return 'r9';
+  if (/\bRYZEN(?:\s+AI)?\s*7\b|\bR7\b/.test(src)) return 'r7';
+  if (/\bRYZEN(?:\s+AI)?\s*5\b|\bR5\b/.test(src)) return 'r5';
+  if (/\bRYZEN(?:\s+AI)?\s*3\b|\bR3\b/.test(src)) return 'r3';
+  if (/\bI9\b|\bCORE\s*(?:\(TM\)\s*)?9\b/.test(src)) return 'i9';
+  if (/\bI7\b|\bCORE\s*(?:\(TM\)\s*)?7\b/.test(src)) return 'i7';
+  if (/\bI5\b|\bCORE\s*(?:\(TM\)\s*)?5\b/.test(src)) return 'i5';
+  if (/\bI3\b|\bCORE\s*(?:\(TM\)\s*)?3\b/.test(src)) return 'i3';
+  return '';
+}
+
 function lookupMarketingModelName(row) {
   const catalog = state.modelCatalog;
   if (!catalog || typeof catalog !== 'object') return null;
@@ -1169,8 +1185,11 @@ function lookupMarketingModelName(row) {
   const hasDgpu = row?.gpuType === 'dGPU'
     || Boolean(row?.onboardDgpu)
     || Boolean(row?._isGroup && row?._onboardDgpuCommon);
-  const typedKey = `${rawKey}|${hasDgpu ? 'dgpu' : 'igpu'}`;
-  const hit = catalog[typedKey] || catalog[rawKey];
+  const gpuTag = hasDgpu ? 'dgpu' : 'igpu';
+  const cpuTier = extractModelCpuTier(row?.cpu);
+  const hit = (cpuTier ? catalog[`${rawKey}|${gpuTag}|${cpuTier}`] : null)
+    || catalog[`${rawKey}|${gpuTag}`]
+    || catalog[rawKey];
   return typeof hit === 'string' && hit.trim() ? hit.trim() : null;
 }
 
