@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-30T14:02:58.588Z",
+  "models": {
+    "honor bri-xx|igpu": "HONOR MagicBook X 16 Plus 2024",
+    "honor dra-xx|dgpu": "HONOR MagicBook Pro 16 HUNTER 2024",
+    "honor drb-p|dgpu": "HONOR MagicBook Pro 16 HUNTER 2025",
+    "honor fri-hxx|igpu": "HONOR MagicBook X 14 Pro 2023",
+    "honor xwc-p|igpu": "HONOR MagicBook Pro 16 2026"
+  }
+}

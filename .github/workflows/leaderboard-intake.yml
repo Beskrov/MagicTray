@@ -86,15 +86,22 @@ jobs:
             node scripts/leaderboard-verify.mjs ingest
           fi
 
+      - name: Resolve official HONOR model names
+        run: |
+          DECISION=$(node -e "const r = JSON.parse(require('fs').readFileSync('/tmp/leaderboard_result.json','utf8')); console.log(r.decision || 'invalid');")
+          if [ "$DECISION" = "accepted" ]; then
+            node scripts/resolve-honor-models.mjs --entries leaderboard/data/entries.json --catalog leaderboard/data/model-catalog.json || true
+          fi
+
       - name: Commit updated leaderboard data
         id: commit
         run: |
           DECISION=$(node -e "const r = JSON.parse(require('fs').readFileSync('/tmp/leaderboard_result.json','utf8')); console.log(r.decision || 'invalid');")
           echo "decision=$DECISION" >> "$GITHUB_OUTPUT"
-          if { [ "$DECISION" = "accepted" ] || [ "$DECISION" = "removed" ]; } && [ -n "$(git status --porcelain leaderboard/data/entries.json)" ]; then
+          if { [ "$DECISION" = "accepted" ] || [ "$DECISION" = "removed" ]; } && [ -n "$(git status --porcelain leaderboard/data/entries.json leaderboard/data/model-catalog.json)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add leaderboard/data/entries.json
+            git add leaderboard/data/entries.json leaderboard/data/model-catalog.json
             if [ "$DECISION" = "removed" ]; then
               git commit -m "leaderboard: remove submission #${{ github.event.issue.number }}"
             else

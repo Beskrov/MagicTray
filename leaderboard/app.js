@@ -853,6 +853,7 @@ const state = {
   entries: [],
   buyLinks: {},
   leaderEntry: null,
+  modelCatalog: {},
   quadLeaders: { cpu: null, gpu: null, effCpu: null, effGpu: null },
   updatedAt: null,
   lang: detectInitialLang(),
@@ -1160,8 +1161,29 @@ function cleanDisplaySystemFamily(val) {
     .trim();
 }
 
+function lookupMarketingModelName(row) {
+  const catalog = state.modelCatalog;
+  if (!catalog || typeof catalog !== 'object') return null;
+  const rawKey = (row?.laptopModel || '').trim().toLowerCase();
+  if (!rawKey) return null;
+  const hasDgpu = row?.gpuType === 'dGPU'
+    || Boolean(row?.onboardDgpu)
+    || Boolean(row?._isGroup && row?._onboardDgpuCommon);
+  const typedKey = `${rawKey}|${hasDgpu ? 'dgpu' : 'igpu'}`;
+  const hit = catalog[typedKey] || catalog[rawKey];
+  return typeof hit === 'string' && hit.trim() ? hit.trim() : null;
+}
+
 function formatDisplayModelName(row) {
   const rawModel = (row?.laptopModel || '').trim();
+  const marketing = lookupMarketingModelName(row);
+  if (marketing) {
+    const shortCode = rawModel.replace(/^(?:honor|huawei)\s+/i, '').trim() || rawModel;
+    if (shortCode && !marketing.toLowerCase().includes(shortCode.toLowerCase())) {
+      return `${marketing} (${shortCode})`;
+    }
+    return marketing;
+  }
   const fam = cleanDisplaySystemFamily(row?.systemFamily);
   const diag = extractLaptopDiagonalClass(row);
   if (fam && !rawModel.toLowerCase().includes(fam.toLowerCase())) {
@@ -1303,16 +1325,23 @@ function populateTopSelects() {
   const curBrand = selBrand.value;
   const prevModel = selModel.value || 'all';
   const modelCounts = new Map();
+  const modelLabels = new Map();
   for (const e of state.entries) {
     if (curBrand !== 'all' && extractBrand(e) !== curBrand) continue;
     const m = getModelFilterKey(e);
-    if (m) modelCounts.set(m, (modelCounts.get(m) || 0) + 1);
+    if (m) {
+      modelCounts.set(m, (modelCounts.get(m) || 0) + 1);
+      const disp = formatDisplayModelName(e);
+      if (disp && (!modelLabels.has(m) || disp.length > modelLabels.get(m).length)) {
+        modelLabels.set(m, disp);
+      }
+    }
   }
-  const models = Array.from(modelCounts.keys()).sort((a, b) => a.localeCompare(b));
+  const models = Array.from(modelCounts.keys()).sort((a, b) => (modelLabels.get(a) || a).localeCompare(modelLabels.get(b) || b));
   selModel.replaceChildren(el('option', '', tr.optAllModels));
   selModel.firstChild.value = 'all';
   for (const m of models) {
-    const opt = el('option', '', `${m} (${modelCounts.get(m)})`);
+    const opt = el('option', '', `${modelLabels.get(m) || m} (${modelCounts.get(m)})`);
     opt.value = m;
     selModel.appendChild(opt);
   }
@@ -1392,6 +1421,7 @@ function getFilteredEntries() {
     if (q) {
       const hay = [
         e.laptopModel,
+        lookupMarketingModelName(e),
         e.systemFamily,
         extractLaptopDiagonalClass(e),
         e.cpu,
@@ -3126,9 +3156,10 @@ async function init() {
   applyTranslations();
   wireEvents();
   try {
-    const [resp, buyResp] = await Promise.all([
+    const [resp, buyResp, catalogResp] = await Promise.all([
       fetch('./data/entries.json', { cache: 'no-cache' }),
       fetch('./data/buy-links.json', { cache: 'no-cache' }).catch(() => null),
+      fetch('./data/model-catalog.json', { cache: 'no-cache' }).catch(() => null),
     ]);
     if (resp.ok) {
       const data = await resp.json();
@@ -3136,6 +3167,16 @@ async function init() {
         state.entries = data.entries;
         state.updatedAt = data.updatedAt || null;
       }
+    }
+    if (catalogResp && catalogResp.ok) {
+      const catData = await catalogResp.json();
+      const rawModels = catData && typeof catData.models === 'object' && catData.models ? catData.models : {};
+      const normalizedModels = {};
+      for (const [k, v] of Object.entries(rawModels)) {
+        if (!k || typeof v !== 'string' || !v.trim()) continue;
+        normalizedModels[k.trim().toLowerCase()] = v.trim();
+      }
+      state.modelCatalog = normalizedModels;
     }
     if (buyResp && buyResp.ok) {
       const buyData = await buyResp.json();
