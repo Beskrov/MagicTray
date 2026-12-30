@@ -602,17 +602,27 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, sigStatus: s.status, v
                             form.ShowUpdateBannerForTest(new Version(1, 7, 7));
                             form.PopulateSyntheticThermalStateForTest(cpuRun, gpuRun, combRun, BenchmarkRunMode.ComboCoolingSoak, targetStep: 4);
                             ThemePalette.EnsureFormFitsContent(form, workingAreaOverride: wa);
-                            form.Show();
-                            Application.DoEvents();
+                            if (!string.IsNullOrWhiteSpace(shotDir))
+                            {
+                                form.Show();
+                                Application.DoEvents();
+                            }
+                            else
+                            {
+                                form.PerformLayout();
+                            }
 
                             // Verify new v1.7.6 labels & controls are populated cleanly
                             var lblScope = form.Controls.Find("lblThermalCoolingScope", true).OfType<Label>().FirstOrDefault();
                             var lblComb = form.Controls.Find("lblThermalCoolingCombinedScore", true).OfType<Label>().FirstOrDefault();
                             var pnlUpd = form.Controls.Find("pnlWizardUpdateBanner", true).FirstOrDefault();
+                            var lblUpd = form.Controls.Find("lblWizardUpdateBannerText", true).OfType<Label>().FirstOrDefault();
                             Assert.NotNull(lblScope);
                             Assert.NotNull(lblComb);
                             Assert.NotNull(pnlUpd);
-                            Assert.True(pnlUpd!.Visible);
+                            Assert.NotNull(lblUpd);
+                            Assert.Contains("1.7.7", lblUpd!.Text, StringComparison.Ordinal);
+                            Assert.True(pnlUpd!.Height > 0);
                             Assert.Equal("CPU → GPU", lblScope!.Text);
                             Assert.Contains("CPU + GPU: 79/100", lblComb!.Text);
 
@@ -643,7 +653,10 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, sigStatus: s.status, v
                             if (name is "1366x728_100" or "1920x1040_150" or "3840x2100_200")
                             {
                                 form.PopulateSyntheticThermalStateForTest(cpuRun, null, null, BenchmarkRunMode.MultiCore, targetStep: 4);
-                                Application.DoEvents();
+                                if (!string.IsNullOrWhiteSpace(shotDir))
+                                    Application.DoEvents();
+                                else
+                                    form.PerformLayout();
                                 var lblMainScore = form.Controls.Find("lblThermalCoolingScore", true).OfType<Label>().FirstOrDefault();
                                 var lblScopeSingle = form.Controls.Find("lblThermalCoolingScope", true).OfType<Label>().FirstOrDefault();
                                 Assert.NotNull(lblMainScore);
@@ -663,7 +676,10 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, sigStatus: s.status, v
 
                                 // Step 5 Report tab with 2 cooling scores
                                 form.PopulateSyntheticThermalStateForTest(cpuRun, gpuRun, combRun, BenchmarkRunMode.ComboCoolingSoak, targetStep: 5);
-                                Application.DoEvents();
+                                if (!string.IsNullOrWhiteSpace(shotDir))
+                                    Application.DoEvents();
+                                else
+                                    form.PerformLayout();
                                 var issuesStep5 = ThemePalette.InspectLayoutOverflow(form);
                                 Assert.True(
                                     issuesStep5.Count == 0,
@@ -677,7 +693,8 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, sigStatus: s.status, v
                                     bmp.Save(Path.Combine(shotDir, "wizard_step5_report_150.png"), ImageFormat.Png);
                                 }
                             }
-                            form.Hide();
+                            if (!string.IsNullOrWhiteSpace(shotDir))
+                                form.Hide();
                         }
                         finally
                         {

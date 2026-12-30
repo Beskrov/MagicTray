@@ -4034,7 +4034,8 @@ internal sealed class LaptopCheckupWizardForm : Form
             - _contentHost.Padding.Horizontal
             - SystemInformation.VerticalScrollBarWidth
             - ThemePalette.Scale(this, 14);
-        return Math.Max(ThemePalette.Scale(this, 420), usable);
+        // Never force cards wider than the actual content host (e.g. narrow window at 200% DPI).
+        return Math.Max(220, usable);
     }
 
     private Control BuildAdminSensorsTile()
