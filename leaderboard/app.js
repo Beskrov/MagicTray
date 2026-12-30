@@ -1216,6 +1216,18 @@ function formatDisplayModelName(row) {
   return getModelFilterKey(row);
 }
 
+function appendDisplayModelName(container, displayModel) {
+  const str = String(displayModel || '');
+  // Keep short board/model codes in trailing parentheses (e.g. "(DRB-P)", "(FRI-HXX)") intact without hyphen breaks.
+  const m = str.match(/^(.*?)(\s+\([^\s()]{2,18}\))$/);
+  if (m && m[1].trim().length > 0) {
+    container.appendChild(document.createTextNode(`${m[1]} `));
+    container.appendChild(el('span', 'model-code-nowrap', m[2].trim()));
+  } else {
+    container.appendChild(document.createTextNode(str));
+  }
+}
+
 function formatDisplayCpuName(cpuName) {
   if (!cpuName) return '';
   return String(cpuName)
@@ -2237,7 +2249,9 @@ function renderTable() {
     const tdHw = el('td');
     const nameRow = el('div', 'model-name');
     const displayModel = formatDisplayModelName(row);
-    nameRow.appendChild(el('span', '', displayModel));
+    const nameSpan = el('span', 'model-name-text');
+    appendDisplayModelName(nameSpan, displayModel);
+    nameRow.appendChild(nameSpan);
     if (row.verified) {
       nameRow.appendChild(el('span', 'pill pill-green', `✓ ${tr.verifiedBadge}`));
     }
@@ -2581,7 +2595,9 @@ function openDetailModal(item) {
   const L = tr.labels;
 
   const titleModel = formatDisplayModelName(item);
-  document.getElementById('modalTitle').textContent = titleModel;
+  const modalTitleEl = document.getElementById('modalTitle');
+  modalTitleEl.replaceChildren();
+  appendDisplayModelName(modalTitleEl, titleModel);
   const subParts = [
     item.verified ? `✓ ${tr.verifiedBadge}` : tr.unverifiedBadge,
     item._isGroup

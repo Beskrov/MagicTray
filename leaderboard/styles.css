@@ -721,6 +721,15 @@ html, body {
   gap: 6px;
 }
 
+.model-name-text {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.model-code-nowrap {
+  white-space: nowrap;
+}
+
 .hw-line {
   font-size: 12px;
   color: var(--muted);
@@ -1118,9 +1127,14 @@ html, body {
   border-bottom: 1px solid var(--border);
 }
 
+.modal-header > div {
+  min-width: 0;
+}
+
 .modal-header h2 {
   margin: 0;
   font-size: 17px;
+  overflow-wrap: break-word;
 }
 
 .modal-sub {
