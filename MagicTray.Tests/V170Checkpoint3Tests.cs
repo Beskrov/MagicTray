@@ -303,13 +303,13 @@ public class V170Checkpoint3Tests
 
         var snap = LaptopCheckupService.CreateSyntheticSnapshotForTest() with
         {
-            SystemModel = $"Laptop {fakeHost} SerialNumber: {fakeSerial}",
+            SystemModel = $"Laptop SerialNumber: {fakeSerial}",
             CpuName = $"CPU {fakeGuid}"
         };
         var state = new LaptopCheckupState(snap)
         {
             ScreenOutcome = CheckStepOutcome.Passed,
-            ScreenNote = $"checked by {fakeUser} at C:\\Users\\{fakeUser}\\Desktop",
+            ScreenNote = $"checked on {fakeHost} by {fakeUser} at C:\\Users\\{fakeUser}\\Desktop",
             KeyboardOutcome = CheckStepOutcome.Passed,
             TestedKeysCount = 62,
             MediaOutcome = CheckStepOutcome.Passed,
@@ -758,11 +758,11 @@ public class V170Checkpoint3Tests
 
         var snap = LaptopCheckupService.CreateSyntheticSnapshotForTest() with
         {
-            SystemModel = $"Book {fakeHost} S/N={fakeSerial} {fakeGuid}",
+            SystemModel = $"Book S/N={fakeSerial} {fakeGuid}",
             Stability = new SystemStabilitySummary(2, 1, 0, new DateTime(2026, 12, 10), true),
             WindowsLocks = LaptopCheckupService.EvaluateWindowsLocks(true, true, true, false, true)
         };
-        var state = new LaptopCheckupState(snap);
+        var state = new LaptopCheckupState(snap) { ScreenNote = $"Host {fakeHost}" };
         state.PhysicalInspection.ChassisClean = true;
         state.PhysicalInspection.PortsWorking = true;
 
@@ -3164,7 +3164,8 @@ public class V170Checkpoint3Tests
             IsLaptop = true,
             SystemVendor = "HONOR",
             SystemModel = "MagicBook Pro 16 SerialNumber: SN998877 C:\\Users\\AliceSecret\\file",
-            CpuName = "Intel Core Ultra 7 155H LAB-HOST-99",
+            CpuName = "Intel Core Ultra 7 155H",
+            OsVersion = "Windows 11 24H2 LAB-HOST-99",
             GpuSummary = "Intel Arc + NVIDIA GeForce RTX 4060 Laptop GPU (D3cold — спит)"
         };
 
@@ -3452,7 +3453,9 @@ public class V170Checkpoint3Tests
         Assert.Equal(lbBefore.CpuScore, lbAfter.CpuScore);
         Assert.Equal(lbBefore.GpuScore, lbAfter.GpuScore);
         Assert.Equal(lbBefore.ComboScore, lbAfter.ComboScore);
-        Assert.Equal(61, lbAfter.CoolingScore);
+        Assert.Equal(88, lbAfter.CoolingScore);
+        Assert.Equal("split", lbAfter.CoolingScope);
+        Assert.Equal(61, lbAfter.CombinedCoolingScore);
     }
 
     [Fact]
@@ -4182,15 +4185,15 @@ public class V170Checkpoint3Tests
         state.ThermalSlotResults[ThermalBaselineSlot.Cpu] = cpuRun;
         state.ThermalSlotResults[ThermalBaselineSlot.Gpu] = gpuRun;
 
-        Assert.Equal(79, LaptopCheckupService.ResolveEffectiveCoolingScore(state));
+        Assert.Equal(74, LaptopCheckupService.ResolveEffectiveCoolingScore(state));
         var payload = LaptopCheckupService.BuildLeaderboardPayload(state);
-        Assert.Equal(79, payload.CoolingScore);
+        Assert.Equal(74, payload.CoolingScore);
         var tab4 = LaptopCheckupService.EvaluateStepTab(4, state);
-        Assert.Equal("79/100", tab4.ScoreText);
+        Assert.Equal("74/100", tab4.ScoreText);
         string plain = LaptopCheckupService.BuildPlainTextReport(state);
-        Assert.Contains("79/100", plain);
+        Assert.Contains("74/100", plain);
         string html = LaptopCheckupService.BuildHtmlReport(state);
-        Assert.Contains("79/100", html);
+        Assert.Contains("74/100", html);
 
         // Pre-run tuning detection: clean stock vs active limits/Afterburner
         var cleanAudit = new ThermalRuntimeAuditSnapshot(Guid.Empty, 2, 100, 0, "Performance", true, 0, 0, 0, "Balanced");
@@ -4545,7 +4548,7 @@ public class V170Checkpoint3Tests
             var keys = doc.RootElement.EnumerateObject().Select(pr => pr.Name).ToList();
             var sorted = keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
             Assert.Equal(sorted, keys);
-            Assert.Equal(73, keys.Count);
+            Assert.Equal(90, keys.Count);
         }
 
         // Tampering any of the 5 new fields invalidates HMAC signature
@@ -5090,7 +5093,7 @@ public class V170Checkpoint3Tests
                         Assert.Contains("Combo Score", perfRows);
                         Assert.Contains("CPU Score", perfRows);
                         Assert.Contains("GPU Score", perfRows);
-                        Assert.Contains(L.T("Охлаждение", "Cooling", "散热"), perfRows);
+                        Assert.Contains(perfRows, r => r.StartsWith(L.T("Охлаждение", "Cooling", "散热"), StringComparison.Ordinal));
                         Assert.DoesNotContain("CoolingScore", perfRows);
                         Assert.Contains(peakCpu, perfRows);
                         Assert.Contains(peakGpu, perfRows);
@@ -6230,9 +6233,10 @@ public class V170Checkpoint3Tests
                 CpuMultiScore: 2100, CpuScore: 2100, SustainedCpuTempC: 77, SustainedCpuWatts: 55.0, SustainedCpuGhz: 3.4);
             var run2 = run1 with { CpuMultiScore = 1800, CpuScore = 1800, PeakCpuTempC = 88, SustainedCpuTempC = 84 };
 
-            var e1 = LaptopCheckupService.RecordCompletedRunAndAutoBaseline(run1, "AlicePC Serial Number ZX999999", out bool saved1, histPath, basePath);
+            var e1 = LaptopCheckupService.RecordCompletedRunAndAutoBaseline(run1, "HONOR XWC-P Serial Number ZX999999", out bool saved1, histPath, basePath);
             Assert.NotNull(e1);
             Assert.True(saved1);
+            LaptopCheckupService.UpdateBenchmarkHistoryNote(e1!.Id, "Tested on AlicePC by Alice", histPath);
 
             var e2 = LaptopCheckupService.RecordCompletedRunAndAutoBaseline(run2, "Model-B", out bool saved2, histPath, basePath);
             Assert.NotNull(e2);
@@ -8232,7 +8236,7 @@ public class V170Checkpoint3Tests
             CoolingScore = null,
             SingleCoreMopsPerSec = 72.0,
             ScoreMopsPerSec = 72.0,
-            CpuTurboBoostMode = 2,
+            CpuTurboBoostMode = 3,
             CpuMaxFreqMhz = 0
         };
         var mcRes = LaptopCheckupService.CreateSyntheticThermalResultForTest() with
@@ -8796,7 +8800,7 @@ public class V170Checkpoint3Tests
             SustainedCpuTempC: 101, CoolDownDropC: 26, SustainedCpuWatts: 72.0, PeakCpuWatts: 80.5,
             SustainedCpuGhz: 3.35, PeakCpuGhz: 4.62, ThroughputDropPercent: 0.4,
             LoadProfile: ThermalLoadProfile.AllCoreCooling, Verdict: CoolingVerdict.Normal,
-            CpuSingleScore: 950, CpuMultiScore: 9228, CpuScore: 5227, CoolingScore: 87,
+            CpuSingleScore: 950, CpuMultiScore: 9228, CpuScore: 5227, CoolingScore: 82,
             PowerModeLabel: "HUNTER", PowerPlanName: "Honor Performance",
             CpuTurboBoostMode: 2, CpuMaxThrottlePercent: 100, CpuMaxFreqMhz: 0,
             WarmupDurationSeconds: 60, InitialCpuTempC: 52);
@@ -9751,7 +9755,7 @@ public class V170Checkpoint3Tests
             {
                 var keys = doc.RootElement.EnumerateObject().Select(pr => pr.Name).ToList();
                 Assert.Equal(keys.OrderBy(k => k, StringComparer.Ordinal).ToList(), keys);
-                Assert.Equal(73, keys.Count);
+                Assert.Equal(90, keys.Count);
             }
             Assert.NotEqual(payload.Sig, LaptopCheckupService.SignLeaderboardPayload(payload with { GpuVramGb = 12 }, "r14-secret-key").Sig);
             Assert.NotEqual(payload.Sig, LaptopCheckupService.SignLeaderboardPayload(payload with { CpuMedianGhz = 4.0 }, "r14-secret-key").Sig);
@@ -10152,7 +10156,7 @@ public class V170Checkpoint3Tests
         string canonical = LaptopCheckupService.BuildCanonicalLeaderboardPayload(payload);
         using var doc = System.Text.Json.JsonDocument.Parse(canonical);
         var keys = doc.RootElement.EnumerateObject().Select(p => p.Name).ToList();
-        Assert.Equal(73, keys.Count);
+        Assert.Equal(90, keys.Count);
         var sorted = keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
         Assert.Equal(sorted, keys);
     }
@@ -10515,18 +10519,19 @@ public class V170Checkpoint3Tests
         Assert.True(Program.ShouldShowWhatsNewOnStart(["--restart-after", "1234", Program.JustUpdatedArg]));
         Assert.False(Program.ShouldShowWhatsNewOnStart(["--restart-after", "1234"]));
 
-        // #155: Report exports include subtle MagicTray by beskrov + GitHub + Leaderboard attribution without PII.
+        // #155: Report exports include subtle MagicTray vX.Y.Z by beskrov + GitHub + Leaderboard attribution without PII.
         var snap = LaptopCheckupService.CreateSyntheticSnapshotForTest();
         var state = new LaptopCheckupState(snap);
+        string brand = $"MagicTray v{LaptopCheckupService.GetAppVersionThreePart()} by beskrov";
         string txt = LaptopCheckupService.BuildPlainTextReport(state);
-        Assert.Contains("MagicTray by beskrov", txt);
+        Assert.Contains(brand, txt);
         Assert.Contains("github.com/Beskrov/MagicTray", txt);
         Assert.Contains("beskrov.github.io/MagicTray", txt);
         string html = LaptopCheckupService.BuildHtmlReport(state);
-        Assert.Contains("MagicTray by beskrov", html);
+        Assert.Contains(brand, html);
         Assert.Contains(LaptopCheckupService.LeaderboardSiteUrl, html);
         string histHtml = LaptopCheckupService.BuildBenchmarkHistoryHtml(state, []);
-        Assert.Contains("MagicTray by beskrov", histHtml);
+        Assert.Contains(brand, histHtml);
         Assert.Contains(LaptopCheckupService.LeaderboardSiteUrl, histHtml);
 
         // #154 + #157 STA UI verification: Step 5 always shows btnThermalOpenLeaderboard, and WhatsNewDialog renders cleanly in RU/EN/ZH.
@@ -10641,7 +10646,7 @@ public class V170Checkpoint3Tests
         using var doc = System.Text.Json.JsonDocument.Parse(canon);
         var keys = doc.RootElement.EnumerateObject().Select(pr => pr.Name).ToList();
         Assert.Equal(keys.OrderBy(k => k, StringComparer.Ordinal).ToList(), keys);
-        Assert.Equal(73, keys.Count);
+        Assert.Equal(90, keys.Count);
         Assert.Contains("gpuPkgW", keys);
         Assert.Contains("onboardDgpu", keys);
         Assert.Contains("onboardDgpuState", keys);

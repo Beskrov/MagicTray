@@ -60,7 +60,7 @@
       "gpuScore": 32574,
       "comboScore": 19582,
       "coolDownDropC": 30,
-      "coolingScore": 79,
+      "coolingScore": 83,
       "cpuStabilityPct": 99.3,
       "gpuStabilityPct": 100,
       "cpuPeakC": 108,
@@ -86,7 +86,8 @@
         "age_1_2y",
         "repaste_cpu",
         "undervolt"
-      ]
+      ],
+      "coolingScope": "split"
     },
     {
       "id": "gh-11-6b3eded4",
@@ -146,7 +147,7 @@
       "gpuScore": 10082,
       "comboScore": 8789,
       "coolDownDropC": 34,
-      "coolingScore": 90,
+      "coolingScore": 88,
       "cpuStabilityPct": 98.8,
       "gpuStabilityPct": 87.7,
       "cpuPeakC": 72,
@@ -168,7 +169,8 @@
       "gpuMaxMhz": 2543,
       "vramMb": 512,
       "vramErrors": 0,
-      "tags": []
+      "tags": [],
+      "coolingScope": "split"
     },
     {
       "id": "gh-9-057add72",
@@ -228,7 +230,7 @@
       "gpuScore": 9716,
       "comboScore": 8963,
       "coolDownDropC": 24,
-      "coolingScore": 73,
+      "coolingScore": 82,
       "cpuStabilityPct": 100,
       "gpuStabilityPct": 98.3,
       "cpuPeakC": 106,
@@ -253,7 +255,8 @@
       "tags": [
         "age_lt_6m",
         "brand_new"
-      ]
+      ],
+      "coolingScope": "split"
     },
     {
       "id": "gh-8-3171fe3a",
@@ -313,7 +316,7 @@
       "gpuScore": 8045,
       "comboScore": 8556,
       "coolDownDropC": 39,
-      "coolingScore": 80,
+      "coolingScore": 77,
       "cpuStabilityPct": 98.7,
       "gpuStabilityPct": 100,
       "cpuPeakC": 100,
@@ -338,7 +341,8 @@
       "tags": [
         "age_1_2y",
         "stock_unserviced"
-      ]
+      ],
+      "coolingScope": "split"
     },
     {
       "id": "gh-7-1990ae81",
@@ -398,7 +402,7 @@
       "gpuScore": 10456,
       "comboScore": 10113,
       "coolDownDropC": 50,
-      "coolingScore": 82,
+      "coolingScore": 84,
       "cpuStabilityPct": 99.9,
       "gpuStabilityPct": 99.7,
       "cpuPeakC": 100,
@@ -424,7 +428,8 @@
         "age_1_2y",
         "dust_cleaned",
         "repaste_cpu"
-      ]
+      ],
+      "coolingScope": "split"
     },
     {
       "id": "gh-6-c5c1fba1",
@@ -484,7 +489,7 @@
       "gpuScore": 22184,
       "comboScore": 13663,
       "coolDownDropC": 35,
-      "coolingScore": 81,
+      "coolingScore": 83,
       "cpuStabilityPct": 100,
       "gpuStabilityPct": 99.1,
       "cpuPeakC": 101,
@@ -508,7 +513,8 @@
       "vramErrors": 0,
       "tags": [
         "age_2_3y"
-      ]
+      ],
+      "coolingScope": "split"
     },
     {
       "id": "gh-5-770a61dd",
@@ -568,7 +574,7 @@
       "gpuScore": 8505,
       "comboScore": 8691,
       "coolDownDropC": 39,
-      "coolingScore": 84,
+      "coolingScore": 86,
       "cpuStabilityPct": 100,
       "gpuStabilityPct": 100,
       "cpuPeakC": 101,
@@ -593,7 +599,8 @@
       "tags": [
         "age_2_3y",
         "dust_cleaned"
-      ]
+      ],
+      "coolingScope": "split"
     },
     {
       "id": "gh-4-0f9c6305",
@@ -653,7 +660,7 @@
       "gpuScore": 21929,
       "comboScore": 13882,
       "coolDownDropC": 37,
-      "coolingScore": 81,
+      "coolingScore": 83,
       "cpuStabilityPct": 100,
       "gpuStabilityPct": 100,
       "cpuPeakC": 101,
@@ -677,7 +684,8 @@
       "vramErrors": 0,
       "tags": [
         "age_2_3y"
-      ]
+      ],
+      "coolingScope": "split"
     },
     {
       "id": "gh-3-56bd6dfd",
@@ -737,7 +745,7 @@
       "gpuScore": 9613,
       "comboScore": 9224,
       "coolDownDropC": 59,
-      "coolingScore": 85,
+      "coolingScore": 86,
       "cpuStabilityPct": 100,
       "gpuStabilityPct": 99.7,
       "cpuPeakC": 100,
@@ -761,7 +769,8 @@
       "vramErrors": 0,
       "tags": [
         "age_2_3y"
-      ]
+      ],
+      "coolingScope": "split"
     }
   ]
 }

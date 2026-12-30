@@ -262,6 +262,91 @@ internal static class GpuOverclockController
     [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetMaxClockInfo")]
     private static extern int NvmlDeviceGetMaxClockInfo(IntPtr device, uint clockType, out uint clockMHz);
 
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetClockInfo")]
+    private static extern int NvmlDeviceGetClockInfo(IntPtr device, uint clockType, out uint clockMHz);
+
+    [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "nvmlDeviceGetCurrentClocksThrottleReasons")]
+    private static extern int NvmlDeviceGetCurrentClocksThrottleReasons(IntPtr device, out ulong clocksThrottleReasons);
+
+    private const ulong NvmlThrottleReasonApplicationsClocksSetting = 0x0000000000000002UL;
+
+    internal readonly record struct LiveGpuClockLimitObservation(
+        int MagicTrayClockLimitMhz,
+        int? ObservedExternalCapMhz,
+        int? LiveGraphicsClockMhz);
+
+    /// <summary>
+    /// Пассивно считывает состояние потолка частот dGPU: кэшированный лимит MagicTray,
+    /// живой флаг внешнего ограничения (например nvidia-smi -lgc) и текущую частоту ядра.
+    /// Строго синхронизирован через DiagnosticsService.NvmlGate и IsNvmlPaused() без пробуждения спящей dGPU (D3cold).
+    /// </summary>
+    internal static LiveGpuClockLimitObservation ReadLiveClockLimitStateIfActive()
+    {
+        int known = LastKnownClockLimitMhz;
+        if (!GpuController.HasDiscreteGpu()
+            || !GpuController.IsDgpuEnabled()
+            || GpuController.IsDgpuCurrentlySleeping()
+            || DiagnosticsService.IsNvmlPaused())
+        {
+            return new LiveGpuClockLimitObservation(known, null, null);
+        }
+
+        lock (DiagnosticsService.NvmlGate)
+        {
+            if (DiagnosticsService.IsNvmlPaused()
+                || GpuController.GetDgpuPowerState(bypassCache: true) != GpuController.DgpuPowerState.Active)
+            {
+                return new LiveGpuClockLimitObservation(known, null, null);
+            }
+
+            bool initialized = false;
+            try
+            {
+                if (NvmlInit() != 0)
+                    return new LiveGpuClockLimitObservation(known, null, null);
+                initialized = true;
+                if (NvmlDeviceGetHandleByIndex(0, out IntPtr dev) != 0 || dev == IntPtr.Zero)
+                    return new LiveGpuClockLimitObservation(known, null, null);
+
+                int? liveClock = null;
+                if (NvmlDeviceGetClockInfo(dev, 0u /* NVML_CLOCK_GRAPHICS */, out uint curMhz) == 0 && curMhz >= 200)
+                    liveClock = (int)curMhz;
+
+                // If live graphics clock clearly exceeds MagicTray's cached cap, an external reset (nvidia-smi -rgc) cleared it.
+                int effectiveKnown = (known > 0 && liveClock.HasValue && liveClock.Value > known + 60) ? 0 : known;
+
+                int? externalCap = null;
+                if (liveClock.HasValue
+                    && liveClock.Value >= 400
+                    && NvmlDeviceGetCurrentClocksThrottleReasons(dev, out ulong reasons) == 0
+                    && (reasons & NvmlThrottleReasonApplicationsClocksSetting) != 0)
+                {
+                    bool nearMaxBoost = NvmlDeviceGetMaxClockInfo(dev, 0u, out uint maxMhz) == 0
+                        && maxMhz >= 1200
+                        && liveClock.Value >= maxMhz - 120;
+                    if (!nearMaxBoost)
+                    {
+                        // Round to nearest 15 MHz (NVIDIA GPU Boost clock step).
+                        externalCap = (int)Math.Round(liveClock.Value / 15.0) * 15;
+                    }
+                }
+
+                return new LiveGpuClockLimitObservation(effectiveKnown, externalCap, liveClock);
+            }
+            catch
+            {
+                return new LiveGpuClockLimitObservation(known, null, null);
+            }
+            finally
+            {
+                if (initialized)
+                {
+                    try { _ = NvmlShutdown(); } catch { }
+                }
+            }
+        }
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvAPI_Initialize();
 

@@ -849,6 +849,7 @@ internal sealed class ApplicationUpdateService
     /// </summary>
     private async Task ApplyUpdateAsync(string downloadedPath, string expectedSha256, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var targetPath = ResolveTargetPath();
         var backupPath = ChooseBackupPath(targetPath);
 

@@ -299,7 +299,13 @@
                 </div>
                 <div class="th-sub" data-i18n="subGpuMetrics">MHz · W · °C · pts/W</div>
               </th>
-              <th class="num sortable" data-sort="coolingScore"><span data-i18n="colCooling">Cooling</span> <span class="sort-arrow"></span></th>
+              <th class="num sortable" data-sort="coolingScore">
+                <div class="th-flex th-flex-right">
+                  <span><span data-i18n="colCooling">Cooling</span> <span class="sort-arrow"></span></span>
+                  <button type="button" class="th-filter-btn" data-popover="cooling">▾</button>
+                </div>
+                <div class="th-sub" data-i18n="subCoolingMetrics">CPU → GPU · CPU + GPU</div>
+              </th>
               <th>
                 <div class="th-flex">
                   <span data-i18n="colConditions">Conditions</span>

@@ -153,7 +153,26 @@ internal sealed record BenchmarkHistoryEntry(
     double? GpuPackageWatts = null,
     string? OnboardDgpu = null,
     string? OnboardDgpuState = null,
-    string? IgpuPowerMode = null);
+    string? IgpuPowerMode = null,
+    string? CoolingScope = null,
+    int? CombinedCoolingScore = null,
+    int? CoolDownCpuC = null,
+    int? CoolDownGpuC = null,
+    int? Fan1MaxRpm = null,
+    int? Fan2MaxRpm = null,
+    int? FanPwmMaxPct = null,
+    double? CpuBaseGhz = null,
+    double? CpuWarmupDropPct = null,
+    double? GpuWarmupDropPct = null,
+    string[]? CoolingFlags = null,
+    int? ComboCpuMedianC = null,
+    int? ComboGpuMedianC = null,
+    double? ComboCpuAvgW = null,
+    double? ComboGpuAvgW = null,
+    double? ComboStabilityPct = null,
+    int? ComboCoolDownC = null,
+    string? AppVersion = null,
+    string? IntegritySig = null);
 
 internal enum CheckStepOutcome
 {
@@ -500,13 +519,19 @@ internal readonly record struct ThermalRuntimeAuditSnapshot(
     int GpuCoreOffsetMhz,
     int GpuMemOffsetMhz,
     int? CpuEppPercent = null,
-    string? IgpuPowerMode = null);
+    string? IgpuPowerMode = null,
+    bool? OnAcPower = null,
+    int? GpuClockLimitMhz = null,
+    int? ExternalGpuClockLimitMhz = null,
+    int? LiveGpuClockMhz = null);
 
 internal readonly record struct ThermalRuntimeAuditOutcome(
     bool SettingsChangedDuringTest,
     bool DetectedGpuOc,
     int DetectedGpuCoreOffsetMhz,
-    int DetectedGpuMemOffsetMhz);
+    int DetectedGpuMemOffsetMhz,
+    bool GpuOffsetsVerified = false,
+    int DetectedGpuClockLimitMhz = 0);
 
 internal sealed record RamQuickTestResult(
     int TestedMegabytes,
@@ -630,7 +655,8 @@ internal sealed record ThermalBaselineRecord(
     int? CpuMultiScore = null,
     int? MedianGpuClockMhz = null,
     bool? GpuTargetIsDiscrete = null,
-    string? SourceHistoryId = null);
+    string? SourceHistoryId = null,
+    int? CombinedCoolingScore = null);
 
 internal sealed record ThermalDeltaResult(
     ThermalDeltaVerdict Verdict,
@@ -742,7 +768,19 @@ internal sealed record ThermalLoadTestResult(
     int GpuTotalVramMb = 0,
     int GpuSharedVramMb = 0,
     double? GpuPackageWatts = null,
-    string? IgpuPowerMode = null);
+    string? IgpuPowerMode = null,
+    double? CpuWarmupDropPercent = null,
+    double? GpuWarmupDropPercent = null,
+    int? StartBiosPowerModeRawCode = null);
+
+internal sealed record CoolingSummaryInfo(
+    int? SplitScore,
+    int? CombinedScore,
+    string? Scope,
+    bool IsPartialSingleChip)
+{
+    internal int? PrimaryScore => SplitScore ?? CombinedScore;
+}
 
 internal sealed record LeaderboardEligibility(
     bool CanSubmit,
@@ -828,7 +866,24 @@ internal sealed record LeaderboardSubmissionPayload(
     double? GpuPkgW = null,
     string? OnboardDgpu = null,
     string? OnboardDgpuState = null,
-    string? IgpuPowerMode = null);
+    string? IgpuPowerMode = null,
+    string? CoolingScope = null,
+    int? CombinedCoolingScore = null,
+    int? CoolDownCpuC = null,
+    int? CoolDownGpuC = null,
+    int? Fan1MaxRpm = null,
+    int? Fan2MaxRpm = null,
+    int? FanPwmMaxPct = null,
+    double? CpuBaseGhz = null,
+    double? CpuWarmupDropPct = null,
+    double? GpuWarmupDropPct = null,
+    string[]? CoolingFlags = null,
+    int? ComboCpuMedianC = null,
+    int? ComboGpuMedianC = null,
+    double? ComboCpuAvgW = null,
+    double? ComboGpuAvgW = null,
+    double? ComboStabilityPct = null,
+    int? ComboCoolDownC = null);
 
 internal sealed record LaptopCheckupSnapshot(
     DateTime CapturedAtLocal,
@@ -1064,7 +1119,8 @@ internal static partial class LaptopCheckupService
         string? input,
         string? userNameOverride = null,
         string? machineNameOverride = null,
-        IEnumerable<string>? extraRedactions = null)
+        IEnumerable<string>? extraRedactions = null,
+        bool redactMachineName = true)
     {
         if (string.IsNullOrEmpty(input))
             return string.Empty;
@@ -1094,9 +1150,12 @@ internal static partial class LaptopCheckupService
         if (!string.IsNullOrWhiteSpace(user) && user.Length >= 2)
             text = Regex.Replace(text, $@"(?<![\w]){Regex.Escape(user)}(?![\w])", "[user]", RegexOptions.IgnoreCase);
 
-        string machine = machineNameOverride ?? Environment.MachineName;
-        if (!string.IsNullOrWhiteSpace(machine) && machine.Length >= 2)
-            text = Regex.Replace(text, $@"(?<![\w]){Regex.Escape(machine)}(?![\w])", "[device]", RegexOptions.IgnoreCase);
+        if (redactMachineName)
+        {
+            string machine = machineNameOverride ?? Environment.MachineName;
+            if (!string.IsNullOrWhiteSpace(machine) && machine.Length >= 2)
+                text = Regex.Replace(text, $@"(?<![\w]){Regex.Escape(machine)}(?![\w])", "[device]", RegexOptions.IgnoreCase);
+        }
 
         if (extraRedactions is not null)
         {
@@ -1109,6 +1168,20 @@ internal static partial class LaptopCheckupService
 
         return text;
     }
+
+    /// <summary>
+    /// Очищает заводские строки железа (SMBIOS-модель, семейство, плата, CPU, GPU, SSD, Wi-Fi):
+    /// полностью вырезает все реальные личные данные (имя пользователя, пути C:\Users\..., серийники, GUID, MAC, IP),
+    /// но НЕ применяет замену Environment.MachineName → [device], поскольку Windows никогда не пишет имя ПК
+    /// в заводские поля железа, а совпадение возможно только если пользователь назвал ПК в честь модели ноутбука.
+    /// </summary>
+    internal static string SanitizeHardwareIdentity(string? input, string? userNameOverride = null, string? machineNameOverride = null)
+        => SanitizeReportText(
+            input,
+            userNameOverride: userNameOverride,
+            machineNameOverride: null,
+            extraRedactions: null,
+            redactMachineName: false);
 
     internal static string SanitizeDriverVersion(
         string? raw,
@@ -1153,7 +1226,7 @@ internal static partial class LaptopCheckupService
         return false;
     }
 
-    internal static string NormalizeSmbiosLabel(string? raw)
+    internal static string NormalizeSmbiosLabel(string? raw, string? userNameOverride = null)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return string.Empty;
@@ -1168,7 +1241,7 @@ internal static partial class LaptopCheckupService
         {
             return string.Empty;
         }
-        return SanitizeReportText(s).Trim();
+        return SanitizeReportText(s, userNameOverride: userNameOverride, machineNameOverride: null, extraRedactions: null, redactMachineName: false).Trim();
     }
 
     internal static string FormatModelWithFamily(string? model, string? systemFamily)
@@ -1230,7 +1303,7 @@ internal static partial class LaptopCheckupService
         if (string.IsNullOrWhiteSpace(model))
             model = "Windows Laptop";
 
-        string cpu = string.IsNullOrWhiteSpace(hw.CpuName) ? "CPU" : SanitizeReportText(hw.CpuName.Trim());
+        string cpu = string.IsNullOrWhiteSpace(hw.CpuName) ? "CPU" : SanitizeHardwareIdentity(hw.CpuName.Trim());
         string family = NormalizeSmbiosLabel(hw.SystemFamily);
         string? displayOutput = null;
         try
@@ -1341,8 +1414,8 @@ internal static partial class LaptopCheckupService
 
         return new LaptopCheckupSnapshot(
             CapturedAtLocal: DateTime.Now,
-            SystemModel: SanitizeReportText(model),
-            CpuName: SanitizeReportText(cpu),
+            SystemModel: SanitizeHardwareIdentity(model),
+            CpuName: SanitizeHardwareIdentity(cpu),
             RamSummary: ram,
             OsSummary: $"Windows (build {Environment.OSVersion.Version.Build})",
             DisplaySummary: display,
@@ -1350,7 +1423,7 @@ internal static partial class LaptopCheckupService
             CameraDevices: await camTask.ConfigureAwait(false),
             AudioOutputName: SanitizeReportText(audio.Out),
             AudioInputName: SanitizeReportText(audio.In),
-            GpuSummary: SanitizeReportText(gpuSummary),
+            GpuSummary: SanitizeHardwareIdentity(gpuSummary),
             NetworkSummary: SanitizeReportText(netSummary),
             BatteryDesignMwh: batInfo?.DesignedMwh,
             BatteryFullMwh: batInfo?.FullMwh,
@@ -1359,10 +1432,10 @@ internal static partial class LaptopCheckupService
             Stability: await stabTask.ConfigureAwait(false),
             WindowsLocks: await locksTask.ConfigureAwait(false),
             RamDetails: ramDetails,
-            WifiAdapterName: SanitizeReportText(wifiModel),
+            WifiAdapterName: SanitizeHardwareIdentity(wifiModel),
             WifiLink: await wifiLinkTask.ConfigureAwait(false),
             IsLaptop: isLaptop,
-            SystemVendor: SanitizeReportText(sysVendor),
+            SystemVendor: SanitizeHardwareIdentity(sysVendor),
             SystemFamily: NormalizeSmbiosLabel(hw.SystemFamily),
             OsVersion: osVersion,
             IgpuDriverVersion: igpuDriver ?? "",
@@ -1544,6 +1617,8 @@ internal static partial class LaptopCheckupService
             return "High Performance";
 
         if (s.Equals("Power Saver", StringComparison.OrdinalIgnoreCase)
+            || s.Equals("PowerSave", StringComparison.OrdinalIgnoreCase)
+            || s.Equals("PowerSaver", StringComparison.OrdinalIgnoreCase)
             || s.Equals("Экономия энергии", StringComparison.OrdinalIgnoreCase)
             || s.Equals("节能", StringComparison.Ordinal))
             return "Power Saver";
@@ -1652,7 +1727,7 @@ internal static partial class LaptopCheckupService
         model = Regex.Replace(model, @"\bSN\s*[:=#-]\s*[A-Za-z0-9._-]+", "", RegexOptions.IgnoreCase);
         model = Regex.Replace(model, @"#[A-Za-z0-9]{8,}\b", "");
         model = Regex.Replace(model, @"_[0-9A-Fa-f]{12,}\b", "");
-        model = SanitizeReportText(model, userNameOverride, machineNameOverride);
+        model = SanitizeHardwareIdentity(model, userNameOverride, machineNameOverride);
         model = Regex.Replace(model, @"\[(?:redacted|id|profile|network|mac|user|device)\]", "", RegexOptions.IgnoreCase);
         model = Regex.Replace(model, @"\s+", " ").Trim(' ', '-', '_', ',', ';', ':');
         if (string.IsNullOrWhiteSpace(model))
@@ -1918,7 +1993,7 @@ internal static partial class LaptopCheckupService
                             && !name.Contains("Miniport", StringComparison.OrdinalIgnoreCase)
                             && !name.Contains("Virtual", StringComparison.OrdinalIgnoreCase))
                         {
-                            wifi.Add(SanitizeReportText(name));
+                            wifi.Add(SanitizeHardwareIdentity(name));
                         }
                     }
                     else if (cls.Equals("Bluetooth", StringComparison.OrdinalIgnoreCase))
@@ -2007,7 +2082,7 @@ internal static partial class LaptopCheckupService
             }
         }
 
-        return bestName is null ? null : SanitizeReportText(bestName);
+        return bestName is null ? null : SanitizeHardwareIdentity(bestName);
     }
 
     // ---------- Шаг 1: сбои Windows (30 дней), скрытые блокировки, ОЗУ ----------
@@ -2712,7 +2787,9 @@ internal static partial class LaptopCheckupService
         double elapsedSeconds,
         bool isCoolDown,
         double instantMopsPerSec,
-        bool captureIgpuWatts = false)
+        bool captureIgpuWatts = false,
+        bool capturePassiveGpuTemp = false,
+        GpuStressTarget? gpuTargetForIdle = null)
     {
         int? cpuTemp = null;
         int? ramTemp = null;
@@ -2764,6 +2841,27 @@ internal static partial class LaptopCheckupService
         int? cpuLoad = DiagnosticsService.ReadCpuLoadPercentLive();
         double? batWatts = DiagnosticsService.ReadBatteryPowerWatts();
 
+        // Passive pre-load GPU temp read at t = 0: strictly NEVER wakes a sleeping dGPU (D3cold).
+        int? passiveGpuTemp = null;
+        if (capturePassiveGpuTemp)
+        {
+            try
+            {
+                bool allowDgpu = gpuTargetForIdle != GpuStressTarget.Integrated
+                    && HardwareCapabilities.Current.HasDiscreteNvidiaGpu
+                    && GpuController.GetDgpuPowerState(bypassCache: true) == GpuController.DgpuPowerState.Active;
+                if (allowDgpu)
+                {
+                    passiveGpuTemp = DiagnosticsService.ReadActiveDgpuSampleFullForStress().TempC;
+                }
+                else if (gpuTargetForIdle != GpuStressTarget.Discrete)
+                {
+                    passiveGpuTemp = IntegratedGpuMonitor.ReadLiveSample().TempC;
+                }
+            }
+            catch { }
+        }
+
         var pt = new ThermalSamplePoint(
             ElapsedSeconds: elapsedSeconds,
             IsCoolDown: isCoolDown,
@@ -2777,6 +2875,7 @@ internal static partial class LaptopCheckupService
             RamTempC: ramTemp,
             BatteryWatts: batWatts,
             InstantMopsPerSec: instantMopsPerSec,
+            GpuTempC: passiveGpuTemp,
             GpuWatts: captureIgpuWatts && igpuWatts is > 0.1 ? igpuWatts : null);
         return (pt, batTemp);
     }
@@ -3042,7 +3141,7 @@ internal static partial class LaptopCheckupService
             var p = ResolvePresetForStage(mode, stages[i].Profile, isDeep);
             total += p.WarmupSeconds + p.MeasureSeconds + p.CoolDownSeconds;
             if (i > 0 && stages[i - 1].Profile != ThermalLoadProfile.SingleCore)
-                total += 10;
+                total += stages[i].Profile == ThermalLoadProfile.CpuAndGpu ? 20 : 10;
         }
         return total;
     }
@@ -3068,26 +3167,55 @@ internal static partial class LaptopCheckupService
             return new(ComboCoolingDiagnosisKind.None, "", "", "");
 
         static bool IsCpuHot(ThermalLoadTestResult r)
-            => r.ThermalAutoStopped
-               || r.Verdict == CoolingVerdict.ThermalThrottling
-               || (r.SustainedCpuTempC ?? r.PeakCpuTempC) is >= 92
-               || r.ThroughputDropPercent is >= 18.0
-               || (r.CoolDownDropC is < 10 && r.CoolDownDurationSeconds >= 15 && (r.PeakCpuTempC ?? 0) >= 75);
+        {
+            int? cpuT = r.MeasureStats?.CpuTempC?.Median ?? r.SustainedCpuTempC ?? r.PeakCpuTempC;
+            bool cpuCapped = IsCpuIntentionallyCapped(r.CpuTurboBoostMode, r.CpuMaxFreqMhz);
+            bool badCool = (r.PeakCpuTempC ?? cpuT ?? 0) >= 85
+                && ComputeCoolDownRecoveryRatio(r.PeakCpuTempC ?? cpuT, r.CoolDownDropC, r.CoolDownDurationSeconds, r.InitialCpuTempC) is < 0.25;
+            return r.ThermalAutoStopped
+                || r.Verdict == CoolingVerdict.ThermalThrottling
+                || r.ThroughputDropPercent is >= 12.0
+                || badCool
+                || cpuT is >= 107
+                || (cpuT is >= 98 && (r.ThroughputDropPercent is >= 5.0 || (!cpuCapped && r.CpuBaseClockPercent is < 92.0)));
+        }
 
         static bool IsGpuHot(ThermalLoadTestResult r)
-            => r.ThermalAutoStopped
-               || r.Verdict == CoolingVerdict.ThermalThrottling
-               || (r.AvgGpuTempC ?? r.PeakGpuTempC) is >= 84
-               || r.GpuThroughputDropPercent is >= 18.0
-               || (r.CoolDownDropC is < 10 && r.CoolDownDurationSeconds >= 15 && (r.PeakGpuTempC ?? 0) >= 68);
+        {
+            bool isIgpu = r.GpuTargetIsDiscrete == false;
+            int? gpuT = r.MeasureStats?.GpuTempC?.Median ?? r.AvgGpuTempC ?? r.PeakGpuTempC;
+            bool tempHot = isIgpu
+                ? (gpuT is >= 97 || (gpuT is >= 95 && r.GpuThroughputDropPercent is >= 8.0))
+                : (gpuT is >= 86 || (gpuT is >= 84 && r.GpuThroughputDropPercent is >= 5.0));
+            bool badCool = (r.PeakGpuTempC ?? gpuT ?? 0) >= 75
+                && ComputeCoolDownRecoveryRatio(r.PeakGpuTempC ?? gpuT, r.CoolDownDropC, r.CoolDownDurationSeconds, r.InitialGpuTempC) is < 0.25;
+            return r.ThermalAutoStopped
+                || r.Verdict == CoolingVerdict.ThermalThrottling
+                || tempHot
+                || r.GpuThroughputDropPercent is >= 12.0
+                || badCool;
+        }
 
         bool cpuBad = IsCpuHot(cpuRes!);
         bool gpuBad = IsGpuHot(gpuRes!);
-        bool comboHot = comboRes!.ThermalAutoStopped
+
+        int? comboCpuT = comboRes!.MeasureStats?.CpuTempC?.Median ?? comboRes.SustainedCpuTempC ?? comboRes.PeakCpuTempC;
+        int? comboGpuT = comboRes.MeasureStats?.GpuTempC?.Median ?? comboRes.AvgGpuTempC ?? comboRes.PeakGpuTempC;
+        bool comboIgpu = comboRes.GpuTargetIsDiscrete == false;
+        bool comboGpuTempHot = comboIgpu
+            ? (comboGpuT is >= 97 || (comboGpuT is >= 95 && comboRes.GpuThroughputDropPercent is >= 8.0))
+            : (comboGpuT is >= 86 || (comboGpuT is >= 84 && comboRes.GpuThroughputDropPercent is >= 5.0));
+        bool comboCpuTempHot = comboCpuT is >= 107 || (comboCpuT is >= 98 && comboRes.ThroughputDropPercent is >= 5.0);
+        bool comboBadCool = (comboRes.PeakCpuTempC ?? comboCpuT ?? 0) >= 85
+            && ComputeCoolDownRecoveryRatio(comboRes.PeakCpuTempC ?? comboCpuT, comboRes.CoolDownDropC, comboRes.CoolDownDurationSeconds, comboRes.InitialCpuTempC) is < 0.25;
+        bool comboHot = comboRes.ThermalAutoStopped
             || comboRes.Verdict == CoolingVerdict.ThermalThrottling
-            || (comboRes.SustainedCpuTempC ?? comboRes.PeakCpuTempC) is >= 93
-            || (comboRes.AvgGpuTempC ?? comboRes.PeakGpuTempC) is >= 85
-            || (comboRes.CoolDownDropC is < 10 && comboRes.CoolDownDurationSeconds >= 15);
+            || comboRes.BatteryDrainedOnAc
+            || comboCpuTempHot
+            || comboGpuTempHot
+            || comboRes.ThroughputDropPercent is >= 12.0
+            || comboRes.GpuThroughputDropPercent is >= 12.0
+            || comboBadCool;
         bool comboPowerScaled = !comboHot
             && ((cpuRes!.SustainedCpuWatts is > 15 && comboRes.SustainedCpuWatts is > 5 && comboRes.SustainedCpuWatts < cpuRes.SustainedCpuWatts * 0.85)
                 || (gpuRes!.AvgGpuWatts is > 20 && comboRes.AvgGpuWatts is > 5 && comboRes.AvgGpuWatts < gpuRes.AvgGpuWatts * 0.85));
@@ -3166,8 +3294,11 @@ internal static partial class LaptopCheckupService
             metrics.Add((L.T("Температура CPU (плато / пик)", "CPU temp (plateau / peak)", "CPU 温度（稳态 / 峰值）"),
                 tr.SustainedCpuTempC.HasValue ? $"{tr.SustainedCpuTempC.Value} °C / {tr.PeakCpuTempC.Value} °C" : $"{tr.PeakCpuTempC.Value} °C"));
         if (tr.PeakGpuTempC.HasValue)
-            metrics.Add((L.T("Температура GPU (сред. / пик)", "GPU temp (avg / peak)", "GPU 温度（平均 / 峰值）"),
-                tr.AvgGpuTempC.HasValue ? $"{tr.AvgGpuTempC.Value} °C / {tr.PeakGpuTempC.Value} °C" : $"{tr.PeakGpuTempC.Value} °C"));
+        {
+            int? gpuMedRow = tr.MeasureStats?.GpuTempC?.Median ?? tr.AvgGpuTempC;
+            metrics.Add((L.T("Температура GPU (мед. / пик)", "GPU temp (med / peak)", "GPU 温度（中位 / 峰值）"),
+                gpuMedRow.HasValue ? $"{gpuMedRow.Value} °C / {tr.PeakGpuTempC.Value} °C" : $"{tr.PeakGpuTempC.Value} °C"));
+        }
         if (tr.RamPeakTempC.HasValue)
             metrics.Add((L.T("Пик температуры ОЗУ", "Peak RAM temp", "内存峰值温度"), $"{tr.RamPeakTempC.Value} °C"));
         if (tr.CoolDownDropC.HasValue)
@@ -3209,48 +3340,67 @@ internal static partial class LaptopCheckupService
                     $"−{Math.Min(35.0, (worstDrop - 5.0) * 1.4):0.#}：性能回落 {worstDrop:0.0}%（降频）。"));
             bool checkCpu = tr.LoadProfile != ThermalLoadProfile.GpuD3d11;
             bool checkGpu = tr.LoadProfile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu;
+            bool isComboProfile = tr.LoadProfile == ThermalLoadProfile.CpuAndGpu;
+            bool isIntegratedGpu = tr.GpuTargetIsDiscrete == false;
             bool cpuIntentionallyCapped = IsCpuIntentionallyCapped(tr.CpuTurboBoostMode, tr.CpuMaxFreqMhz);
             bool healthyHighPowerCpuCeiling = IsHealthyHighPowerThermalCeiling(tr);
-            bool cpuStressed = IsCoolingThermalStress(
-                tr.PeakCpuTempC, tr.SustainedCpuTempC, tr.ThroughputDropPercent,
-                tr.CpuBaseClockPercent, tr.CoolDownDropC, tr.CoolDownDurationSeconds,
-                cpuIntentionallyCapped);
-            if (checkCpu && (tr.SustainedCpuTempC ?? tr.PeakCpuTempC) is { } cpuT && cpuT > 78)
+            int? effCpuDetail = tr.SustainedCpuTempC ?? tr.PeakCpuTempC;
+            int? effGpuDetail = tr.MeasureStats?.GpuTempC?.Median ?? tr.AvgGpuTempC ?? tr.PeakGpuTempC;
+            double cpuTempPen = checkCpu && effCpuDetail.HasValue ? ComputeCpuTempPenaltyV3(effCpuDetail.Value) : 0.0;
+            double gpuTempPen = 0.0;
+            bool usedSocFallbackDetail = false;
+            if (checkGpu && effGpuDetail.HasValue)
+                gpuTempPen = ComputeGpuTempPenaltyV3(effGpuDetail.Value, isIntegratedGpu);
+            else if (tr.LoadProfile == ThermalLoadProfile.GpuD3d11 && isIntegratedGpu && effCpuDetail.HasValue)
             {
-                if (healthyHighPowerCpuCeiling)
+                gpuTempPen = ComputeGpuTempPenaltyV3(effCpuDetail.Value, isIntegrated: true);
+                usedSocFallbackDetail = gpuTempPen > 0;
+            }
+
+            if (isComboProfile && cpuTempPen > 0 && gpuTempPen > 0)
+            {
+                double combinedPen = isIntegratedGpu
+                    ? Math.Max(cpuTempPen, gpuTempPen)
+                    : Math.Min(36.0, Math.Max(cpuTempPen, gpuTempPen) + 0.25 * Math.Min(cpuTempPen, gpuTempPen));
+                penalties.Add(L.T(
+                    $"−{combinedPen:0.#}: совместный нагрев CPU + GPU (CPU {effCpuDetail} °C, GPU {effGpuDetail} °C).",
+                    $"−{combinedPen:0.#}: combined CPU + GPU heat (CPU {effCpuDetail} °C, GPU {effGpuDetail} °C).",
+                    $"−{combinedPen:0.#}：CPU + GPU 双烤温升（CPU {effCpuDetail} °C，GPU {effGpuDetail} °C）。"));
+            }
+            else
+            {
+                if (cpuTempPen > 0 && effCpuDetail.HasValue)
                 {
-                    double softPen = Math.Min(22.0, (cpuT - 78) * 0.90);
-                    string wPart = tr.SustainedCpuWatts.HasValue ? $" / {tr.SustainedCpuWatts.Value:0.0} {L.T("Вт", "W", "W")}" : "";
-                    penalties.Add(L.T(
-                        $"−{softPen:0.#}: высокая температура при стабильной мощности ({cpuT} °C{wPart} — штатный тепловой потолок Turbo).",
-                        $"−{softPen:0.#}: high temperature at steady power ({cpuT} °C{wPart} — normal Turbo thermal ceiling).",
-                        $"−{softPen:0.#}：稳定功耗下温度偏高（{cpuT} °C{wPart} — 正常睿频温度上限）。"));
+                    if (healthyHighPowerCpuCeiling)
+                    {
+                        string wPart = tr.SustainedCpuWatts.HasValue ? $" / {tr.SustainedCpuWatts.Value:0.0} {L.T("Вт", "W", "W")}" : "";
+                        penalties.Add(L.T(
+                            $"−{cpuTempPen:0.#}: высокая температура при стабильной мощности ({effCpuDetail} °C{wPart} — штатный тепловой потолок Turbo).",
+                            $"−{cpuTempPen:0.#}: high temperature at steady power ({effCpuDetail} °C{wPart} — normal Turbo thermal ceiling).",
+                            $"−{cpuTempPen:0.#}：稳定功耗下温度偏高（{effCpuDetail} °C{wPart} — 正常睿频温度上限）。"));
+                    }
+                    else
+                    {
+                        penalties.Add(L.T($"−{cpuTempPen:0.#}: высокая температура CPU ({effCpuDetail} °C).",
+                            $"−{cpuTempPen:0.#}: high CPU temperature ({effCpuDetail} °C).",
+                            $"−{cpuTempPen:0.#}：CPU 温度偏高（{effCpuDetail} °C）。"));
+                    }
                 }
-                else
+                if (gpuTempPen > 0)
                 {
-                    double tempPen = cpuStressed
-                        ? Math.Min(32.0, (cpuT - 78) * 1.45)
-                        : Math.Min(22.0, (cpuT - 78) * 0.90);
-                    penalties.Add(L.T($"−{tempPen:0.#}: высокая температура CPU ({cpuT} °C).",
-                        $"−{tempPen:0.#}: high CPU temperature ({cpuT} °C).",
-                        $"−{tempPen:0.#}：CPU 温度偏高（{cpuT} °C）。"));
+                    if (usedSocFallbackDetail)
+                        penalties.Add(L.T($"−{gpuTempPen:0.#}: высокая температура кристалла iGPU/SoC ({effCpuDetail} °C).",
+                            $"−{gpuTempPen:0.#}: high iGPU/SoC die temperature ({effCpuDetail} °C).",
+                            $"−{gpuTempPen:0.#}：核显/SoC 芯片温度偏高（{effCpuDetail} °C）。"));
+                    else
+                        penalties.Add(L.T($"−{gpuTempPen:0.#}: высокая температура GPU ({effGpuDetail} °C).",
+                            $"−{gpuTempPen:0.#}: high GPU temperature ({effGpuDetail} °C).",
+                            $"−{gpuTempPen:0.#}：GPU 温度偏高（{effGpuDetail} °C）。"));
                 }
             }
-            int gpuDetailBaseC = tr.GpuTargetIsDiscrete == false ? 84 : 76;
-            double gpuDetailRate = tr.GpuTargetIsDiscrete == false ? 1.3 : 1.8;
-            if (checkGpu && (tr.AvgGpuTempC ?? tr.PeakGpuTempC) is { } gpuT && gpuT > gpuDetailBaseC)
-                penalties.Add(L.T($"−{Math.Min(26.0, (gpuT - gpuDetailBaseC) * gpuDetailRate):0.#}: высокая температура GPU ({gpuT} °C).",
-                    $"−{Math.Min(26.0, (gpuT - gpuDetailBaseC) * gpuDetailRate):0.#}: high GPU temperature ({gpuT} °C).",
-                    $"−{Math.Min(26.0, (gpuT - gpuDetailBaseC) * gpuDetailRate):0.#}：GPU 温度偏高（{gpuT} °C）。"));
-            else if (tr.LoadProfile == ThermalLoadProfile.GpuD3d11
-                     && tr.GpuTargetIsDiscrete == false
-                     && !(tr.AvgGpuTempC ?? tr.PeakGpuTempC).HasValue
-                     && (tr.SustainedCpuTempC ?? tr.PeakCpuTempC) is { } socT
-                     && socT > 84)
-                penalties.Add(L.T($"−{Math.Min(26.0, (socT - 84) * 1.3):0.#}: высокая температура кристалла iGPU/SoC ({socT} °C).",
-                    $"−{Math.Min(26.0, (socT - 84) * 1.3):0.#}: high iGPU/SoC die temperature ({socT} °C).",
-                    $"−{Math.Min(26.0, (socT - 84) * 1.3):0.#}：核显/SoC 芯片温度偏高（{socT} °C）。"));
-            if (checkCpu && tr.CpuBaseClockPercent is { } basePct && basePct < 95.0)
+            double baseClockThreshold = isComboProfile ? 70.0 : 95.0;
+            double baseClockSlope = isComboProfile ? 0.6 : 0.55;
+            if (checkCpu && tr.CpuBaseClockPercent is { } basePct && basePct < baseClockThreshold)
             {
                 if (cpuIntentionallyCapped)
                 {
@@ -3261,12 +3411,12 @@ internal static partial class LaptopCheckupService
                 }
                 else
                 {
-                    penalties.Add(L.T($"−{Math.Min(18.0, (95.0 - basePct) * 0.55):0.#}: CPU ниже базовой частоты ({basePct:0.0}%).",
-                        $"−{Math.Min(18.0, (95.0 - basePct) * 0.55):0.#}: CPU below base clock ({basePct:0.0}%).",
-                        $"−{Math.Min(18.0, (95.0 - basePct) * 0.55):0.#}：CPU 低于基准频率（{basePct:0.0}%）。"));
+                    penalties.Add(L.T($"−{Math.Min(18.0, (baseClockThreshold - basePct) * baseClockSlope):0.#}: CPU ниже базовой частоты ({basePct:0.0}%).",
+                        $"−{Math.Min(18.0, (baseClockThreshold - basePct) * baseClockSlope):0.#}: CPU below base clock ({basePct:0.0}%).",
+                        $"−{Math.Min(18.0, (baseClockThreshold - basePct) * baseClockSlope):0.#}：CPU 低于基准频率（{basePct:0.0}%）。"));
                 }
             }
-            if (checkGpu && tr.GpuTgpPercent is { } tgpPct && tgpPct < GpuTgpPenaltyThresholdPercent)
+            if (checkGpu && !isComboProfile && tr.GpuTgpPercent is { } tgpPct && tgpPct < GpuTgpPenaltyThresholdPercent)
             {
                 bool nonMaxBiosMode = IsPowerSavingOrSmartPowerMode(tr.PowerModeLabel);
                 bool gpuPowerIntentionallyLimited = !tr.OnAcPower || tr.GpuClockLimitMhz > 0 || nonMaxBiosMode;
@@ -3285,7 +3435,7 @@ internal static partial class LaptopCheckupService
                                 $"当前处于“{FormatPowerModeLabel(tr.PowerModeLabel)}”模式（不扣 TGP 分）");
                     metrics.Add((L.T("Лимит мощности GPU", "GPU power cap", "GPU 功耗限制"), reasonText));
                 }
-                else if (ShouldPenalizeGpuTgp(tgpPct, tr.AvgGpuTempC ?? tr.PeakGpuTempC, tr.GpuThroughputDropPercent, false))
+                else if (ShouldPenalizeGpuTgp(tgpPct, effGpuDetail, tr.GpuThroughputDropPercent, false))
                 {
                     penalties.Add(L.T($"−{Math.Min(18.0, (GpuTgpPenaltyThresholdPercent - tgpPct) * 0.6):0.#}: GPU ниже лимита мощности TGP ({tgpPct:0.0}%).",
                         $"−{Math.Min(18.0, (GpuTgpPenaltyThresholdPercent - tgpPct) * 0.6):0.#}: GPU below TGP target ({tgpPct:0.0}%).",
@@ -3295,9 +3445,12 @@ internal static partial class LaptopCheckupService
             int? coolPeakDetail = tr.LoadProfile == ThermalLoadProfile.GpuD3d11
                 ? (tr.PeakGpuTempC ?? tr.PeakCpuTempC)
                 : tr.PeakCpuTempC;
-            if (ComputeCoolDownRecoveryRatio(coolPeakDetail, tr.CoolDownDropC, tr.CoolDownDurationSeconds) is { } recDetail && recDetail < 0.42)
+            int? coolInitDetail = tr.LoadProfile == ThermalLoadProfile.GpuD3d11
+                ? (tr.InitialGpuTempC ?? tr.InitialCpuTempC)
+                : tr.InitialCpuTempC;
+            if (ComputeCoolDownRecoveryRatio(coolPeakDetail, tr.CoolDownDropC, tr.CoolDownDurationSeconds, coolInitDetail) is { } recDetail && recDetail < 0.36)
             {
-                double cdPen = Math.Min(12.0, (0.42 - recDetail) * 30.0);
+                double cdPen = Math.Min(12.0, (0.36 - recDetail) * 30.0);
                 int recPct = (int)Math.Round(recDetail * 100.0);
                 penalties.Add(L.T($"−{cdPen:0.#}: медленное остывание (ΔT −{tr.CoolDownDropC} °C, сброс {recPct}%).",
                     $"−{cdPen:0.#}: slow cool-down recovery (ΔT −{tr.CoolDownDropC} °C, {recPct}% recovered).",
@@ -3315,6 +3468,116 @@ internal static partial class LaptopCheckupService
         return new CoolingDetailsReport(
             Score: tr.CoolingScore ?? 0,
             VerdictLabel: FormatCoolingVerdict(tr),
+            Metrics: metrics,
+            Penalties: penalties);
+    }
+
+    internal static int GetCoolingVerdictSeverity(CoolingVerdict verdict) => verdict switch
+    {
+        CoolingVerdict.OverheatAutoStop => 90,
+        CoolingVerdict.GpuTdrDetected => 85,
+        CoolingVerdict.VramErrorsDetected => 80,
+        CoolingVerdict.FanAnomaly => 75,
+        CoolingVerdict.WeakCharger => 65,
+        CoolingVerdict.ThermalThrottling => 50,
+        CoolingVerdict.InterruptedBySuspend => 40,
+        CoolingVerdict.Normal => 20,
+        CoolingVerdict.Excellent => 10,
+        _ => 0
+    };
+
+    internal static ThermalLoadTestResult? SelectWorstCoolingVerdictRun(params ThermalLoadTestResult?[] runs)
+    {
+        ThermalLoadTestResult? worst = null;
+        int worstSev = -1;
+        foreach (var r in runs)
+        {
+            if (r is null)
+                continue;
+            int sev = GetCoolingVerdictSeverity(r.Verdict);
+            if (worst is null || sev > worstSev)
+            {
+                worst = r;
+                worstSev = sev;
+            }
+        }
+        return worst;
+    }
+
+    internal static CoolingDetailsReport BuildSplitCoolingDetailsReport(
+        ThermalLoadTestResult cpuRun,
+        ThermalLoadTestResult gpuRun)
+    {
+        var cpuReport = BuildCoolingDetailsReport(cpuRun);
+        var gpuReport = BuildCoolingDetailsReport(gpuRun);
+        int combinedScore = CombineCoolingScores(cpuRun.CoolingScore, gpuRun.CoolingScore) ?? cpuRun.CoolingScore ?? gpuRun.CoolingScore ?? 0;
+
+        var metrics = new List<(string Label, string Value)>(10);
+        if (cpuRun.PeakCpuTempC.HasValue)
+        {
+            metrics.Add((
+                L.T("CPU: температура (плато / пик)", "CPU temp (plateau / peak)", "CPU 温度（稳态 / 峰值）"),
+                cpuRun.SustainedCpuTempC.HasValue ? $"{cpuRun.SustainedCpuTempC.Value} °C / {cpuRun.PeakCpuTempC.Value} °C" : $"{cpuRun.PeakCpuTempC.Value} °C"));
+        }
+        int? effGpuMed = gpuRun.MeasureStats?.GpuTempC?.Median ?? gpuRun.AvgGpuTempC;
+        if (gpuRun.PeakGpuTempC.HasValue)
+        {
+            string gpuLbl = gpuRun.GpuTargetIsDiscrete == false
+                ? L.T("iGPU: температура (мед. / пик)", "iGPU temp (med / peak)", "核显温度（中位 / 峰值）")
+                : L.T("dGPU: температура (мед. / пик)", "dGPU temp (med / peak)", "独显温度（中位 / 峰值）");
+            metrics.Add((gpuLbl, effGpuMed.HasValue ? $"{effGpuMed.Value} °C / {gpuRun.PeakGpuTempC.Value} °C" : $"{gpuRun.PeakGpuTempC.Value} °C"));
+        }
+        if (cpuRun.SustainedCpuWatts.HasValue || (gpuRun.AvgGpuWatts ?? gpuRun.PeakGpuWatts).HasValue)
+        {
+            string cpuW = cpuRun.SustainedCpuWatts.HasValue ? $"{cpuRun.SustainedCpuWatts.Value:0.0} W" : "—";
+            double? gw = gpuRun.AvgGpuWatts ?? gpuRun.PeakGpuWatts;
+            string gpuW = gw.HasValue ? $"{gw.Value:0.0} W" : "—";
+            metrics.Add((L.T("Мощность (CPU / GPU)", "Power (CPU / GPU)", "功耗（CPU / GPU）"), $"{cpuW} / {gpuW}"));
+        }
+        if (cpuRun.CoolDownDropC.HasValue || gpuRun.CoolDownDropC.HasValue)
+        {
+            string cdCpu = cpuRun.CoolDownDropC.HasValue ? $"−{cpuRun.CoolDownDropC.Value} °C" : "—";
+            string cdGpu = gpuRun.CoolDownDropC.HasValue ? $"−{gpuRun.CoolDownDropC.Value} °C" : "—";
+            metrics.Add((L.T("Остывание ΔT (CPU / GPU)", "Cool-down ΔT (CPU / GPU)", "降温 ΔT（CPU / GPU）"), $"{cdCpu} / {cdGpu}"));
+        }
+        int? maxF1 = (cpuRun.Fan1MaxRpm, gpuRun.Fan1MaxRpm) switch { (int a, int b) => Math.Max(a, b), (int a, null) => a, (null, int b) => b, _ => null };
+        int? maxF2 = (cpuRun.Fan2MaxRpm, gpuRun.Fan2MaxRpm) switch { (int a, int b) => Math.Max(a, b), (int a, null) => a, (null, int b) => b, _ => null };
+        int? maxPwm = (cpuRun.FanPwmMaxPercent, gpuRun.FanPwmMaxPercent) switch { (int a, int b) => Math.Max(a, b), (int a, null) => a, (null, int b) => b, _ => null };
+        if (maxF1.HasValue || maxF2.HasValue)
+        {
+            metrics.Add((L.T("Макс. обороты кулеров", "Max fan RPM", "风扇最高转速"),
+                $"{maxF1?.ToString() ?? "—"} / {maxF2?.ToString() ?? "—"} RPM" + (maxPwm.HasValue ? $" ({maxPwm.Value}%)" : "")));
+        }
+        if (cpuRun.ThroughputDropPercent.HasValue || gpuRun.GpuThroughputDropPercent.HasValue)
+        {
+            string cDrop = cpuRun.ThroughputDropPercent.HasValue ? $"{cpuRun.ThroughputDropPercent.Value:0.0}%" : "—";
+            string gDrop = gpuRun.GpuThroughputDropPercent.HasValue ? $"{gpuRun.GpuThroughputDropPercent.Value:0.0}%" : "—";
+            metrics.Add((L.T("Просадка (CPU / GPU)", "Drop (CPU / GPU)", "性能回落（CPU / GPU）"), $"{cDrop} / {gDrop}"));
+        }
+        if (cpuRun.CpuBaseClockPercent.HasValue)
+            metrics.Add((L.T("Удержание базовой частоты CPU", "CPU base clock hold", "CPU 基准频率保持率"), $"{cpuRun.CpuBaseClockPercent.Value:0.0}%"));
+        if (gpuRun.GpuTgpPercent.HasValue)
+            metrics.Add((L.T("Реализация лимита GPU (TGP)", "GPU TGP utilization", "GPU TGP 达成率"), $"{gpuRun.GpuTgpPercent.Value:0.0}%"));
+
+        string noPenText = L.T("Штрафов нет — система охлаждения работает стабильно.", "No penalties — cooling performed steadily.", "无扣分项 — 散热表现稳定。");
+        var penalties = new List<string>(8);
+        foreach (string p in cpuReport.Penalties)
+        {
+            if (p != noPenText)
+                penalties.Add($"[CPU] {p}");
+        }
+        foreach (string p in gpuReport.Penalties)
+        {
+            if (p != noPenText)
+                penalties.Add($"[GPU] {p}");
+        }
+        if (penalties.Count == 0)
+            penalties.Add(noPenText);
+
+        var worstVerdictRun = SelectWorstCoolingVerdictRun(cpuRun, gpuRun) ?? cpuRun;
+        return new CoolingDetailsReport(
+            Score: combinedScore,
+            VerdictLabel: FormatCoolingVerdict(worstVerdictRun),
             Metrics: metrics,
             Penalties: penalties);
     }
@@ -3568,11 +3831,38 @@ internal static partial class LaptopCheckupService
         return null;
     }
 
-    internal static double? ComputeCoolDownRecoveryRatio(int? peakTempC, int? coolDownDropC, int coolDownDurationSeconds)
+    internal static double? ComputeCoolDownRecoveryRatio(
+        int? peakTempC,
+        int? coolDownDropC,
+        int coolDownDurationSeconds,
+        int? initialTempC = null)
     {
         if (!coolDownDropC.HasValue || coolDownDurationSeconds < 15 || !peakTempC.HasValue || peakTempC.Value < 70)
             return null;
-        return coolDownDropC.Value / Math.Max(15.0, peakTempC.Value - 40.0);
+        int baseTempC = initialTempC is >= 25 and <= 65
+            ? Math.Clamp(initialTempC.Value, 38, 55)
+            : 45;
+        return coolDownDropC.Value / Math.Max(15.0, peakTempC.Value - baseTempC);
+    }
+
+    internal static double ComputeCpuTempPenaltyV3(int cpuT)
+    {
+        if (cpuT <= 78) return 0.0;
+        if (cpuT <= 106) return Math.Min(34.0, (cpuT - 78) * 0.8);
+        return Math.Min(34.0, (106 - 78) * 0.8 + (cpuT - 106) * 3.0);
+    }
+
+    internal static double ComputeGpuTempPenaltyV3(int gpuT, bool isIntegrated)
+    {
+        if (isIntegrated)
+        {
+            if (gpuT <= 84) return 0.0;
+            if (gpuT <= 96) return Math.Min(32.0, (gpuT - 84) * 1.1);
+            return Math.Min(32.0, (96 - 84) * 1.1 + (gpuT - 96) * 3.5);
+        }
+        if (gpuT <= 76) return 0.0;
+        if (gpuT <= 84) return Math.Min(32.0, (gpuT - 76) * 1.5);
+        return Math.Min(32.0, (84 - 76) * 1.5 + (gpuT - 84) * 3.5);
     }
 
     internal static bool IsCoolingThermalStress(
@@ -3582,15 +3872,16 @@ internal static partial class LaptopCheckupService
         double? cpuBaseClockPercent,
         int? coolDownDropC,
         int coolDownDurationSeconds,
-        bool cpuIntentionallyCapped = false)
+        bool cpuIntentionallyCapped = false,
+        int? initialTempC = null)
     {
         int? effCpu = sustainedCpuTempC ?? peakCpuTempC;
-        bool severeTemp = effCpu is >= 103 || peakCpuTempC is >= 105;
+        bool severeTemp = effCpu is >= 107 || peakCpuTempC is >= 109;
         bool realDrop = cpuThroughputDropPercent is >= 5.0;
         bool lowClock = !cpuIntentionallyCapped && cpuBaseClockPercent is < 92.0;
         bool badCoolHot = effCpu is >= 90
-            && ComputeCoolDownRecoveryRatio(peakCpuTempC ?? effCpu, coolDownDropC, coolDownDurationSeconds) is { } rec
-            && rec < 0.33;
+            && ComputeCoolDownRecoveryRatio(peakCpuTempC ?? effCpu, coolDownDropC, coolDownDurationSeconds, initialTempC) is { } rec
+            && rec < 0.36;
         return severeTemp || realDrop || lowClock || badCoolHot;
     }
 
@@ -3609,13 +3900,19 @@ internal static partial class LaptopCheckupService
     internal static int? CombineCoolingScores(int? cpuScore, int? gpuScore)
         => (cpuScore, gpuScore) switch
         {
-            (int c, int g) => Math.Min(c, g) < 65
-                ? Math.Min(c, g)
-                : (int)Math.Round(0.75 * Math.Min(c, g) + 0.25 * Math.Max(c, g), MidpointRounding.AwayFromZero),
+            (int c, int g) => CombineCoolingScorePair(c, g),
             (int c, null) => c,
             (null, int g) => g,
             _ => null
         };
+
+    private static int CombineCoolingScorePair(int c, int g)
+    {
+        int min = Math.Min(c, g);
+        int max = Math.Max(c, g);
+        double w = Math.Clamp((min - 65.0) / 20.0, 0.0, 1.0) * 0.25;
+        return (int)Math.Round(min + w * (max - min), MidpointRounding.AwayFromZero);
+    }
 
     internal static bool IsHealthyHighPowerThermalCeiling(
         ThermalLoadProfile profile,
@@ -3626,21 +3923,22 @@ internal static partial class LaptopCheckupService
         double? sustainedCpuWatts,
         int? coolDownDropC,
         int coolDownDurationSeconds,
-        bool cpuIntentionallyCapped = false)
+        bool cpuIntentionallyCapped = false,
+        int? initialTempC = null)
     {
         if (profile == ThermalLoadProfile.GpuD3d11)
             return false;
 
         int? effCpu = sustainedCpuTempC ?? peakCpuTempC;
-        if (effCpu is null || effCpu.Value < 95 || effCpu.Value > 102)
+        if (effCpu is null || effCpu.Value < 95 || effCpu.Value > 106)
             return false;
-        if (peakCpuTempC is >= 105)
+        if (peakCpuTempC is >= 109)
             return false;
 
         return !IsCoolingThermalStress(
             peakCpuTempC, sustainedCpuTempC, cpuThroughputDropPercent,
             cpuBaseClockPercent, coolDownDropC, coolDownDurationSeconds,
-            cpuIntentionallyCapped);
+            cpuIntentionallyCapped, initialTempC);
     }
 
     internal static bool IsHealthyHighPowerThermalCeiling(ThermalLoadTestResult tr)
@@ -3653,7 +3951,8 @@ internal static partial class LaptopCheckupService
             tr.SustainedCpuWatts,
             tr.CoolDownDropC,
             tr.CoolDownDurationSeconds,
-            IsCpuIntentionallyCapped(tr.CpuTurboBoostMode, tr.CpuMaxFreqMhz));
+            IsCpuIntentionallyCapped(tr.CpuTurboBoostMode, tr.CpuMaxFreqMhz),
+            tr.InitialCpuTempC);
 
     internal static int ComputeCoolingScore(
         ThermalLoadProfile profile,
@@ -3679,7 +3978,8 @@ internal static partial class LaptopCheckupService
         bool onAcPower = true,
         int gpuClockLimitMhz = 0,
         string? powerModeLabel = null,
-        bool dualFanExpected = true)
+        bool dualFanExpected = true,
+        int? initialTempC = null)
     {
         if (thermalAutoStopped || gpuTdrDetected)
             return 15;
@@ -3690,60 +3990,74 @@ internal static partial class LaptopCheckupService
         else if (fanAsymmetry) score -= 30;
         if (batteryDrainedOnAc) score -= 18;
 
-        // Throughput retention (throttling penalty)
+        // Throughput retention (throttling penalty inside measure phase; warmup excluded)
         double worstDrop = Math.Max(cpuThroughputDropPercent ?? 0.0, gpuThroughputDropPercent ?? 0.0);
         if (worstDrop >= 5.0)
             score -= Math.Min(35.0, (worstDrop - 5.0) * 1.4);
 
-        // Temperature headroom (CPU / GPU) — smooth monotonic curve from 78 °C (zero cliff at 95 °C)
+        // CoolingScore v3 smooth piecewise-linear temperature curves (zero binary jumps)
         bool checkCpu = profile != ThermalLoadProfile.GpuD3d11;
         bool checkGpu = profile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu;
+        bool isComboProfile = profile == ThermalLoadProfile.CpuAndGpu;
+        bool isIntegratedGpu = gpuTargetIsDiscrete == false;
+
         double cpuTempPen = 0.0;
-        if (checkCpu && (sustainedCpuTempC ?? peakCpuTempC) is { } cpuT && cpuT > 78)
-        {
-            bool stressed = IsCoolingThermalStress(
-                peakCpuTempC, sustainedCpuTempC, cpuThroughputDropPercent,
-                cpuBaseClockPercent, coolDownDropC, coolDownDurationSeconds,
-                cpuIntentionallyCapped);
-            cpuTempPen = stressed
-                ? Math.Min(32.0, (cpuT - 78) * 1.45)
-                : Math.Min(22.0, (cpuT - 78) * 0.90);
-        }
+        if (checkCpu && (sustainedCpuTempC ?? peakCpuTempC) is { } cpuT)
+            cpuTempPen = ComputeCpuTempPenaltyV3(cpuT);
+
         double gpuTempPen = 0.0;
-        int gpuCoolBaselineC = gpuTargetIsDiscrete == false ? 84 : 76;
-        if (checkGpu && (avgGpuTempC ?? peakGpuTempC) is { } gpuT && gpuT > gpuCoolBaselineC)
-            gpuTempPen = Math.Min(26.0, (gpuT - gpuCoolBaselineC) * (gpuTargetIsDiscrete == false ? 1.3 : 1.8));
+        if (checkGpu && (avgGpuTempC ?? peakGpuTempC) is { } gpuT)
+            gpuTempPen = ComputeGpuTempPenaltyV3(gpuT, isIntegratedGpu);
         else if (profile == ThermalLoadProfile.GpuD3d11
-                 && gpuTargetIsDiscrete == false
+                 && isIntegratedGpu
                  && !avgGpuTempC.HasValue
                  && !peakGpuTempC.HasValue
-                 && (sustainedCpuTempC ?? peakCpuTempC) is { } socT
-                 && socT > 84)
-            gpuTempPen = Math.Min(26.0, (socT - 84) * 1.3);
+                 && (sustainedCpuTempC ?? peakCpuTempC) is { } socT)
+            gpuTempPen = ComputeGpuTempPenaltyV3(socT, isIntegrated: true);
 
-        if (profile == ThermalLoadProfile.CpuAndGpu && cpuTempPen > 0 && gpuTempPen > 0)
-            score -= Math.Max(cpuTempPen, gpuTempPen) + 0.35 * Math.Min(cpuTempPen, gpuTempPen);
+        if (isComboProfile && cpuTempPen > 0 && gpuTempPen > 0)
+        {
+            // Single-die CPU+iGPU shares one die temperature (avoid double-counting);
+            // dual-chip CPU+dGPU adds a moderate +0.25 shared-loop load weight (capped at 36).
+            score -= isIntegratedGpu
+                ? Math.Max(cpuTempPen, gpuTempPen)
+                : Math.Min(36.0, Math.Max(cpuTempPen, gpuTempPen) + 0.25 * Math.Min(cpuTempPen, gpuTempPen));
+        }
         else
+        {
             score -= cpuTempPen + gpuTempPen;
+        }
 
-        // Power/clock realization (% Base Clock / % VBIOS TGP)
-        if (checkCpu && !cpuIntentionallyCapped && cpuBaseClockPercent is { } basePct && basePct < 95.0)
-            score -= Math.Min(18.0, (95.0 - basePct) * 0.55);
-        bool gpuPowerIntentionallyLimited = !onAcPower || gpuClockLimitMhz > 0 || IsPowerSavingOrSmartPowerMode(powerModeLabel);
+        // Power/clock realization:
+        // In combined CPU+GPU soak, Dynamic Boost / SmartShift legitimately trims CPU clocks and GPU TGP —
+        // skip TGP penalty and only penalize catastrophic CPU clock collapse (< 70% base).
+        if (checkCpu && !cpuIntentionallyCapped && cpuBaseClockPercent is { } basePct)
+        {
+            if (isComboProfile)
+            {
+                if (basePct < 70.0)
+                    score -= Math.Min(18.0, (70.0 - basePct) * 0.6);
+            }
+            else if (basePct < 95.0)
+            {
+                score -= Math.Min(18.0, (95.0 - basePct) * 0.55);
+            }
+        }
+        bool gpuPowerIntentionallyLimited = isComboProfile || !onAcPower || gpuClockLimitMhz > 0 || IsPowerSavingOrSmartPowerMode(powerModeLabel);
         if (checkGpu && ShouldPenalizeGpuTgp(gpuTgpPercent, avgGpuTempC ?? peakGpuTempC, gpuThroughputDropPercent, gpuPowerIntentionallyLimited))
             score -= Math.Min(18.0, (GpuTgpPenaltyThresholdPercent - gpuTgpPercent!.Value) * 0.6);
 
-        // Relative cool-down recovery rate (fraction of heat above 40 °C dropped after load)
+        // Relative cool-down recovery rate (adaptive idle baseline Clamp(initialTempC ?? 45, 38, 55))
         int? coolPeak = profile == ThermalLoadProfile.GpuD3d11
             ? (peakGpuTempC ?? peakCpuTempC)
             : peakCpuTempC;
-        if (ComputeCoolDownRecoveryRatio(coolPeak, coolDownDropC, coolDownDurationSeconds) is { } rec && rec < 0.42)
-            score -= Math.Min(12.0, (0.42 - rec) * 30.0);
+        if (ComputeCoolDownRecoveryRatio(coolPeak, coolDownDropC, coolDownDurationSeconds, initialTempC) is { } rec && rec < 0.36)
+            score -= Math.Min(12.0, (0.36 - rec) * 30.0);
 
         if (vramErrorCount > 0)
             score = Math.Min(score - 25.0, 65.0);
 
-        return Math.Clamp((int)Math.Round(score), 0, 100);
+        return Math.Clamp((int)Math.Round(score, MidpointRounding.AwayFromZero), 0, 100);
     }
 
     internal static int? ComputeCpuScore(double avgMopsPerSec)
@@ -3778,6 +4092,9 @@ internal static partial class LaptopCheckupService
             if (incoming.CompletedFullDuration
                 && !incoming.InterruptedBySuspend
                 && !incoming.ThermalAutoStopped
+                && !HasRunIntegrityWarning(incoming)
+                && !HasRunIntegrityWarning(existing)
+                && AreSlotsCompatibleForSplit(existing, incoming, comparePreset: false)
                 && incoming.CpuSingleScore is > 0)
             {
                 int? compositeCpu = ComputeCompositeCpuScore(incoming.CpuSingleScore, existing.CpuMultiScore);
@@ -3794,13 +4111,17 @@ internal static partial class LaptopCheckupService
             return existing;
         }
 
-        // Preserve Single-Core score from an earlier standalone/Stage-1 SingleCore run when Multi-Core completes next.
+        // Preserve Single-Core score from an earlier standalone/Stage-1 SingleCore run when Multi-Core completes next
+        // strictly if both runs are clean and share identical power/mode/limit conditions.
         if (incoming.LoadProfile != ThermalLoadProfile.SingleCore
             && incoming.CpuSingleScore is null
             && incoming.CpuMultiScore is > 0
             && existing is { CpuSingleScore: > 0 }
             && !existing.InterruptedBySuspend
-            && !existing.ThermalAutoStopped)
+            && !existing.ThermalAutoStopped
+            && !HasRunIntegrityWarning(existing)
+            && !HasRunIntegrityWarning(incoming)
+            && AreSlotsCompatibleForSplit(existing, incoming, comparePreset: false))
         {
             int? compositeCpu = ComputeCompositeCpuScore(existing.CpuSingleScore, incoming.CpuMultiScore);
             int? combo = incoming.LoadProfile == ThermalLoadProfile.CpuAndGpu
@@ -3860,16 +4181,24 @@ internal static partial class LaptopCheckupService
 
         bool changed = false;
         bool detectedOc = false;
+        bool gpuOffsetsVerified = false;
         int ocCore = 0;
         int ocMem = 0;
+        int detectedKnownCap = 0;
+        int? externalCapBaseline = null;
+        int maxLiveClockMhz = 0;
 
         var baseline = snapshots[0];
         ThermalRuntimeAuditSnapshot? gpuBaseline = null;
+        int? gpuClockCapBaseline = null;
 
         for (int i = 0; i < snapshots.Count; i++)
         {
             var cur = snapshots[i];
 
+            if (baseline.OnAcPower.HasValue && cur.OnAcPower.HasValue
+                && baseline.OnAcPower.Value != cur.OnAcPower.Value)
+                changed = true;
             if (baseline.ActivePowerSchemeGuid.HasValue && cur.ActivePowerSchemeGuid.HasValue
                 && baseline.ActivePowerSchemeGuid.Value != cur.ActivePowerSchemeGuid.Value)
                 changed = true;
@@ -3882,12 +4211,52 @@ internal static partial class LaptopCheckupService
             if (baseline.CpuMaxFreqMhz.HasValue && cur.CpuMaxFreqMhz.HasValue
                 && baseline.CpuMaxFreqMhz.Value != cur.CpuMaxFreqMhz.Value)
                 changed = true;
+            if (baseline.CpuEppPercent.HasValue && cur.CpuEppPercent.HasValue
+                && baseline.CpuEppPercent.Value != cur.CpuEppPercent.Value)
+                changed = true;
+            if (!string.IsNullOrWhiteSpace(baseline.IgpuPowerMode) && !string.IsNullOrWhiteSpace(cur.IgpuPowerMode)
+                && !string.Equals(baseline.IgpuPowerMode, cur.IgpuPowerMode, StringComparison.OrdinalIgnoreCase))
+                changed = true;
             if (!string.IsNullOrWhiteSpace(baseline.BiosPowerModeKey) && !string.IsNullOrWhiteSpace(cur.BiosPowerModeKey)
                 && !string.Equals(baseline.BiosPowerModeKey, cur.BiosPowerModeKey, StringComparison.OrdinalIgnoreCase))
                 changed = true;
 
+            if (checkGpuOffsets)
+            {
+                if (cur.LiveGpuClockMhz is > 0)
+                    maxLiveClockMhz = Math.Max(maxLiveClockMhz, cur.LiveGpuClockMhz.Value);
+
+                // Deterministic MagicTray clock cap (0 or explicit MHz; live clock exceeding cap already yields 0).
+                if (cur.GpuClockLimitMhz.HasValue)
+                {
+                    if (cur.GpuClockLimitMhz.Value > 0 && detectedKnownCap == 0)
+                        detectedKnownCap = cur.GpuClockLimitMhz.Value;
+                    if (!gpuClockCapBaseline.HasValue)
+                        gpuClockCapBaseline = cur.GpuClockLimitMhz.Value;
+                    else
+                    {
+                        bool baseHas = gpuClockCapBaseline.Value > 0;
+                        bool curHas = cur.GpuClockLimitMhz.Value > 0;
+                        if (baseHas != curHas || (baseHas && Math.Abs(gpuClockCapBaseline.Value - cur.GpuClockLimitMhz.Value) > 45))
+                            changed = true;
+                    }
+                }
+
+                // Dynamic external NVML ApplicationsClocksSetting hint:
+                // null on a tick merely means GPU was TGP/thermal-bound below the cap (NOT cap removal),
+                // so never flag null <-> cap. Flag if two observed caps differ (>45 MHz) or live clock exceeds the cap (>60 MHz).
+                if (cur.ExternalGpuClockLimitMhz is > 0)
+                {
+                    if (!externalCapBaseline.HasValue)
+                        externalCapBaseline = cur.ExternalGpuClockLimitMhz.Value;
+                    else if (Math.Abs(externalCapBaseline.Value - cur.ExternalGpuClockLimitMhz.Value) > 45)
+                        changed = true;
+                }
+            }
+
             if (checkGpuOffsets && cur.GpuOffsetsAvailable)
             {
+                gpuOffsetsVerified = true;
                 if (cur.GpuCoreOffsetMhz != 0 || cur.GpuMemOffsetMhz != 0)
                 {
                     detectedOc = true;
@@ -3909,7 +4278,11 @@ internal static partial class LaptopCheckupService
             }
         }
 
-        return new ThermalRuntimeAuditOutcome(changed, detectedOc, ocCore, ocMem);
+        int detectedClockCap = externalCapBaseline ?? detectedKnownCap;
+        if (checkGpuOffsets && detectedClockCap > 0 && maxLiveClockMhz > detectedClockCap + 60)
+            changed = true;
+
+        return new ThermalRuntimeAuditOutcome(changed, detectedOc, ocCore, ocMem, gpuOffsetsVerified, detectedClockCap);
     }
 
     internal static bool DetectWarmupThroughputAnomaly(
@@ -3981,8 +4354,12 @@ internal static partial class LaptopCheckupService
         bool gpuAvail = false;
         int coreMhz = 0;
         int memMhz = 0;
+        GpuOverclockController.LiveGpuClockLimitObservation? clockObs = null;
         if (probeNvidiaOffsets)
+        {
             gpuAvail = GpuOverclockController.TryReadLiveOffsetsIfActive(out coreMhz, out memMhz);
+            clockObs = GpuOverclockController.ReadLiveClockLimitStateIfActive();
+        }
 
         return new ThermalRuntimeAuditSnapshot(
             cpu.ActiveSchemeGuid,
@@ -3994,7 +4371,11 @@ internal static partial class LaptopCheckupService
             coreMhz,
             memMhz,
             cpu.PerfEppPercent,
-            FormatIgpuPowerMode(cpu.IgpuPowerMode));
+            FormatIgpuPowerMode(cpu.IgpuPowerMode),
+            OnAcPower: onAc,
+            GpuClockLimitMhz: clockObs?.MagicTrayClockLimitMhz,
+            ExternalGpuClockLimitMhz: clockObs?.ObservedExternalCapMhz,
+            LiveGpuClockMhz: clockObs?.LiveGraphicsClockMhz);
     }
 
     internal static IReadOnlyList<string> DetectPreRunTuningItems(
@@ -4025,12 +4406,9 @@ internal static partial class LaptopCheckupService
 
         if (includeGpu)
         {
-            int effCore = snap.GpuOffsetsAvailable && (snap.GpuCoreOffsetMhz != 0 || snap.GpuMemOffsetMhz != 0)
-                ? snap.GpuCoreOffsetMhz
-                : savedGpuCoreOffsetMhz;
-            int effMem = snap.GpuOffsetsAvailable && (snap.GpuCoreOffsetMhz != 0 || snap.GpuMemOffsetMhz != 0)
-                ? snap.GpuMemOffsetMhz
-                : savedGpuMemOffsetMhz;
+            // When live NVAPI offsets were verified, trust live truth (including 0/0 after external Afterburner reset).
+            int effCore = snap.GpuOffsetsAvailable ? snap.GpuCoreOffsetMhz : savedGpuCoreOffsetMhz;
+            int effMem = snap.GpuOffsetsAvailable ? snap.GpuMemOffsetMhz : savedGpuMemOffsetMhz;
             if (effCore != 0 || effMem != 0)
             {
                 string srcTag = snap.GpuOffsetsAvailable
@@ -4042,11 +4420,14 @@ internal static partial class LaptopCheckupService
                     $"GPU clock offset: core {effCore:+0;-0;0} / mem {effMem:+0;-0;0} MHz{srcTag}",
                     $"GPU 频率偏移：核心 {effCore:+0;-0;0} / 显存 {effMem:+0;-0;0} MHz{srcTag}"));
             }
-            if (savedGpuClockLimitMhz > 0)
+            int effLimit = snap.ExternalGpuClockLimitMhz is > 0
+                ? snap.ExternalGpuClockLimitMhz.Value
+                : (snap.GpuClockLimitMhz.HasValue ? snap.GpuClockLimitMhz.Value : savedGpuClockLimitMhz);
+            if (effLimit > 0)
                 items.Add(L.T(
-                    $"Ограничение частоты GPU: {savedGpuClockLimitMhz} МГц",
-                    $"GPU clock limit: {savedGpuClockLimitMhz} MHz",
-                    $"GPU 频率上限：{savedGpuClockLimitMhz} MHz"));
+                    $"Ограничение частоты GPU: {effLimit} МГц",
+                    $"GPU clock limit: {effLimit} MHz",
+                    $"GPU 频率上限：{effLimit} MHz"));
         }
 
         return items;
@@ -4069,24 +4450,186 @@ internal static partial class LaptopCheckupService
         }
     }
 
+    internal static bool AreSlotsCompatibleForSplit(ThermalLoadTestResult a, ThermalLoadTestResult b, bool comparePreset = true)
+    {
+        if (a.OnAcPower != b.OnAcPower)
+            return false;
+        string aMode = NormalizePowerModeKey(a.PowerModeLabel);
+        string bMode = NormalizePowerModeKey(b.PowerModeLabel);
+        if (!string.Equals(aMode, bMode, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (comparePreset)
+        {
+            string aPreset = ResolveLeaderboardPresetName(a) ?? "Standard";
+            string bPreset = ResolveLeaderboardPresetName(b) ?? "Standard";
+            if (!string.Equals(aPreset, bPreset, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        if (!string.IsNullOrWhiteSpace(a.PowerPlanName) && !string.IsNullOrWhiteSpace(b.PowerPlanName))
+        {
+            string? aPlan = NormalizeCanonicalPowerPlanName(a.PowerPlanName);
+            string? bPlan = NormalizeCanonicalPowerPlanName(b.PowerPlanName);
+            if (!string.Equals(aPlan, bPlan, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        if (a.CpuTurboBoostMode.HasValue && b.CpuTurboBoostMode.HasValue && a.CpuTurboBoostMode.Value != b.CpuTurboBoostMode.Value)
+            return false;
+        if (a.CpuMaxFreqMhz.HasValue && b.CpuMaxFreqMhz.HasValue && a.CpuMaxFreqMhz.Value != b.CpuMaxFreqMhz.Value)
+            return false;
+        if (a.CpuMaxThrottlePercent.HasValue && b.CpuMaxThrottlePercent.HasValue && a.CpuMaxThrottlePercent.Value != b.CpuMaxThrottlePercent.Value)
+            return false;
+        if (a.CpuEppPercent.HasValue && b.CpuEppPercent.HasValue && a.CpuEppPercent.Value != b.CpuEppPercent.Value)
+            return false;
+        if (!string.IsNullOrWhiteSpace(a.IgpuPowerMode) && !string.IsNullOrWhiteSpace(b.IgpuPowerMode)
+            && !string.Equals(a.IgpuPowerMode.Trim(), b.IgpuPowerMode.Trim(), StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        bool bothUseGpu = a.LoadProfile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu
+            && b.LoadProfile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu;
+        if (bothUseGpu)
+        {
+            if (a.GpuTargetIsDiscrete.HasValue && b.GpuTargetIsDiscrete.HasValue
+                && a.GpuTargetIsDiscrete.Value != b.GpuTargetIsDiscrete.Value)
+                return false;
+            bool aHasCap = a.GpuClockLimitMhz > 0;
+            bool bHasCap = b.GpuClockLimitMhz > 0;
+            if (aHasCap != bHasCap || (aHasCap && Math.Abs(a.GpuClockLimitMhz - b.GpuClockLimitMhz) > 45))
+                return false;
+            if (a.GpuOcEnabled != b.GpuOcEnabled
+                || a.GpuCoreOffsetMhz != b.GpuCoreOffsetMhz
+                || a.GpuMemOffsetMhz != b.GpuMemOffsetMhz)
+                return false;
+        }
+
+        return true;
+    }
+
+    internal static string[] CollectCoolingFlags(params ThermalLoadTestResult?[] runs)
+    {
+        var flags = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var r in runs)
+        {
+            if (r is null) continue;
+            if (r.ThermalAutoStopped) flags.Add("thermal_autostop");
+            if (r.GpuDeviceRemovedTdr) flags.Add("gpu_tdr");
+            if (r.FansNotSpinningUnderLoad) flags.Add("fans_stopped");
+            if (r.FanAsymmetryDetected) flags.Add("fan_asymmetry");
+            if (r.BatteryDrainedOnAc) flags.Add("ac_drain");
+            if (r.VramErrorCount > 0) flags.Add("vram_errors");
+        }
+        return [.. flags];
+    }
+
+    internal static string[] NormalizeCoolingFlags(IEnumerable<string>? raw)
+    {
+        if (raw is null) return [];
+        var allowed = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "thermal_autostop", "gpu_tdr", "fans_stopped", "fan_asymmetry", "ac_drain", "vram_errors"
+        };
+        var set = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (string item in raw)
+        {
+            if (!string.IsNullOrWhiteSpace(item) && allowed.Contains(item.Trim()))
+                set.Add(item.Trim());
+        }
+        return [.. set];
+    }
+
+    internal static string FormatCoolingScopeLabel(string? scope) => scope switch
+    {
+        "split" => "CPU → GPU",
+        "combined" => "CPU + GPU",
+        "cpu" => L.T("только CPU", "CPU only", "仅 CPU"),
+        "gpu" => L.T("только GPU", "GPU only", "仅 GPU"),
+        _ => ""
+    };
+
+    internal static string FormatCoolingScopeTooltip(string? scope) => scope switch
+    {
+        "split" => L.T("CPU и GPU проверялись по очереди на полной мощности.", "CPU and GPU tested sequentially at full power.", "CPU 与 GPU 依次满载分别测试。"),
+        "combined" => L.T("Совместная нагрузка CPU и GPU одновременно (общий нагрев и БП).", "Simultaneous CPU + GPU load (shared thermal loop and charger).", "CPU 与 GPU 同步双烤（共同散热与整机供电）。"),
+        "cpu" => L.T("Проверен только процессор — в общий рейтинг охлаждения не идёт.", "CPU tested only — excluded from combined cooling rankings.", "仅测试了处理器 — 不计入综合散热排行。"),
+        "gpu" => L.T("Проверена только видеокарта — в общий рейтинг охлаждения не идёт.", "GPU tested only — excluded from combined cooling rankings.", "仅测试了显卡 — 不计入综合散热排行。"),
+        _ => L.T("Тест одного ядра не проверяет систему охлаждения.", "Single-core test does not evaluate cooling.", "单核测试不评估散热能力。")
+    };
+
+    internal static string FormatCoolingSummaryForReport(CoolingSummaryInfo info)
+    {
+        if (info.Scope == "split" && info.SplitScore.HasValue)
+        {
+            string main = $"{info.SplitScore.Value}/100 (CPU → GPU)";
+            return info.CombinedScore.HasValue
+                ? $"{main} · {info.CombinedScore.Value}/100 (CPU + GPU)"
+                : main;
+        }
+        if (info.Scope == "combined" && info.CombinedScore.HasValue)
+            return $"{info.CombinedScore.Value}/100 (CPU + GPU)";
+        if (info.Scope is "cpu" or "gpu" && info.SplitScore.HasValue)
+            return $"{info.SplitScore.Value}/100 ({FormatCoolingScopeLabel(info.Scope)})";
+        return "";
+    }
+
     /// <summary>
-    /// Единый честный балл охлаждения по состоянию Мастера проверки:
-    /// в 3-этапном Комбо (CPU + GPU) берётся худшее из двух звеньев — min(CPU, GPU),
-    /// точно так же, как в карточке «Охлаждение (детали)» и в «Истории прогонов».
+    /// Единая сводка охлаждения по состоянию Мастера проверки (используется на карточке Шага 4,
+    /// в сводке Шага 5, в HTML/TXT/PNG отчётах и при отправке в онлайн-таблицу):
+    /// - никогда не подменяет раздельный балл CPU → GPU совместным баллом CPU + GPU;
+    /// - проверяет совместимость слотов CPU и GPU перед склейкой в "split";
+    /// - одиночный Single-Core возвращает пустую сводку (не является тестом СО).
+    /// </summary>
+    internal static CoolingSummaryInfo ResolveEffectiveCoolingSummary(LaptopCheckupState state)
+    {
+        var rawCpuSlot = state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Cpu);
+        var rawGpuSlot = state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Gpu);
+        var rawComboSlot = state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.CpuAndGpu);
+
+        static bool HasCooling(ThermalLoadTestResult? r)
+            => r is not null
+               && !r.InterruptedBySuspend
+               && !r.GpuFallbackUnavailable
+               && r.LoadProfile != ThermalLoadProfile.SingleCore
+               && r.CoolingScore.HasValue;
+
+        var cpuSlot = HasCooling(rawCpuSlot) ? rawCpuSlot : null;
+        var gpuSlot = HasCooling(rawGpuSlot) ? rawGpuSlot : null;
+        var comboSlot = HasCooling(rawComboSlot) ? rawComboSlot : null;
+        var fallback = HasCooling(state.ThermalResult) ? state.ThermalResult : null;
+
+        cpuSlot ??= fallback is { LoadProfile: ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light } ? fallback : null;
+        gpuSlot ??= fallback is { LoadProfile: ThermalLoadProfile.GpuD3d11 } ? fallback : null;
+        comboSlot ??= fallback is { LoadProfile: ThermalLoadProfile.CpuAndGpu } ? fallback : null;
+
+        if (cpuSlot is not null && gpuSlot is not null && AreSlotsCompatibleForSplit(cpuSlot, gpuSlot))
+        {
+            int? split = CombineCoolingScores(cpuSlot.CoolingScore, gpuSlot.CoolingScore);
+            int? combined = comboSlot is not null
+                && AreSlotsCompatibleForSplit(cpuSlot, comboSlot)
+                && AreSlotsCompatibleForSplit(gpuSlot, comboSlot)
+                ? comboSlot.CoolingScore
+                : null;
+            return new CoolingSummaryInfo(split, combined, "split", IsPartialSingleChip: false);
+        }
+
+        // Incompatible CPU & GPU slots (e.g. AC vs Battery or Smart vs Performance): fall back to latest run.
+        var latest = fallback ?? comboSlot ?? gpuSlot ?? cpuSlot;
+        if (latest is null)
+            return new CoolingSummaryInfo(null, null, null, IsPartialSingleChip: false);
+
+        return latest.LoadProfile switch
+        {
+            ThermalLoadProfile.CpuAndGpu => new CoolingSummaryInfo(null, latest.CoolingScore, "combined", IsPartialSingleChip: false),
+            ThermalLoadProfile.GpuD3d11 => new CoolingSummaryInfo(latest.CoolingScore, null, "gpu", IsPartialSingleChip: true),
+            ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light => new CoolingSummaryInfo(latest.CoolingScore, null, "cpu", IsPartialSingleChip: true),
+            _ => new CoolingSummaryInfo(null, null, null, IsPartialSingleChip: false)
+        };
+    }
+
+    /// <summary>
+    /// Основной честный балл охлаждения по состоянию Мастера проверки (CPU → GPU приоритетнее,
+    /// без подмены на CPU + GPU).
     /// </summary>
     internal static int? ResolveEffectiveCoolingScore(LaptopCheckupState state)
-    {
-        if (state.ThermalSlotResults.TryGetValue(ThermalBaselineSlot.CpuAndGpu, out var comboSlot)
-            && comboSlot.CoolingScore is { } comboCs)
-        {
-            return comboCs;
-        }
-        var cpuSlot = state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Cpu);
-        var gpuSlot = state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Gpu);
-        if (cpuSlot?.CoolingScore is { } cCs && gpuSlot?.CoolingScore is { } gCs)
-            return CombineCoolingScores(cCs, gCs);
-        return state.ThermalResult?.CoolingScore ?? gpuSlot?.CoolingScore ?? cpuSlot?.CoolingScore;
-    }
+        => ResolveEffectiveCoolingSummary(state).PrimaryScore;
 
     internal static bool IsCriticalThermalFailure(ThermalLoadTestResult? tr)
         => tr is not null
@@ -4326,6 +4869,25 @@ internal static partial class LaptopCheckupService
         return null;
     }
 
+    internal static async Task<(int? CpuTempC, int? GpuTempC)> CapturePreLoadIdleTempsAsync(
+        GpuStressTarget? preferredGpuTarget = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            await TryRefreshEcSensorsForCheckupAsync(ct).ConfigureAwait(false);
+            var (pt, _) = await Task.Run(() => TryReadLiveThermalSampleNoDgpuWake(
+                0, false, 0,
+                capturePassiveGpuTemp: true,
+                gpuTargetForIdle: preferredGpuTarget)).ConfigureAwait(false);
+            return (pt.CpuTempC, pt.GpuTempC);
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
+
     internal static async Task<ThermalLoadTestResult> RunCoolingStressTestAsync(
         ThermalLoadProfile profile,
         int loadDurationSeconds,
@@ -4341,7 +4903,9 @@ internal static partial class LaptopCheckupService
         string? systemProfileName = null,
         ThermalSuspendInterruptGuard? externalSuspendGuard = null,
         bool overheatAutoStopEnabled = DefaultOverheatAutoStopEnabled,
-        bool includeSingleCorePhase = true)
+        bool includeSingleCorePhase = true,
+        int? sessionIdleCpuTempC = null,
+        int? sessionIdleGpuTempC = null)
     {
         using var benchmarkGuard = BenchmarkGuard.Acquire();
         warmupSeconds = Math.Clamp(warmupSeconds, 0, 180);
@@ -4361,9 +4925,17 @@ internal static partial class LaptopCheckupService
         double gpuWorkUnitsPerSec = 0.0;
 
         DiagnosticsService.WarmCpuLoadBaseline();
-        TriggerBackgroundEcPollIfIdle();
+        // Refresh EC / WMI sensors BEFORE starting load threads so t = 0 reflects true idle temps
+        // and both ActiveBiosPowerModeCode and PowerModeLabel reflect the mode at run start (never post-cooldown).
+        // CRITICAL: keep .ConfigureAwait(true) so WinForms SynchronizationContext stays intact for onPhaseSample UI callbacks!
+        await TryRefreshEcSensorsForCheckupAsync(effectiveToken).ConfigureAwait(true);
+        int? startBiosPowerModeRawCode = HardwareSettings.ActiveBiosPowerModeCode;
+        string startPowerModeKey = CaptureCurrentPowerModeKey();
 
-        var (initialPt, initialBatTemp) = await Task.Run(() => TryReadLiveThermalSampleNoDgpuWake(0, false, 0)).ConfigureAwait(false);
+        var (initialPt, initialBatTemp) = await Task.Run(() => TryReadLiveThermalSampleNoDgpuWake(
+            0, false, 0,
+            capturePassiveGpuTemp: runGpu,
+            gpuTargetForIdle: runGpu ? gpuTarget : null)).ConfigureAwait(true);
         initialPt = initialPt with { IsWarmup = warmupSeconds > 0 };
         var samples = new List<ThermalSamplePoint>(warmupSeconds + loadDurationSeconds + coolDownSeconds + 2) { initialPt };
 
@@ -4371,6 +4943,10 @@ internal static partial class LaptopCheckupService
         int batStart = (int)Math.Round(Math.Clamp(SystemInformation.PowerStatus.BatteryLifePercent, 0f, 1f) * 100f);
         int? batStartMwh = onAcStart ? null : DiagnosticsService.ReadBatteryRemainingMwh();
         string? runDisplayOutput = GpuController.QueryActiveDisplayOutputSummary();
+        // Capture t = 0 baseline audit snapshot BEFORE starting load threads (probeNvidiaOffsets: false -> never wakes D3cold)
+        // so switching BIOS mode (Fn+P), AC, Turbo Boost, or power plan during the first second is always caught.
+        var initialAuditSnap = await Task.Run(() =>
+            CaptureRuntimeAuditSnapshot(onAcStart, probeNvidiaOffsets: false) with { BiosPowerModeKey = startPowerModeKey }).ConfigureAwait(true);
 
         using var workersCts = CancellationTokenSource.CreateLinkedTokenSource(effectiveToken);
         var workerToken = workersCts.Token;
@@ -4476,7 +5052,7 @@ internal static partial class LaptopCheckupService
         string? gpuTdrReason = null;
         bool gpuFallbackUnavailable = false;
         string? gpuFallbackReason = null;
-        var auditSnapshots = new List<ThermalRuntimeAuditSnapshot>(16);
+        var auditSnapshots = new List<ThermalRuntimeAuditSnapshot>(16) { initialAuditSnap };
         long lastAuditMs = -6000;
         const long AuditIntervalMs = 6000;
 
@@ -4843,6 +5419,7 @@ internal static partial class LaptopCheckupService
                 bool trackIgpuCoolDown = runGpu && gpuTarget == GpuStressTarget.Integrated && !gpuFallbackUnavailable;
                 var coolSw = Stopwatch.StartNew();
                 long coolLastEcMs = 0;
+                long coolLastAuditMs = 0;
                 try
                 {
                     while (coolSw.Elapsed.TotalSeconds < coolDownSeconds && !effectiveToken.IsCancellationRequested)
@@ -4853,6 +5430,15 @@ internal static partial class LaptopCheckupService
                         {
                             coolLastEcMs = nowMs;
                             TriggerBackgroundEcPollIfIdle();
+                        }
+                        // Audit power/BIOS/CPU settings during cool-down too so Fn+P / mode switches
+                        // cannot artificially inflate cool-down recovery drop.
+                        if (nowMs - coolLastAuditMs >= AuditIntervalMs)
+                        {
+                            coolLastAuditMs = nowMs;
+                            bool onAcCoolAudit = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+                            var coolAuditSnap = await Task.Run(() => CaptureRuntimeAuditSnapshot(onAcCoolAudit, probeNvidiaOffsets: false)).ConfigureAwait(true);
+                            auditSnapshots.Add(coolAuditSnap);
                         }
 
                         double elapsedSec = loadElapsed + coolSw.Elapsed.TotalSeconds;
@@ -4879,6 +5465,12 @@ internal static partial class LaptopCheckupService
                         onSample?.Invoke(pt, pct, true);
                         onPhaseSample?.Invoke(pt, pct, ThermalTestPhase.CoolDown);
                     }
+                    if (!effectiveToken.IsCancellationRequested && !activeGuard.WasSuspended)
+                    {
+                        bool onAcPostCool = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+                        var postCoolAudit = await Task.Run(() => CaptureRuntimeAuditSnapshot(onAcPostCool, probeNvidiaOffsets: false)).ConfigureAwait(true);
+                        auditSnapshots.Add(postCoolAudit);
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -4902,7 +5494,7 @@ internal static partial class LaptopCheckupService
         bool onAcEnd = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
         int? batEndMwh = (!onAcStart || !onAcEnd) ? DiagnosticsService.ReadBatteryRemainingMwh() : null;
         int? batFullMwh = ExtendedTools.BatteryHealthReader.Read()?.FullMwh;
-        string powerModeKey = CaptureCurrentPowerModeKey();
+        string powerModeKey = !string.IsNullOrWhiteSpace(startPowerModeKey) ? startPowerModeKey : CaptureCurrentPowerModeKey();
         string? resolvedProfileName = systemProfileName ?? SystemProfileService.ActiveProfileFullName;
         var auditOutcome = EvaluateRuntimeAuditSnapshots(auditSnapshots, checkGpuOffsets: runGpu && gpuTarget == GpuStressTarget.Discrete);
         var auditRef = auditSnapshots.Count > 0 ? auditSnapshots[0] : CaptureRuntimeAuditSnapshot(onAcStart, probeNvidiaOffsets: false);
@@ -4911,9 +5503,21 @@ internal static partial class LaptopCheckupService
             ? (gpuTarget == GpuStressTarget.Discrete ? (regDgpuDrv ?? regIgpuDrv) : (regIgpuDrv ?? regDgpuDrv))
             : null;
         string? resolvedPowerPlan = ResolvePowerPlanName(auditRef.ActivePowerSchemeGuid);
-        bool mergedOcEnabled = gpuOcEnabled || auditOutcome.DetectedGpuOc;
-        int mergedCoreOffset = auditOutcome.DetectedGpuOc ? auditOutcome.DetectedGpuCoreOffsetMhz : gpuCoreOffsetMhz;
-        int mergedMemOffset = auditOutcome.DetectedGpuOc ? auditOutcome.DetectedGpuMemOffsetMhz : gpuMemOffsetMhz;
+        // When live NVAPI offsets were actually queried during the run, trust live truth over stale MagicTray cache
+        // (e.g. user reset OC to 0/0 in Afterburner before starting the test).
+        bool mergedOcEnabled = auditOutcome.GpuOffsetsVerified
+            ? auditOutcome.DetectedGpuOc
+            : (gpuOcEnabled || auditOutcome.DetectedGpuOc);
+        int mergedCoreOffset = auditOutcome.GpuOffsetsVerified
+            ? auditOutcome.DetectedGpuCoreOffsetMhz
+            : (auditOutcome.DetectedGpuOc ? auditOutcome.DetectedGpuCoreOffsetMhz : gpuCoreOffsetMhz);
+        int mergedMemOffset = auditOutcome.GpuOffsetsVerified
+            ? auditOutcome.DetectedGpuMemOffsetMhz
+            : (auditOutcome.DetectedGpuOc ? auditOutcome.DetectedGpuMemOffsetMhz : gpuMemOffsetMhz);
+        bool hadLiveGpuClockAudit = auditSnapshots.Any(s => s.GpuClockLimitMhz.HasValue || s.ExternalGpuClockLimitMhz.HasValue);
+        int effectiveGpuClockCap = hadLiveGpuClockAudit
+            ? auditOutcome.DetectedGpuClockLimitMhz
+            : GpuOverclockController.LastKnownClockLimitMhz;
 
         bool actualGpuIsDiscrete = runGpu && ResolveActualGpuTargetIsDiscrete(gpuTarget, gpuAdapterName);
         var analyzed = AnalyzeCoolingSamples(
@@ -4947,12 +5551,15 @@ internal static partial class LaptopCheckupService
             gpuRenderHeight: gpuRenderHeight,
             interruptedBySuspend: interruptedBySuspend,
             gpuTdrReason: gpuTdrReason,
-            settingsChangedDuringTest: auditOutcome.SettingsChangedDuringTest,
+            settingsChangedDuringTest: auditOutcome.SettingsChangedDuringTest || (onAcStart != onAcEnd),
             cpuTurboBoostMode: auditRef.CpuBoostMode,
             cpuMaxFreqMhz: auditRef.CpuMaxFreqMhz,
-            gpuClockLimitMhz: actualGpuIsDiscrete ? GpuOverclockController.LastKnownClockLimitMhz : 0,
+            gpuClockLimitMhz: actualGpuIsDiscrete ? effectiveGpuClockCap : 0,
             powerModeLabel: powerModeKey,
-            dualFanExpected: GpuController.HasDiscreteGpu());
+            dualFanExpected: GpuController.HasDiscreteGpu(),
+            sessionIdleCpuTempC: sessionIdleCpuTempC,
+            sessionIdleGpuTempC: sessionIdleGpuTempC,
+            startBiosPowerModeRawCode: startBiosPowerModeRawCode);
 
         double totalElapsedSec = loadElapsed + (runCoolDown ? coolDownSeconds : 0);
         var (dropPct, dropWh) = ComputeBatteryRunDrop(
@@ -5021,7 +5628,10 @@ internal static partial class LaptopCheckupService
         int? cpuMaxFreqMhz = null,
         int gpuClockLimitMhz = 0,
         string? powerModeLabel = null,
-        bool dualFanExpected = true)
+        bool dualFanExpected = true,
+        int? sessionIdleCpuTempC = null,
+        int? sessionIdleGpuTempC = null,
+        int? startBiosPowerModeRawCode = null)
     {
         // Strictly exclude warm-up samples from final metrics, scores, and baseline comparisons.
         // Separate Single-Core phase so it never skews Multi-Core throttling drop or peak thermal metrics.
@@ -5030,8 +5640,15 @@ internal static partial class LaptopCheckupService
         var loadSamples = multiCoreSamples.Count > 0 ? multiCoreSamples : samples.Where(s => !s.IsWarmup && !s.IsCoolDown).ToList();
         var coolSamples = samples.Where(s => s.IsCoolDown).ToList();
 
-        int? initialCpu = samples.FirstOrDefault(s => s.CpuTempC.HasValue)?.CpuTempC;
-        int? initialGpu = samples.FirstOrDefault(s => s.GpuTempC.HasValue)?.GpuTempC;
+        // Honest pre-load t = 0 idle reading (never fall back to heated mid-run samples).
+        int? firstZeroCpu = samples.Count > 0 && samples[0].ElapsedSeconds <= 0.5 ? samples[0].CpuTempC : null;
+        int? firstZeroGpu = samples.Count > 0 && samples[0].ElapsedSeconds <= 0.5 ? samples[0].GpuTempC : null;
+        int? initialCpu = sessionIdleCpuTempC
+            ?? firstZeroCpu
+            ?? samples.FirstOrDefault(s => s.ElapsedSeconds <= 1.5 && s.CpuTempC.HasValue)?.CpuTempC;
+        int? initialGpu = sessionIdleGpuTempC
+            ?? firstZeroGpu
+            ?? samples.FirstOrDefault(s => s.ElapsedSeconds <= 1.5 && s.GpuTempC.HasValue)?.GpuTempC;
         int? idleCpu = initialCpu;
         var loadTemps = loadSamples.Where(s => s.CpuTempC.HasValue).Select(s => s.CpuTempC!.Value).ToList();
         int? peakCpu = loadTemps.Count > 0 ? loadTemps.Max() : idleCpu;
@@ -5177,28 +5794,35 @@ internal static partial class LaptopCheckupService
             ? Math.Max(1, (int)Math.Round(coolSamples[^1].ElapsedSeconds - (loadSamples.Count > 0 ? loadSamples[^1].ElapsedSeconds : 0)))
             : targetCoolDownSec;
 
+        var measureStats = ComputeMeasurePhaseStats(samples);
+        int? effectiveGpuMedian = measureStats.GpuTempC?.Median ?? avgGpuTemp;
+        int? coolInitForStage = profile == ThermalLoadProfile.GpuD3d11
+            ? (initialGpu ?? initialCpu)
+            : initialCpu;
+
         double? baseClkPct = profile == ThermalLoadProfile.GpuD3d11
             ? null
             : ComputeBaseClockPercent(sustainedGhz, cpuBaseClockGhz);
         bool healthyHighPowerCpuCeiling = IsHealthyHighPowerThermalCeiling(
-            profile, peakCpu, sustainedCpu, throughputDrop, baseClkPct, sustainedWatts, coolDownDrop, coolDur);
+            profile, peakCpu, sustainedCpu, throughputDrop, baseClkPct, sustainedWatts, coolDownDrop, coolDur,
+            IsCpuIntentionallyCapped(cpuTurboBoostMode, cpuMaxFreqMhz), initialCpu);
         // Single-Core is a brief 1-core turbo boost (4.5-5.5 GHz on 1 P-core where 95-100 C is normal OEM boost behavior):
         // only flag thermal throttling on SingleCore when hitting critical >=103 C or real throughput drop >=15%.
         bool cpuThermalThrottle = profile == ThermalLoadProfile.SingleCore
             ? (peakCpu is >= 103 || throughputDrop is >= 15.0)
-            : (sustainedCpu is >= 103
-               || peakCpu is >= 105
+            : (sustainedCpu is >= 107
+               || peakCpu is >= 109
                || (sustainedCpu is >= 95 && !healthyHighPowerCpuCeiling)
                || (peakCpu is >= 95 && throughputDrop is >= 12.0)
                || (sustainedCpu is >= 92 && throughputDrop is >= 12.0));
         bool isIntegratedGpu = gpuTargetIsDiscrete == false;
         bool gpuThermalThrottle = isIntegratedGpu
-            ? (avgGpuTemp is >= 95 || peakGpu is >= 100 || gpuDrop is >= 15.0)
-            : (avgGpuTemp is >= 87 || peakGpu is >= 92 || gpuDrop is >= 20.0);
+            ? (effectiveGpuMedian is >= 98 || peakGpu is >= 102 || (effectiveGpuMedian is >= 96 && gpuDrop is >= 10.0) || gpuDrop is >= 15.0)
+            : (effectiveGpuMedian is >= 87 || peakGpu is >= 92 || gpuDrop is >= 20.0);
         int? coolPeakForVerdict = profile == ThermalLoadProfile.GpuD3d11
             ? (peakGpu ?? peakCpu)
             : peakCpu;
-        bool coolDownOkForExcellent = ComputeCoolDownRecoveryRatio(coolPeakForVerdict, coolDownDrop, coolDur) is null or >= 0.42;
+        bool coolDownOkForExcellent = ComputeCoolDownRecoveryRatio(coolPeakForVerdict, coolDownDrop, coolDur, coolInitForStage) is null or >= 0.36;
 
         var verdict = CoolingVerdict.Unknown;
         if (interruptedBySuspend)
@@ -5254,13 +5878,15 @@ internal static partial class LaptopCheckupService
             throughputDrop, gpuDrop, baseClkPct, tgpPct,
             coolDownDrop, coolDur, drainedOnAc, thermalAutoStopped,
             fanAsymmetry, fansNotSpinning, gpuDeviceRemovedTdr, vramErrorCount,
-            avgGpuTempC: avgGpuTemp,
+            avgGpuTempC: effectiveGpuMedian,
             gpuTargetIsDiscrete: gpuTargetIsDiscrete,
             cpuIntentionallyCapped: IsCpuIntentionallyCapped(cpuTurboBoostMode, cpuMaxFreqMhz),
             sustainedCpuWatts: sustainedWatts,
             onAcPower: onAcEnd,
             gpuClockLimitMhz: gpuClockLimitMhz,
-            powerModeLabel: powerModeLabel);
+            powerModeLabel: powerModeLabel,
+            dualFanExpected: dualFanExpected,
+            initialTempC: coolInitForStage);
         int? finalCoolingScore = (interruptedBySuspend || profile == ThermalLoadProfile.SingleCore) ? null : coolingScore;
         if (interruptedBySuspend)
         {
@@ -5280,12 +5906,41 @@ internal static partial class LaptopCheckupService
                 batRecalSuspected = true;
         }
 
-        var measureStats = ComputeMeasurePhaseStats(samples);
-
         var warmOnlySamples = samples.Where(s => s.IsWarmup).ToList();
         int measuredWarmupSec = warmOnlySamples.Count >= 2
             ? Math.Max(1, (int)Math.Round(warmOnlySamples[^1].ElapsedSeconds - warmOnlySamples[0].ElapsedSeconds + 1.0))
             : (warmOnlySamples.Count == 1 ? Math.Max(warmupSeconds, 1) : warmupSeconds);
+
+        // Observation-only warm-up drop telemetry (strictly excluded from CoolingScore per Rule 16.9).
+        static double? ComputeSeriesWarmupDrop(List<double> series)
+        {
+            if (series.Count < 4) return null;
+            int slice = Math.Max(1, series.Count / 4);
+            double early = series.Skip(1).Take(slice).DefaultIfEmpty(0).Average();
+            double late = series.TakeLast(slice).Average();
+            if (early <= 0.01) return null;
+            return Math.Round(Math.Clamp((early - late) / early * 100.0, 0.0, 100.0), 1, MidpointRounding.AwayFromZero);
+        }
+
+        double? cpuWarmupDropPct = null;
+        if (profile != ThermalLoadProfile.GpuD3d11 && profile != ThermalLoadProfile.SingleCore && warmOnlySamples.Count >= 4)
+        {
+            var warmCpuMops = warmOnlySamples.Where(s => s.InstantMopsPerSec > 0.01).Select(s => s.InstantMopsPerSec).ToList();
+            var warmCpuGhz = warmOnlySamples.Where(s => s.CpuGhz is > 0.1).Select(s => s.CpuGhz!.Value).ToList();
+            cpuWarmupDropPct = warmCpuMops.Count >= 4
+                ? ComputeSeriesWarmupDrop(warmCpuMops)
+                : ComputeSeriesWarmupDrop(warmCpuGhz);
+        }
+        double? gpuWarmupDropPct = null;
+        if (profile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu && warmOnlySamples.Count >= 4)
+        {
+            var warmGpuWu = warmOnlySamples.Where(s => s.GpuWorkUnitsPerSec > 0.1).Select(s => s.GpuWorkUnitsPerSec).ToList();
+            var warmGpuMhz = warmOnlySamples.Where(s => s.GpuClockMhz is > 50).Select(s => (double)s.GpuClockMhz!.Value).ToList();
+            var warmGpuFps = warmOnlySamples.Where(s => s.GpuFps > 0.1).Select(s => s.GpuFps).ToList();
+            gpuWarmupDropPct = warmGpuWu.Count >= 4
+                ? ComputeSeriesWarmupDrop(warmGpuWu)
+                : (warmGpuMhz.Count >= 4 ? ComputeSeriesWarmupDrop(warmGpuMhz) : ComputeSeriesWarmupDrop(warmGpuFps));
+        }
 
         return new ThermalLoadTestResult(
             DurationSeconds: loadDur,
@@ -5320,7 +5975,7 @@ internal static partial class LaptopCheckupService
             PeakGpuTempC: peakGpu,
             AvgGpuFps: avgGpuFps,
             GpuThroughputDropPercent: gpuDrop,
-            GpuAdapterName: string.IsNullOrWhiteSpace(gpuAdapterName) ? null : SanitizeReportText(gpuAdapterName),
+            GpuAdapterName: string.IsNullOrWhiteSpace(gpuAdapterName) ? null : SanitizeHardwareIdentity(gpuAdapterName),
             GpuDeviceRemovedTdr: gpuDeviceRemovedTdr,
             GpuFallbackUnavailable: gpuFallbackUnavailable,
             GpuFallbackReason: string.IsNullOrWhiteSpace(gpuFallbackReason) ? null : SanitizeReportText(gpuFallbackReason),
@@ -5364,7 +6019,10 @@ internal static partial class LaptopCheckupService
             PeakGpuClockMhz: measureStats.GpuClockMhz?.Max,
             MeasureStats: measureStats,
             GpuClockLimitMhz: Math.Max(0, gpuClockLimitMhz),
-            GpuPackageWatts: gpuPackageWatts);
+            GpuPackageWatts: gpuPackageWatts,
+            CpuWarmupDropPercent: cpuWarmupDropPct,
+            GpuWarmupDropPercent: gpuWarmupDropPct,
+            StartBiosPowerModeRawCode: startBiosPowerModeRawCode);
     }
 
     internal static string FormatWifiLinkQuality(WifiLinkQualityInfo? info)
@@ -6228,7 +6886,7 @@ internal static partial class LaptopCheckupService
             return "Ultimate Performance";
         if (s is "power efficiency" or "best power efficiency" or "bestpowerefficiency")
             return "Power Efficiency";
-        if (s is "power saver" or "экономия энергии" or "节能")
+        if (s is "power saver" or "powersave" or "powersaver" or "экономия энергии" or "节能")
             return "Power Saver";
         if (s is "balanced" or "сбалансированный" or "сбалансированная" or "平衡")
             return "Balanced";
@@ -6416,6 +7074,38 @@ internal static partial class LaptopCheckupService
         }
     }
 
+    private static readonly JsonSerializerOptions HistoryIntegrityJsonOptions = new()
+    {
+        WriteIndented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    /// <summary>
+    /// Вычисляет HMAC-SHA256 по ВСЕМУ сериализованному содержимому записи истории (кроме локальной заметки Note и самой подписи),
+    /// чтобы ручная правка любого поля телеметрии, частот, ватт, лимитов или паспорта в benchmark_history.json немедленно снимала верификацию.
+    /// </summary>
+    internal static string? ComputeHistoryEntryIntegritySig(BenchmarkHistoryEntry e, string? hmacKeyOverride = null)
+    {
+        string? key = string.IsNullOrWhiteSpace(hmacKeyOverride) ? GetEmbeddedLeaderboardHmacKey() : hmacKeyOverride;
+        if (string.IsNullOrWhiteSpace(key))
+            return null;
+        string canonical = JsonSerializer.Serialize(e with { Note = null, IntegritySig = null }, HistoryIntegrityJsonOptions);
+        using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(key));
+        return Convert.ToHexStringLower(hmac.ComputeHash(Encoding.UTF8.GetBytes(canonical)));
+    }
+
+    internal static bool VerifyHistoryEntryIntegritySig(BenchmarkHistoryEntry e, string? hmacKeyOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(e.IntegritySig))
+            return false;
+        string? expected = ComputeHistoryEntryIntegritySig(e, hmacKeyOverride);
+        if (string.IsNullOrWhiteSpace(expected))
+            return false;
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(e.IntegritySig.Trim().ToLowerInvariant()),
+            Encoding.ASCII.GetBytes(expected));
+    }
+
     internal static BenchmarkHistoryEntry CreateHistoryEntryFromResult(
         ThermalLoadTestResult tr,
         string modelHint,
@@ -6431,10 +7121,10 @@ internal static partial class LaptopCheckupService
             (null, int f2) => f2,
             _ => null
         };
-        return new(
+        var rawEntry = new BenchmarkHistoryEntry(
             Id: Guid.NewGuid().ToString("N")[..12],
             CapturedAtUtc: DateTime.UtcNow,
-            ModelHint: SanitizeReportText(modelHint),
+            ModelHint: SanitizeHardwareIdentity(modelHint),
             Slot: ResolveBaselineSlot(tr.LoadProfile),
             LoadProfile: tr.LoadProfile,
             IsDiscreteGpu: tr.GpuTargetIsDiscrete == true,
@@ -6478,14 +7168,14 @@ internal static partial class LaptopCheckupService
             CpuStabilityPercent: isCpuStage && tr.LoadProfile != ThermalLoadProfile.SingleCore ? ComputeStabilityPercent(tr.ThroughputDropPercent) : null,
             GpuStabilityPercent: isGpuStage ? ComputeStabilityPercent(tr.GpuThroughputDropPercent) : null,
             FanMaxRpm: maxFan,
-            CpuName: snapshot is not null ? SanitizeReportText(snapshot.CpuName) : null,
-            GpuAdapterName: !string.IsNullOrWhiteSpace(tr.GpuAdapterName) ? SanitizeReportText(tr.GpuAdapterName) : null,
+            CpuName: snapshot is not null ? SanitizeHardwareIdentity(snapshot.CpuName) : null,
+            GpuAdapterName: !string.IsNullOrWhiteSpace(tr.GpuAdapterName) ? SanitizeHardwareIdentity(tr.GpuAdapterName) : null,
             RamSummary: snapshot is not null ? SanitizeReportText(snapshot.RamSummary) : null,
             GpuSharedVramMb: isGpuStage ? tr.GpuSharedVramMb : 0,
             InitialCpuTempC: tr.InitialCpuTempC,
             InitialGpuTempC: tr.InitialGpuTempC,
             GpuPowerLimitWatts: isGpuStage ? tr.GpuPowerLimitWatts : null,
-            SystemFamily: snapshot is not null ? NormalizeSmbiosLabel(SanitizeReportText(snapshot.SystemFamily)) : null,
+            SystemFamily: snapshot is not null ? NormalizeSmbiosLabel(snapshot.SystemFamily) : null,
             PowerPlanName: tr.PowerPlanName ?? snapshot?.PowerPlanName,
             GpuDriverVersion: tr.GpuDriverVersion,
             ChargerPowerNote: tr.ChargerPowerNote ?? snapshot?.ChargerPowerNote,
@@ -6497,7 +7187,32 @@ internal static partial class LaptopCheckupService
             GpuPackageWatts: isGpuStage && tr.GpuTargetIsDiscrete == false ? tr.GpuPackageWatts : null,
             OnboardDgpu: ResolveOnboardDgpuInfo(isGpuStage && tr.GpuTargetIsDiscrete == true, snapshot).Name,
             OnboardDgpuState: ResolveOnboardDgpuInfo(isGpuStage && tr.GpuTargetIsDiscrete == true, snapshot).State,
-            IgpuPowerMode: tr.IgpuPowerMode ?? snapshot?.IgpuPowerMode);
+            IgpuPowerMode: tr.IgpuPowerMode ?? snapshot?.IgpuPowerMode,
+            CoolingScope: tr.LoadProfile switch
+            {
+                ThermalLoadProfile.CpuAndGpu => tr.CoolingScore.HasValue ? "combined" : null,
+                ThermalLoadProfile.GpuD3d11 => tr.CoolingScore.HasValue ? "gpu" : null,
+                ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light => tr.CoolingScore.HasValue ? "cpu" : null,
+                _ => null
+            },
+            CombinedCoolingScore: tr.LoadProfile == ThermalLoadProfile.CpuAndGpu ? tr.CoolingScore : null,
+            CoolDownCpuC: tr.LoadProfile is ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light ? tr.CoolDownDropC : null,
+            CoolDownGpuC: tr.LoadProfile == ThermalLoadProfile.GpuD3d11 ? tr.CoolDownDropC : null,
+            Fan1MaxRpm: tr.Fan1MaxRpm,
+            Fan2MaxRpm: tr.Fan2MaxRpm,
+            FanPwmMaxPct: tr.FanPwmMaxPercent,
+            CpuBaseGhz: isCpuStage && tr.CpuBaseClockGhz is > 0.1 ? Math.Round(tr.CpuBaseClockGhz.Value, 2, MidpointRounding.AwayFromZero) : null,
+            CpuWarmupDropPct: isCpuStage && tr.LoadProfile != ThermalLoadProfile.SingleCore ? tr.CpuWarmupDropPercent : null,
+            GpuWarmupDropPct: isGpuStage ? tr.GpuWarmupDropPercent : null,
+            CoolingFlags: CollectCoolingFlags(tr),
+            ComboCpuMedianC: tr.LoadProfile == ThermalLoadProfile.CpuAndGpu ? (tr.MeasureStats?.CpuTempC?.Median ?? tr.SustainedCpuTempC) : null,
+            ComboGpuMedianC: tr.LoadProfile == ThermalLoadProfile.CpuAndGpu ? (tr.MeasureStats?.GpuTempC?.Median ?? tr.AvgGpuTempC) : null,
+            ComboCpuAvgW: tr.LoadProfile == ThermalLoadProfile.CpuAndGpu && tr.SustainedCpuWatts is > 0.1 ? Math.Round(tr.SustainedCpuWatts.Value, 1, MidpointRounding.AwayFromZero) : null,
+            ComboGpuAvgW: tr.LoadProfile == ThermalLoadProfile.CpuAndGpu && tr.AvgGpuWatts is > 0.1 ? Math.Round(tr.AvgGpuWatts.Value, 1, MidpointRounding.AwayFromZero) : null,
+            ComboStabilityPct: tr.LoadProfile == ThermalLoadProfile.CpuAndGpu ? ComputeStabilityPercent(Math.Max(tr.ThroughputDropPercent ?? 0.0, tr.GpuThroughputDropPercent ?? 0.0)) : null,
+            ComboCoolDownC: tr.LoadProfile == ThermalLoadProfile.CpuAndGpu ? tr.CoolDownDropC : null,
+            AppVersion: GetAppVersionThreePart());
+        return rawEntry with { IntegritySig = ComputeHistoryEntryIntegritySig(rawEntry) };
     }
 
     internal static BenchmarkHistoryEntry CreateComboHistoryEntry(
@@ -6505,7 +7220,8 @@ internal static partial class LaptopCheckupService
         ThermalLoadTestResult cpuMcRun,
         ThermalLoadTestResult gpuRun,
         string modelHint,
-        LaptopCheckupSnapshot? snapshot = null)
+        LaptopCheckupSnapshot? snapshot = null,
+        ThermalLoadTestResult? comboRun = null)
     {
         int? sc = cpuScRun?.CpuSingleScore ?? cpuMcRun.CpuSingleScore;
         int? mc = cpuMcRun.CpuMultiScore ?? cpuMcRun.CpuScore;
@@ -6513,11 +7229,13 @@ internal static partial class LaptopCheckupService
         int? gpuScore = gpuRun.GpuScore;
         int? comboScore = ComputeOverallPerformanceScore(sc, mc, gpuScore);
         int? cooling = CombineCoolingScores(cpuMcRun.CoolingScore, gpuRun.CoolingScore);
-        int? maxFan = new[] { cpuMcRun.Fan1MaxRpm, cpuMcRun.Fan2MaxRpm, gpuRun.Fan1MaxRpm, gpuRun.Fan2MaxRpm }
-            .Where(x => x.HasValue)
-            .Select(x => x!.Value)
-            .DefaultIfEmpty(0)
-            .Max();
+        int? fan1Max = new[] { cpuMcRun.Fan1MaxRpm, gpuRun.Fan1MaxRpm, comboRun?.Fan1MaxRpm }
+            .Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Max();
+        int? fan2Max = new[] { cpuMcRun.Fan2MaxRpm, gpuRun.Fan2MaxRpm, comboRun?.Fan2MaxRpm }
+            .Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(0).Max();
+        int? maxFan = Math.Max(fan1Max.Value, fan2Max.Value) is > 0 and var mf ? mf : null;
+        int? maxPwm = new[] { cpuMcRun.FanPwmMaxPercent, gpuRun.FanPwmMaxPercent, comboRun?.FanPwmMaxPercent }
+            .Where(x => x.HasValue).Select(x => x!.Value).DefaultIfEmpty(-1).Max();
         int? coolDrop = (cpuMcRun.CoolDownDropC, gpuRun.CoolDownDropC) switch
         {
             (int d1, int d2) => Math.Max(d1, d2),
@@ -6525,15 +7243,18 @@ internal static partial class LaptopCheckupService
             (null, int d2) => d2,
             _ => null
         };
+        double? comboDropRaw = comboRun is not null && (comboRun.ThroughputDropPercent.HasValue || comboRun.GpuThroughputDropPercent.HasValue)
+            ? Math.Max(comboRun.ThroughputDropPercent ?? 0.0, comboRun.GpuThroughputDropPercent ?? 0.0)
+            : null;
         bool ocEnabled = gpuRun.GpuOcEnabled || gpuRun.GpuCoreOffsetMhz != 0 || gpuRun.GpuMemOffsetMhz != 0;
         string verdict = gpuRun.Verdict is CoolingVerdict.ThermalThrottling or CoolingVerdict.VramErrorsDetected or CoolingVerdict.GpuTdrDetected
             ? FormatCoolingVerdict(gpuRun)
             : FormatCoolingVerdict(cpuMcRun);
 
-        return new(
+        var rawComboEntry = new BenchmarkHistoryEntry(
             Id: Guid.NewGuid().ToString("N")[..12],
             CapturedAtUtc: DateTime.UtcNow,
-            ModelHint: SanitizeReportText(modelHint),
+            ModelHint: SanitizeHardwareIdentity(modelHint),
             Slot: ThermalBaselineSlot.CpuAndGpu,
             LoadProfile: ThermalLoadProfile.CpuAndGpu,
             IsDiscreteGpu: gpuRun.GpuTargetIsDiscrete == true,
@@ -6576,15 +7297,15 @@ internal static partial class LaptopCheckupService
             DisplayOutput: gpuRun.DisplayOutput ?? cpuMcRun.DisplayOutput ?? snapshot?.DisplayOutput,
             CpuStabilityPercent: ComputeStabilityPercent(cpuMcRun.ThroughputDropPercent),
             GpuStabilityPercent: ComputeStabilityPercent(gpuRun.GpuThroughputDropPercent),
-            FanMaxRpm: maxFan > 0 ? maxFan : null,
-            CpuName: snapshot is not null ? SanitizeReportText(snapshot.CpuName) : null,
-            GpuAdapterName: !string.IsNullOrWhiteSpace(gpuRun.GpuAdapterName) ? SanitizeReportText(gpuRun.GpuAdapterName) : null,
+            FanMaxRpm: maxFan,
+            CpuName: snapshot is not null ? SanitizeHardwareIdentity(snapshot.CpuName) : null,
+            GpuAdapterName: !string.IsNullOrWhiteSpace(gpuRun.GpuAdapterName) ? SanitizeHardwareIdentity(gpuRun.GpuAdapterName) : null,
             RamSummary: snapshot is not null ? SanitizeReportText(snapshot.RamSummary) : null,
             GpuSharedVramMb: gpuRun.GpuSharedVramMb,
             InitialCpuTempC: cpuMcRun.InitialCpuTempC,
             InitialGpuTempC: gpuRun.InitialGpuTempC,
             GpuPowerLimitWatts: gpuRun.GpuPowerLimitWatts,
-            SystemFamily: snapshot is not null ? NormalizeSmbiosLabel(SanitizeReportText(snapshot.SystemFamily)) : null,
+            SystemFamily: snapshot is not null ? NormalizeSmbiosLabel(snapshot.SystemFamily) : null,
             PowerPlanName: cpuMcRun.PowerPlanName ?? gpuRun.PowerPlanName ?? snapshot?.PowerPlanName,
             GpuDriverVersion: gpuRun.GpuDriverVersion,
             ChargerPowerNote: gpuRun.ChargerPowerNote ?? cpuMcRun.ChargerPowerNote ?? snapshot?.ChargerPowerNote,
@@ -6596,7 +7317,26 @@ internal static partial class LaptopCheckupService
             GpuPackageWatts: gpuRun.GpuTargetIsDiscrete == false ? gpuRun.GpuPackageWatts : null,
             OnboardDgpu: ResolveOnboardDgpuInfo(gpuRun.GpuTargetIsDiscrete == true, snapshot).Name,
             OnboardDgpuState: ResolveOnboardDgpuInfo(gpuRun.GpuTargetIsDiscrete == true, snapshot).State,
-            IgpuPowerMode: gpuRun.IgpuPowerMode ?? cpuMcRun.IgpuPowerMode ?? snapshot?.IgpuPowerMode);
+            IgpuPowerMode: gpuRun.IgpuPowerMode ?? cpuMcRun.IgpuPowerMode ?? snapshot?.IgpuPowerMode,
+            CoolingScope: cooling.HasValue ? "split" : null,
+            CombinedCoolingScore: comboRun?.CoolingScore,
+            CoolDownCpuC: cpuMcRun.CoolDownDropC,
+            CoolDownGpuC: gpuRun.CoolDownDropC,
+            Fan1MaxRpm: fan1Max > 0 ? fan1Max : null,
+            Fan2MaxRpm: fan2Max > 0 ? fan2Max : null,
+            FanPwmMaxPct: maxPwm >= 0 ? maxPwm : null,
+            CpuBaseGhz: cpuMcRun.CpuBaseClockGhz is > 0.1 ? Math.Round(cpuMcRun.CpuBaseClockGhz.Value, 2, MidpointRounding.AwayFromZero) : null,
+            CpuWarmupDropPct: cpuMcRun.CpuWarmupDropPercent,
+            GpuWarmupDropPct: gpuRun.GpuWarmupDropPercent,
+            CoolingFlags: CollectCoolingFlags(cpuMcRun, gpuRun, comboRun),
+            ComboCpuMedianC: comboRun is not null ? (comboRun.MeasureStats?.CpuTempC?.Median ?? comboRun.SustainedCpuTempC) : null,
+            ComboGpuMedianC: comboRun is not null ? (comboRun.MeasureStats?.GpuTempC?.Median ?? comboRun.AvgGpuTempC) : null,
+            ComboCpuAvgW: comboRun?.SustainedCpuWatts is > 0.1 ? Math.Round(comboRun.SustainedCpuWatts.Value, 1, MidpointRounding.AwayFromZero) : null,
+            ComboGpuAvgW: comboRun?.AvgGpuWatts is > 0.1 ? Math.Round(comboRun.AvgGpuWatts.Value, 1, MidpointRounding.AwayFromZero) : null,
+            ComboStabilityPct: ComputeStabilityPercent(comboDropRaw),
+            ComboCoolDownC: comboRun?.CoolDownDropC,
+            AppVersion: GetAppVersionThreePart());
+        return rawComboEntry with { IntegritySig = ComputeHistoryEntryIntegritySig(rawComboEntry) };
     }
 
     internal static BenchmarkHistoryEntry? RecordCompletedRunAndAutoBaseline(
@@ -6647,13 +7387,21 @@ internal static partial class LaptopCheckupService
         out bool autoSavedAnyBaseline,
         string? historyPathOverride = null,
         string? baselinePathOverride = null,
-        LaptopCheckupSnapshot? snapshot = null)
+        LaptopCheckupSnapshot? snapshot = null,
+        ThermalLoadTestResult? comboRun = null)
     {
         autoSavedAnyBaseline = false;
         if (!CanRecordBenchmarkHistory(cpuMcRun) || !CanRecordBenchmarkHistory(gpuRun))
             return null;
+        // Anti-cheat: refuse to forge a unified "split" combo entry if AC/Battery, BIOS mode, preset, or limits changed between stages.
+        if (!AreSlotsCompatibleForSplit(cpuMcRun, gpuRun))
+            return null;
+        if (cpuScRun is not null && (!CanRecordBenchmarkHistory(cpuScRun) || !AreSlotsCompatibleForSplit(cpuScRun, cpuMcRun, comparePreset: false)))
+            cpuScRun = null;
+        if (comboRun is not null && (!AreSlotsCompatibleForSplit(cpuMcRun, comboRun) || !AreSlotsCompatibleForSplit(gpuRun, comboRun)))
+            comboRun = null;
 
-        var entry = CreateComboHistoryEntry(cpuScRun, cpuMcRun, gpuRun, modelHint, snapshot);
+        var entry = CreateComboHistoryEntry(cpuScRun, cpuMcRun, gpuRun, modelHint, snapshot, comboRun);
         try
         {
             var history = LoadBenchmarkHistory(historyPathOverride);
@@ -6662,23 +7410,69 @@ internal static partial class LaptopCheckupService
 
             var store = LoadThermalBaselineStore(baselinePathOverride);
             bool dirty = false;
-            if (CanSaveThermalBaseline(cpuMcRun) && store.GetSlot(ThermalBaselineSlot.Cpu) is null)
+            if (CanSaveThermalBaseline(cpuMcRun))
             {
-                var mergedCpu = cpuScRun?.CpuSingleScore is > 0
-                    ? cpuMcRun with { CpuSingleScore = cpuScRun.CpuSingleScore, CpuScore = ComputeCompositeCpuScore(cpuScRun.CpuSingleScore, cpuMcRun.CpuMultiScore) }
-                    : cpuMcRun;
-                store.SetSlot(ThermalBaselineSlot.Cpu, CreateBaselineRecordFromResult(mergedCpu, modelHint) with { SourceHistoryId = entry.Id });
-                dirty = true;
+                var existingCpu = store.GetSlot(ThermalBaselineSlot.Cpu);
+                if (existingCpu is null)
+                {
+                    var mergedCpu = cpuScRun?.CpuSingleScore is > 0
+                        ? cpuMcRun with { CpuSingleScore = cpuScRun.CpuSingleScore, CpuScore = ComputeCompositeCpuScore(cpuScRun.CpuSingleScore, cpuMcRun.CpuMultiScore) }
+                        : cpuMcRun;
+                    store.SetSlot(ThermalBaselineSlot.Cpu, CreateBaselineRecordFromResult(mergedCpu, modelHint) with { SourceHistoryId = entry.Id });
+                    dirty = true;
+                }
+                else if (existingCpu.CpuSingleScore is null && cpuScRun?.CpuSingleScore is > 0)
+                {
+                    store.SetSlot(ThermalBaselineSlot.Cpu, existingCpu with
+                    {
+                        CpuSingleScore = cpuScRun.CpuSingleScore,
+                        CpuScore = ComputeCompositeCpuScore(cpuScRun.CpuSingleScore, existingCpu.CpuMultiScore ?? cpuMcRun.CpuMultiScore)
+                    });
+                    dirty = true;
+                }
             }
             if (CanSaveThermalBaseline(gpuRun) && store.GetSlot(ThermalBaselineSlot.Gpu) is null)
             {
                 store.SetSlot(ThermalBaselineSlot.Gpu, CreateBaselineRecordFromResult(gpuRun, modelHint) with { SourceHistoryId = entry.Id });
                 dirty = true;
             }
-            if (entry.ComboScore is > 0 && store.GetSlot(ThermalBaselineSlot.CpuAndGpu) is null)
+            var existingCombo = store.GetSlot(ThermalBaselineSlot.CpuAndGpu);
+            if (comboRun is not null && CanSaveThermalBaseline(comboRun))
             {
-                store.SetSlot(ThermalBaselineSlot.CpuAndGpu, CreateBaselineRecordFromHistoryEntry(entry));
-                dirty = true;
+                if (existingCombo is null)
+                {
+                    store.SetSlot(ThermalBaselineSlot.CpuAndGpu, CreateBaselineRecordFromHistoryEntry(entry) with
+                    {
+                        CombinedCoolingScore = comboRun.CoolingScore
+                    });
+                    dirty = true;
+                }
+                else if (existingCombo.CombinedCoolingScore is null && comboRun.CoolingScore.HasValue)
+                {
+                    // Preserve existing Performance Combo baseline metrics & SourceHistoryId; only attach CombinedCoolingScore.
+                    store.SetSlot(ThermalBaselineSlot.CpuAndGpu, existingCombo with
+                    {
+                        CombinedCoolingScore = comboRun.CoolingScore
+                    });
+                    dirty = true;
+                }
+            }
+            else if (entry.ComboScore is > 0)
+            {
+                if (existingCombo is null)
+                {
+                    store.SetSlot(ThermalBaselineSlot.CpuAndGpu, CreateBaselineRecordFromHistoryEntry(entry));
+                    dirty = true;
+                }
+                else if (existingCombo.ComboScore is null)
+                {
+                    // Earlier 3-stage Cooling Combo had no SC/ComboScore; fill performance metrics while keeping CombinedCoolingScore.
+                    store.SetSlot(ThermalBaselineSlot.CpuAndGpu, CreateBaselineRecordFromHistoryEntry(entry) with
+                    {
+                        CombinedCoolingScore = existingCombo.CombinedCoolingScore
+                    });
+                    dirty = true;
+                }
             }
             if (dirty)
             {
@@ -6721,10 +7515,26 @@ internal static partial class LaptopCheckupService
     {
         if (e.LoadProfile == ThermalLoadProfile.SingleCore)
             return false;
+        if (e.CoolingFlags is { Length: > 0 } flags
+            && flags.Any(f => string.Equals(f, "thermal_autostop", StringComparison.OrdinalIgnoreCase)
+                           || string.Equals(f, "gpu_tdr", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+        // In signed official builds, reject tampered or pre-v1.7.6 history entries lacking valid integrity signature.
+        if (!string.IsNullOrWhiteSpace(GetEmbeddedLeaderboardHmacKey()))
+        {
+            if (string.IsNullOrWhiteSpace(e.AppVersion) || !VerifyHistoryEntryIntegritySig(e))
+                return false;
+        }
         bool validPreset = string.Equals(e.PresetLabel, "Standard", StringComparison.OrdinalIgnoreCase)
             || string.Equals(e.PresetLabel, "Deep", StringComparison.OrdinalIgnoreCase)
             || e.DurationSeconds >= 105;
-        bool hasScore = e.ComboScore is > 0 || e.CpuMultiScore is > 0 || e.CpuScore is > 0 || e.GpuScore is > 0;
+        bool hasScore = e.ComboScore is > 0
+            || e.CpuMultiScore is > 0
+            || e.CpuScore is > 0
+            || e.GpuScore is > 0
+            || (e.CoolingScope == "combined" && (e.CombinedCoolingScore is not null || e.CoolingScore is not null));
         return validPreset && hasScore;
     }
 
@@ -6915,7 +7725,8 @@ internal static partial class LaptopCheckupService
             CpuMultiScore: e.CpuMultiScore,
             MedianGpuClockMhz: e.MedianGpuClockMhz,
             GpuTargetIsDiscrete: e.LoadProfile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu ? e.IsDiscreteGpu : null,
-            SourceHistoryId: e.Id);
+            SourceHistoryId: e.Id,
+            CombinedCoolingScore: e.CombinedCoolingScore ?? (e.CoolingScope == "combined" ? e.CoolingScore : null));
 
     internal static bool PromoteHistoryEntryToBaseline(
         string entryId,
@@ -6931,14 +7742,26 @@ internal static partial class LaptopCheckupService
         if (entry is null || entry.LoadProfile == ThermalLoadProfile.SingleCore)
             return false;
         promotedSlot = ResolveBaselineSlot(entry.LoadProfile);
-        if (entry.LoadProfile == ThermalLoadProfile.CpuAndGpu && entry.ComboScore is > 0)
+        if (entry.LoadProfile == ThermalLoadProfile.CpuAndGpu && (entry.ComboScore is > 0 || entry.CoolingScope == "split"))
         {
             var store = LoadThermalBaselineStore(baselinePathOverride);
+            var existingCpu = store.GetSlot(ThermalBaselineSlot.Cpu);
+            var existingCombo = store.GetSlot(ThermalBaselineSlot.CpuAndGpu);
             if (entry.CpuMultiScore is > 0 || entry.CpuScore is > 0)
-                store.SetSlot(ThermalBaselineSlot.Cpu, CreateBaselineRecordFromHistoryEntry(entry with { LoadProfile = ThermalLoadProfile.AllCoreCooling, Slot = ThermalBaselineSlot.Cpu }));
+            {
+                var cpuRec = CreateBaselineRecordFromHistoryEntry(entry with { LoadProfile = ThermalLoadProfile.AllCoreCooling, Slot = ThermalBaselineSlot.Cpu });
+                if (cpuRec.CpuSingleScore is null && existingCpu?.CpuSingleScore is > 0)
+                    cpuRec = cpuRec with { CpuSingleScore = existingCpu.CpuSingleScore };
+                store.SetSlot(ThermalBaselineSlot.Cpu, cpuRec);
+            }
             if (entry.GpuScore is > 0)
                 store.SetSlot(ThermalBaselineSlot.Gpu, CreateBaselineRecordFromHistoryEntry(entry with { LoadProfile = ThermalLoadProfile.GpuD3d11, Slot = ThermalBaselineSlot.Gpu }));
-            store.SetSlot(ThermalBaselineSlot.CpuAndGpu, CreateBaselineRecordFromHistoryEntry(entry));
+            var comboRec = CreateBaselineRecordFromHistoryEntry(entry);
+            if (comboRec.ComboScore is null && existingCombo?.ComboScore is > 0)
+                comboRec = comboRec with { ComboScore = existingCombo.ComboScore };
+            if (comboRec.CombinedCoolingScore is null && existingCombo?.CombinedCoolingScore is not null)
+                comboRec = comboRec with { CombinedCoolingScore = existingCombo.CombinedCoolingScore };
+            store.SetSlot(ThermalBaselineSlot.CpuAndGpu, comboRec);
             SaveThermalBaselineStore(store, baselinePathOverride);
             return true;
         }
@@ -6957,6 +7780,18 @@ internal static partial class LaptopCheckupService
         string S(string? value)
         {
             string clean = SanitizeReportText(value, userNameOverride, machineNameOverride)
+                .Replace('\r', ' ')
+                .Replace('\n', ' ')
+                .Trim();
+            if (clean.Length > 0 && clean[0] is '=' or '+' or '-' or '@' or '\t')
+                clean = "'" + clean;
+            if (clean.IndexOfAny([';', '"']) >= 0)
+                return $"\"{clean.Replace("\"", "\"\"")}\"";
+            return clean;
+        }
+        string SHw(string? value)
+        {
+            string clean = SanitizeHardwareIdentity(value, userNameOverride, machineNameOverride)
                 .Replace('\r', ' ')
                 .Replace('\n', ' ')
                 .Trim();
@@ -7001,6 +7836,8 @@ internal static partial class LaptopCheckupService
             "CPU Score",
             "GPU Score",
             S(L.T("Охлаждение", "Cooling", "散热评分")),
+            S(L.T("Схема охл.", "Cooling Scope", "散热方案")),
+            S(L.T("Охл. (CPU+GPU)", "Cooling (CPU+GPU)", "双烤散热")),
             S(L.T("CPU Стаб. %", "CPU Stab. %", "CPU 稳定性 %")),
             S(L.T("GPU Стаб. %", "GPU Stab. %", "GPU 稳定性 %")),
             "CPU Med C",
@@ -7062,13 +7899,23 @@ internal static partial class LaptopCheckupService
                 _ => "CPU Multi-Core"
             };
 
+            string? csvScope = e.CoolingScope ?? e.LoadProfile switch
+            {
+                ThermalLoadProfile.CpuAndGpu => e.ComboScore is > 0 ? "split" : (e.CoolingScore.HasValue ? "combined" : null),
+                ThermalLoadProfile.GpuD3d11 => e.CoolingScore.HasValue ? "gpu" : null,
+                ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light => e.CoolingScore.HasValue ? "cpu" : null,
+                _ => null
+            };
+            int? csvSplitCool = csvScope == "combined" ? null : e.CoolingScore;
+            int? csvCombCool = e.CombinedCoolingScore ?? (csvScope == "combined" ? e.CoolingScore : null);
+
             sb.AppendLine(string.Join(";",
             [
                 S(e.CapturedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)),
                 isBase ? "★" : "",
-                S(ResolveFullModel(e)),
-                S(!string.IsNullOrWhiteSpace(e.CpuName) ? e.CpuName : state.Snapshot.CpuName),
-                S(gpuNameCsv),
+                SHw(ResolveFullModel(e)),
+                SHw(!string.IsNullOrWhiteSpace(e.CpuName) ? e.CpuName : state.Snapshot.CpuName),
+                SHw(gpuNameCsv),
                 gpuTypeCsv,
                 S(vramCsv),
                 S(!string.IsNullOrWhiteSpace(e.RamSummary) ? e.RamSummary : state.Snapshot.RamSummary),
@@ -7079,7 +7926,9 @@ internal static partial class LaptopCheckupService
                 IntS(e.CpuMultiScore),
                 IntS(e.CpuScore),
                 IntS(e.GpuScore),
-                IntS(e.CoolingScore),
+                IntS(csvSplitCool),
+                S(FormatCoolingScopeLabel(csvScope)),
+                IntS(csvCombCool),
                 Num(e.CpuStabilityPercent),
                 Num(e.GpuStabilityPercent),
                 isCpuStage ? IntS(e.SustainedCpuTempC) : "",
@@ -7120,6 +7969,7 @@ internal static partial class LaptopCheckupService
     {
         static string H(string value) => WebUtility.HtmlEncode(value);
         string S(string? value) => H(SanitizeReportText(value, userNameOverride, machineNameOverride));
+        string SHw(string? value) => H(SanitizeHardwareIdentity(value, userNameOverride, machineNameOverride));
 
         static string PairInt(int? med, int? max, string unit) => (med, max) switch
         {
@@ -7185,15 +8035,45 @@ internal static partial class LaptopCheckupService
                     ? H(PairDbl(e.SustainedCpuGhz, e.PeakCpuGhz, "0.00", unitGhz))
                     : (isGpuStage ? H(PairInt(e.MedianGpuClockMhz, e.PeakGpuClockMhz, unitMhz)) : "—");
 
+            string? htmlScope = e.CoolingScope ?? e.LoadProfile switch
+            {
+                ThermalLoadProfile.CpuAndGpu => e.ComboScore is > 0 ? "split" : (e.CoolingScore.HasValue ? "combined" : null),
+                ThermalLoadProfile.GpuD3d11 => e.CoolingScore.HasValue ? "gpu" : null,
+                ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light => e.CoolingScore.HasValue ? "cpu" : null,
+                _ => null
+            };
+            bool htmlSingleChip = htmlScope is "cpu" or "gpu";
+            int? htmlMainCool = htmlScope == "combined" ? (e.CombinedCoolingScore ?? e.CoolingScore) : e.CoolingScore;
+            string htmlCoolCell;
+            if (htmlMainCool.HasValue)
+            {
+                string scLbl = FormatCoolingScopeLabel(htmlScope);
+                string mainSpan = htmlSingleChip
+                    ? $"<span class=\"muted\">{htmlMainCool.Value}</span>"
+                    : $"<strong>{htmlMainCool.Value}</strong>";
+                string scopeSub = !string.IsNullOrWhiteSpace(scLbl) ? $"<div class=\"muted\" style=\"font-size:10px\">{H(scLbl)}</div>" : "";
+                string combSub = htmlScope == "split" && e.CombinedCoolingScore.HasValue
+                    ? $"<div style=\"font-size:10.5px;margin-top:2px\">CPU+GPU: {e.CombinedCoolingScore.Value}</div>"
+                    : "";
+                string cdSub = (e.CoolDownCpuC is > 0 && e.CoolDownGpuC is > 0)
+                    ? $"<div class=\"muted\" style=\"font-size:10px\">−{e.CoolDownCpuC.Value}°/−{e.CoolDownGpuC.Value}°</div>"
+                    : (e.CoolDownDropC is > 0 ? $"<div class=\"muted\" style=\"font-size:10px\">−{e.CoolDownDropC.Value}°</div>" : "");
+                htmlCoolCell = mainSpan + scopeSub + combSub + cdSub;
+            }
+            else
+            {
+                htmlCoolCell = "—";
+            }
+
             rows.AppendLine("<tr>"
                 + $"<td class=\"nowrap\">{(isBase ? "★ " : "")}{H(e.CapturedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))}</td>"
-                + $"<td class=\"wrap-col\">{S(modelDisp)}</td>"
+                + $"<td class=\"wrap-col\">{SHw(modelDisp)}</td>"
                 + $"<td>{S(FormatHistoryModeShort(e))}</td>"
-                + $"<td class=\"wrap-col\">{S(gpuNameDisp)}</td>"
+                + $"<td class=\"wrap-col\">{SHw(gpuNameDisp)}</td>"
                 + $"<td class=\"num score\">{H(FmtScore(e.ComboScore))}</td>"
                 + $"<td class=\"num\">{H(FmtScore(e.CpuSingleScore))} / <strong>{H(FmtScore(e.CpuMultiScore))}</strong></td>"
                 + $"<td class=\"num score-gpu\">{H(FmtScore(e.GpuScore))}</td>"
-                + $"<td class=\"num\">{S(e.CoolingScore?.ToString(CultureInfo.InvariantCulture) ?? "—")}</td>"
+                + $"<td class=\"num\">{htmlCoolCell}</td>"
                 + $"<td class=\"num\">{H(stabStr)}</td>"
                 + $"<td class=\"num\">{H(isCpuStage ? PairInt(e.SustainedCpuTempC, e.PeakCpuTempC, "°C") : "—")}</td>"
                 + $"<td class=\"num\">{H(isGpuStage ? PairInt(e.AvgGpuTempC, e.PeakGpuTempC, "°C") : "—")}</td>"
@@ -7211,12 +8091,13 @@ internal static partial class LaptopCheckupService
             rows.AppendLine($"<tr><td colspan=\"17\">{H(L.T("История прогонов пока пуста.", "No benchmark runs saved yet.", "暂无已保存的测试记录。"))}</td></tr>");
         }
 
-        string title = H(L.T("MagicTray — Таблица прогонов бенчмарка", "MagicTray — Benchmark History Table", "MagicTray — 基准测试历史表"));
+        string histAppVer = GetAppVersionThreePart();
+        string title = H(L.T($"MagicTray v{histAppVer} — Таблица прогонов бенчмарка", $"MagicTray v{histAppVer} — Benchmark History Table", $"MagicTray v{histAppVer} — 基准测试历史表"));
         string footer = H(L.T(
             "Обезличенный экспорт MagicTray: без серийных номеров, имён пользователей, путей профиля, IP/MAC и имён ПК.",
             "Anonymized MagicTray export: contains no serial numbers, usernames, profile paths, IP/MAC addresses, or hostnames.",
             "MagicTray 脱敏导出：不包含序列号、用户名、目录路径、IP/MAC 地址或计算机名。"));
-        string brandFooterHtml = $"MagicTray by beskrov · <a style=\"color:#38bdf8;text-decoration:none\" href=\"{GitHubRepoUrl}\" target=\"_blank\" rel=\"noopener noreferrer\">github.com/Beskrov/MagicTray</a> · <a style=\"color:#38bdf8;text-decoration:none\" href=\"{LeaderboardSiteUrl}\" target=\"_blank\" rel=\"noopener noreferrer\">{H(L.T("Онлайн-таблица ноутбуков", "Online Laptop Leaderboard", "在线笔记本榜单"))}</a>";
+        string brandFooterHtml = $"MagicTray v{H(histAppVer)} by beskrov · <a style=\"color:#38bdf8;text-decoration:none\" href=\"{GitHubRepoUrl}\" target=\"_blank\" rel=\"noopener noreferrer\">github.com/Beskrov/MagicTray</a> · <a style=\"color:#38bdf8;text-decoration:none\" href=\"{LeaderboardSiteUrl}\" target=\"_blank\" rel=\"noopener noreferrer\">{H(L.T("Онлайн-таблица ноутбуков", "Online Laptop Leaderboard", "在线笔记本榜单"))}</a>";
 
         return $$"""
 <!DOCTYPE html>
@@ -7250,7 +8131,7 @@ internal static partial class LaptopCheckupService
 <body>
   <div class="card">
     <h1>{{title}}</h1>
-    <div class="sub">{{S(state.Snapshot.SystemFamily)}} {{S(state.Snapshot.SystemModel)}} • {{S(state.Snapshot.CpuName)}} • {{S(state.Snapshot.GpuSummary)}} • {{S(state.Snapshot.RamSummary)}}</div>
+    <div class="sub">{{SHw(state.Snapshot.SystemFamily)}} {{SHw(state.Snapshot.SystemModel)}} • {{SHw(state.Snapshot.CpuName)}} • {{SHw(state.Snapshot.GpuSummary)}} • {{S(state.Snapshot.RamSummary)}}</div>
     <div class="tbl-scroll">
     <table>
       <thead>
@@ -7289,7 +8170,7 @@ internal static partial class LaptopCheckupService
     internal static ThermalBaselineRecord CreateBaselineRecordFromResult(ThermalLoadTestResult tr, string modelHint)
         => new(
             SavedAtUtc: DateTime.UtcNow,
-            ModelHint: SanitizeReportText(modelHint),
+            ModelHint: SanitizeHardwareIdentity(modelHint),
             LoadDurationSeconds: tr.DurationSeconds,
             IdleCpuTempC: tr.IdleCpuTempC,
             PeakCpuTempC: tr.PeakCpuTempC ?? 0,
@@ -7331,7 +8212,8 @@ internal static partial class LaptopCheckupService
             CpuSingleScore: tr.CpuSingleScore,
             CpuMultiScore: tr.CpuMultiScore,
             MedianGpuClockMhz: tr.MedianGpuClockMhz,
-            GpuTargetIsDiscrete: tr.GpuTargetIsDiscrete);
+            GpuTargetIsDiscrete: tr.GpuTargetIsDiscrete,
+            CombinedCoolingScore: tr.LoadProfile == ThermalLoadProfile.CpuAndGpu ? tr.CoolingScore : null);
 
     internal static bool AreBaselineModelsIncompatible(string? baselineModel, string? currentModel)
     {
@@ -8343,14 +9225,20 @@ internal static partial class LaptopCheckupService
             case 4:
             {
                 var lvl = OutcomeToBadge(EvaluateThermalOutcome(state.ThermalResult));
-                int? effCool = ResolveEffectiveCoolingScore(state);
+                var coolInfo = ResolveEffectiveCoolingSummary(state);
+                int? effCool = coolInfo.PrimaryScore;
                 string? score = state.ThermalResult is { } tr
-                    ? (effCool.HasValue ? $"{effCool.Value}/100" : (tr.PeakCpuTempC.HasValue ? $"{tr.PeakCpuTempC.Value}°C" : null))
+                    ? (effCool.HasValue
+                        ? (coolInfo.IsPartialSingleChip
+                            ? $"{effCool.Value}/100 ({(coolInfo.Scope == "gpu" ? "GPU" : "CPU")})"
+                            : $"{effCool.Value}/100")
+                        : (tr.PeakCpuTempC.HasValue ? $"{tr.PeakCpuTempC.Value}°C" : null))
                     : null;
-                string tip = effCool.HasValue
-                    ? L.T($"Бенчмарк CPU / GPU • охлаждение: {effCool.Value}/100.",
-                        $"CPU / GPU Benchmark • cooling: {effCool.Value}/100.",
-                        $"CPU / GPU 基准测试 • 散热：{effCool.Value}/100。")
+                string coolFormatted = FormatCoolingSummaryForReport(coolInfo);
+                string tip = !string.IsNullOrWhiteSpace(coolFormatted)
+                    ? L.T($"Бенчмарк CPU / GPU • охлаждение: {coolFormatted}.",
+                        $"CPU / GPU Benchmark • cooling: {coolFormatted}.",
+                        $"CPU / GPU 基准测试 • 散热：{coolFormatted}。")
                     : L.T("Бенчмарк CPU / GPU, графики телеметрии и сравнение с эталоном модели.",
                         "CPU / GPU Benchmark, live charts, and baseline comparison.",
                         "CPU / GPU 基准测试、实时曲线与基准对比。");
@@ -8499,10 +9387,12 @@ internal static partial class LaptopCheckupService
 
     private static bool IsRunEligibleForLeaderboard(ThermalLoadTestResult r)
         => r.CompletedFullDuration
+           && !r.GpuFallbackUnavailable
            && !IsCriticalThermalFailure(r)
            && !HasRunIntegrityWarning(r)
            && ResolveLeaderboardPresetName(r) is not null
-           && (r.CpuScore is > 0 || r.GpuScore is > 0 || r.ComboScore is > 0);
+           && (r.CpuScore is > 0 || r.GpuScore is > 0 || r.ComboScore is > 0
+               || (r.LoadProfile == ThermalLoadProfile.CpuAndGpu && r.CoolingScore is not null));
 
     internal static string ResolveLeaderboardGpuType(ThermalLoadTestResult? gpuRun, string? gpuName)
     {
@@ -8628,6 +9518,7 @@ internal static partial class LaptopCheckupService
         string? hmacKeyOverride = null)
     {
         string S(string? val) => SanitizeReportText(val, userNameOverride, machineNameOverride).Trim();
+        string SHw(string? val) => SanitizeHardwareIdentity(val, userNameOverride, machineNameOverride).Trim();
         static string? NonEmpty(string? val) => string.IsNullOrWhiteSpace(val) ? null : val.Trim();
 
         ThermalLoadTestResult? cpuRun = state.ThermalSlotResults.TryGetValue(ThermalBaselineSlot.Cpu, out var cSlot) && IsRunEligibleForLeaderboard(cSlot) ? cSlot : null;
@@ -8640,8 +9531,47 @@ internal static partial class LaptopCheckupService
         ThermalLoadTestResult? cleanGpuFallback = fallback is { LoadProfile: ThermalLoadProfile.GpuD3d11 } ? fallback : null;
         ThermalLoadTestResult? cleanCpuRun = cpuRun ?? cleanCpuFallback;
         ThermalLoadTestResult? cleanGpuRun = gpuRun ?? cleanGpuFallback;
+        comboRun ??= fallback is { LoadProfile: ThermalLoadProfile.CpuAndGpu } ? fallback : null;
 
-        var primary = fallback ?? comboRun ?? gpuRun ?? cpuRun;
+        // Do not merge incompatible CPU and GPU runs (e.g. AC vs Battery, Smart vs Performance, Standard vs Deep).
+        bool cpuAndGpuCompatible = cleanCpuRun is not null && cleanGpuRun is not null && AreSlotsCompatibleForSplit(cleanCpuRun, cleanGpuRun);
+        if (cleanCpuRun is not null && cleanGpuRun is not null && !cpuAndGpuCompatible)
+        {
+            if (fallback is { LoadProfile: ThermalLoadProfile.GpuD3d11 })
+                cleanCpuRun = null;
+            else if (fallback is { LoadProfile: ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light or ThermalLoadProfile.SingleCore })
+                cleanGpuRun = null;
+            else
+                cleanCpuRun = null;
+        }
+        if (comboRun is not null)
+        {
+            if (cleanCpuRun is not null && cleanGpuRun is not null)
+            {
+                if (!AreSlotsCompatibleForSplit(cleanCpuRun, comboRun) || !AreSlotsCompatibleForSplit(cleanGpuRun, comboRun))
+                    comboRun = null;
+            }
+            else if (cleanCpuRun is not null || cleanGpuRun is not null)
+            {
+                // Never mix coolingScope="combined" with standalone CPU/GPU scores (server rejects mixed payloads).
+                if (ReferenceEquals(fallback, comboRun))
+                {
+                    cleanCpuRun = null;
+                    cleanGpuRun = null;
+                }
+                else
+                {
+                    comboRun = null;
+                }
+            }
+        }
+
+        ThermalLoadTestResult? activeFallback = ReferenceEquals(fallback, cleanCpuRun)
+            || ReferenceEquals(fallback, cleanGpuRun)
+            || ReferenceEquals(fallback, comboRun)
+            ? fallback
+            : null;
+        var primary = activeFallback ?? comboRun ?? cleanGpuRun ?? cleanCpuRun;
         string preset = primary is not null ? (ResolveLeaderboardPresetName(primary) ?? "Standard") : "Standard";
 
         string rawVendor = state.Snapshot.SystemVendor?.Trim() ?? "";
@@ -8698,43 +9628,110 @@ internal static partial class LaptopCheckupService
             : cleanCpuRun?.CpuScore;
         int? gpuScore = cleanGpuRun?.GpuScore;
         int? comboScore = ComputeOverallPerformanceScore(cpuSingleScore, cpuMultiScore, gpuScore);
-        int? coolingScore = comboRun?.CoolingScore
-            ?? CombineCoolingScores(cleanCpuRun?.CoolingScore, cleanGpuRun?.CoolingScore)
-            ?? primary?.CoolingScore ?? cpuRun?.CoolingScore ?? gpuRun?.CoolingScore;
-        int? coolDownDropC = (cleanGpuRun?.CoolDownDropC, cleanCpuRun?.CoolDownDropC, comboRun?.CoolDownDropC) switch
+
+        // Cooling scope & non-overlapping split vs combined cooling scores (v1.7.6):
+        // - Single-Core alone never produces a cooling score (null / null).
+        // - Sequential CPU + GPU produces scope="split" + coolingScore = Combine(cpu, gpu), and optional combinedCoolingScore from 3rd stage.
+        // - Combined-only soak produces scope="combined", coolingScore = null, combinedCoolingScore = comboRun.CoolingScore.
+        // - Single-chip CPU or GPU produces scope="cpu" / "gpu" + coolingScore = chip score (never included in site medians).
+        ThermalLoadTestResult? coolCpuRun = cleanCpuRun is { LoadProfile: not ThermalLoadProfile.SingleCore, CoolingScore: not null } ? cleanCpuRun : null;
+        ThermalLoadTestResult? coolGpuRun = cleanGpuRun is { CoolingScore: not null } ? cleanGpuRun : null;
+        ThermalLoadTestResult? coolComboRun = comboRun is { CoolingScore: not null } ? comboRun : null;
+
+        string? coolingScope;
+        int? coolingScore;
+        int? combinedCoolingScore;
+        if (coolCpuRun is not null && coolGpuRun is not null)
         {
-            (_, _, int cd) => cd,
-            (int g, int c, null) => Math.Max(g, c),
-            (int g, null, null) => g,
-            (null, int c, null) => c,
-            _ => primary?.CoolDownDropC
-        };
+            coolingScope = "split";
+            coolingScore = CombineCoolingScores(coolCpuRun.CoolingScore, coolGpuRun.CoolingScore);
+            combinedCoolingScore = coolComboRun?.CoolingScore;
+        }
+        else if (coolComboRun is not null && cleanCpuRun is null && cleanGpuRun is null)
+        {
+            coolingScope = "combined";
+            coolingScore = null;
+            combinedCoolingScore = coolComboRun.CoolingScore;
+        }
+        else if (coolCpuRun is not null)
+        {
+            coolingScope = "cpu";
+            coolingScore = coolCpuRun.CoolingScore;
+            combinedCoolingScore = null;
+        }
+        else if (coolGpuRun is not null)
+        {
+            coolingScope = "gpu";
+            coolingScore = coolGpuRun.CoolingScore;
+            combinedCoolingScore = null;
+        }
+        else
+        {
+            coolingScope = null;
+            coolingScore = null;
+            combinedCoolingScore = null;
+        }
+
+        static int? BoundInt(int? v, int min, int max) => v.HasValue && v.Value >= min && v.Value <= max ? v : null;
+        static double? BoundDbl(double? v, double min, double max, int digits)
+            => v.HasValue && !double.IsNaN(v.Value) && !double.IsInfinity(v.Value) && v.Value >= min && v.Value <= max
+                ? Math.Round(v.Value, digits, MidpointRounding.AwayFromZero)
+                : null;
+
+        int? coolDownCpuC = BoundInt(coolCpuRun?.CoolDownDropC, -20, 90);
+        int? coolDownGpuC = BoundInt(coolGpuRun?.CoolDownDropC, -20, 90);
+        int? comboCoolDownC = BoundInt(coolComboRun?.CoolDownDropC, -20, 90);
+        int? coolDownDropC = BoundInt((coolDownGpuC, coolDownCpuC, comboCoolDownC) switch
+        {
+            (int g, int c, _) => Math.Max(g, c),
+            (int g, null, _) => g,
+            (null, int c, _) => c,
+            (null, null, int cd) => cd,
+            _ => primary?.LoadProfile == ThermalLoadProfile.SingleCore ? null : primary?.CoolDownDropC
+        }, -20, 90);
 
         // Trap #1 fix: isolate CPU telemetry strictly to CPU-tested runs and GPU telemetry strictly to GPU-tested runs
         // so idle CPU watts/temps during a GPU-only test never pollute CPU medians on the online leaderboard.
         var cpuTelSrc = cleanCpuRun ?? comboRun;
         var gpuTelSrc = cleanGpuRun ?? comboRun;
 
-        int? cpuPeakC = cpuTelSrc?.PeakCpuTempC;
-        int? cpuMedianC = cpuTelSrc?.MeasureStats?.CpuTempC?.Median ?? cpuTelSrc?.SustainedCpuTempC;
-        int? gpuPeakC = gpuTelSrc?.PeakGpuTempC;
-        int? gpuMedianC = gpuTelSrc?.MeasureStats?.GpuTempC?.Median ?? gpuTelSrc?.AvgGpuTempC;
-        double? rawCpuAvgW = cpuTelSrc?.SustainedCpuWatts ?? cpuTelSrc?.MeasureStats?.CpuPowerWatts?.Median;
-        double? cpuAvgW = rawCpuAvgW is > 0.1 ? Math.Round(rawCpuAvgW.Value, 1, MidpointRounding.AwayFromZero) : null;
-        double? rawCpuMaxW = cpuTelSrc?.PeakCpuWatts ?? cpuTelSrc?.MeasureStats?.CpuPowerWatts?.Max;
-        double? cpuMaxW = rawCpuMaxW is > 0.1 ? Math.Round(rawCpuMaxW.Value, 1, MidpointRounding.AwayFromZero) : null;
-        double? rawCpuMedianGhz = cpuTelSrc?.MeasureStats?.CpuClockGhz?.Median ?? cpuTelSrc?.SustainedCpuGhz;
-        double? cpuMedianGhz = rawCpuMedianGhz is > 0.1 ? Math.Round(rawCpuMedianGhz.Value, 2, MidpointRounding.AwayFromZero) : null;
-        double? rawCpuMaxGhz = cpuTelSrc?.MeasureStats?.CpuClockGhz?.Max ?? cpuTelSrc?.PeakCpuGhz;
-        double? cpuMaxGhz = rawCpuMaxGhz is > 0.1 ? Math.Round(rawCpuMaxGhz.Value, 2, MidpointRounding.AwayFromZero) : null;
+        int? cpuPeakC = BoundInt(cpuTelSrc?.PeakCpuTempC, 15, 120);
+        int? cpuMedianC = BoundInt(cpuTelSrc?.MeasureStats?.CpuTempC?.Median ?? cpuTelSrc?.SustainedCpuTempC, 15, 120);
+        int? gpuPeakC = BoundInt(gpuTelSrc?.PeakGpuTempC, 15, 115);
+        int? gpuMedianC = BoundInt(gpuTelSrc?.MeasureStats?.GpuTempC?.Median ?? gpuTelSrc?.AvgGpuTempC, 15, 115);
+        double? cpuAvgW = BoundDbl(cpuTelSrc?.SustainedCpuWatts ?? cpuTelSrc?.MeasureStats?.CpuPowerWatts?.Median, 0.5, 350.0, 1);
+        double? cpuMaxW = BoundDbl(cpuTelSrc?.PeakCpuWatts ?? cpuTelSrc?.MeasureStats?.CpuPowerWatts?.Max, 0.5, 450.0, 1);
+        double? cpuMedianGhz = BoundDbl(cpuTelSrc?.MeasureStats?.CpuClockGhz?.Median ?? cpuTelSrc?.SustainedCpuGhz, 0.2, 9.0, 2);
+        double? cpuMaxGhz = BoundDbl(cpuTelSrc?.MeasureStats?.CpuClockGhz?.Max ?? cpuTelSrc?.PeakCpuGhz, 0.2, 9.0, 2);
+        double? cpuBaseGhz = BoundDbl(cpuTelSrc?.CpuBaseClockGhz, 0.2, 8.0, 2);
         double? cpuStabilityPct = ComputeStabilityPercent(cpuTelSrc?.ThroughputDropPercent);
-        double? rawGpuAvgW = gpuTelSrc?.AvgGpuWatts ?? gpuTelSrc?.MeasureStats?.GpuPowerWatts?.Median;
-        double? gpuAvgW = rawGpuAvgW is > 0.1 ? Math.Round(rawGpuAvgW.Value, 1, MidpointRounding.AwayFromZero) : null;
-        double? rawGpuMaxW = gpuTelSrc?.PeakGpuWatts ?? gpuTelSrc?.MeasureStats?.GpuPowerWatts?.Max;
-        double? gpuMaxW = rawGpuMaxW is > 0.1 ? Math.Round(rawGpuMaxW.Value, 1, MidpointRounding.AwayFromZero) : null;
-        int? gpuMedianMhz = gpuTelSrc?.MedianGpuClockMhz ?? gpuTelSrc?.MeasureStats?.GpuClockMhz?.Median;
-        int? gpuMaxMhz = gpuTelSrc?.PeakGpuClockMhz ?? gpuTelSrc?.MeasureStats?.GpuClockMhz?.Max;
+        double? cpuWarmupDropPct = BoundDbl(coolCpuRun?.CpuWarmupDropPercent ?? (coolComboRun is not null && coolCpuRun is null ? coolComboRun.CpuWarmupDropPercent : null), 0.0, 100.0, 1);
+        double? gpuAvgW = BoundDbl(gpuTelSrc?.AvgGpuWatts ?? gpuTelSrc?.MeasureStats?.GpuPowerWatts?.Median, 1.0, 450.0, 1);
+        double? gpuMaxW = BoundDbl(gpuTelSrc?.PeakGpuWatts ?? gpuTelSrc?.MeasureStats?.GpuPowerWatts?.Max, 1.0, 600.0, 1);
+        int? gpuMedianMhz = BoundInt(gpuTelSrc?.MedianGpuClockMhz ?? gpuTelSrc?.MeasureStats?.GpuClockMhz?.Median, 50, 5000);
+        int? gpuMaxMhz = BoundInt(gpuTelSrc?.PeakGpuClockMhz ?? gpuTelSrc?.MeasureStats?.GpuClockMhz?.Max, 50, 5000);
         double? gpuStabilityPct = ComputeStabilityPercent(gpuTelSrc?.GpuThroughputDropPercent);
+        double? gpuWarmupDropPct = BoundDbl(coolGpuRun?.GpuWarmupDropPercent ?? (coolComboRun is not null && coolGpuRun is null ? coolComboRun.GpuWarmupDropPercent : null), 0.0, 100.0, 1);
+
+        // Raw fan & PWM peak across all tested stages (clamped to verifier schema bounds 0..12000 RPM)
+        int? fan1MaxRpm = new[] { cleanCpuRun?.Fan1MaxRpm, cleanGpuRun?.Fan1MaxRpm, comboRun?.Fan1MaxRpm, primary?.Fan1MaxRpm }
+            .Where(x => x is > 0 and <= 12000).Select(x => x!.Value).DefaultIfEmpty(0).Max() is > 0 and var f1 ? f1 : null;
+        int? fan2MaxRpm = new[] { cleanCpuRun?.Fan2MaxRpm, cleanGpuRun?.Fan2MaxRpm, comboRun?.Fan2MaxRpm, primary?.Fan2MaxRpm }
+            .Where(x => x is > 0 and <= 12000).Select(x => x!.Value).DefaultIfEmpty(0).Max() is > 0 and var f2 ? f2 : null;
+        int? fanPwmMaxPct = new[] { cleanCpuRun?.FanPwmMaxPercent, cleanGpuRun?.FanPwmMaxPercent, comboRun?.FanPwmMaxPercent, primary?.FanPwmMaxPercent }
+            .Where(x => x is >= 0 and <= 100).Select(x => x!.Value).DefaultIfEmpty(-1).Max() is >= 0 and var fp ? fp : null;
+        string[] coolingFlags = CollectCoolingFlags(coolCpuRun, coolGpuRun, coolComboRun);
+
+        // Optional 3rd-stage simultaneous CPU+GPU raw telemetry (null when only split/single-chip ran)
+        int? comboCpuMedianC = coolComboRun is not null ? BoundInt(coolComboRun.MeasureStats?.CpuTempC?.Median ?? coolComboRun.SustainedCpuTempC, 15, 120) : null;
+        int? comboGpuMedianC = coolComboRun is not null ? BoundInt(coolComboRun.MeasureStats?.GpuTempC?.Median ?? coolComboRun.AvgGpuTempC, 15, 115) : null;
+        double? comboCpuAvgW = BoundDbl(coolComboRun?.SustainedCpuWatts ?? coolComboRun?.MeasureStats?.CpuPowerWatts?.Median, 0.5, 350.0, 1);
+        double? comboGpuAvgW = BoundDbl(coolComboRun?.AvgGpuWatts ?? coolComboRun?.MeasureStats?.GpuPowerWatts?.Median, 1.0, 450.0, 1);
+        double? comboDropRaw = coolComboRun is not null && (coolComboRun.ThroughputDropPercent.HasValue || coolComboRun.GpuThroughputDropPercent.HasValue)
+            ? Math.Max(coolComboRun.ThroughputDropPercent ?? 0.0, coolComboRun.GpuThroughputDropPercent ?? 0.0)
+            : null;
+        double? comboStabilityPct = ComputeStabilityPercent(comboDropRaw);
+
         int rawTotalVramMb = gpuTelSrc?.GpuTotalVramMb ?? 0;
         int rawSharedVramMb = gpuTelSrc?.GpuSharedVramMb ?? 0;
         int? gpuVramGb = gpuTelSrc is null
@@ -8744,19 +9741,19 @@ internal static partial class LaptopCheckupService
                 : (rawTotalVramMb >= 1024 ? ConvertDedicatedVramMbToGb(rawTotalVramMb) : null);
         int? gpuSharedVramGb = gpuTelSrc is not null && gpuType == "iGPU" ? ConvertDedicatedVramMbToGb(rawSharedVramMb) : null;
         double? rawTgpW = gpuTelSrc?.GpuPowerLimitWatts;
-        int? vbiosTgpW = gpuType == "dGPU" && rawTgpW is >= 5.0 ? (int)Math.Round(rawTgpW.Value, MidpointRounding.AwayFromZero) : null;
+        int? vbiosTgpW = gpuType == "dGPU" && rawTgpW is >= 5.0 and <= 350.0 ? (int)Math.Round(rawTgpW.Value, MidpointRounding.AwayFromZero) : null;
         double? rawGpuPkgW = gpuType == "iGPU" ? gpuTelSrc?.GpuPackageWatts : null;
         double? gpuPkgW = rawGpuPkgW is >= 1.0 and <= 350.0 ? Math.Round(rawGpuPkgW.Value, 1, MidpointRounding.AwayFromZero) : null;
         var (onboardDgpu, onboardDgpuState) = ResolveOnboardDgpuInfo(gpuType == "dGPU", state.Snapshot);
-        int? initialCpuC = cpuTelSrc?.InitialCpuTempC;
-        int? initialGpuC = gpuTelSrc?.InitialGpuTempC;
-        string? powerPlan = NonEmpty(NormalizeCanonicalPowerPlanName(S(primary?.PowerPlanName ?? cpuRun?.PowerPlanName ?? gpuRun?.PowerPlanName ?? state.Snapshot.PowerPlanName)));
-        string? biosMode = NonEmpty(NormalizePowerModeKey(primary?.PowerModeLabel ?? cpuRun?.PowerModeLabel ?? gpuRun?.PowerModeLabel ?? state.Snapshot.BiosModeKey));
-        int? boostRaw = cleanCpuRun?.CpuTurboBoostMode ?? primary?.CpuTurboBoostMode ?? gpuRun?.CpuTurboBoostMode ?? state.Snapshot.CpuTurboBoostMode;
+        int? initialCpuC = BoundInt(cpuTelSrc?.InitialCpuTempC, 10, 115);
+        int? initialGpuC = BoundInt(gpuTelSrc?.InitialGpuTempC, 10, 110);
+        string? powerPlan = NonEmpty(NormalizeCanonicalPowerPlanName(S(primary?.PowerPlanName ?? cleanCpuRun?.PowerPlanName ?? cleanGpuRun?.PowerPlanName ?? state.Snapshot.PowerPlanName)));
+        string? biosMode = NonEmpty(NormalizePowerModeKey(primary?.PowerModeLabel ?? cleanCpuRun?.PowerModeLabel ?? cleanGpuRun?.PowerModeLabel ?? state.Snapshot.BiosModeKey));
+        int? boostRaw = cleanCpuRun?.CpuTurboBoostMode ?? primary?.CpuTurboBoostMode ?? cleanGpuRun?.CpuTurboBoostMode ?? state.Snapshot.CpuTurboBoostMode;
         string? cpuTurboMode = FormatCpuTurboMode(boostRaw);
-        int? cpuMaxPercent = cleanCpuRun?.CpuMaxThrottlePercent ?? primary?.CpuMaxThrottlePercent ?? gpuRun?.CpuMaxThrottlePercent ?? state.Snapshot.CpuMaxThrottlePercent;
-        int? cpuMaxMhz = cleanCpuRun?.CpuMaxFreqMhz ?? primary?.CpuMaxFreqMhz ?? gpuRun?.CpuMaxFreqMhz ?? state.Snapshot.CpuMaxFreqMhz;
-        int? cpuEppPercent = cleanCpuRun?.CpuEppPercent ?? primary?.CpuEppPercent ?? gpuRun?.CpuEppPercent ?? state.Snapshot.CpuEppPercent;
+        int? cpuMaxPercent = cleanCpuRun?.CpuMaxThrottlePercent ?? primary?.CpuMaxThrottlePercent ?? cleanGpuRun?.CpuMaxThrottlePercent ?? state.Snapshot.CpuMaxThrottlePercent;
+        int? cpuMaxMhz = cleanCpuRun?.CpuMaxFreqMhz ?? primary?.CpuMaxFreqMhz ?? cleanGpuRun?.CpuMaxFreqMhz ?? state.Snapshot.CpuMaxFreqMhz;
+        int? cpuEppPercent = cleanCpuRun?.CpuEppPercent ?? primary?.CpuEppPercent ?? cleanGpuRun?.CpuEppPercent ?? state.Snapshot.CpuEppPercent;
         int rawGpuClockCap = cleanGpuRun?.GpuClockLimitMhz ?? comboRun?.GpuClockLimitMhz ?? primary?.GpuClockLimitMhz ?? 0;
         int? gpuClockLimitMhz = gpuType == "dGPU" && rawGpuClockCap > 0 ? rawGpuClockCap : null;
 
@@ -8787,8 +9784,8 @@ internal static partial class LaptopCheckupService
         }
         string? displayOutput = NonEmpty(S(primary?.DisplayOutput ?? gpuSource?.DisplayOutput ?? state.Snapshot.DisplayOutput));
 
-        int vramMb = Math.Max(gpuRun?.VramAllocatedMb ?? 0, Math.Max(comboRun?.VramAllocatedMb ?? 0, primary?.VramAllocatedMb ?? 0));
-        int vramErrors = Math.Max(gpuRun?.VramErrorCount ?? 0, Math.Max(comboRun?.VramErrorCount ?? 0, primary?.VramErrorCount ?? 0));
+        int vramMb = Math.Max(cleanGpuRun?.VramAllocatedMb ?? 0, Math.Max(comboRun?.VramAllocatedMb ?? 0, primary?.VramAllocatedMb ?? 0));
+        int vramErrors = Math.Max(cleanGpuRun?.VramErrorCount ?? 0, Math.Max(comboRun?.VramErrorCount ?? 0, primary?.VramErrorCount ?? 0));
         bool ocEnabled = (cleanGpuRun?.GpuOcEnabled == true)
             || (comboRun?.GpuOcEnabled == true)
             || (primary?.GpuOcEnabled == true)
@@ -8804,9 +9801,9 @@ internal static partial class LaptopCheckupService
         var unsignedPayload = new LeaderboardSubmissionPayload(
             BenchVersion: CurrentBenchVersion,
             AppVersion: GetAppVersionThreePart(),
-            LaptopModel: S(laptopModel),
-            Cpu: S(state.Snapshot.CpuName),
-            Gpu: S(gpuName),
+            LaptopModel: SHw(laptopModel),
+            Cpu: SHw(state.Snapshot.CpuName),
+            Gpu: SHw(gpuName),
             GpuType: gpuType,
             RamGb: ramGb,
             Preset: preset,
@@ -8821,7 +9818,7 @@ internal static partial class LaptopCheckupService
             VramErrors: vramErrors,
             CpuSingleScore: cpuSingleScore,
             CpuMultiScore: cpuMultiScore,
-            SystemFamily: NormalizeSmbiosLabel(S(state.Snapshot.SystemFamily)),
+            SystemFamily: NormalizeSmbiosLabel(state.Snapshot.SystemFamily, userNameOverride),
             GpuCoreOffsetMhz: ocCoreMhz,
             GpuMemOffsetMhz: ocMemMhz,
             RamType: ramType,
@@ -8865,17 +9862,34 @@ internal static partial class LaptopCheckupService
             GpuStabilityPct: gpuStabilityPct,
             CpuTopology: NonEmpty(S(state.Snapshot.ExtendedPassport?.CpuTopology)),
             RamFormFactor: NonEmpty(S(state.Snapshot.ExtendedPassport?.RamFormFactor)),
-            StorageSummary: NonEmpty(S(state.Snapshot.ExtendedPassport?.StorageSummary)),
-            PanelInfo: NonEmpty(S(state.Snapshot.ExtendedPassport?.PanelInfo)),
+            StorageSummary: NonEmpty(SHw(state.Snapshot.ExtendedPassport?.StorageSummary)),
+            PanelInfo: NonEmpty(SHw(state.Snapshot.ExtendedPassport?.PanelInfo)),
             SupportedRefreshRates: NonEmpty(S(state.Snapshot.ExtendedPassport?.SupportedRefreshRates)),
             BiosVersion: NonEmpty(S(state.Snapshot.ExtendedPassport?.BiosVersion)),
             BatteryDesignWh: state.Snapshot.ExtendedPassport?.BatteryDesignWh is > 0 and <= 200 ? state.Snapshot.ExtendedPassport.BatteryDesignWh : null,
-            WifiAdapter: NonEmpty(S(state.Snapshot.ExtendedPassport?.WifiAdapter)),
+            WifiAdapter: NonEmpty(SHw(state.Snapshot.ExtendedPassport?.WifiAdapter)),
             VbsHvci: state.Snapshot.ExtendedPassport?.VbsHvci is "On" or "Off" ? state.Snapshot.ExtendedPassport.VbsHvci : null,
             GpuPkgW: gpuPkgW,
-            OnboardDgpu: NonEmpty(S(onboardDgpu)),
+            OnboardDgpu: NonEmpty(SHw(onboardDgpu)),
             OnboardDgpuState: onboardDgpu is not null ? onboardDgpuState : null,
-            IgpuPowerMode: NonEmpty(S(cleanGpuRun?.IgpuPowerMode ?? primary?.IgpuPowerMode ?? cleanCpuRun?.IgpuPowerMode ?? state.Snapshot.IgpuPowerMode)));
+            IgpuPowerMode: NonEmpty(S(cleanGpuRun?.IgpuPowerMode ?? primary?.IgpuPowerMode ?? cleanCpuRun?.IgpuPowerMode ?? state.Snapshot.IgpuPowerMode)),
+            CoolingScope: coolingScope,
+            CombinedCoolingScore: combinedCoolingScore,
+            CoolDownCpuC: coolDownCpuC,
+            CoolDownGpuC: coolDownGpuC,
+            Fan1MaxRpm: fan1MaxRpm,
+            Fan2MaxRpm: fan2MaxRpm,
+            FanPwmMaxPct: fanPwmMaxPct,
+            CpuBaseGhz: cpuBaseGhz,
+            CpuWarmupDropPct: cpuWarmupDropPct,
+            GpuWarmupDropPct: gpuWarmupDropPct,
+            CoolingFlags: coolingFlags,
+            ComboCpuMedianC: comboCpuMedianC,
+            ComboGpuMedianC: comboGpuMedianC,
+            ComboCpuAvgW: comboCpuAvgW,
+            ComboGpuAvgW: comboGpuAvgW,
+            ComboStabilityPct: comboStabilityPct,
+            ComboCoolDownC: comboCoolDownC);
 
         return SignLeaderboardPayload(unsignedPayload, hmacKeyOverride);
     }
@@ -8888,37 +9902,76 @@ internal static partial class LaptopCheckupService
         IEnumerable<string>? tags = null,
         string? hmacKeyOverride = null)
     {
-        var effectiveSnapshot = entry.ExtendedPassport is not null
+        // Clear live run-time tuning fields on effectiveSnapshot so current host settings NEVER leak into a historical run.
+        var effectiveSnapshot = (entry.ExtendedPassport is not null
             ? snapshot with { ExtendedPassport = entry.ExtendedPassport }
-            : snapshot;
+            : snapshot) with
+        {
+            PowerPlanName = "",
+            BiosModeKey = "",
+            CpuTurboBoostMode = null,
+            CpuMaxThrottlePercent = null,
+            CpuMaxFreqMhz = null,
+            CpuEppPercent = null,
+            IgpuPowerMode = null,
+            ChargerPowerNote = null,
+            DisplayOutput = null
+        };
         var tempState = new LaptopCheckupState(effectiveSnapshot);
-        bool hasCpu = entry.LoadProfile != ThermalLoadProfile.GpuD3d11
+        bool isSingleCoreOnly = entry.LoadProfile == ThermalLoadProfile.SingleCore
+            && entry.CpuMultiScore is not > 0
+            && entry.GpuScore is not > 0;
+        // Standalone simultaneous CPU+GPU soak (scope="combined" or pre-v1.7.6 CpuAndGpu without ComboScore)
+        // MUST NOT leak reduced concurrent performance numbers into clean CPU/GPU leaderboard columns.
+        bool isPureCombinedSoak = entry.CoolingScope == "combined"
+            || (entry.CoolingScope is null
+                && entry.LoadProfile == ThermalLoadProfile.CpuAndGpu
+                && entry.ComboScore is not > 0);
+        bool hasCpu = !isPureCombinedSoak
+            && entry.LoadProfile != ThermalLoadProfile.GpuD3d11
             && (entry.CpuSingleScore is > 0 || entry.CpuMultiScore is > 0 || entry.CpuScore is > 0);
-        bool hasGpu = entry.LoadProfile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu
+        bool hasGpu = !isPureCombinedSoak
+            && entry.LoadProfile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu
             && entry.GpuScore is > 0;
+        bool hasPureCombined = isPureCombinedSoak
+            || (entry.LoadProfile == ThermalLoadProfile.CpuAndGpu && !hasCpu && !hasGpu && (entry.CombinedCoolingScore.HasValue || entry.CoolingScore.HasValue));
         int dur = Math.Max(entry.DurationSeconds, string.Equals(entry.PresetLabel, "Deep", StringComparison.OrdinalIgnoreCase) ? 300 : 120);
+        var histFlags = NormalizeCoolingFlags(entry.CoolingFlags);
+        bool hasFanAsym = histFlags.Contains("fan_asymmetry");
+        bool hasFansStopped = histFlags.Contains("fans_stopped");
+        bool hasAcDrain = histFlags.Contains("ac_drain");
+        bool hasAutoStop = histFlags.Contains("thermal_autostop");
+        bool hasTdr = histFlags.Contains("gpu_tdr");
 
         if (hasCpu)
         {
             double? cpuDrop = entry.CpuStabilityPercent.HasValue ? Math.Clamp(100.0 - entry.CpuStabilityPercent.Value, 0.0, 100.0) : null;
             tempState.ThermalSlotResults[ThermalBaselineSlot.Cpu] = new ThermalLoadTestResult(
                 DurationSeconds: dur, IdleCpuTempC: null, PeakCpuTempC: entry.PeakCpuTempC, EndCpuTempC: entry.SustainedCpuTempC,
-                RamPeakTempC: null, Fan1MaxRpm: entry.FanMaxRpm, Fan2MaxRpm: null, ScoreMopsPerSec: 0,
-                OnAcPower: entry.OnAcPower, BatteryDrainedOnAc: false, BatteryDeltaPercent: 0, CompletedFullDuration: true,
-                SustainedCpuTempC: entry.SustainedCpuTempC, CoolDownDropC: entry.CoolDownDropC,
+                RamPeakTempC: null, Fan1MaxRpm: entry.Fan1MaxRpm ?? entry.FanMaxRpm, Fan2MaxRpm: entry.Fan2MaxRpm, ScoreMopsPerSec: 0,
+                OnAcPower: entry.OnAcPower, BatteryDrainedOnAc: hasAcDrain, BatteryDeltaPercent: 0, CompletedFullDuration: true,
+                SustainedCpuTempC: entry.SustainedCpuTempC, CoolDownDropC: hasGpu ? entry.CoolDownCpuC : (entry.CoolDownCpuC ?? entry.CoolDownDropC),
                 PeakCpuWatts: entry.PeakCpuWatts, SustainedCpuWatts: entry.SustainedCpuWatts,
                 PeakCpuGhz: entry.PeakCpuGhz, SustainedCpuGhz: entry.SustainedCpuGhz,
                 ThroughputDropPercent: cpuDrop,
-                LoadProfile: ThermalLoadProfile.AllCoreCooling, Verdict: CoolingVerdict.Normal,
+                FanPwmMaxPercent: entry.FanPwmMaxPct,
+                ThermalAutoStopped: hasAutoStop,
+                FanAsymmetryDetected: hasFanAsym,
+                FansNotSpinningUnderLoad: hasFansStopped,
+                LoadProfile: isSingleCoreOnly ? ThermalLoadProfile.SingleCore : ThermalLoadProfile.AllCoreCooling,
+                Verdict: CoolingVerdict.Normal,
+                CpuBaseClockGhz: entry.CpuBaseGhz,
                 CpuScore: entry.CpuScore, PowerModeLabel: entry.PowerModeLabel,
-                InitialCpuTempC: entry.InitialCpuTempC, CoolingScore: entry.CoolingScore,
+                InitialCpuTempC: entry.InitialCpuTempC, CoolingScore: isSingleCoreOnly ? null : entry.CoolingScore,
                 BenchVersion: entry.BenchVersion > 0 ? entry.BenchVersion : CurrentBenchVersion,
                 CpuSingleScore: entry.CpuSingleScore, CpuMultiScore: entry.CpuMultiScore,
                 PowerPlanName: entry.PowerPlanName, CpuTurboBoostMode: entry.CpuTurboBoostMode,
                 CpuMaxThrottlePercent: entry.CpuMaxThrottlePercent, CpuMaxFreqMhz: entry.CpuMaxFreqMhz,
                 BatteryDropPct: entry.BatteryDropPct, BatteryDropWh: entry.BatteryDropWh,
                 ChargerPowerNote: entry.ChargerPowerNote, DisplayOutput: entry.DisplayOutput,
-                CpuEppPercent: entry.CpuEppPercent);
+                CpuEppPercent: entry.CpuEppPercent,
+                IgpuPowerMode: entry.IgpuPowerMode,
+                CpuWarmupDropPercent: entry.CpuWarmupDropPct);
         }
 
         if (hasGpu)
@@ -8926,12 +9979,18 @@ internal static partial class LaptopCheckupService
             double? gpuDrop = entry.GpuStabilityPercent.HasValue ? Math.Clamp(100.0 - entry.GpuStabilityPercent.Value, 0.0, 100.0) : null;
             tempState.ThermalSlotResults[ThermalBaselineSlot.Gpu] = new ThermalLoadTestResult(
                 DurationSeconds: dur, IdleCpuTempC: null, PeakCpuTempC: null, EndCpuTempC: null,
-                RamPeakTempC: null, Fan1MaxRpm: entry.FanMaxRpm, Fan2MaxRpm: null, ScoreMopsPerSec: 0,
-                OnAcPower: entry.OnAcPower, BatteryDrainedOnAc: false, BatteryDeltaPercent: 0, CompletedFullDuration: true,
-                CoolDownDropC: entry.CoolDownDropC,
+                RamPeakTempC: null, Fan1MaxRpm: entry.Fan1MaxRpm ?? entry.FanMaxRpm, Fan2MaxRpm: entry.Fan2MaxRpm, ScoreMopsPerSec: 0,
+                OnAcPower: entry.OnAcPower, BatteryDrainedOnAc: hasAcDrain, BatteryDeltaPercent: 0, CompletedFullDuration: true,
+                CoolDownDropC: hasCpu ? entry.CoolDownGpuC : (entry.CoolDownGpuC ?? entry.CoolDownDropC),
+                FanPwmMaxPercent: entry.FanPwmMaxPct,
+                ThermalAutoStopped: hasAutoStop,
+                FanAsymmetryDetected: hasFanAsym,
+                FansNotSpinningUnderLoad: hasFansStopped,
                 LoadProfile: ThermalLoadProfile.GpuD3d11, Verdict: CoolingVerdict.Normal,
                 PeakGpuTempC: entry.PeakGpuTempC, GpuThroughputDropPercent: gpuDrop,
-                GpuAdapterName: entry.GpuAdapterName, AvgGpuWatts: entry.AvgGpuWatts, PeakGpuWatts: entry.PeakGpuWatts,
+                GpuAdapterName: entry.GpuAdapterName,
+                GpuDeviceRemovedTdr: hasTdr,
+                AvgGpuWatts: entry.AvgGpuWatts, PeakGpuWatts: entry.PeakGpuWatts,
                 GpuPowerLimitWatts: entry.GpuPowerLimitWatts, GpuScore: entry.GpuScore,
                 PowerModeLabel: entry.PowerModeLabel, InitialGpuTempC: entry.InitialGpuTempC,
                 AvgGpuTempC: entry.AvgGpuTempC, CoolingScore: entry.CoolingScore,
@@ -8945,26 +10004,131 @@ internal static partial class LaptopCheckupService
                 MedianGpuClockMhz: entry.MedianGpuClockMhz, PeakGpuClockMhz: entry.PeakGpuClockMhz,
                 GpuClockLimitMhz: entry.GpuClockLimitMhz, GpuTotalVramMb: entry.GpuTotalVramMb,
                 GpuSharedVramMb: entry.GpuSharedVramMb, GpuPackageWatts: entry.GpuPackageWatts,
-                IgpuPowerMode: entry.IgpuPowerMode);
+                IgpuPowerMode: entry.IgpuPowerMode,
+                CpuTurboBoostMode: entry.CpuTurboBoostMode,
+                CpuMaxThrottlePercent: entry.CpuMaxThrottlePercent,
+                CpuMaxFreqMhz: entry.CpuMaxFreqMhz,
+                CpuEppPercent: entry.CpuEppPercent,
+                GpuWarmupDropPercent: entry.GpuWarmupDropPct);
+        }
+
+        if (entry.CombinedCoolingScore.HasValue || hasPureCombined)
+        {
+            double? comboDrop = entry.ComboStabilityPct.HasValue ? Math.Clamp(100.0 - entry.ComboStabilityPct.Value, 0.0, 100.0) : null;
+            tempState.ThermalSlotResults[ThermalBaselineSlot.CpuAndGpu] = new ThermalLoadTestResult(
+                DurationSeconds: dur, IdleCpuTempC: null,
+                PeakCpuTempC: hasPureCombined ? (entry.PeakCpuTempC ?? entry.ComboCpuMedianC) : (entry.ComboCpuMedianC ?? entry.PeakCpuTempC),
+                EndCpuTempC: entry.ComboCpuMedianC ?? entry.SustainedCpuTempC,
+                RamPeakTempC: null, Fan1MaxRpm: entry.Fan1MaxRpm ?? entry.FanMaxRpm, Fan2MaxRpm: entry.Fan2MaxRpm, ScoreMopsPerSec: 0,
+                OnAcPower: entry.OnAcPower, BatteryDrainedOnAc: hasAcDrain, BatteryDeltaPercent: 0, CompletedFullDuration: true,
+                SustainedCpuTempC: entry.ComboCpuMedianC ?? entry.SustainedCpuTempC,
+                CoolDownDropC: hasPureCombined ? (entry.ComboCoolDownC ?? entry.CoolDownDropC) : entry.ComboCoolDownC,
+                PeakCpuWatts: entry.PeakCpuWatts,
+                SustainedCpuWatts: entry.ComboCpuAvgW ?? entry.SustainedCpuWatts,
+                PeakCpuGhz: entry.PeakCpuGhz,
+                SustainedCpuGhz: entry.SustainedCpuGhz,
+                ThroughputDropPercent: comboDrop,
+                FanPwmMaxPercent: entry.FanPwmMaxPct,
+                ThermalAutoStopped: hasAutoStop,
+                FanAsymmetryDetected: hasFanAsym,
+                FansNotSpinningUnderLoad: hasFansStopped,
+                LoadProfile: ThermalLoadProfile.CpuAndGpu, Verdict: CoolingVerdict.Normal,
+                CpuBaseClockGhz: entry.CpuBaseGhz,
+                PeakGpuTempC: hasPureCombined ? (entry.PeakGpuTempC ?? entry.ComboGpuMedianC) : (entry.ComboGpuMedianC ?? entry.PeakGpuTempC),
+                GpuThroughputDropPercent: comboDrop,
+                GpuAdapterName: entry.GpuAdapterName,
+                GpuDeviceRemovedTdr: hasTdr,
+                AvgGpuWatts: entry.ComboGpuAvgW ?? entry.AvgGpuWatts,
+                PeakGpuWatts: entry.PeakGpuWatts,
+                GpuPowerLimitWatts: entry.GpuPowerLimitWatts,
+                PowerModeLabel: entry.PowerModeLabel,
+                InitialCpuTempC: entry.InitialCpuTempC,
+                InitialGpuTempC: entry.InitialGpuTempC,
+                AvgGpuTempC: entry.ComboGpuMedianC ?? entry.AvgGpuTempC,
+                CoolingScore: entry.CombinedCoolingScore ?? entry.CoolingScore,
+                GpuOcEnabled: entry.GpuOcEnabled,
+                GpuCoreOffsetMhz: entry.GpuCoreOffsetMhz,
+                GpuMemOffsetMhz: entry.GpuMemOffsetMhz,
+                VramAllocatedMb: entry.VramAllocatedMb,
+                VramErrorCount: entry.VramErrorCount,
+                BenchVersion: entry.BenchVersion > 0 ? entry.BenchVersion : CurrentBenchVersion,
+                GpuTargetIsDiscrete: entry.IsDiscreteGpu,
+                PowerPlanName: entry.PowerPlanName,
+                GpuDriverVersion: entry.GpuDriverVersion,
+                CpuTurboBoostMode: entry.CpuTurboBoostMode,
+                CpuMaxThrottlePercent: entry.CpuMaxThrottlePercent,
+                CpuMaxFreqMhz: entry.CpuMaxFreqMhz,
+                BatteryDropPct: entry.BatteryDropPct,
+                BatteryDropWh: entry.BatteryDropWh,
+                ChargerPowerNote: entry.ChargerPowerNote,
+                DisplayOutput: entry.DisplayOutput,
+                CpuEppPercent: entry.CpuEppPercent,
+                MedianGpuClockMhz: entry.MedianGpuClockMhz,
+                PeakGpuClockMhz: entry.PeakGpuClockMhz,
+                GpuClockLimitMhz: entry.GpuClockLimitMhz,
+                GpuTotalVramMb: entry.GpuTotalVramMb,
+                GpuSharedVramMb: entry.GpuSharedVramMb,
+                GpuPackageWatts: entry.GpuPackageWatts,
+                IgpuPowerMode: entry.IgpuPowerMode,
+                CpuWarmupDropPercent: entry.CpuWarmupDropPct,
+                GpuWarmupDropPercent: entry.GpuWarmupDropPct);
         }
 
         if (tempState.ThermalSlotResults.TryGetValue(ThermalBaselineSlot.Gpu, out var gRes))
             tempState.ThermalResult = gRes;
         else if (tempState.ThermalSlotResults.TryGetValue(ThermalBaselineSlot.Cpu, out var cRes))
             tempState.ThermalResult = cRes;
+        else if (tempState.ThermalSlotResults.TryGetValue(ThermalBaselineSlot.CpuAndGpu, out var mRes))
+            tempState.ThermalResult = mRes;
+
+        static int? ClampHistInt(int? v, int min, int max) => v.HasValue && v.Value >= min && v.Value <= max ? v : null;
+        static double? ClampHistDbl(double? v, double min, double max, int digits)
+            => v.HasValue && !double.IsNaN(v.Value) && !double.IsInfinity(v.Value) && v.Value >= min && v.Value <= max
+                ? Math.Round(v.Value, digits, MidpointRounding.AwayFromZero)
+                : null;
 
         var payload = BuildLeaderboardPayload(tempState, userNameOverride, machineNameOverride, tags, hmacKeyOverride);
-        if (entry.OnboardDgpu is not null && payload.GpuType != "dGPU")
+        // Preserve exact recorded split/combined cooling score and raw history fields without double-combining,
+        // while keeping every numeric sensor strictly within verifier schema bounds.
+        var adjusted = payload with
         {
-            payload = SignLeaderboardPayload(payload with
-            {
-                OnboardDgpu = entry.OnboardDgpu,
-                OnboardDgpuState = entry.OnboardDgpuState ?? "idle"
-            }, hmacKeyOverride);
-        }
-        return entry.BenchVersion > 0 && entry.BenchVersion != payload.BenchVersion
-            ? SignLeaderboardPayload(payload with { BenchVersion = entry.BenchVersion }, hmacKeyOverride)
-            : payload;
+            CoolingScore = isPureCombinedSoak ? null : (isSingleCoreOnly ? null : (ClampHistInt(entry.CoolingScore, 0, 100) ?? payload.CoolingScore)),
+            CombinedCoolingScore = isPureCombinedSoak
+                ? (ClampHistInt(entry.CombinedCoolingScore ?? entry.CoolingScore, 0, 100) ?? payload.CombinedCoolingScore)
+                : (ClampHistInt(entry.CombinedCoolingScore, 0, 100) ?? payload.CombinedCoolingScore),
+            CoolingScope = isPureCombinedSoak ? "combined" : (entry.CoolingScope ?? payload.CoolingScope),
+            CoolDownCpuC = isPureCombinedSoak ? null : (ClampHistInt(entry.CoolDownCpuC, -20, 90) ?? payload.CoolDownCpuC),
+            CoolDownGpuC = isPureCombinedSoak ? null : (ClampHistInt(entry.CoolDownGpuC, -20, 90) ?? payload.CoolDownGpuC),
+            Fan1MaxRpm = ClampHistInt(entry.Fan1MaxRpm, 1, 12000) ?? payload.Fan1MaxRpm,
+            Fan2MaxRpm = ClampHistInt(entry.Fan2MaxRpm, 1, 12000) ?? payload.Fan2MaxRpm,
+            FanPwmMaxPct = ClampHistInt(entry.FanPwmMaxPct, 0, 100) ?? payload.FanPwmMaxPct,
+            CpuBaseGhz = ClampHistDbl(entry.CpuBaseGhz, 0.2, 8.0, 2) ?? payload.CpuBaseGhz,
+            CpuWarmupDropPct = ClampHistDbl(entry.CpuWarmupDropPct, 0.0, 100.0, 1) ?? payload.CpuWarmupDropPct,
+            GpuWarmupDropPct = ClampHistDbl(entry.GpuWarmupDropPct, 0.0, 100.0, 1) ?? payload.GpuWarmupDropPct,
+            CoolingFlags = entry.CoolingFlags is not null ? NormalizeCoolingFlags(entry.CoolingFlags) : payload.CoolingFlags,
+            ComboCpuMedianC = ClampHistInt(entry.ComboCpuMedianC, 15, 120) ?? payload.ComboCpuMedianC,
+            ComboGpuMedianC = ClampHistInt(entry.ComboGpuMedianC, 15, 115) ?? payload.ComboGpuMedianC,
+            ComboCpuAvgW = ClampHistDbl(entry.ComboCpuAvgW, 0.5, 350.0, 1) ?? payload.ComboCpuAvgW,
+            ComboGpuAvgW = ClampHistDbl(entry.ComboGpuAvgW, 1.0, 450.0, 1) ?? payload.ComboGpuAvgW,
+            ComboStabilityPct = ClampHistDbl(entry.ComboStabilityPct, 0.0, 100.0, 1) ?? payload.ComboStabilityPct,
+            ComboCoolDownC = ClampHistInt(entry.ComboCoolDownC, -20, 90) ?? payload.ComboCoolDownC,
+            OnboardDgpu = entry.OnboardDgpu is not null && payload.GpuType != "dGPU" ? SanitizeHardwareIdentity(entry.OnboardDgpu, userNameOverride, machineNameOverride) : payload.OnboardDgpu,
+            OnboardDgpuState = entry.OnboardDgpu is not null && payload.GpuType != "dGPU" ? (entry.OnboardDgpuState ?? "idle") : payload.OnboardDgpuState,
+            BenchVersion = entry.BenchVersion > 0 ? entry.BenchVersion : payload.BenchVersion,
+            // Never stamp an old pre-v1.7.6 history entry as the current appVersion (prevents MIN_APP_VERSION bypass).
+            AppVersion = !string.IsNullOrWhiteSpace(entry.AppVersion) ? entry.AppVersion : "1.7.0"
+        };
+
+        // Anti-tamper check for local benchmark_history.json:
+        // - If entry carries IntegritySig, it MUST verify against the signing key (otherwise strip Sig).
+        // - In official Release builds (embedded key, no test override), entries without IntegritySig are NEVER signed.
+        bool integrityTampered = (!string.IsNullOrWhiteSpace(entry.IntegritySig) && !VerifyHistoryEntryIntegritySig(entry, hmacKeyOverride))
+            || (string.IsNullOrWhiteSpace(entry.IntegritySig)
+                && string.IsNullOrWhiteSpace(hmacKeyOverride)
+                && !string.IsNullOrWhiteSpace(GetEmbeddedLeaderboardHmacKey()));
+        return integrityTampered
+            ? adjusted with { Sig = null }
+            : SignLeaderboardPayload(adjusted, hmacKeyOverride);
     }
 
     internal static double? ComputeEfficiencyPtsPerWatt(int? score, double? watts)
@@ -9002,7 +10166,7 @@ internal static partial class LaptopCheckupService
         string? dgpuName = null;
         bool hasDgpu = HardwareCapabilities.Current.HasDiscreteNvidiaGpu;
         if (hasDgpu && !string.IsNullOrWhiteSpace(HardwareCapabilities.Current.DiscreteGpuName))
-            dgpuName = SanitizeReportText(HardwareCapabilities.Current.DiscreteGpuName);
+            dgpuName = SanitizeHardwareIdentity(HardwareCapabilities.Current.DiscreteGpuName);
 
         if (string.IsNullOrWhiteSpace(dgpuName) && snapshot is not null && !string.IsNullOrWhiteSpace(snapshot.GpuSummary))
         {
@@ -9013,7 +10177,7 @@ internal static partial class LaptopCheckupService
                     || part.Contains("RTX", StringComparison.OrdinalIgnoreCase)
                     || part.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase))
                 {
-                    dgpuName = SanitizeReportText(part);
+                    dgpuName = SanitizeHardwareIdentity(part);
                     break;
                 }
             }
@@ -9063,7 +10227,7 @@ internal static partial class LaptopCheckupService
                     writer.WriteNumber(name, rounded);
             }
 
-            // Strictly alphabetical order of all 72 signed camelCase properties (excluding "sig").
+            // Strictly alphabetical order of all 90 signed camelCase properties (excluding "sig").
             w.WriteStartObject();
             w.WriteString("appVersion", p.AppVersion ?? "");
             WriteNullableInt(w, "batteryDesignWh", p.BatteryDesignWh);
@@ -9073,11 +10237,27 @@ internal static partial class LaptopCheckupService
             WriteNullableString(w, "biosMode", p.BiosMode);
             WriteNullableString(w, "biosVersion", p.BiosVersion);
             WriteNullableString(w, "chargerPowerNote", p.ChargerPowerNote);
+            WriteNullableInt(w, "combinedCoolingScore", p.CombinedCoolingScore);
+            WriteNullableInt(w, "comboCoolDownC", p.ComboCoolDownC);
+            WriteNullableDouble(w, "comboCpuAvgW", p.ComboCpuAvgW, 1);
+            WriteNullableInt(w, "comboCpuMedianC", p.ComboCpuMedianC);
+            WriteNullableDouble(w, "comboGpuAvgW", p.ComboGpuAvgW, 1);
+            WriteNullableInt(w, "comboGpuMedianC", p.ComboGpuMedianC);
             WriteNullableInt(w, "comboScore", p.ComboScore);
+            WriteNullableDouble(w, "comboStabilityPct", p.ComboStabilityPct, 1);
+            WriteNullableInt(w, "coolDownCpuC", p.CoolDownCpuC);
             WriteNullableInt(w, "coolDownDropC", p.CoolDownDropC);
+            WriteNullableInt(w, "coolDownGpuC", p.CoolDownGpuC);
+            w.WritePropertyName("coolingFlags");
+            w.WriteStartArray();
+            foreach (string flag in NormalizeCoolingFlags(p.CoolingFlags))
+                w.WriteStringValue(flag);
+            w.WriteEndArray();
+            WriteNullableString(w, "coolingScope", p.CoolingScope);
             WriteNullableInt(w, "coolingScore", p.CoolingScore);
             w.WriteString("cpu", p.Cpu ?? "");
             WriteNullableDouble(w, "cpuAvgW", p.CpuAvgW);
+            WriteNullableDouble(w, "cpuBaseGhz", p.CpuBaseGhz, 2);
             WriteNullableInt(w, "cpuEppPercent", p.CpuEppPercent);
             WriteNullableDouble(w, "cpuMaxGhz", p.CpuMaxGhz, 2);
             WriteNullableInt(w, "cpuMaxMhz", p.CpuMaxMhz);
@@ -9092,8 +10272,12 @@ internal static partial class LaptopCheckupService
             WriteNullableDouble(w, "cpuStabilityPct", p.CpuStabilityPct, 1);
             WriteNullableString(w, "cpuTopology", p.CpuTopology);
             WriteNullableString(w, "cpuTurboMode", p.CpuTurboMode);
+            WriteNullableDouble(w, "cpuWarmupDropPct", p.CpuWarmupDropPct, 1);
             WriteNullableString(w, "displayOutput", p.DisplayOutput);
             WriteNullableString(w, "displaySpec", p.DisplaySpec);
+            WriteNullableInt(w, "fan1MaxRpm", p.Fan1MaxRpm);
+            WriteNullableInt(w, "fan2MaxRpm", p.Fan2MaxRpm);
+            WriteNullableInt(w, "fanPwmMaxPct", p.FanPwmMaxPct);
             w.WriteString("gpu", p.Gpu ?? "");
             WriteNullableDouble(w, "gpuAvgW", p.GpuAvgW);
             WriteNullableInt(w, "gpuClockLimitMhz", p.GpuClockLimitMhz);
@@ -9111,6 +10295,7 @@ internal static partial class LaptopCheckupService
             WriteNullableDouble(w, "gpuStabilityPct", p.GpuStabilityPct, 1);
             w.WriteString("gpuType", p.GpuType ?? "");
             WriteNullableInt(w, "gpuVramGb", p.GpuVramGb);
+            WriteNullableDouble(w, "gpuWarmupDropPct", p.GpuWarmupDropPct, 1);
             WriteNullableString(w, "igpuPowerMode", p.IgpuPowerMode);
             WriteNullableInt(w, "initialCpuC", p.InitialCpuC);
             WriteNullableInt(w, "initialGpuC", p.InitialGpuC);
@@ -9183,9 +10368,10 @@ internal static partial class LaptopCheckupService
         string? machineNameOverride = null)
     {
         string S(string? val) => SanitizeReportText(val, userNameOverride, machineNameOverride).Trim();
+        string SHw(string? val) => SanitizeHardwareIdentity(val, userNameOverride, machineNameOverride).Trim();
         var sb = new StringBuilder();
         string appVer = string.IsNullOrWhiteSpace(payload.AppVersion)
-            ? (System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.7.2")
+            ? (System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.7.6")
             : payload.AppVersion;
         string storageMode = AppPaths.IsPortable ? "Portable-USB" : "Standard";
         string buildKind = File.Exists(Path.Combine(AppContext.BaseDirectory, "coreclr.dll")) || (Environment.ProcessPath is { } ep && new FileInfo(ep).Length > 20 * 1024 * 1024)
@@ -9198,10 +10384,14 @@ internal static partial class LaptopCheckupService
         sb.AppendLine($"App: {appVer} | Storage: {storageMode} | Build: {buildKind} | Admin: {(isAdmin ? "Yes" : "No")} | SafeMode: {(SafeModeService.IsSafeMode ? "Yes" : "No")} | Task: {taskStatus} | Uptime: {uptimeMin}m");
 
         var cap = HardwareCapabilities.Current;
-        string board = S(cap.BoardName);
-        sb.AppendLine($"Platform: {S(payload.LaptopModel)} | Family: {S(payload.SystemFamily)} | Board: {(string.IsNullOrWhiteSpace(board) ? "n/a" : board)} | Archetype: {cap.Archetype} | BIOS: {S(payload.BiosVersion ?? "n/a")} | OS: {S(payload.OsVersion ?? "n/a")}");
+        string board = SHw(cap.BoardName);
+        sb.AppendLine($"Platform: {SHw(payload.LaptopModel)} | Family: {SHw(payload.SystemFamily)} | Board: {(string.IsNullOrWhiteSpace(board) ? "n/a" : board)} | Archetype: {cap.Archetype} | BIOS: {S(payload.BiosVersion ?? "n/a")} | OS: {S(payload.OsVersion ?? "n/a")}");
 
-        int? rawBiosCode = HardwareSettings.ActiveBiosPowerModeCode;
+        int? runStartBiosCode = state?.ThermalResult?.StartBiosPowerModeRawCode
+            ?? state?.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Cpu)?.StartBiosPowerModeRawCode
+            ?? state?.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Gpu)?.StartBiosPowerModeRawCode
+            ?? state?.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.CpuAndGpu)?.StartBiosPowerModeRawCode;
+        int? rawBiosCode = runStartBiosCode ?? HardwareSettings.ActiveBiosPowerModeCode;
         string rawBiosHex = rawBiosCode.HasValue ? $"0x{rawBiosCode.Value:X2}" : "n/a";
         string oemPcMgr = PcManagerCompatService.IsOfficialManagerInstalled()
             ? (PcManagerCompatService.ShouldYieldFirmwareHotkeys() ? "Running(Yield)" : "Installed")
@@ -9231,7 +10421,7 @@ internal static partial class LaptopCheckupService
         if (state?.ThermalResult?.SettingsChangedDuringTest == true)
             flags.Add("settings_changed_mid_test");
 
-        sb.AppendLine($"Sensors: GPU={payload.GpuType} ({S(payload.Gpu)}) | Drv={S(payload.GpuDriver ?? "n/a")} | iGpuMode={S(payload.IgpuPowerMode ?? "n/a")} | DispOut={S(payload.DisplayOutput ?? "n/a")}");
+        sb.AppendLine($"Sensors: GPU={payload.GpuType} ({SHw(payload.Gpu)}) | Drv={S(payload.GpuDriver ?? "n/a")} | iGpuMode={S(payload.IgpuPowerMode ?? "n/a")} | DispOut={S(payload.DisplayOutput ?? "n/a")}");
         sb.AppendLine($"Missing: {(missing.Count > 0 ? string.Join(", ", missing) : "none")}");
         sb.AppendLine($"Flags: {(flags.Count > 0 ? string.Join(", ", flags) : "none")}");
 
@@ -9436,8 +10626,9 @@ internal static partial class LaptopCheckupService
         var s = state.Snapshot;
         var h = s.HardwareHealth;
         var ov = EvaluateOverallVerdict(state);
+        string appVer = GetAppVersionThreePart();
         var sb = new StringBuilder();
-        sb.AppendLine(L.T("MagicTray — Отчёт проверки ноутбука", "MagicTray — Laptop Checkup Report", "MagicTray — 笔记本检测报告"));
+        sb.AppendLine(L.T($"MagicTray v{appVer} — Отчёт проверки ноутбука", $"MagicTray v{appVer} — Laptop Checkup Report", $"MagicTray v{appVer} — 笔记本检测报告"));
         sb.AppendLine(L.T($"Итог: {ov.Headline}", $"Verdict: {ov.Headline}", $"总结：{ov.Headline}"));
         sb.AppendLine(L.T($"Дата: {s.CapturedAtLocal:yyyy-MM-dd HH:mm}", $"Date: {s.CapturedAtLocal:yyyy-MM-dd HH:mm}", $"日期：{s.CapturedAtLocal:yyyy-MM-dd HH:mm}"));
         string modelDisplay = FormatModelWithFamily(s.SystemModel, s.SystemFamily);
@@ -9510,12 +10701,15 @@ internal static partial class LaptopCheckupService
             string runDispOut = FormatDisplayOutputLocalized(tr.DisplayOutput ?? s.DisplayOutput);
             string dispTail = string.IsNullOrWhiteSpace(runDispOut) ? "" : $" • {L.T("Экран", "Display", "屏幕")}: {runDispOut}";
             sb.AppendLine(L.T($"Питание теста: {runPowerText}{dispTail}", $"Test Power: {runPowerText}{dispTail}", $"测试供电：{runPowerText}{dispTail}"));
-            int? txtEffCool = ResolveEffectiveCoolingScore(state);
-            if (txtEffCool.HasValue || tr.ComboScore.HasValue)
+            var txtCoolInfo = ResolveEffectiveCoolingSummary(state);
+            string txtCoolStr = FormatCoolingSummaryForReport(txtCoolInfo);
+            var txtCleanPerf = ComputeCleanPerformanceSummary(state);
+            int? txtPerfScore = txtCleanPerf.OverallScore ?? tr.ComboScore;
+            if (!string.IsNullOrWhiteSpace(txtCoolStr) || txtPerfScore.HasValue)
             {
                 var scParts = new List<string>(2);
-                if (tr.ComboScore.HasValue) scParts.Add(L.T($"Производительность: {tr.ComboScore.Value}", $"Performance Score: {tr.ComboScore.Value}", $"性能评分：{tr.ComboScore.Value}"));
-                if (txtEffCool.HasValue) scParts.Add(L.T($"Охлаждение: {txtEffCool.Value}/100", $"Cooling Score: {txtEffCool.Value}/100", $"散热评分：{txtEffCool.Value}/100"));
+                if (txtPerfScore.HasValue) scParts.Add(L.T($"Производительность: {txtPerfScore.Value}", $"Performance Score: {txtPerfScore.Value}", $"性能评分：{txtPerfScore.Value}"));
+                if (!string.IsNullOrWhiteSpace(txtCoolStr)) scParts.Add(L.T($"Охлаждение: {txtCoolStr}", $"Cooling Score: {txtCoolStr}", $"散热评分：{txtCoolStr}"));
                 sb.AppendLine(string.Join(" • ", scParts));
             }
             if (tr.InitialCpuTempC.HasValue || tr.InitialGpuTempC.HasValue || tr.InitialBatteryTempC.HasValue)
@@ -9576,10 +10770,38 @@ internal static partial class LaptopCheckupService
 
         sb.AppendLine(L.T("Примечание: отчёт очищен от серийных номеров, имён пользователей, путей, сетевых и системных идентификаторов.", "Note: sanitized (no serial numbers, usernames, paths, or network/device identifiers).", "说明：报告已脱敏，不含序列号、用户名、路径及网络与系统标识。"));
         sb.AppendLine(L.T(
-            "Сформировано в MagicTray by beskrov • https://github.com/Beskrov/MagicTray • Онлайн-таблица ноутбуков: https://beskrov.github.io/MagicTray/",
-            "Generated with MagicTray by beskrov • https://github.com/Beskrov/MagicTray • Online Laptop Leaderboard: https://beskrov.github.io/MagicTray/",
-            "由 MagicTray by beskrov 生成 • https://github.com/Beskrov/MagicTray • 在线笔记本榜单：https://beskrov.github.io/MagicTray/"));
-        return SanitizeReportText(sb.ToString().TrimEnd(), userNameOverride, machineNameOverride);
+            $"Сформировано в MagicTray v{appVer} by beskrov • https://github.com/Beskrov/MagicTray • Онлайн-таблица ноутбуков: https://beskrov.github.io/MagicTray/",
+            $"Generated with MagicTray v{appVer} by beskrov • https://github.com/Beskrov/MagicTray • Online Laptop Leaderboard: https://beskrov.github.io/MagicTray/",
+            $"由 MagicTray v{appVer} by beskrov 生成 • https://github.com/Beskrov/MagicTray • 在线笔记本榜单：https://beskrov.github.io/MagicTray/"));
+
+        // Sanitize line-by-line so factory SMBIOS model/brand words (e.g. "HONOR MagicBook", "AMD Ryzen")
+        // are not corrupted into "[device]" when the user named their PC after the laptop brand,
+        // while custom hostnames, usernames, paths, GUIDs, MACs, IPs, and serials remain strictly redacted.
+        string[] rawLines = sb.ToString().TrimEnd().Split(["\r\n", "\n"], StringSplitOptions.None);
+        for (int i = 0; i < rawLines.Length; i++)
+        {
+            string line = rawLines[i];
+            if (line.StartsWith("Модель:", StringComparison.Ordinal)
+                || line.StartsWith("Model:", StringComparison.Ordinal)
+                || line.StartsWith("型号：", StringComparison.Ordinal)
+                || line.StartsWith("Процессор:", StringComparison.Ordinal)
+                || line.StartsWith("CPU:", StringComparison.Ordinal)
+                || line.StartsWith("处理器：", StringComparison.Ordinal)
+                || line.StartsWith("Видеокарта:", StringComparison.Ordinal)
+                || line.StartsWith("GPU:", StringComparison.Ordinal)
+                || line.StartsWith("显卡：", StringComparison.Ordinal)
+                || line.StartsWith("Тест охлаждения", StringComparison.Ordinal)
+                || line.StartsWith("Cooling test", StringComparison.Ordinal)
+                || line.StartsWith("散热测试", StringComparison.Ordinal))
+            {
+                rawLines[i] = SanitizeHardwareIdentity(line, userNameOverride, machineNameOverride);
+            }
+            else
+            {
+                rawLines[i] = SanitizeReportText(line, userNameOverride, machineNameOverride);
+            }
+        }
+        return string.Join(Environment.NewLine, rawLines);
     }
 
     private static string BuildCoolingSvgChart(ThermalLoadTestResult tr)
@@ -9686,6 +10908,7 @@ internal static partial class LaptopCheckupService
     {
         static string H(string value) => WebUtility.HtmlEncode(value);
         string S(string? value) => H(SanitizeReportText(value, userNameOverride, machineNameOverride));
+        string SHw(string? value) => H(SanitizeHardwareIdentity(value, userNameOverride, machineNameOverride));
         string SMultiline(string? value) => S(value).Replace("\r\n", "<br/>").Replace("\n", "<br/>");
 
         var s = state.Snapshot;
@@ -9741,22 +10964,32 @@ internal static partial class LaptopCheckupService
               + (state.IsTouchpadVerified ? L.T(" · Мышь OK", " · Mouse OK", " · 鼠标正常") : "")
             : FormatOutcomeLabel(state.KeyboardOutcome);
         var cleanPerf = ComputeCleanPerformanceSummary(state);
-        int? htmlEffCool = ResolveEffectiveCoolingScore(state);
+        var htmlCoolInfo = ResolveEffectiveCoolingSummary(state);
+        int? htmlEffCool = htmlCoolInfo.PrimaryScore;
+        string htmlCoolFmt = FormatCoolingSummaryForReport(htmlCoolInfo);
+        // Partial single-chip test must not stamp the executive passport cooling tile as green "Normal" OR misleading "Not tested".
+        string? coolTileBadgeOverride = htmlCoolInfo.IsPartialSingleChip && thLvl == StepBadgeLevel.Normal
+            ? L.T(
+                htmlCoolInfo.Scope == "gpu" ? "Частично (GPU)" : "Частично (CPU)",
+                htmlCoolInfo.Scope == "gpu" ? "Partial (GPU)" : "Partial (CPU)",
+                htmlCoolInfo.Scope == "gpu" ? "部分 (GPU)" : "部分 (CPU)")
+            : null;
+        var thTileLvl = coolTileBadgeOverride is not null ? StepBadgeLevel.NotTested : thLvl;
         string sumCoolText = state.ThermalResult is { } trSum
             ? string.Join(" · ", new[]
             {
                 cleanPerf.OverallScore.HasValue ? L.T($"Балл {FmtInt(cleanPerf.OverallScore.Value)}", $"Score {FmtInt(cleanPerf.OverallScore.Value)}", $"总分 {FmtInt(cleanPerf.OverallScore.Value)}") : (trSum.ComboScore.HasValue ? L.T($"Балл {FmtInt(trSum.ComboScore.Value)}", $"Score {FmtInt(trSum.ComboScore.Value)}", $"分数 {FmtInt(trSum.ComboScore.Value)}") : ""),
-                htmlEffCool.HasValue ? L.T($"Охл. {htmlEffCool.Value}/100", $"Cool {htmlEffCool.Value}/100", $"散热 {htmlEffCool.Value}/100") : "",
+                !string.IsNullOrWhiteSpace(htmlCoolFmt) ? L.T($"Охл. {htmlCoolFmt}", $"Cool {htmlCoolFmt}", $"散热 {htmlCoolFmt}") : "",
                 trSum.PeakCpuTempC.HasValue ? $"CPU {trSum.PeakCpuTempC.Value}\u00A0°C" : "",
                 trSum.PeakGpuTempC.HasValue ? $"GPU {trSum.PeakGpuTempC.Value}\u00A0°C" : ""
             }.Where(x => !string.IsNullOrWhiteSpace(x)))
             : FormatOutcomeLabel(state.MediaOutcome);
 
         var summaryTiles = new StringBuilder();
-        void AddSummaryTile(string area, StepBadgeLevel lvl, string value)
+        void AddSummaryTile(string area, StepBadgeLevel lvl, string value, string? badgeTextOverride = null)
         {
             string cls = BadgeForLevel(lvl);
-            string st = FormatStepBadgeStatus(lvl);
+            string st = badgeTextOverride ?? FormatStepBadgeStatus(lvl);
             summaryTiles.AppendLine($"<div class=\"tile tile-{cls}\"><div class=\"tile-top\"><span class=\"tile-name\">{H(area)}</span><span class=\"badge {cls}\">{H(st)}</span></div><div class=\"tile-val\">{S(value)}</div></div>");
         }
         AddSummaryTile(L.T("Система и защита", "System & Security", "系统与安全"), sysLvl, sumSysText);
@@ -9764,7 +10997,7 @@ internal static partial class LaptopCheckupService
         AddSummaryTile(L.T("Батарея", "Battery", "电池"), batLvl, sumBatText);
         AddSummaryTile(L.T("Экран", "Display", "屏幕"), scrLvl, sumScrText);
         AddSummaryTile(L.T("Клавиатура и мышь", "Keyboard & Mouse", "键盘与鼠标"), kbLvl, sumKbText);
-        AddSummaryTile(L.T("Охлаждение и баллы", "Cooling & Scores", "散热与评分"), thLvl, sumCoolText);
+        AddSummaryTile(L.T("Охлаждение и баллы", "Cooling & Scores", "散热与评分"), thTileLvl, sumCoolText, coolTileBadgeOverride);
 
         var issues = new List<string>();
         if (s.WindowsLocks?.MdmEnrolled == true || s.WindowsLocks?.AutopilotRegistered == true)
@@ -9818,11 +11051,13 @@ internal static partial class LaptopCheckupService
         var rows = new StringBuilder();
         void AddRow(string label, string val, string badgeClass = "neutral", bool multiline = false)
             => rows.AppendLine($"<tr><th>{H(label)}</th><td><span class=\"badge {badgeClass}\">{(multiline ? SMultiline(val) : S(val))}</span></td></tr>");
+        void AddRawHtmlRow(string label, string encodedVal, string badgeClass = "neutral")
+            => rows.AppendLine($"<tr><th>{H(label)}</th><td><span class=\"badge {badgeClass}\">{encodedVal}</span></td></tr>");
 
-        AddRow(L.T("Модель", "Model", "型号"), FormatModelWithFamily(s.SystemModel, s.SystemFamily));
-        AddRow(L.T("Процессор", "CPU", "处理器"), s.CpuName);
+        AddRawHtmlRow(L.T("Модель", "Model", "型号"), SHw(FormatModelWithFamily(s.SystemModel, s.SystemFamily)));
+        AddRawHtmlRow(L.T("Процессор", "CPU", "处理器"), SHw(s.CpuName));
         if (!string.IsNullOrWhiteSpace(s.GpuSummary))
-            AddRow(L.T("Видеокарта", "GPU", "显卡"), s.GpuSummary);
+            AddRawHtmlRow(L.T("Видеокарта", "GPU", "显卡"), SHw(s.GpuSummary));
         AddRow(L.T("ОЗУ (канал/слоты)", "RAM (channel/slots)", "内存（通道/插槽）"), s.RamSummary);
         string htmlDispOutLoc = FormatDisplayOutputLocalized(s.DisplayOutput);
         string htmlDispOut = !string.IsNullOrWhiteSpace(htmlDispOutLoc) ? $" • {htmlDispOutLoc}" : "";
@@ -9892,22 +11127,25 @@ internal static partial class LaptopCheckupService
         {
             var tOutcome = EvaluateThermalOutcome(tr);
             string durTag = L.T($"({tr.DurationSeconds} с)", $"({tr.DurationSeconds}s)", $"({tr.DurationSeconds}秒)");
-            AddRow(L.T("Тест охлаждения", "Cooling Test", "散热测试"), $"{BuildThermalSummaryValue(tr)} {durTag}", BadgeFor(tOutcome));
+            AddRawHtmlRow(L.T("Тест охлаждения", "Cooling Test", "散热测试"), SHw($"{BuildThermalSummaryValue(tr)} {durTag}"), BadgeFor(tOutcome));
             string htmlRunPower = FormatPowerSourceForReport(tr.OnAcPower, tr.BatteryDropPct, tr.BatteryDropWh, tr.ChargerPowerNote ?? s.ChargerPowerNote);
             string htmlRunDisp = FormatDisplayOutputLocalized(tr.DisplayOutput ?? s.DisplayOutput);
             string htmlRunDispTail = string.IsNullOrWhiteSpace(htmlRunDisp) ? "" : $" • {L.T("Экран", "Display", "屏幕")}: {htmlRunDisp}";
             AddRow(L.T("Питание теста", "Test Power", "测试供电"), $"{htmlRunPower}{htmlRunDispTail}", tr.OnAcPower ? "ok" : (tr.BatteryDropWarning ? "warn" : "neutral"));
-            if (htmlEffCool.HasValue || tr.ComboScore.HasValue || cleanPerf.OverallScore.HasValue)
+            if (!string.IsNullOrWhiteSpace(htmlCoolFmt) || tr.ComboScore.HasValue || cleanPerf.OverallScore.HasValue)
             {
                 var scParts = new List<string>(4);
                 int? mainScore = cleanPerf.OverallScore ?? tr.ComboScore;
                 if (mainScore.HasValue) scParts.Add(L.T($"Производительность: {FmtInt(mainScore.Value)}", $"Performance: {FmtInt(mainScore.Value)}", $"性能：{FmtInt(mainScore.Value)}"));
-                if (htmlEffCool.HasValue) scParts.Add(L.T($"Охлаждение: {htmlEffCool.Value}/100", $"Cooling: {htmlEffCool.Value}/100", $"散热：{htmlEffCool.Value}/100"));
+                if (!string.IsNullOrWhiteSpace(htmlCoolFmt)) scParts.Add(L.T($"Охлаждение: {htmlCoolFmt}", $"Cooling: {htmlCoolFmt}", $"散热：{htmlCoolFmt}"));
                 double? cpuEffHtml = ComputeEfficiencyPtsPerWatt(tr.CpuMultiScore, tr.SustainedCpuWatts ?? tr.PeakCpuWatts);
                 double? gpuEffHtml = ComputeEfficiencyPtsPerWatt(tr.GpuScore, tr.AvgGpuWatts ?? tr.PeakGpuWatts);
                 if (cpuEffHtml.HasValue) scParts.Add(L.T($"Эфф. CPU: {cpuEffHtml.Value:0} б/Вт", $"CPU eff.: {cpuEffHtml.Value:0} pts/W", $"CPU 能效：{cpuEffHtml.Value:0} 分/W"));
                 if (gpuEffHtml.HasValue) scParts.Add(L.T($"Эфф. GPU: {gpuEffHtml.Value:0} б/Вт", $"GPU eff.: {gpuEffHtml.Value:0} pts/W", $"GPU 能效：{gpuEffHtml.Value:0} 分/W"));
-                AddRow(L.T("Оценки", "Scores", "评分"), string.Join(" • ", scParts), htmlEffCool is >= 80 ? "ok" : htmlEffCool is >= 60 ? "warn" : "bad");
+                string scoreBadgeClass = htmlCoolInfo.IsPartialSingleChip || !htmlEffCool.HasValue
+                    ? "neutral"
+                    : (htmlEffCool is >= 80 ? "ok" : htmlEffCool is >= 60 ? "warn" : "bad");
+                AddRow(L.T("Оценки", "Scores", "评分"), string.Join(" • ", scParts), scoreBadgeClass);
             }
             if (tr.Verdict != CoolingVerdict.Unknown || tr.GpuFallbackUnavailable)
                 AddRow(L.T("Вердикт охлаждения", "Cooling Verdict", "散热评估"), FormatCoolingVerdict(tr), BadgeFor(tOutcome));
@@ -9968,18 +11206,26 @@ internal static partial class LaptopCheckupService
             AddRow(L.T("Перекрёстный диагноз", "Cross-diagnosis", "交叉诊断"), FormatCrossThermalDiagnosis(crossDiag), cc);
         }
 
-        string title = H(L.T("MagicTray — Паспорт проверки ноутбука", "MagicTray — Laptop Checkup Passport", "MagicTray — 笔记本验机报告"));
+        string htmlAppVer = GetAppVersionThreePart();
+        string title = H(L.T($"MagicTray v{htmlAppVer} — Паспорт проверки ноутбука", $"MagicTray v{htmlAppVer} — Laptop Checkup Passport", $"MagicTray v{htmlAppVer} — 笔记本验机报告"));
         string detailsHeading = H(L.T("Подробные результаты и телеметрия", "Detailed Results & Telemetry", "详细检测结果与遥测数据"));
         string page1Hint = H(L.T("Лист 1 — краткий паспорт · подробности ниже ↓", "Page 1 — summary passport · full details below ↓", "第 1 页 — 验机概览 · 下方为详细数据 ↓"));
         string footer = H(L.T(
             "Обезличенный отчёт MagicTray: не содержит серийных номеров, имён пользователей, путей профиля, сетевых и системных идентификаторов.",
             "Anonymized MagicTray report: contains no serial numbers, usernames, profile paths, or network/device identifiers.",
             "脱敏报告：不包含序列号、用户名、用户目录路径及网络与系统标识。"));
-        string brandLineHtml = $"MagicTray by beskrov · <a style=\"color:#38bdf8;text-decoration:none\" href=\"{GitHubRepoUrl}\" target=\"_blank\" rel=\"noopener noreferrer\">github.com/Beskrov/MagicTray</a> · <a style=\"color:#38bdf8;text-decoration:none\" href=\"{LeaderboardSiteUrl}\" target=\"_blank\" rel=\"noopener noreferrer\">{H(L.T("Онлайн-таблица ноутбуков", "Online Laptop Leaderboard", "在线笔记本榜单"))}</a>";
+        string brandLineHtml = $"MagicTray v{H(htmlAppVer)} by beskrov · <a style=\"color:#38bdf8;text-decoration:none\" href=\"{GitHubRepoUrl}\" target=\"_blank\" rel=\"noopener noreferrer\">github.com/Beskrov/MagicTray</a> · <a style=\"color:#38bdf8;text-decoration:none\" href=\"{LeaderboardSiteUrl}\" target=\"_blank\" rel=\"noopener noreferrer\">{H(L.T("Онлайн-таблица ноутбуков", "Online Laptop Leaderboard", "在线笔记本榜单"))}</a>";
 
         string ovClass = BadgeFor(ov.OverallOutcome);
-        string modelLine = S(FormatModelWithFamily(s.SystemModel, s.SystemFamily));
-        string specLine = S(string.Join("  •  ", new[] { s.CpuName, s.GpuSummary, s.RamSummary, s.DisplaySummary, htmlDispOutLoc }.Where(x => !string.IsNullOrWhiteSpace(x))));
+        string modelLine = SHw(FormatModelWithFamily(s.SystemModel, s.SystemFamily));
+        string specLine = string.Join("  •  ", new[]
+        {
+            string.IsNullOrWhiteSpace(s.CpuName) ? null : SHw(s.CpuName),
+            string.IsNullOrWhiteSpace(s.GpuSummary) ? null : SHw(s.GpuSummary),
+            string.IsNullOrWhiteSpace(s.RamSummary) ? null : S(s.RamSummary),
+            string.IsNullOrWhiteSpace(s.DisplaySummary) ? null : S(s.DisplaySummary),
+            string.IsNullOrWhiteSpace(htmlDispOutLoc) ? null : S(htmlDispOutLoc)
+        }.Where(x => !string.IsNullOrWhiteSpace(x)));
 
         string rawHtml = $$"""
 <!DOCTYPE html>

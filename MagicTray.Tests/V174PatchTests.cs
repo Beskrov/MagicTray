@@ -30,7 +30,7 @@ public sealed class V174PatchTests
 
         Assert.True(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(briRes));
         Assert.Equal(CoolingVerdict.Normal, briRes.Verdict);
-        Assert.Equal(80, briRes.CoolingScore);
+        Assert.Equal(82, briRes.CoolingScore);
 
         // FRI-HXX profile: 31.7 W ultrabook Ryzen 7 7840HS @ 100 °C, 0% drop, 95% base clock, -59 °C cool-down.
         var friSamples = new List<ThermalSamplePoint>();
@@ -54,7 +54,7 @@ public sealed class V174PatchTests
 
         Assert.True(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(friRes));
         Assert.Equal(CoolingVerdict.Normal, friRes.Verdict);
-        Assert.Equal(80, friRes.CoolingScore);
+        Assert.Equal(82, friRes.CoolingScore);
 
         // Healthy low-watt ultrabook (18 W, fast cool-down, steady clock) now qualifies cleanly.
         Assert.True(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(

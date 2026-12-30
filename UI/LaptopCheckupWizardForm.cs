@@ -1151,7 +1151,8 @@ internal sealed class LaptopCheckupWizardForm : Form
         ThermalTestPhase? phase,
         int remainingSeconds,
         bool warmupCompleted,
-        ThermalLoadTestResult? lastResult)
+        ThermalLoadTestResult? lastResult,
+        CoolingSummaryInfo? coolingSummary = null)
     {
         if (isRunning)
         {
@@ -1199,10 +1200,14 @@ internal sealed class LaptopCheckupWizardForm : Form
                 "已就绪，可开始 CPU / GPU 基准测试");
         }
 
-        var parts = new List<string>(4);
+        var parts = new List<string>(5);
         if (lastResult.CpuScore is > 0) parts.Add($"CPU {lastResult.CpuScore.Value}");
         if (lastResult.GpuScore is > 0) parts.Add($"GPU {lastResult.GpuScore.Value}");
-        if (lastResult.CoolingScore.HasValue) parts.Add($"Cooling {lastResult.CoolingScore.Value}/100");
+        string coolBannerTxt = coolingSummary is not null ? LaptopCheckupService.FormatCoolingSummaryForReport(coolingSummary) : "";
+        if (!string.IsNullOrWhiteSpace(coolBannerTxt))
+            parts.Add(L.T($"Охл. {coolBannerTxt}", $"Cooling {coolBannerTxt}", $"散热 {coolBannerTxt}"));
+        else if (lastResult.CoolingScore.HasValue)
+            parts.Add(L.T($"Охл. {lastResult.CoolingScore.Value}/100", $"Cooling {lastResult.CoolingScore.Value}/100", $"散热 {lastResult.CoolingScore.Value}/100"));
         if (lastResult.PeakCpuTempC.HasValue) parts.Add($"CPU {lastResult.PeakCpuTempC.Value}°C");
         if (lastResult.PeakGpuTempC.HasValue) parts.Add($"GPU {lastResult.PeakGpuTempC.Value}°C");
         string metrics = parts.Count > 0 ? $" · {string.Join(" · ", parts)}" : "";
@@ -2466,6 +2471,17 @@ internal sealed class LaptopCheckupWizardForm : Form
     private readonly Panel _stepTopRow;
     private readonly Panel _stepBar;
     private readonly StatusPillControl _activeStepPill;
+    private readonly Panel _updateBanner;
+    private readonly TableLayoutPanel _updateBannerTable;
+    private readonly Label _lblUpdateBanner;
+    private readonly Button _btnUpdateBannerAction;
+    private readonly Button _btnUpdateBannerClose;
+    private bool _updateBannerDismissed;
+    private ApplicationUpdate? _bannerUpdate;
+    private ApplicationUpdate? _pendingBannerUpdate;
+    private CancellationTokenSource? _updateCheckCts;
+    private CancellationTokenSource? _bannerUpdateCts;
+    private bool _bannerUpdateInProgress;
     private readonly Panel _contentHost;
     private bool _inSyncStepTopRow;
 
@@ -2849,23 +2865,134 @@ internal sealed class LaptopCheckupWizardForm : Form
         return form;
     }
 
-    internal static Form BuildCoolingDetailsDialogForTest(ThermalLoadTestResult tr)
-        => BuildCoolingDetailsDialog(tr);
-
-    private static Form BuildCoolingDetailsDialog(ThermalLoadTestResult tr)
+    internal void ShowUpdateBannerForTest(Version version)
     {
-        var report = LaptopCheckupService.BuildCoolingDetailsReport(tr);
+        var fake = new ApplicationUpdate(
+            version,
+            new Uri("https://github.com/Beskrov/MagicTray/releases/latest"),
+            new Uri("https://github.com/Beskrov/MagicTray/releases/latest"),
+            0L,
+            null,
+            AppBuildFlavor.Lite);
+        _updateBannerDismissed = false;
+        ShowUpdateBanner(fake);
+        SyncStepTopRowLayout();
+    }
+
+    internal void PopulateSyntheticThermalStateForTest(
+        ThermalLoadTestResult? cpuRun,
+        ThermalLoadTestResult? gpuRun,
+        ThermalLoadTestResult? comboRun,
+        BenchmarkRunMode mode,
+        int targetStep = 4)
+    {
+        _state.ThermalSlotResults.Clear();
+        if (cpuRun is not null) _state.ThermalSlotResults[ThermalBaselineSlot.Cpu] = cpuRun;
+        if (gpuRun is not null) _state.ThermalSlotResults[ThermalBaselineSlot.Gpu] = gpuRun;
+        if (comboRun is not null) _state.ThermalSlotResults[ThermalBaselineSlot.CpuAndGpu] = comboRun;
+        _state.ThermalResult = comboRun ?? gpuRun ?? cpuRun;
+        _state.ComboCoolingDiagnosis = LaptopCheckupService.EvaluateComboCoolingRunDiagnosis(cpuRun, gpuRun, comboRun);
+        _selectedBenchmarkMode = mode;
+        _stepIndex = Math.Clamp(targetStep, 0, StepCount - 1);
+        RenderStep();
+        ThemePalette.Apply(this);
+        ApplyAdminTileColors(this);
+        UpdateStepBarBadges();
+        SyncStepTopRowLayout();
+        if (_stepIndex == 4)
+            SyncStep5WidthsSafe();
+    }
+
+    internal void ScrollToControlForTest(string controlName)
+    {
+        var target = Controls.Find(controlName, true).FirstOrDefault();
+        if (target is null || _contentHost.IsDisposed)
+            return;
+        int y = -_contentHost.AutoScrollPosition.Y;
+        for (Control? cur = target; cur is not null && cur != _contentHost; cur = cur.Parent)
+            y += cur.Top;
+        _contentHost.AutoScrollPosition = new Point(0, Math.Max(0, y - ThemePalette.Scale(this, 24)));
+        _contentHost.PerformLayout();
+        _contentHost.Invalidate(true);
+    }
+
+    internal Bitmap? CaptureControlBitmapForTest(string controlName)
+    {
+        var target = Controls.Find(controlName, true).FirstOrDefault();
+        if (target is null || target.IsDisposed || target.Width <= 0 || target.Height <= 0)
+            return null;
+        var bmp = new Bitmap(target.Width, target.Height);
+        target.DrawToBitmap(bmp, new Rectangle(0, 0, target.Width, target.Height));
+        return bmp;
+    }
+
+    internal static Form BuildCoolingDetailsDialogForTest(
+        ThermalLoadTestResult tr,
+        ThermalLoadTestResult? cpuRun = null,
+        ThermalLoadTestResult? gpuRun = null,
+        string? scope = null)
+        => BuildCoolingDetailsDialog(tr, cpuRun, gpuRun, scope);
+
+    private static Form BuildCoolingDetailsDialog(
+        ThermalLoadTestResult tr,
+        ThermalLoadTestResult? cpuRun = null,
+        ThermalLoadTestResult? gpuRun = null,
+        string? scope = null)
+    {
+        bool isSplit = string.Equals(scope, "split", StringComparison.Ordinal)
+            && cpuRun is { CoolingScore: not null }
+            && gpuRun is { CoolingScore: not null };
+        string? effectiveScope = !string.IsNullOrWhiteSpace(scope)
+            ? scope
+            : tr.LoadProfile switch
+            {
+                ThermalLoadProfile.CpuAndGpu => "combined",
+                ThermalLoadProfile.GpuD3d11 => "gpu",
+                ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light => "cpu",
+                _ => null
+            };
+        bool isSingleChip = effectiveScope is "cpu" or "gpu";
+        string scopeLabel = LaptopCheckupService.FormatCoolingScopeLabel(effectiveScope);
+        string scopeSuffix = string.IsNullOrWhiteSpace(scopeLabel) ? "" : $" ({scopeLabel})";
+
+        var report = isSplit
+            ? LaptopCheckupService.BuildSplitCoolingDetailsReport(cpuRun!, gpuRun!)
+            : LaptopCheckupService.BuildCoolingDetailsReport(tr);
+
+        string headerScoreText = isSplit
+            ? L.T(
+                $"Оценка охлаждения: {report.Score}/100 ({scopeLabel} · CPU {cpuRun!.CoolingScore}/GPU {gpuRun!.CoolingScore})",
+                $"Cooling Score: {report.Score}/100 ({scopeLabel} · CPU {cpuRun!.CoolingScore}/GPU {gpuRun!.CoolingScore})",
+                $"散热评分：{report.Score}/100（{scopeLabel} · CPU {cpuRun!.CoolingScore}/GPU {gpuRun!.CoolingScore}）")
+            : L.T(
+                $"Оценка охлаждения: {report.Score}/100{scopeSuffix}",
+                $"Cooling Score: {report.Score}/100{scopeSuffix}",
+                $"散热评分：{report.Score}/100{scopeSuffix}");
+
+        bool isDark = ThemePalette.Current.IsDark;
+        Color scoreColor = isSingleChip
+            ? ThemePalette.Current.MutedForeground
+            : report.Score < 60
+                ? (isDark ? Color.FromArgb(248, 113, 113) : Color.FromArgb(220, 38, 38))
+                : report.Score >= 80
+                    ? (isDark ? Color.FromArgb(74, 222, 128) : Color.FromArgb(22, 163, 74))
+                    : (isDark ? Color.FromArgb(251, 191, 36) : Color.FromArgb(217, 119, 6));
+
         var dlg = new Form
         {
-            Text = L.T($"Подробная оценка охлаждения — {report.Score}/100", $"Cooling Details — {report.Score}/100", $"散热详情 — {report.Score}/100"),
+            Text = L.T(
+                $"Подробная оценка охлаждения — {report.Score}/100{scopeSuffix}",
+                $"Cooling Details — {report.Score}/100{scopeSuffix}",
+                $"散热详情 — {report.Score}/100{scopeSuffix}"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterParent,
             MaximizeBox = false,
             MinimizeBox = false,
             ShowInTaskbar = false,
             AutoScaleMode = AutoScaleMode.Dpi,
-            MinimumSize = new Size(420, 260)
+            AutoScroll = true
         };
+        dlg.MinimumSize = ThemePalette.ScaleSize(dlg, 420, 260);
         dlg.Padding = ThemePalette.ScalePadding(dlg, 12);
 
         int innerW = ThemePalette.Scale(dlg, 460);
@@ -2883,9 +3010,10 @@ internal sealed class LaptopCheckupWizardForm : Form
         var lblScore = new Label
         {
             Name = "lblCoolingDetailsScore",
-            Text = L.T($"Оценка охлаждения: {report.Score}/100", $"Cooling Score: {report.Score}/100", $"散热评分：{report.Score}/100"),
+            Text = headerScoreText,
             Font = ThemePalette.BoldFont,
-            Tag = report.Score >= 80 ? "accent" : "warning",
+            ForeColor = scoreColor,
+            Tag = "keep-color",
             AutoSize = true,
             MaximumSize = new Size(innerW, 0),
             Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 4)
@@ -2901,9 +3029,10 @@ internal sealed class LaptopCheckupWizardForm : Form
         };
         stack.Controls.AddRange([lblScore, lblVerdict]);
 
+        TableLayoutPanel? tbl = null;
         if (report.Metrics.Count > 0)
         {
-            var tbl = new TableLayoutPanel
+            tbl = new TableLayoutPanel
             {
                 ColumnCount = 2,
                 RowCount = report.Metrics.Count,
@@ -2950,17 +3079,19 @@ internal sealed class LaptopCheckupWizardForm : Form
             stack.Controls.Add(tbl);
         }
 
-        stack.Controls.Add(new Label
+        var lblPenHdr = new Label
         {
             Text = L.T("Факторы и штрафы:", "Factors & penalties:", "扣分项与说明："),
             Font = ThemePalette.SmallBoldFont,
             AutoSize = true,
             MaximumSize = new Size(innerW, 0),
             Margin = ThemePalette.ScalePadding(dlg, 0, 2, 0, 3)
-        });
+        };
+        stack.Controls.Add(lblPenHdr);
+        var penLabels = new List<Label>(report.Penalties.Count);
         foreach (string pen in report.Penalties)
         {
-            stack.Controls.Add(new Label
+            var penLbl = new Label
             {
                 Text = "• " + pen,
                 Font = ThemePalette.SmallFont,
@@ -2968,7 +3099,9 @@ internal sealed class LaptopCheckupWizardForm : Form
                 AutoSize = true,
                 MaximumSize = new Size(innerW, 0),
                 Margin = ThemePalette.ScalePadding(dlg, 4, 0, 0, 2)
-            });
+            };
+            penLabels.Add(penLbl);
+            stack.Controls.Add(penLbl);
         }
 
         var btnOk = new Button
@@ -2989,6 +3122,27 @@ internal sealed class LaptopCheckupWizardForm : Form
         ThemePalette.Apply(dlg);
         ThemePalette.EnsureFormFitsContent(dlg);
         ThemePalette.ClampFormToWorkingArea(dlg);
+        dlg.DpiChanged += (_, _) =>
+        {
+            int w = ThemePalette.Scale(dlg, 460);
+            dlg.MinimumSize = ThemePalette.ScaleSize(dlg, 420, 260);
+            dlg.Padding = ThemePalette.ScalePadding(dlg, 12);
+            stack.MaximumSize = new Size(w, 0);
+            lblScore.MaximumSize = new Size(w, 0);
+            lblVerdict.MaximumSize = new Size(w, 0);
+            if (tbl is not null)
+            {
+                tbl.Width = w;
+                tbl.MinimumSize = new Size(w, 0);
+                tbl.MaximumSize = new Size(w, 0);
+            }
+            lblPenHdr.MaximumSize = new Size(w, 0);
+            foreach (var pl in penLabels)
+                pl.MaximumSize = new Size(w, 0);
+            ThemePalette.Apply(dlg);
+            ThemePalette.EnsureFormFitsContent(dlg);
+            ThemePalette.ClampFormToWorkingArea(dlg);
+        };
         return dlg;
     }
 
@@ -3151,6 +3305,81 @@ internal sealed class LaptopCheckupWizardForm : Form
         _stepTopRow.Controls.Add(_activeStepPill);
         _stepTopRow.Resize += (_, _) => SyncStepTopRowLayout();
 
+        // Compact non-blocking update banner (visible only when a newer MagicTray release is detected)
+        _updateBanner = new Panel
+        {
+            Name = "pnlWizardUpdateBanner",
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Visible = false,
+            Tag = "keep-color",
+            Padding = ThemePalette.ScalePadding(this, 10, 6, 10, 6),
+            Margin = Padding.Empty
+        };
+        _updateBannerTable = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 3,
+            RowCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.Transparent,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        _updateBannerTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _updateBannerTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _updateBannerTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _lblUpdateBanner = new Label
+        {
+            Name = "lblWizardUpdateBannerText",
+            Font = ThemePalette.SmallBoldFont,
+            AutoSize = true,
+            Tag = "keep-color",
+            Anchor = AnchorStyles.Left,
+            Margin = ThemePalette.ScalePadding(this, 0, 3, 10, 3)
+        };
+        _btnUpdateBannerAction = new Button
+        {
+            Name = "btnWizardUpdateNow",
+            Text = L.T("Обновить", "Update", "立即更新"),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Tag = "primary",
+            FlatStyle = FlatStyle.Flat,
+            Cursor = Cursors.Hand,
+            Anchor = AnchorStyles.Right,
+            Padding = ThemePalette.ScalePadding(this, 8, 2, 8, 2),
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 6, 0)
+        };
+        _btnUpdateBannerAction.Click += async (_, _) => await RunBannerAppUpdateAsync().ConfigureAwait(true);
+        _btnUpdateBannerClose = new Button
+        {
+            Name = "btnWizardUpdateDismiss",
+            Text = "×",
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlatStyle = FlatStyle.Flat,
+            Cursor = Cursors.Hand,
+            Anchor = AnchorStyles.Right,
+            Padding = ThemePalette.ScalePadding(this, 4, 1, 4, 1),
+            Margin = Padding.Empty
+        };
+        _btnUpdateBannerClose.Click += (_, _) =>
+        {
+            // Cancel any in-flight banner update download so closing the banner never leaves an invisible background restart pending.
+            try { _bannerUpdateCts?.Cancel(); } catch (ObjectDisposedException) { }
+            _updateBannerDismissed = true;
+            _pendingBannerUpdate = null;
+            _updateBanner.Visible = false;
+            SyncStepTopRowLayout();
+        };
+        _updateBannerTable.Controls.Add(_lblUpdateBanner, 0, 0);
+        _updateBannerTable.Controls.Add(_btnUpdateBannerAction, 1, 0);
+        _updateBannerTable.Controls.Add(_btnUpdateBannerClose, 2, 0);
+        _updateBanner.Controls.Add(_updateBannerTable);
+
         _contentHost = new NonJumpingScrollPanel
         {
             Tag = "card",
@@ -3194,9 +3423,10 @@ internal sealed class LaptopCheckupWizardForm : Form
             SyncStep5WidthsSafe();
         };
 
-        // Pure Dock layout: _contentHost (Fill) added before _stepTopRow (Top) guarantees _stepTopRow is
-        // always laid out cleanly at the top edge and can never collapse on Maximize/Restore.
+        // Pure Dock layout: _contentHost (Fill) added first, then _updateBanner (Top), then _stepTopRow (Top)
+        // so _stepTopRow stays at the very top, _updateBanner sits cleanly underneath when visible, and _contentHost fills below.
         Controls.Add(_contentHost);
+        Controls.Add(_updateBanner);
         Controls.Add(_stepTopRow);
 
         KeyDown += OnWizardKeyDown;
@@ -3207,6 +3437,8 @@ internal sealed class LaptopCheckupWizardForm : Form
             CancelMicLoopback();
             CancelThermalLoad();
             try { _coreAutoProbeCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { _updateCheckCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { _bannerUpdateCts?.Cancel(); } catch (ObjectDisposedException) { }
             RestoreThermalTestOverrides();
             StopActiveAudio();
         };
@@ -3220,6 +3452,8 @@ internal sealed class LaptopCheckupWizardForm : Form
             SyncStepTopRowLayout();
             if (_isInitialScanning && !_isTestMode)
                 _ = LoadInitialSnapshotAsync();
+            if (!_isTestMode)
+                _ = CheckWizardAppUpdateAsync();
         };
         DpiChanged += (_, _) =>
         {
@@ -3228,9 +3462,153 @@ internal sealed class LaptopCheckupWizardForm : Form
                 _syncThermalResponsiveWidths?.Invoke(GetInnerWidth());
             ThemePalette.Apply(this);
             ApplyAdminTileColors(this);
+            ApplyUpdateBannerTheme();
             ThemePalette.EnsureFormFitsContent(this);
             SyncStepTopRowLayout();
         };
+    }
+
+    private void ApplyUpdateBannerTheme()
+    {
+        if (_updateBanner.IsDisposed) return;
+        bool isDark = ThemePalette.Current.IsDark;
+        _updateBanner.BackColor = isDark ? Color.FromArgb(46, 38, 18) : Color.FromArgb(254, 249, 195);
+        _lblUpdateBanner.ForeColor = isDark ? Color.FromArgb(253, 224, 71) : Color.FromArgb(133, 77, 14);
+        SyncUpdateBannerLayout();
+    }
+
+    private void SyncUpdateBannerLayout()
+    {
+        if (_updateBanner.IsDisposed || !_updateBanner.Visible) return;
+        int availW = Math.Max(ThemePalette.Scale(this, 320), ClientSize.Width - Padding.Horizontal - _updateBanner.Padding.Horizontal);
+        var actSz = TextRenderer.MeasureText(_btnUpdateBannerAction.Text, _btnUpdateBannerAction.Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine);
+        var clsSz = TextRenderer.MeasureText(_btnUpdateBannerClose.Text, _btnUpdateBannerClose.Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine);
+        int btnMinH = Math.Max(ThemePalette.Scale(this, 24), actSz.Height + ThemePalette.Scale(this, 8));
+        _btnUpdateBannerAction.MinimumSize = new Size(actSz.Width + ThemePalette.Scale(this, 20), btnMinH);
+        _btnUpdateBannerClose.MinimumSize = new Size(Math.Max(ThemePalette.Scale(this, 26), clsSz.Width + ThemePalette.Scale(this, 12)), btnMinH);
+        int btnsW = _btnUpdateBannerAction.MinimumSize.Width + _btnUpdateBannerClose.MinimumSize.Width + ThemePalette.Scale(this, 24);
+        int textMaxW = Math.Max(ThemePalette.Scale(this, 180), availW - btnsW);
+        if (_lblUpdateBanner.MaximumSize.Width != textMaxW)
+            _lblUpdateBanner.MaximumSize = new Size(textMaxW, 0);
+    }
+
+    private void ShowUpdateBanner(ApplicationUpdate update)
+    {
+        if (IsDisposed || Disposing || _updateBanner.IsDisposed || _updateBannerDismissed)
+            return;
+        if (_loadRunning)
+        {
+            _pendingBannerUpdate = update;
+            return;
+        }
+        _bannerUpdate = update;
+        _pendingBannerUpdate = null;
+        string ver = update.Version.ToString(3);
+        _lblUpdateBanner.Text = L.T(
+            $"Доступна MagicTray v{ver} — обновитесь перед тестом, чтобы результат точно приняла онлайн-таблица.",
+            $"MagicTray v{ver} is available — update before testing so the Online Leaderboard accepts your result.",
+            $"MagicTray v{ver} 已发布 — 建议先更新再测试，以确保在线榜单正常接收成绩。");
+        _btnUpdateBannerAction.Text = L.T("Обновить", "Update", "立即更新");
+        _btnUpdateBannerAction.Enabled = true;
+        _updateBanner.Visible = true;
+        ApplyUpdateBannerTheme();
+        SyncUpdateBannerLayout();
+        PerformLayout();
+    }
+
+    private async Task CheckWizardAppUpdateAsync()
+    {
+        if (IsDisposed || Disposing || _updateBannerDismissed)
+            return;
+
+        // Instant zero-ms display from cached background/manual check.
+        if (ApplicationUpdateWatcher.Available is { } cached)
+        {
+            ShowUpdateBanner(cached);
+            return;
+        }
+
+        // Respect SafeMode / Shift-safe startup — never touch network automatically there.
+        if (SafeModeService.IsSafeMode || SafeModeService.IsShiftSafeStartup)
+            return;
+
+        var cts = new CancellationTokenSource();
+        _updateCheckCts = cts;
+        try
+        {
+            var found = await ApplicationUpdateWatcher.TryCheckIfStaleAsync(TimeSpan.FromMinutes(60), cts.Token).ConfigureAwait(true);
+            if (!IsDisposed && !Disposing && found is not null)
+                ShowUpdateBanner(found);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (ReferenceEquals(_updateCheckCts, cts))
+                _updateCheckCts = null;
+            try { cts.Dispose(); } catch { }
+        }
+    }
+
+    private async Task RunBannerAppUpdateAsync()
+    {
+        if (_isTestMode || _bannerUpdateInProgress || _bannerUpdate is not { } update || IsDisposed || Disposing)
+            return;
+        if (_loadRunning)
+        {
+            _notify?.Invoke(L.T("Остановите тест перед обновлением.", "Stop the running test before updating.", "请先停止当前测试再更新。"));
+            return;
+        }
+        var cts = new CancellationTokenSource();
+        _bannerUpdateCts = cts;
+        _bannerUpdateInProgress = true;
+        _btnUpdateBannerAction.Enabled = false;
+        _btnUpdateBannerAction.Text = L.T("Загрузка…", "Downloading…", "下载中…");
+        SyncUpdateBannerLayout();
+        try
+        {
+            var svc = new ApplicationUpdateService();
+            var progress = new Progress<int>(pct =>
+            {
+                if (!IsDisposed && !Disposing && !_btnUpdateBannerAction.IsDisposed)
+                {
+                    _btnUpdateBannerAction.Text = pct > 0 ? $"{pct}%" : L.T("Загрузка…", "Downloading…", "下载中…");
+                    SyncUpdateBannerLayout();
+                }
+            });
+            await svc.DownloadAndRestartAsync(update, progress, cts.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!IsDisposed && !Disposing && !_btnUpdateBannerAction.IsDisposed)
+            {
+                _btnUpdateBannerAction.Enabled = true;
+                _btnUpdateBannerAction.Text = L.T("Обновить", "Update", "立即更新");
+                SyncUpdateBannerLayout();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Wizard banner update download failed", ex);
+            if (!IsDisposed && !Disposing && !_btnUpdateBannerAction.IsDisposed)
+            {
+                _btnUpdateBannerAction.Enabled = true;
+                _btnUpdateBannerAction.Text = L.T("Обновить", "Update", "立即更新");
+                SyncUpdateBannerLayout();
+                _notify?.Invoke(L.T("Не удалось скачать обновление — попробуйте в «Обновления и драйверы».", "Could not download update — try Updates & Drivers.", "无法下载更新 — 请在“更新与驱动”中重试。"));
+            }
+        }
+        finally
+        {
+            _bannerUpdateInProgress = false;
+            if (ReferenceEquals(_bannerUpdateCts, cts))
+                _bannerUpdateCts = null;
+            try { cts.Dispose(); } catch { }
+        }
     }
 
     private async Task LoadInitialSnapshotAsync()
@@ -3416,6 +3794,7 @@ internal sealed class LaptopCheckupWizardForm : Form
         _inSyncStepTopRow = true;
         try
         {
+            SyncUpdateBannerLayout();
             int fallbackW = Math.Max(ThemePalette.Scale(this, 560), ClientSize.Width - Padding.Horizontal);
             int totalW = _stepTopRow.ClientSize.Width > 40 ? _stepTopRow.ClientSize.Width : fallbackW;
             int pillGap = ThemePalette.Scale(this, 8);
@@ -6005,6 +6384,28 @@ internal sealed class LaptopCheckupWizardForm : Form
             AutoSize = true,
             Cursor = Cursors.Hand,
             Tag = "keep-color",
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 2),
+            Visible = false
+        };
+        var lblCoolingScope = new Label
+        {
+            Name = "lblThermalCoolingScope",
+            Text = "",
+            Font = ThemePalette.SmallBoldFont,
+            Tag = "muted",
+            AutoSize = true,
+            Cursor = Cursors.Hand,
+            Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3),
+            Visible = false
+        };
+        var lblCoolingCombinedScore = new Label
+        {
+            Name = "lblThermalCoolingCombinedScore",
+            Text = "",
+            Font = ThemePalette.BoldFont,
+            Tag = "keep-color",
+            AutoSize = true,
+            Cursor = Cursors.Hand,
             Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 3),
             Visible = false
         };
@@ -6029,20 +6430,36 @@ internal sealed class LaptopCheckupWizardForm : Form
             Margin = Padding.Empty
         };
         ThermalLoadTestResult? activeCoolingDetailsResult = null;
+        ThermalLoadTestResult? activeCoolingDetailsCpu = null;
+        ThermalLoadTestResult? activeCoolingDetailsGpu = null;
+        string? activeCoolingDetailsScope = null;
+        ThermalLoadTestResult? activeCombinedCoolingDetailsResult = null;
         void OpenCoolingDetailsIfReady()
         {
             if (activeCoolingDetailsResult is not { CoolingScore: not null } tr)
                 return;
-            using var dlg = BuildCoolingDetailsDialog(tr);
+            using var dlg = BuildCoolingDetailsDialog(tr, activeCoolingDetailsCpu, activeCoolingDetailsGpu, activeCoolingDetailsScope);
+            _ = ThemePalette.ShowDialogSafe(dlg, this);
+        }
+        void OpenCombinedCoolingDetailsIfReady()
+        {
+            if (activeCombinedCoolingDetailsResult is not { CoolingScore: not null } tr)
+            {
+                OpenCoolingDetailsIfReady();
+                return;
+            }
+            using var dlg = BuildCoolingDetailsDialog(tr, scope: "combined");
             _ = ThemePalette.ShowDialogSafe(dlg, this);
         }
         lblCoolingScore.Click += (_, _) => OpenCoolingDetailsIfReady();
+        lblCoolingScope.Click += (_, _) => OpenCoolingDetailsIfReady();
+        lblCoolingCombinedScore.Click += (_, _) => OpenCombinedCoolingDetailsIfReady();
         kpiCoolingCard.Click += (_, _) => OpenCoolingDetailsIfReady();
         lblKpiCoolingTitle.Click += (_, _) => OpenCoolingDetailsIfReady();
         lblKpiCoolingSub.Click += (_, _) => OpenCoolingDetailsIfReady();
         SetTip(lblCoolingScore, L.T("Нажмите для подробной статистики охлаждения (плато, остывание, кулеры, штрафы).", "Click for detailed cooling statistics (plateau, cool-down, fans, penalties).", "点击查看详细散热统计（稳态温度、降温、风扇、扣分项）。"));
         SetTip(kpiCoolingCard, L.T("Нажмите для подробной статистики охлаждения (плато, остывание, кулеры, штрафы).", "Click for detailed cooling statistics (plateau, cool-down, fans, penalties).", "点击查看详细散热统计（稳态温度、降温、风扇、扣分项）。"));
-        kpiCoolingCard.Controls.AddRange([lblKpiCoolingTitle, lblCoolingScore, lblKpiCoolingSub, lblSingleCoreCoolingNote]);
+        kpiCoolingCard.Controls.AddRange([lblKpiCoolingTitle, lblCoolingScore, lblCoolingScope, lblCoolingCombinedScore, lblKpiCoolingSub, lblSingleCoreCoolingNote]);
 
         BufferedFlowLayoutPanel[] allKpiCards = effectiveHasDgpu
             ? [kpiCpu.Card, kpiDgpu.Card, kpiIgpu.Card, kpiCombo.Card]
@@ -7090,6 +7507,8 @@ internal sealed class LaptopCheckupWizardForm : Form
 
         void RefreshHistoryGrid()
         {
+            if (IsDisposed || Disposing || dgvHistory.IsDisposed || btnResetHistFilters.IsDisposed)
+                return;
             bool hasFilter = histModeFilter != BenchmarkHistoryModeFilter.All || histCondFilter != BenchmarkHistoryConditionFilter.All;
             btnResetHistFilters.Enabled = hasFilter;
             btnResetHistFilters.Visible = hasFilter;
@@ -7185,15 +7604,38 @@ internal sealed class LaptopCheckupWizardForm : Form
                     string stabTxt = stabPct.HasValue
                         ? (stabPct.Value >= 99.95 ? "100%" : $"{stabPct.Value:0.0}%")
                         : "";
-                    string coolLine1 = (e.CoolingScore, stabTxt.Length > 0) switch
+                    string? histScope = e.CoolingScope ?? e.LoadProfile switch
                     {
-                        (int cs, true) => $"{cs}/100 · {stabTxt}",
-                        (int cs, false) => $"{cs}/100",
-                        (null, true) => stabTxt,
+                        ThermalLoadProfile.CpuAndGpu => e.ComboScore is > 0 ? "split" : (e.CoolingScore.HasValue ? "combined" : null),
+                        ThermalLoadProfile.GpuD3d11 => e.CoolingScore.HasValue ? "gpu" : null,
+                        ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light => e.CoolingScore.HasValue ? "cpu" : null,
+                        _ => null
+                    };
+                    int? histMainCool = histScope == "combined" ? (e.CombinedCoolingScore ?? e.CoolingScore) : e.CoolingScore;
+                    string histScopeShort = histScope switch
+                    {
+                        "cpu" => "CPU",
+                        "gpu" => "GPU",
+                        "combined" => "CPU+GPU",
+                        _ => ""
+                    };
+                    string coolBaseStr = histMainCool.HasValue
+                        ? (string.IsNullOrEmpty(histScopeShort) ? $"{histMainCool.Value}/100" : $"{histMainCool.Value}/100 ({histScopeShort})")
+                        : "";
+                    string coolLine1 = (coolBaseStr.Length > 0, stabTxt.Length > 0) switch
+                    {
+                        (true, true) => $"{coolBaseStr} · {stabTxt}",
+                        (true, false) => coolBaseStr,
+                        (false, true) => stabTxt,
                         _ => "—"
                     };
-                    var coolSubParts = new List<string>(2);
-                    if (e.CoolDownDropC is > 0) coolSubParts.Add($"−{e.CoolDownDropC.Value}°");
+                    var coolSubParts = new List<string>(3);
+                    if (histScope == "split" && e.CombinedCoolingScore.HasValue)
+                        coolSubParts.Add($"CPU+GPU {e.CombinedCoolingScore.Value}");
+                    if (e.CoolDownCpuC is > 0 && e.CoolDownGpuC is > 0)
+                        coolSubParts.Add($"−{e.CoolDownCpuC.Value}°/−{e.CoolDownGpuC.Value}°");
+                    else if (e.CoolDownDropC is > 0)
+                        coolSubParts.Add($"−{e.CoolDownDropC.Value}°");
                     if (e.FanMaxRpm is > 0) coolSubParts.Add($"{e.FanMaxRpm.Value} RPM");
                     string coolStr = coolSubParts.Count > 0 ? $"{coolLine1}\n{string.Join(" · ", coolSubParts)}" : coolLine1;
 
@@ -7361,9 +7803,19 @@ internal sealed class LaptopCheckupWizardForm : Form
                     fe.CellStyle.ForeColor = defaultColColor;
                 }
             }
-            else if (fe.ColumnIndex == 7 && entry.CoolingScore is { } cs)
+            else if (fe.ColumnIndex == 7 && (entry.CoolingScore ?? entry.CombinedCoolingScore) is { } cs)
             {
-                fe.CellStyle.ForeColor = cs >= 80 ? cGood : (cs >= 60 ? cWarn : cBad);
+                string? rowScope = entry.CoolingScope ?? entry.LoadProfile switch
+                {
+                    ThermalLoadProfile.CpuAndGpu => entry.ComboScore is > 0 ? "split" : "combined",
+                    ThermalLoadProfile.GpuD3d11 => "gpu",
+                    ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light => "cpu",
+                    _ => null
+                };
+                bool rowSingleChip = rowScope is "cpu" or "gpu";
+                fe.CellStyle.ForeColor = rowSingleChip
+                    ? ThemePalette.Current.MutedForeground
+                    : (cs >= 80 ? cGood : (cs >= 60 ? cWarn : cBad));
                 fe.CellStyle.Font = ThemePalette.SmallBoldFont;
             }
             else if (fe.ColumnIndex == 8)
@@ -7492,7 +7944,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             if (sel is null || !_state.Snapshot.IsLaptop || !LaptopCheckupService.IsHistoryEntryEligibleForLeaderboard(sel))
                 return;
             var payload = LaptopCheckupService.BuildLeaderboardPayloadFromHistoryEntry(sel, _state.Snapshot);
-            using var dlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify, checkupState: _state);
+            using var dlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify, checkupState: null);
             dlg.ShowDialog(this);
         };
 
@@ -8150,13 +8602,25 @@ internal sealed class LaptopCheckupWizardForm : Form
                 var d = FormatIntDelta(cur, bas, higherIsBetter: true, asPercent: true, neutralBand: 1.5);
                 desiredRows.Add((name, cur?.ToString() ?? "—", bas?.ToString() ?? "—", d.dText, d.dSign, false));
             }
-            void AddCoolingRow(ThermalLoadTestResult? src, ThermalBaselineRecord? basRec)
+            void AddCoolingRow(ThermalLoadTestResult? src, ThermalBaselineRecord? basRec, string? scopeOverride = null, int? curOverride = null, int? basOverride = null)
             {
-                var coolD = FormatIntDelta(src?.CoolingScore, basRec?.CoolingScore, higherIsBetter: true, neutralBand: 1.0);
+                int? curScore = curOverride ?? src?.CoolingScore;
+                int? basScore = basOverride ?? basRec?.CoolingScore;
+                string? scope = scopeOverride ?? (src?.LoadProfile switch
+                {
+                    ThermalLoadProfile.AllCoreCooling => "cpu",
+                    ThermalLoadProfile.GpuD3d11 => "gpu",
+                    ThermalLoadProfile.CpuAndGpu => "combined",
+                    _ => null
+                });
+                string scopeTag = !string.IsNullOrWhiteSpace(scope)
+                    ? $" ({LaptopCheckupService.FormatCoolingScopeLabel(scope)})"
+                    : "";
+                var coolD = FormatIntDelta(curScore, basScore, higherIsBetter: true, neutralBand: 1.0);
                 desiredRows.Add((
-                    L.T("Охлаждение", "Cooling", "散热"),
-                    src?.CoolingScore is { } ccs ? $"{ccs}/100" : "—",
-                    basRec?.CoolingScore is { } bcs ? $"{bcs}/100" : "—",
+                    L.T("Охлаждение", "Cooling", "散热") + scopeTag,
+                    curScore is { } ccs ? $"{ccs}/100" : "—",
+                    basScore is { } bcs ? $"{bcs}/100" : "—",
                     coolD.dText, coolD.dSign, false));
             }
             void AddPeakCpuRow(ThermalLoadTestResult? src, ThermalBaselineRecord? basRec)
@@ -8233,12 +8697,34 @@ internal sealed class LaptopCheckupWizardForm : Form
                 var gpuBase = resolvedBases.Gpu ?? resolvedBases.Combo;
                 int? baselineComboScore = LaptopCheckupService.ComputeBaselineComboScore(resolvedBases.Cpu, resolvedBases.Gpu, resolvedBases.Combo);
 
+                var coolSummary = LaptopCheckupService.ResolveEffectiveCoolingSummary(_state);
+                int? baseSplitCool = LaptopCheckupService.CombineCoolingScores(resolvedBases.Cpu?.CoolingScore, resolvedBases.Gpu?.CoolingScore);
+                int? comboFallbackSplitCool = resolvedBases.Combo?.CombinedCoolingScore is null ? resolvedBases.Combo?.CoolingScore : null;
+                int? baseCombinedCool = resolvedBases.Combo?.CombinedCoolingScore;
+                int? primaryBaseCool = coolSummary.Scope switch
+                {
+                    "split" => baseSplitCool ?? comboFallbackSplitCool,
+                    "combined" => baseCombinedCool,
+                    "cpu" => resolvedBases.Cpu?.CoolingScore,
+                    "gpu" => resolvedBases.Gpu?.CoolingScore,
+                    _ => coolBase?.CoolingScore
+                };
+
                 AddScoreRow("Combo Score", resCombo?.ComboScore ?? cleanPerf.OverallScore, baselineComboScore);
                 AddScoreRow("CPU Score", resCpu?.CpuScore ?? cleanPerf.CpuScore ?? resCombo?.CpuScore, resolvedBases.Cpu?.CpuScore ?? resolvedBases.Combo?.CpuScore);
                 AddScoreRow("CPU Single-Core (SC)", resCpu?.CpuSingleScore ?? cleanPerf.CpuSingleScore, resolvedBases.Cpu?.CpuSingleScore ?? resolvedBases.Combo?.CpuSingleScore);
                 AddScoreRow("CPU Multi-Core (MC)", resCpu?.CpuMultiScore ?? cleanPerf.CpuMultiScore, resolvedBases.Cpu?.CpuMultiScore ?? resolvedBases.Combo?.CpuMultiScore);
                 AddScoreRow("GPU Score", resGpu?.GpuScore ?? cleanPerf.GpuScore ?? resCombo?.GpuScore, resolvedBases.Gpu?.GpuScore ?? resolvedBases.Combo?.GpuScore);
-                AddCoolingRow(coolSrc, coolBase);
+                if (coolSummary.PrimaryScore.HasValue)
+                {
+                    AddCoolingRow(coolSrc, coolBase, scopeOverride: coolSummary.Scope, curOverride: coolSummary.PrimaryScore, basOverride: primaryBaseCool);
+                    if (coolSummary.SplitScore.HasValue && coolSummary.CombinedScore.HasValue)
+                        AddCoolingRow(resCombo, resolvedBases.Combo, scopeOverride: "combined", curOverride: coolSummary.CombinedScore, basOverride: baseCombinedCool);
+                }
+                else
+                {
+                    AddCoolingRow(coolSrc, coolBase);
+                }
                 AddPeakCpuRow(cpuSrc, cpuBase);
                 AddPeakGpuRow(gpuSrc, gpuBase);
                 AddCpuPowerRow(cpuSrc, cpuBase);
@@ -8251,7 +8737,7 @@ internal sealed class LaptopCheckupWizardForm : Form
                 AddScoreRow("CPU Score", slotResult?.CpuScore ?? cleanPerf.CpuScore, slotBase?.CpuScore);
                 AddScoreRow("CPU Single-Core (SC)", slotResult?.CpuSingleScore ?? cleanPerf.CpuSingleScore, slotBase?.CpuSingleScore);
                 AddScoreRow("CPU Multi-Core (MC)", slotResult?.CpuMultiScore ?? cleanPerf.CpuMultiScore, slotBase?.CpuMultiScore);
-                AddCoolingRow(resCombo ?? slotResult, slotBase);
+                AddCoolingRow(slotResult, slotBase);
                 AddPeakCpuRow(slotResult, slotBase);
                 AddCpuPowerRow(slotResult, slotBase);
                 AddCpuClockRow(slotResult, slotBase);
@@ -8259,7 +8745,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             else
             {
                 AddScoreRow("GPU Score", slotResult?.GpuScore ?? cleanPerf.GpuScore, slotBase?.GpuScore);
-                AddCoolingRow(resCombo ?? slotResult, slotBase);
+                AddCoolingRow(slotResult, slotBase);
                 AddPeakGpuRow(slotResult, slotBase);
                 AddGpuPowerRow(slotResult, slotBase);
                 AddGpuClockRow(slotResult, slotBase);
@@ -8485,6 +8971,8 @@ internal sealed class LaptopCheckupWizardForm : Form
 
         void RefreshBaselineUi()
         {
+            if (IsDisposed || Disposing || btnSubmitLeaderboard.IsDisposed || tblCompare.IsDisposed || lblLiveSettings.IsDisposed)
+                return;
             var mode = SelectedMode();
             _selectedBenchmarkMode = mode;
 
@@ -8524,7 +9012,7 @@ internal sealed class LaptopCheckupWizardForm : Form
                     { Verdict: CoolingVerdict.ThermalThrottling or CoolingVerdict.WeakCharger or CoolingVerdict.VramErrorsDetected } => Color.FromArgb(245, 158, 11),
                     _ => ThemePalette.Current.Accent
                 };
-                string idleHead = FormatBenchmarkBannerStatus(false, 0, 0, "", null, 0, false, _state.ThermalResult);
+                string idleHead = FormatBenchmarkBannerStatus(false, 0, 0, "", null, 0, false, _state.ThermalResult, LaptopCheckupService.ResolveEffectiveCoolingSummary(_state));
                 string idleSub = _state.ThermalResult is null
                     ? L.T(
                         "Выберите режим и нажмите запуск — прогрев исключается из итогового замера.",
@@ -8845,23 +9333,71 @@ internal sealed class LaptopCheckupWizardForm : Form
             }
 
             // Bottom Cooling Card (left Summary column, above Verdict & Diagnostics)
+            var coolSummary = mode == BenchmarkRunMode.SingleCore
+                ? new CoolingSummaryInfo(null, null, null, false)
+                : LaptopCheckupService.ResolveEffectiveCoolingSummary(_state);
+            var comboSlotKpi = _state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.CpuAndGpu);
             ThermalLoadTestResult? coolSrc = mode == BenchmarkRunMode.SingleCore
                 ? null
-                : (_state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.CpuAndGpu) ?? slotResult ?? _state.ThermalResult);
+                : (mode is BenchmarkRunMode.ComboSequential or BenchmarkRunMode.ComboCoolingSoak
+                    ? (resGpuKpi ?? resCpuKpi ?? comboSlotKpi ?? _state.ThermalResult)
+                    : (slotResult ?? _state.ThermalResult));
             if (coolSrc is { LoadProfile: ThermalLoadProfile.SingleCore })
                 coolSrc = null;
 
-            activeCoolingDetailsResult = coolSrc?.CoolingScore.HasValue == true ? coolSrc : null;
-            int? displayedCoolScore = mode is BenchmarkRunMode.ComboSequential or BenchmarkRunMode.ComboCoolingSoak
-                ? LaptopCheckupService.ResolveEffectiveCoolingScore(_state)
-                : activeCoolingDetailsResult?.CoolingScore;
+            // Resolve displayed scope & primary/secondary score for the active mode view.
+            int? displayedCoolScore;
+            int? displayedCombinedScore = null;
+            string? displayedScope;
+            bool displayedPartialSingleChip;
+            if (mode is BenchmarkRunMode.ComboSequential or BenchmarkRunMode.ComboCoolingSoak)
+            {
+                displayedCoolScore = coolSummary.PrimaryScore;
+                displayedScope = coolSummary.Scope;
+                displayedPartialSingleChip = coolSummary.IsPartialSingleChip;
+                if (coolSummary.Scope == "split" && coolSummary.CombinedScore.HasValue)
+                    displayedCombinedScore = coolSummary.CombinedScore;
+            }
+            else if (coolSrc is { CoolingScore: { } singleCs })
+            {
+                displayedCoolScore = singleCs;
+                displayedScope = coolSrc.LoadProfile switch
+                {
+                    ThermalLoadProfile.CpuAndGpu => "combined",
+                    ThermalLoadProfile.GpuD3d11 => "gpu",
+                    ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light => "cpu",
+                    _ => null
+                };
+                displayedPartialSingleChip = displayedScope is "cpu" or "gpu";
+            }
+            else
+            {
+                displayedCoolScore = null;
+                displayedScope = null;
+                displayedPartialSingleChip = false;
+            }
+
+            activeCoolingDetailsResult = coolSrc?.CoolingScore.HasValue == true ? coolSrc : (comboSlotKpi?.CoolingScore.HasValue == true ? comboSlotKpi : null);
+            activeCoolingDetailsScope = displayedScope;
+            activeCoolingDetailsCpu = displayedScope == "split" && resCpuKpi?.CoolingScore.HasValue == true ? resCpuKpi : null;
+            activeCoolingDetailsGpu = displayedScope == "split" && resGpuKpi?.CoolingScore.HasValue == true ? resGpuKpi : null;
+            activeCombinedCoolingDetailsResult = displayedCombinedScore.HasValue && comboSlotKpi?.CoolingScore.HasValue == true ? comboSlotKpi : null;
             bool showCoolingBadge = activeCoolingDetailsResult is not null && displayedCoolScore.HasValue;
             if (activeCoolingDetailsResult is { } cs && displayedCoolScore is { } cScore)
             {
                 bool isDarkBadge = ThemePalette.Current.IsDark;
-                bool isGood = cs.Verdict is CoolingVerdict.Excellent or CoolingVerdict.Normal && cScore >= 80;
-                bool isBad = cs.Verdict is CoolingVerdict.OverheatAutoStop or CoolingVerdict.GpuTdrDetected or CoolingVerdict.FanAnomaly || cScore < 60;
-                string shortVerdict = cs.Verdict switch
+                static Color ScoreAccent(int sc, bool dark)
+                    => sc < 60
+                        ? (dark ? Color.FromArgb(248, 113, 113) : Color.FromArgb(220, 38, 38))
+                        : sc >= 80
+                            ? (dark ? Color.FromArgb(74, 222, 128) : Color.FromArgb(22, 163, 74))
+                            : (dark ? Color.FromArgb(251, 191, 36) : Color.FromArgb(217, 119, 6));
+
+                var verdictSrc = displayedScope == "split"
+                    ? (LaptopCheckupService.SelectWorstCoolingVerdictRun(resCpuKpi, resGpuKpi) ?? cs)
+                    : cs;
+                bool isCriticalFault = verdictSrc.Verdict is CoolingVerdict.OverheatAutoStop or CoolingVerdict.GpuTdrDetected or CoolingVerdict.FanAnomaly;
+                string shortVerdict = verdictSrc.Verdict switch
                 {
                     CoolingVerdict.Excellent => L.T("Отлично", "Excellent", "优秀"),
                     CoolingVerdict.Normal => L.T("Норма", "Normal", "正常"),
@@ -8872,20 +9408,44 @@ internal sealed class LaptopCheckupWizardForm : Form
                     CoolingVerdict.WeakCharger => L.T("Слабый БП", "Weak PSU", "电源不足"),
                     _ => L.T("Охлаждение", "Cooling", "散热")
                 };
-                activeCoolingCardAccent = isBad
-                    ? (isDarkBadge ? Color.FromArgb(248, 113, 113) : Color.FromArgb(220, 38, 38))
-                    : isGood
-                        ? (isDarkBadge ? Color.FromArgb(74, 222, 128) : Color.FromArgb(22, 163, 74))
-                        : (isDarkBadge ? Color.FromArgb(251, 191, 36) : Color.FromArgb(217, 119, 6));
+                // Single-chip (CPU-only / GPU-only) cooling badge stays neutral gray so it is never mistaken for full-laptop cooling.
+                // Full runs strictly follow the unified 80+ green / 60-79 amber / <60 red scale (with red override on critical hardware fault).
+                activeCoolingCardAccent = displayedPartialSingleChip
+                    ? ThemePalette.Current.MutedForeground
+                    : (isCriticalFault ? ScoreAccent(50, isDarkBadge) : ScoreAccent(cScore, isDarkBadge));
+
                 lblCoolingScore.Text = $"❄ {cScore}/100 ▾";
                 lblCoolingScore.BackColor = Color.Transparent;
                 lblCoolingScore.ForeColor = activeCoolingCardAccent;
                 lblCoolingScore.Visible = true;
                 kpiCoolingCard.Cursor = Cursors.Hand;
 
+                string scopeLabel = LaptopCheckupService.FormatCoolingScopeLabel(displayedScope);
+                string scopeTip = LaptopCheckupService.FormatCoolingScopeTooltip(displayedScope);
+                lblCoolingScope.Text = scopeLabel;
+                lblCoolingScope.Visible = !string.IsNullOrWhiteSpace(scopeLabel);
+                SetTip(lblCoolingScope, scopeTip);
+                SetTip(lblCoolingScore, $"{scopeTip}\n{L.T("Нажмите для подробной статистики охлаждения.", "Click for detailed cooling statistics.", "点击查看详细散热统计。")}");
+
+                if (displayedCombinedScore is { } combScore)
+                {
+                    lblCoolingCombinedScore.Text = $"CPU + GPU: {combScore}/100 ▾";
+                    lblCoolingCombinedScore.ForeColor = ScoreAccent(combScore, isDarkBadge);
+                    lblCoolingCombinedScore.Visible = true;
+                    SetTip(lblCoolingCombinedScore, LaptopCheckupService.FormatCoolingScopeTooltip("combined"));
+                }
+                else
+                {
+                    lblCoolingCombinedScore.Text = "";
+                    lblCoolingCombinedScore.Visible = false;
+                }
+
                 var drops = new List<string>(2);
-                if (resCpuKpi is { CoolDownDropC: > 0 } cdCpu) drops.Add($"−{cdCpu.CoolDownDropC}°");
-                if (resGpuKpi is { CoolDownDropC: > 0 } cdGpu) drops.Add($"−{cdGpu.CoolDownDropC}°");
+                if (displayedScope == "split")
+                {
+                    if (resCpuKpi is { CoolDownDropC: > 0 } cdCpu) drops.Add($"−{cdCpu.CoolDownDropC}°");
+                    if (resGpuKpi is { CoolDownDropC: > 0 } cdGpu) drops.Add($"−{cdGpu.CoolDownDropC}°");
+                }
                 if (drops.Count == 0 && cs.CoolDownDropC is > 0) drops.Add($"−{cs.CoolDownDropC}°");
                 lblKpiCoolingSub.Text = drops.Count > 0
                     ? L.T($"{shortVerdict} · Остывание {string.Join(" / ", drops)}", $"{shortVerdict} · Cool-down {string.Join(" / ", drops)}", $"{shortVerdict} · 降温 {string.Join(" / ", drops)}")
@@ -8898,6 +9458,10 @@ internal sealed class LaptopCheckupWizardForm : Form
                 activeCoolingCardAccent = ThemePalette.Current.MutedForeground;
                 lblCoolingScore.Text = "";
                 lblCoolingScore.Visible = false;
+                lblCoolingScope.Text = "";
+                lblCoolingScope.Visible = false;
+                lblCoolingCombinedScore.Text = "";
+                lblCoolingCombinedScore.Visible = false;
                 kpiCoolingCard.Cursor = Cursors.Default;
                 lblKpiCoolingSub.Text = "";
                 lblKpiCoolingSub.Visible = false;
@@ -9502,105 +10066,132 @@ internal sealed class LaptopCheckupWizardForm : Form
         {
             if (_loadRunning || _isTestMode)
                 return;
-
-            bool dgpuUsableForRun = effectiveHasDgpu && (_dgpuDisabledOverrideForTest.HasValue
-                ? !_dgpuDisabledOverrideForTest.Value
-                : await Task.Run(() => LaptopCheckupService.IsDiscreteGpuUsableForBenchmark(true, GpuController.GetDgpuPowerState(bypassCache: true))).ConfigureAwait(true));
-            if (IsDisposed || Disposing)
-                return;
-
-            if (SelectedMode() == BenchmarkRunMode.DiscreteGpu && !dgpuUsableForRun)
+            if (_bannerUpdateInProgress)
             {
-                SyncModeTileAvailability();
-                if (!lblLiveSettings.IsDisposed)
-                    lblLiveSettings.Text = FormatLiveSettingsSummary();
                 _notify?.Invoke(L.T(
-                    "Дискретная видеокарта отключена (ECO). Включите dGPU в трее или выберите тест iGPU.",
-                    "Discrete GPU is disabled (ECO). Enable dGPU in tray or select the iGPU test.",
-                    "独立显卡已禁用（ECO）。请在托盘中启用独显或改选核显测试。"));
+                    "Идёт загрузка обновления MagicTray — дождитесь завершения перед запуском теста.",
+                    "MagicTray update is downloading — please wait for it to finish before starting a test.",
+                    "正在下载 MagicTray 更新 — 请等待更新完成后再开始测试。"));
                 return;
             }
 
-            var preset = LaptopCheckupService.ResolvePresetForMode(SelectedMode(), savedIsDeepPreset);
-            var stages = LaptopCheckupService.BuildBenchmarkStagesForMode(SelectedMode(), dgpuUsableForRun);
-            bool isMultiStage = stages.Count > 1;
-
-            bool checkGpuTuningForRun = dgpuUsableForRun && SelectedMode() is not (BenchmarkRunMode.SingleCore or BenchmarkRunMode.MultiCore or BenchmarkRunMode.IntegratedGpu);
-            var tuningWarnings = await Task.Run(() => LaptopCheckupService.CapturePreRunTuningWarnings(checkGpuTuningForRun)).ConfigureAwait(true);
-            if (IsDisposed || Disposing)
-                return;
-            bool missingAdmin = !ExtendedTools.IsAdmin();
-            if ((tuningWarnings.Count > 0 || missingAdmin) && !ConfirmPreRunTuningWarning(tuningWarnings, missingAdmin))
-                return;
-
-            // Автолечение залипшего HUNTER после перезагрузки (возвращает полный теплопакет dGPU перед стартом теста).
-            if (checkGpuTuningForRun && HardwareCapabilities.Current.HasHonorWmi)
-            {
-                await Task.Run(() => BiosPowerModeController.TryHealStaleHunterAfterBoot()).ConfigureAwait(true);
-                if (IsDisposed || Disposing)
-                    return;
-            }
-
-            int activeCoreOc = dgpuUsableForRun ? GpuOverclockController.LastKnownCoreMhz : 0;
-            int activeMemOc = dgpuUsableForRun ? GpuOverclockController.LastKnownMemMhz : 0;
-            bool hasActiveGpuOc = dgpuUsableForRun && (activeCoreOc != 0 || activeMemOc != 0);
-
+            // Acquire _loadRunning immediately BEFORE pre-flight awaits so a rapid second click
+            // can never launch two concurrent benchmark workflows.
             _loadRunning = true;
-            SetAdminRestartButtonsEnabled(false);
-            btnRunPerf.Enabled = false;
-            btnRunPerf.Tag = null;
-            btnRunPerf.BackColor = ThemePalette.Current.InputBackground;
-            btnRunPerf.ForeColor = ThemePalette.Current.MutedForeground;
-            btnStop.Enabled = true;
-            btnSaveBaseline.Enabled = false;
-            btnResetBaseline.Enabled = false;
-            btnUpdateBetterBaseline.Visible = false;
-            btnSubmitLeaderboard.Enabled = false;
-            btnPrepMaxMode.Enabled = false;
-            btnOpenGpuOc.Enabled = false;
-            btnOpenCpuSettings.Enabled = false;
-            chkOverheatAutoStop.Enabled = false;
-            cmbDur.Enabled = false;
-            foreach (var t in modeTiles) t.Enabled = false;
-            btnHistSubmitLeaderboard.Enabled = false;
-            btnHistPromoteBaseline.Enabled = false;
-            btnHistCompareWithCurrent.Enabled = false;
-            btnHistEditNote.Enabled = false;
-            btnDeleteHistoryRun.Enabled = false;
-            btnClearAllHistory.Enabled = false;
-            btnExportBenchTable.Enabled = false;
-            btnQuickExportTable.Enabled = false;
-            lblVerdict.Text = "";
-            lblVerdict.Visible = false;
-            lblMismatchWarn.Text = "";
-            lblMismatchWarn.Visible = false;
-            lblAdvice.Text = "";
-            lblAdvice.Visible = false;
-            lblStep5EmptyHint.Visible = false;
-            tablesPairRow.Visible = true;
-            pnlLeaderboardHero.Visible = true;
-            lblLive.Visible = true;
-            chart.ClearSamples();
-            SyncChartSeriesVisibility();
+            if (!btnRunPerf.IsDisposed)
+                btnRunPerf.Enabled = false;
 
-            var cts = new CancellationTokenSource();
-            using var workflowGuard = BenchmarkGuard.Acquire();
-            using var suspendGuard = new ThermalSuspendInterruptGuard(cts.Token, hookSystemEvents: !_isTestMode);
-            _loadCts = cts;
-            bool isPerformanceCombo = SelectedMode() == BenchmarkRunMode.ComboSequential;
-            comboRunInProgress = isPerformanceCombo;
-            lastRecordedHistoryId = null;
-            if (comboRunInProgress)
-                RefreshBaselineUi();
-            ThermalLoadTestResult? comboStageSc = null;
-            ThermalLoadTestResult? comboStageMc = null;
-            ThermalLoadTestResult? comboStageGpu = null;
+            bool startedActualRun = false;
+            IReadOnlyList<(ThermalLoadProfile Profile, GpuStressTarget Target, string LabelRu, string LabelEn, string LabelZh)>? stages = null;
             try
             {
-                for (int stageIdx = 0; stageIdx < stages.Count; stageIdx++)
+                bool dgpuUsableForRun = effectiveHasDgpu && (_dgpuDisabledOverrideForTest.HasValue
+                    ? !_dgpuDisabledOverrideForTest.Value
+                    : await Task.Run(() => LaptopCheckupService.IsDiscreteGpuUsableForBenchmark(true, GpuController.GetDgpuPowerState(bypassCache: true))).ConfigureAwait(true));
+                if (IsDisposed || Disposing || btnRunPerf.IsDisposed)
+                    return;
+
+                if (SelectedMode() == BenchmarkRunMode.DiscreteGpu && !dgpuUsableForRun)
                 {
-                    if (cts.IsCancellationRequested || suspendGuard.WasSuspended || IsDisposed || Disposing)
-                        break;
+                    SyncModeTileAvailability();
+                    if (!lblLiveSettings.IsDisposed)
+                        lblLiveSettings.Text = FormatLiveSettingsSummary();
+                    _notify?.Invoke(L.T(
+                        "Дискретная видеокарта отключена (ECO). Включите dGPU в трее или выберите тест iGPU.",
+                        "Discrete GPU is disabled (ECO). Enable dGPU in tray or select the iGPU test.",
+                        "独立显卡已禁用（ECO）。请在托盘中启用独显或改选核显测试。"));
+                    return;
+                }
+
+                var preset = LaptopCheckupService.ResolvePresetForMode(SelectedMode(), savedIsDeepPreset);
+                stages = LaptopCheckupService.BuildBenchmarkStagesForMode(SelectedMode(), dgpuUsableForRun);
+                bool isMultiStage = stages.Count > 1;
+
+                bool checkGpuTuningForRun = dgpuUsableForRun && SelectedMode() is not (BenchmarkRunMode.SingleCore or BenchmarkRunMode.MultiCore or BenchmarkRunMode.IntegratedGpu);
+                var tuningWarnings = await Task.Run(() => LaptopCheckupService.CapturePreRunTuningWarnings(checkGpuTuningForRun)).ConfigureAwait(true);
+                if (IsDisposed || Disposing || btnRunPerf.IsDisposed)
+                    return;
+                bool missingAdmin = !ExtendedTools.IsAdmin();
+                if ((tuningWarnings.Count > 0 || missingAdmin) && !ConfirmPreRunTuningWarning(tuningWarnings, missingAdmin))
+                    return;
+
+                // Автолечение залипшего HUNTER после перезагрузки (возвращает полный теплопакет dGPU перед стартом теста).
+                if (checkGpuTuningForRun && HardwareCapabilities.Current.HasHonorWmi)
+                {
+                    await Task.Run(() => BiosPowerModeController.TryHealStaleHunterAfterBoot()).ConfigureAwait(true);
+                    if (IsDisposed || Disposing || btnRunPerf.IsDisposed)
+                        return;
+                }
+
+                int activeCoreOc = dgpuUsableForRun ? GpuOverclockController.LastKnownCoreMhz : 0;
+                int activeMemOc = dgpuUsableForRun ? GpuOverclockController.LastKnownMemMhz : 0;
+                bool hasActiveGpuOc = dgpuUsableForRun && (activeCoreOc != 0 || activeMemOc != 0);
+
+                startedActualRun = true;
+                SetAdminRestartButtonsEnabled(false);
+                btnRunPerf.Tag = null;
+                btnRunPerf.BackColor = ThemePalette.Current.InputBackground;
+                btnRunPerf.ForeColor = ThemePalette.Current.MutedForeground;
+                btnStop.Enabled = true;
+                btnSaveBaseline.Enabled = false;
+                btnResetBaseline.Enabled = false;
+                btnUpdateBetterBaseline.Visible = false;
+                btnSubmitLeaderboard.Enabled = false;
+                btnPrepMaxMode.Enabled = false;
+                btnOpenGpuOc.Enabled = false;
+                btnOpenCpuSettings.Enabled = false;
+                chkOverheatAutoStop.Enabled = false;
+                cmbDur.Enabled = false;
+                foreach (var t in modeTiles) t.Enabled = false;
+                btnHistSubmitLeaderboard.Enabled = false;
+                btnHistPromoteBaseline.Enabled = false;
+                btnHistCompareWithCurrent.Enabled = false;
+                btnHistEditNote.Enabled = false;
+                btnDeleteHistoryRun.Enabled = false;
+                btnClearAllHistory.Enabled = false;
+                btnExportBenchTable.Enabled = false;
+                btnQuickExportTable.Enabled = false;
+                lblVerdict.Text = "";
+                lblVerdict.Visible = false;
+                lblMismatchWarn.Text = "";
+                lblMismatchWarn.Visible = false;
+                lblAdvice.Text = "";
+                lblAdvice.Visible = false;
+                lblStep5EmptyHint.Visible = false;
+                tablesPairRow.Visible = true;
+                pnlLeaderboardHero.Visible = true;
+                lblLive.Visible = true;
+                chart.ClearSamples();
+                SyncChartSeriesVisibility();
+
+                // Declare cts BEFORE suspendGuard so LIFO disposal always disposes suspendGuard before cts (Rule 16.8).
+                using var cts = new CancellationTokenSource();
+                using var workflowGuard = BenchmarkGuard.Acquire();
+                using var suspendGuard = new ThermalSuspendInterruptGuard(cts.Token, hookSystemEvents: !_isTestMode);
+                _loadCts = cts;
+                bool isPerformanceCombo = SelectedMode() == BenchmarkRunMode.ComboSequential;
+                bool isCoolingCombo = SelectedMode() == BenchmarkRunMode.ComboCoolingSoak;
+                bool isUnifiedComboHistory = isPerformanceCombo || isCoolingCombo;
+                comboRunInProgress = isUnifiedComboHistory;
+                lastRecordedHistoryId = null;
+                if (comboRunInProgress)
+                    RefreshBaselineUi();
+                ThermalLoadTestResult? comboStageSc = null;
+                ThermalLoadTestResult? comboStageMc = null;
+                ThermalLoadTestResult? comboStageGpu = null;
+                ThermalLoadTestResult? comboStageCombined = null;
+                // Honest t = 0 capture before stages start in both Performance Combo (before Single-Core)
+                // and Cooling Combo (so residual heat from stage 1/2 never inflates stage 3 CPU+GPU cool-down base).
+                GpuStressTarget comboPreferredGpuTarget = dgpuUsableForRun ? GpuStressTarget.Discrete : GpuStressTarget.Integrated;
+                (int? sessionIdleCpu, int? sessionIdleGpu) = isUnifiedComboHistory
+                    ? await LaptopCheckupService.CapturePreLoadIdleTempsAsync(comboPreferredGpuTarget, suspendGuard.Token).ConfigureAwait(true)
+                    : (null, null);
+                try
+                {
+                    for (int stageIdx = 0; stageIdx < stages.Count; stageIdx++)
+                    {
+                        if (cts.IsCancellationRequested || suspendGuard.WasSuspended || IsDisposed || Disposing || chart.IsDisposed)
+                            break;
 
                     var (profile, gpuTarget, lblRu, lblEn, lblZh) = stages[stageIdx];
                     var runSlot = LaptopCheckupService.ResolveBaselineSlot(profile);
@@ -9613,7 +10204,8 @@ internal sealed class LaptopCheckupWizardForm : Form
                     bool needInterStagePause = isMultiStage && stageIdx > 0 && stages[stageIdx - 1].Profile != ThermalLoadProfile.SingleCore;
                     if (needInterStagePause)
                     {
-                        for (int rem = 10; rem > 0; rem--)
+                        int pauseSec = profile == ThermalLoadProfile.CpuAndGpu ? 20 : 10;
+                        for (int rem = pauseSec; rem > 0; rem--)
                         {
                             if (cts.IsCancellationRequested || suspendGuard.WasSuspended || IsDisposed || Disposing)
                                 break;
@@ -9633,13 +10225,16 @@ internal sealed class LaptopCheckupWizardForm : Form
                             var suspRes = LaptopCheckupService.CreateSuspendedTestResult(profile, stagePreset.MeasureSeconds);
                             _state.ThermalResult = suspRes;
                             _state.ThermalSlotResults[runSlot] = suspRes;
-                            lblLive.Text = FormatCurrentThermalResult();
-                            lblVerdict.Text = LaptopCheckupService.FormatCoolingVerdict(suspRes);
-                            lblVerdict.Tag = "warning";
-                            lblVerdict.Visible = true;
-                            ThemePalette.Apply(lblVerdict);
-                            RefreshBaselineUi();
-                            UpdateStepBarBadges();
+                            if (!lblLive.IsDisposed && !lblVerdict.IsDisposed)
+                            {
+                                lblLive.Text = FormatCurrentThermalResult();
+                                lblVerdict.Text = LaptopCheckupService.FormatCoolingVerdict(suspRes);
+                                lblVerdict.Tag = "warning";
+                                lblVerdict.Visible = true;
+                                ThemePalette.Apply(lblVerdict);
+                                RefreshBaselineUi();
+                                UpdateStepBarBadges();
+                            }
                             _notify?.Invoke(LaptopCheckupService.FormatCoolingVerdict(suspRes));
                             break;
                         }
@@ -9664,69 +10259,87 @@ internal sealed class LaptopCheckupWizardForm : Form
                         warmupSeconds: stagePreset.WarmupSeconds,
                         onPhaseSample: (pt, pct, phase) =>
                         {
-                            if (IsDisposed || Disposing || banner.IsDisposed || lblLive.IsDisposed || chart.IsDisposed)
-                                return;
-                            chart.AddSample(pt);
-                            SyncChartSeriesVisibility();
-                            int overallPct = isMultiStage
-                                ? Math.Clamp((int)Math.Round(((stageIdx * 100.0) + pct) / stages.Count), 0, 100)
-                                : Math.Clamp(pct, 0, 100);
-                            if (phase != ThermalTestPhase.Warmup)
+                            void ApplySampleUi()
                             {
-                                if (pt.CpuTempC.HasValue) livePeak = Math.Max(livePeak, pt.CpuTempC.Value);
-                                if (pt.GpuTempC.HasValue) liveGpuPeak = Math.Max(liveGpuPeak, pt.GpuTempC.Value);
+                                if (IsDisposed || Disposing || banner.IsDisposed || lblLive.IsDisposed || chart.IsDisposed)
+                                    return;
+                                chart.AddSample(pt);
+                                SyncChartSeriesVisibility();
+                                int overallPct = isMultiStage
+                                    ? Math.Clamp((int)Math.Round(((stageIdx * 100.0) + pct) / stages.Count), 0, 100)
+                                    : Math.Clamp(pct, 0, 100);
+                                if (phase != ThermalTestPhase.Warmup)
+                                {
+                                    if (pt.CpuTempC.HasValue) livePeak = Math.Max(livePeak, pt.CpuTempC.Value);
+                                    if (pt.GpuTempC.HasValue) liveGpuPeak = Math.Max(liveGpuPeak, pt.GpuTempC.Value);
+                                }
+
+                                int elapsedSec = (int)Math.Round(pt.ElapsedSeconds);
+                                int remPhaseSec = phase switch
+                                {
+                                    ThermalTestPhase.Warmup => Math.Max(0, stagePreset.WarmupSeconds - elapsedSec),
+                                    ThermalTestPhase.CoolDown => Math.Max(0, stageTotalSec - elapsedSec),
+                                    _ => Math.Max(0, stagePreset.WarmupSeconds + stagePreset.MeasureSeconds - elapsedSec)
+                                };
+                                bool warmupDone = stagePreset.WarmupSeconds > 0 && phase == ThermalTestPhase.Measure;
+                                Color phaseAccent = phase switch
+                                {
+                                    ThermalTestPhase.Warmup => Color.FromArgb(245, 158, 11),
+                                    ThermalTestPhase.CoolDown => Color.FromArgb(20, 184, 166),
+                                    _ => Color.FromArgb(56, 189, 248)
+                                };
+                                string bannerHead = FormatBenchmarkBannerStatus(true, stageIdx, stages.Count, stageDisplayLabel, phase, remPhaseSec, warmupDone, null);
+
+                                string phaseText = phase switch
+                                {
+                                    ThermalTestPhase.Warmup => L.T("Прогрев (не в зачёт)", "Warm-up (excluded)", "预热（不计入）"),
+                                    ThermalTestPhase.SingleCore => L.T("Замер (Single-Core)", "Measure (Single-Core)", "单核测量"),
+                                    ThermalTestPhase.CoolDown => L.T("Остывание", "Cool-down", "降温"),
+                                    _ => L.T("Замер", "Measure", "测量")
+                                };
+                                string peakLabel = L.T("пик", "peak", "峰值");
+                                string tStr = pt.CpuTempC.HasValue
+                                    ? (livePeak > 0 ? $"{pt.CpuTempC.Value}°C ({peakLabel} {livePeak}°C)" : $"{pt.CpuTempC.Value}°C")
+                                    : "—";
+                                string wStr = pt.CpuWatts.HasValue ? $" • {pt.CpuWatts.Value:0.0}W" : "";
+                                string ghzStr = pt.CpuGhz.HasValue ? $" • {pt.CpuGhz.Value:0.00} GHz" : "";
+                                string gpuStr = (pt.GpuTempC.HasValue || pt.GpuFps > 0.1 || pt.GpuClockMhz.HasValue)
+                                    ? $" • GPU {(pt.GpuTempC.HasValue ? $"{pt.GpuTempC.Value}°C" : "—")}"
+                                      + (pt.GpuClockMhz.HasValue ? $" {pt.GpuClockMhz.Value} MHz" : "")
+                                      + (pt.GpuFps > 0.1 ? $" {pt.GpuFps:0.0} FPS" : "")
+                                    : "";
+                                string rpmStr = (pt.Fan1Rpm.HasValue || pt.Fan2Rpm.HasValue)
+                                    ? $" • {pt.Fan1Rpm?.ToString() ?? "?"}/{pt.Fan2Rpm?.ToString() ?? "?"} RPM" + (pt.FanPwmPercent.HasValue ? $" ({pt.FanPwmPercent.Value}%)" : "")
+                                    : "";
+                                string batLabel = L.T("АКБ", "BAT", "电池");
+                                string batStr = pt.BatteryWatts.HasValue ? $" • {batLabel} {pt.BatteryWatts.Value:+0.0;-0.0;0.0}W" : "";
+                                string subLive = $"CPU {tStr}{wStr}{ghzStr}{gpuStr}{rpmStr}{batStr}";
+                                banner.UpdateState(bannerHead, subLive, overallPct, phaseAccent, true);
+                                lblLive.Text = $"{stagePrefix}{phaseText} {pct}%  •  {subLive}";
                             }
-
-                            int elapsedSec = (int)Math.Round(pt.ElapsedSeconds);
-                            int remPhaseSec = phase switch
+                            if (IsDisposed || Disposing)
+                                return;
+                            if (InvokeRequired)
                             {
-                                ThermalTestPhase.Warmup => Math.Max(0, stagePreset.WarmupSeconds - elapsedSec),
-                                ThermalTestPhase.CoolDown => Math.Max(0, stageTotalSec - elapsedSec),
-                                _ => Math.Max(0, stagePreset.WarmupSeconds + stagePreset.MeasureSeconds - elapsedSec)
-                            };
-                            bool warmupDone = stagePreset.WarmupSeconds > 0 && phase == ThermalTestPhase.Measure;
-                            Color phaseAccent = phase switch
+                                if (IsHandleCreated)
+                                    try { BeginInvoke((Action)ApplySampleUi); } catch { }
+                            }
+                            else
                             {
-                                ThermalTestPhase.Warmup => Color.FromArgb(245, 158, 11),
-                                ThermalTestPhase.CoolDown => Color.FromArgb(20, 184, 166),
-                                _ => Color.FromArgb(56, 189, 248)
-                            };
-                            string bannerHead = FormatBenchmarkBannerStatus(true, stageIdx, stages.Count, stageDisplayLabel, phase, remPhaseSec, warmupDone, null);
-
-                            string phaseText = phase switch
-                            {
-                                ThermalTestPhase.Warmup => L.T("Прогрев (не в зачёт)", "Warm-up (excluded)", "预热（不计入）"),
-                                ThermalTestPhase.SingleCore => L.T("Замер (Single-Core)", "Measure (Single-Core)", "单核测量"),
-                                ThermalTestPhase.CoolDown => L.T("Остывание", "Cool-down", "降温"),
-                                _ => L.T("Замер", "Measure", "测量")
-                            };
-                            string tStr = pt.CpuTempC.HasValue
-                                ? (livePeak > 0 ? $"{pt.CpuTempC.Value}°C (пик {livePeak}°C)" : $"{pt.CpuTempC.Value}°C")
-                                : "—";
-                            string wStr = pt.CpuWatts.HasValue ? $" • {pt.CpuWatts.Value:0.0}W" : "";
-                            string ghzStr = pt.CpuGhz.HasValue ? $" • {pt.CpuGhz.Value:0.00} GHz" : "";
-                            string gpuStr = (pt.GpuTempC.HasValue || pt.GpuFps > 0.1 || pt.GpuClockMhz.HasValue)
-                                ? $" • GPU {(pt.GpuTempC.HasValue ? $"{pt.GpuTempC.Value}°C" : "—")}"
-                                  + (pt.GpuClockMhz.HasValue ? $" {pt.GpuClockMhz.Value} MHz" : "")
-                                  + (pt.GpuFps > 0.1 ? $" {pt.GpuFps:0.0} FPS" : "")
-                                : "";
-                            string rpmStr = (pt.Fan1Rpm.HasValue || pt.Fan2Rpm.HasValue)
-                                ? $" • {pt.Fan1Rpm?.ToString() ?? "?"}/{pt.Fan2Rpm?.ToString() ?? "?"} RPM" + (pt.FanPwmPercent.HasValue ? $" ({pt.FanPwmPercent.Value}%)" : "")
-                                : "";
-                            string batStr = pt.BatteryWatts.HasValue ? $" • АКБ {pt.BatteryWatts.Value:+0.0;-0.0;0.0}W" : "";
-                            string subLive = $"CPU {tStr}{wStr}{ghzStr}{gpuStr}{rpmStr}{batStr}";
-                            banner.UpdateState(bannerHead, subLive, overallPct, phaseAccent, true);
-                            lblLive.Text = $"{stagePrefix}{phaseText} {pct}%  •  {subLive}";
+                                ApplySampleUi();
+                            }
                         },
                         gpuOcEnabled: hasActiveGpuOc && stageUsesDgpu,
                         gpuCoreOffsetMhz: hasActiveGpuOc && stageUsesDgpu ? activeCoreOc : 0,
                         gpuMemOffsetMhz: hasActiveGpuOc && stageUsesDgpu ? activeMemOc : 0,
                         externalSuspendGuard: suspendGuard,
                         overheatAutoStopEnabled: _overheatAutoStopEnabled,
-                        includeSingleCorePhase: false).ConfigureAwait(true);
+                        includeSingleCorePhase: false,
+                        sessionIdleCpuTempC: isUnifiedComboHistory && profile is ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.CpuAndGpu ? sessionIdleCpu : null,
+                        sessionIdleGpuTempC: isUnifiedComboHistory && profile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu ? sessionIdleGpu : null).ConfigureAwait(true);
 
-                    if (IsDisposed || Disposing)
-                        return;
+                    if (IsDisposed || Disposing || chart.IsDisposed || lblLive.IsDisposed)
+                        break;
 
                     _state.ThermalResult = res;
                     var prevSlotRes = _state.ThermalSlotResults.GetValueOrDefault(runSlot);
@@ -9737,10 +10350,11 @@ internal sealed class LaptopCheckupWizardForm : Form
                         if (res.GpuTargetIsDiscrete == true) sessionDgpuResult = res;
                         else sessionIgpuResult = res;
                     }
-                    if (isPerformanceCombo)
+                    if (isUnifiedComboHistory)
                     {
                         if (res.LoadProfile == ThermalLoadProfile.SingleCore) comboStageSc = res;
                         else if (res.LoadProfile == ThermalLoadProfile.GpuD3d11) comboStageGpu = res;
+                        else if (res.LoadProfile == ThermalLoadProfile.CpuAndGpu) comboStageCombined = res;
                         else comboStageMc = res;
                     }
                     else if (!_isTestMode && LaptopCheckupService.CanRecordBenchmarkHistory(res))
@@ -9782,20 +10396,22 @@ internal sealed class LaptopCheckupWizardForm : Form
                         _state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Gpu),
                         _state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.CpuAndGpu));
 
-                    if (res.Samples is { Count: >= 2 })
+                    if (!chart.IsDisposed && res.Samples is { Count: >= 2 })
                     {
                         chart.SetSamples(res.Samples);
                         SyncChartSeriesVisibility();
                     }
-                    lblLive.Text = FormatCurrentThermalResult();
-                    if (res.Verdict != CoolingVerdict.Unknown || res.GpuFallbackUnavailable)
+                    if (!lblLive.IsDisposed)
+                        lblLive.Text = FormatCurrentThermalResult();
+                    if (!lblVerdict.IsDisposed && (res.Verdict != CoolingVerdict.Unknown || res.GpuFallbackUnavailable))
                     {
                         lblVerdict.Text = LaptopCheckupService.FormatCoolingVerdict(res);
                         lblVerdict.Tag = res.Verdict is CoolingVerdict.Excellent or CoolingVerdict.Normal ? "accent" : "warning";
                         lblVerdict.Visible = true;
                         ThemePalette.Apply(lblVerdict);
                     }
-                    RefreshBaselineUi();
+                    if (!btnSubmitLeaderboard.IsDisposed)
+                        RefreshBaselineUi();
                     UpdateStepBarBadges();
 
                     // Never continue subsequent stages after Suspend, TDR, or emergency overheat stop.
@@ -9808,20 +10424,24 @@ internal sealed class LaptopCheckupWizardForm : Form
 
                 comboRunInProgress = false;
 
-                // Persist Performance Combo as ONE unified ◆ Комбо history row (falling back to standalone stage rows if stopped halfway).
-                if (isPerformanceCombo && !_isTestMode && !IsDisposed && !Disposing)
+                // Persist Performance or 3-stage Cooling Combo as ONE unified ◆ Комбо history row (falling back to standalone stage rows if stopped halfway).
+                if (isUnifiedComboHistory && !_isTestMode && !IsDisposed && !Disposing)
                 {
                     if (comboStageMc is not null && comboStageGpu is not null
                         && LaptopCheckupService.CanRecordBenchmarkHistory(comboStageMc)
                         && LaptopCheckupService.CanRecordBenchmarkHistory(comboStageGpu))
                     {
+                        var validCombined = comboStageCombined is not null && LaptopCheckupService.CanRecordBenchmarkHistory(comboStageCombined)
+                            ? comboStageCombined
+                            : null;
                         var comboEntry = LaptopCheckupService.RecordCompletedComboAndAutoBaselines(
                             comboStageSc,
                             comboStageMc,
                             comboStageGpu,
                             _state.Snapshot.SystemModel,
                             out bool autoSavedAny,
-                            snapshot: _state.Snapshot);
+                            snapshot: _state.Snapshot,
+                            comboRun: validCombined);
                         if (comboEntry is not null)
                         {
                             lastRecordedHistoryId = comboEntry.Id;
@@ -9837,13 +10457,15 @@ internal sealed class LaptopCheckupWizardForm : Form
                                 "Combo (CPU + GPU) baseline saved automatically.",
                                 "已自动保存组合（CPU + GPU）基准。"));
                         }
-                        RefreshHistoryGrid();
-                        RefreshBaselineUi();
+                        if (!dgvHistory.IsDisposed)
+                            RefreshHistoryGrid();
+                        if (!btnSubmitLeaderboard.IsDisposed)
+                            RefreshBaselineUi();
                     }
                     else
                     {
                         bool anyPartialSaved = false;
-                        foreach (var part in new[] { comboStageSc, comboStageMc, comboStageGpu })
+                        foreach (var part in new[] { comboStageSc, comboStageMc, comboStageGpu, comboStageCombined })
                         {
                             if (part is null || !LaptopCheckupService.CanRecordBenchmarkHistory(part))
                                 continue;
@@ -9861,58 +10483,74 @@ internal sealed class LaptopCheckupWizardForm : Form
                         }
                         if (anyPartialSaved)
                         {
-                            RefreshHistoryGrid();
-                            RefreshBaselineUi();
+                            if (!dgvHistory.IsDisposed)
+                                RefreshHistoryGrid();
+                            if (!btnSubmitLeaderboard.IsDisposed)
+                                RefreshBaselineUi();
                         }
                     }
                 }
 
-                if (!IsDisposed && !Disposing)
+                if (!IsDisposed && !Disposing && !baselineActions.IsDisposed && !flow.IsDisposed && !_contentHost.IsDisposed)
                 {
                     baselineActions.PerformLayout();
                     flow.PerformLayout();
                     _contentHost.PerformLayout();
                 }
+                }
+                finally
+                {
+                    if (ReferenceEquals(_loadCts, cts))
+                        _loadCts = null;
+                }
             }
             finally
             {
-                await RestoreThermalTestOverridesAsync().ConfigureAwait(true);
+                if (startedActualRun)
+                    await RestoreThermalTestOverridesAsync().ConfigureAwait(true);
                 comboRunInProgress = false;
                 _loadRunning = false;
-                SetAdminRestartButtonsEnabled(true);
+                if (_pendingBannerUpdate is { } deferredUpdate && !_updateBannerDismissed && !IsDisposed && !Disposing)
+                    ShowUpdateBanner(deferredUpdate);
+                if (startedActualRun)
+                    SetAdminRestartButtonsEnabled(true);
                 if (!btnRunPerf.IsDisposed)
                 {
                     btnRunPerf.Enabled = true;
-                    btnRunPerf.Tag = "primary";
-                    ThemePalette.Apply(btnRunPerf);
-                }
-                if (!btnStop.IsDisposed) btnStop.Enabled = false;
-                if (!btnPrepMaxMode.IsDisposed)
-                {
-                    btnPrepMaxMode.Enabled = true;
-                    SyncPrepMaxModeButton();
-                }
-                if (!btnOpenGpuOc.IsDisposed) btnOpenGpuOc.Enabled = true;
-                if (!btnOpenCpuSettings.IsDisposed) btnOpenCpuSettings.Enabled = true;
-                if (!chkOverheatAutoStop.IsDisposed) chkOverheatAutoStop.Enabled = true;
-                if (!cmbDur.IsDisposed) cmbDur.Enabled = SelectedMode() != BenchmarkRunMode.SingleCore;
-                SyncModeTileAvailability();
-                if (!btnExportBenchTable.IsDisposed) btnExportBenchTable.Enabled = true;
-                if (!btnQuickExportTable.IsDisposed) btnQuickExportTable.Enabled = true;
-                if (!dgvHistory.IsDisposed && !btnDeleteHistoryRun.IsDisposed)
-                    SyncHistorySelectionButtons();
-                if (!IsDisposed && !Disposing && !btnSubmitLeaderboard.IsDisposed)
-                    RefreshBaselineUi();
-                _loadCts?.Dispose();
-                _loadCts = null;
-                if (stages.Any(st => st.Profile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu))
-                {
-                    try
+                    if (startedActualRun)
                     {
-                        GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
-                        ProcessEfficiency.TrimWorkingSet();
+                        btnRunPerf.Tag = "primary";
+                        ThemePalette.Apply(btnRunPerf);
                     }
-                    catch { }
+                }
+                if (startedActualRun)
+                {
+                    if (!btnStop.IsDisposed) btnStop.Enabled = false;
+                    if (!btnPrepMaxMode.IsDisposed)
+                    {
+                        btnPrepMaxMode.Enabled = true;
+                        SyncPrepMaxModeButton();
+                    }
+                    if (!btnOpenGpuOc.IsDisposed) btnOpenGpuOc.Enabled = true;
+                    if (!btnOpenCpuSettings.IsDisposed) btnOpenCpuSettings.Enabled = true;
+                    if (!chkOverheatAutoStop.IsDisposed) chkOverheatAutoStop.Enabled = true;
+                    if (!cmbDur.IsDisposed) cmbDur.Enabled = SelectedMode() != BenchmarkRunMode.SingleCore;
+                    if (!flow.IsDisposed) SyncModeTileAvailability();
+                    if (!btnExportBenchTable.IsDisposed) btnExportBenchTable.Enabled = true;
+                    if (!btnQuickExportTable.IsDisposed) btnQuickExportTable.Enabled = true;
+                    if (!dgvHistory.IsDisposed && !btnDeleteHistoryRun.IsDisposed)
+                        SyncHistorySelectionButtons();
+                    if (!IsDisposed && !Disposing && !btnSubmitLeaderboard.IsDisposed)
+                        RefreshBaselineUi();
+                    if (stages is not null && stages.Any(st => st.Profile is ThermalLoadProfile.GpuD3d11 or ThermalLoadProfile.CpuAndGpu))
+                    {
+                        try
+                        {
+                            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+                            ProcessEfficiency.TrimWorkingSet();
+                        }
+                        catch { }
+                    }
                 }
             }
         }
@@ -10282,18 +10920,37 @@ internal sealed class LaptopCheckupWizardForm : Form
                 AddKpiChip($"CPU 1C: {FmtReportScore(cleanRepPerf.CpuSingleScore.Value)}", neuBg, neuFg);
             if (cleanRepPerf.GpuScore is > 0)
                 AddKpiChip($"GPU: {FmtReportScore(cleanRepPerf.GpuScore.Value)}", gpuBg, gpuFg);
-            int? repEffCs = LaptopCheckupService.ResolveEffectiveCoolingScore(_state);
-            if (repEffCs is { } repCs)
-            {
-                (Color cBg, Color cFg) = repCs >= 80
+            var repCoolInfo = LaptopCheckupService.ResolveEffectiveCoolingSummary(_state);
+            (Color cBg, Color cFg) CoolingChipColors(int score)
+                => score >= 80
                     ? (isDark ? (Color.FromArgb(20, 62, 42), Color.FromArgb(134, 239, 172)) : (Color.FromArgb(220, 252, 231), Color.FromArgb(22, 101, 52)))
-                    : repCs >= 60
+                    : score >= 60
                         ? (isDark ? (Color.FromArgb(68, 52, 24), Color.FromArgb(253, 224, 71)) : (Color.FromArgb(254, 243, 199), Color.FromArgb(146, 64, 14)))
                         : (isDark ? (Color.FromArgb(68, 36, 38), Color.FromArgb(252, 165, 165)) : (Color.FromArgb(254, 226, 226), Color.FromArgb(153, 27, 27)));
-                AddKpiChip(L.T($"Охлаждение: {repCs}/100", $"Cooling: {repCs}/100", $"散热：{repCs}/100"), cBg, cFg);
+            if (repCoolInfo.Scope == "split" && repCoolInfo.SplitScore is { } repSplit)
+            {
+                var (cBg, cFg) = CoolingChipColors(repSplit);
+                AddKpiChip(L.T($"Охлаждение: {repSplit}/100 (CPU → GPU)", $"Cooling: {repSplit}/100 (CPU → GPU)", $"散热：{repSplit}/100 (CPU → GPU)"), cBg, cFg);
+                if (repCoolInfo.CombinedScore is { } repComb)
+                {
+                    var (cbBg, cbFg) = CoolingChipColors(repComb);
+                    AddKpiChip($"CPU + GPU: {repComb}/100", cbBg, cbFg);
+                }
             }
-            var cpuEffSrc = _state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Cpu) ?? repCoolSrc;
-            var gpuEffSrc = _state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Gpu) ?? repCoolSrc;
+            else if (repCoolInfo.Scope == "combined" && repCoolInfo.CombinedScore is { } repCombOnly)
+            {
+                var (cBg, cFg) = CoolingChipColors(repCombOnly);
+                AddKpiChip(L.T($"Охлаждение: {repCombOnly}/100 (CPU + GPU)", $"Cooling: {repCombOnly}/100 (CPU + GPU)", $"散热：{repCombOnly}/100 (CPU + GPU)"), cBg, cFg);
+            }
+            else if (repCoolInfo.IsPartialSingleChip && repCoolInfo.SplitScore is { } repPart)
+            {
+                string partLbl = LaptopCheckupService.FormatCoolingScopeLabel(repCoolInfo.Scope);
+                AddKpiChip(L.T($"Охлаждение: {repPart}/100 ({partLbl})", $"Cooling: {repPart}/100 ({partLbl})", $"散热：{repPart}/100 ({partLbl})"), neuBg, neuFg);
+            }
+            var cpuEffSrc = _state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Cpu)
+                ?? (repCoolSrc is { LoadProfile: not ThermalLoadProfile.CpuAndGpu } ? repCoolSrc : null);
+            var gpuEffSrc = _state.ThermalSlotResults.GetValueOrDefault(ThermalBaselineSlot.Gpu)
+                ?? (repCoolSrc is { LoadProfile: not ThermalLoadProfile.CpuAndGpu } ? repCoolSrc : null);
             double? repCpuEff = LaptopCheckupService.ComputeEfficiencyPtsPerWatt(cpuEffSrc?.CpuMultiScore, cpuEffSrc?.SustainedCpuWatts ?? cpuEffSrc?.PeakCpuWatts);
             double? repGpuEff = LaptopCheckupService.ComputeEfficiencyPtsPerWatt(gpuEffSrc?.GpuScore, gpuEffSrc?.AvgGpuWatts ?? gpuEffSrc?.PeakGpuWatts);
             if (repCpuEff.HasValue || repGpuEff.HasValue)
@@ -10341,12 +10998,20 @@ internal sealed class LaptopCheckupWizardForm : Form
             ? L.T($"{LaptopCheckupService.FormatOutcomeLabel(_state.KeyboardOutcome)} · {_state.TestedKeysCount} кл.", $"{LaptopCheckupService.FormatOutcomeLabel(_state.KeyboardOutcome)} · {_state.TestedKeysCount} keys", $"{LaptopCheckupService.FormatOutcomeLabel(_state.KeyboardOutcome)} · {_state.TestedKeysCount} 键")
               + (_state.IsTouchpadVerified ? L.T(" · Мышь OK", " · Mouse OK", " · 鼠标正常") : "")
             : LaptopCheckupService.FormatOutcomeLabel(_state.KeyboardOutcome);
-        int? tileEffCool = LaptopCheckupService.ResolveEffectiveCoolingScore(_state);
+        var tileCoolInfo = LaptopCheckupService.ResolveEffectiveCoolingSummary(_state);
+        string? tileCoolBadgeOverride = tileCoolInfo.IsPartialSingleChip && thLvl == StepBadgeLevel.Normal
+            ? L.T(
+                tileCoolInfo.Scope == "gpu" ? "Частично (GPU)" : "Частично (CPU)",
+                tileCoolInfo.Scope == "gpu" ? "Partial (GPU)" : "Partial (CPU)",
+                tileCoolInfo.Scope == "gpu" ? "部分 (GPU)" : "部分 (CPU)")
+            : null;
+        var thTileLvl = tileCoolBadgeOverride is not null ? StepBadgeLevel.NotTested : thLvl;
+        string tileCoolFmt = LaptopCheckupService.FormatCoolingSummaryForReport(tileCoolInfo);
         string tileCoolVal = _state.ThermalResult is { } trSum
             ? string.Join(" · ", new[]
             {
                 cleanRepPerf.OverallScore.HasValue ? L.T($"Балл {FmtReportScore(cleanRepPerf.OverallScore.Value)}", $"Score {FmtReportScore(cleanRepPerf.OverallScore.Value)}", $"总分 {FmtReportScore(cleanRepPerf.OverallScore.Value)}") : (trSum.ComboScore.HasValue ? L.T($"Балл {FmtReportScore(trSum.ComboScore.Value)}", $"Score {FmtReportScore(trSum.ComboScore.Value)}", $"分数 {FmtReportScore(trSum.ComboScore.Value)}") : ""),
-                tileEffCool.HasValue ? L.T($"Охл. {tileEffCool.Value}/100", $"Cool {tileEffCool.Value}/100", $"散热 {tileEffCool.Value}/100") : "",
+                !string.IsNullOrWhiteSpace(tileCoolFmt) ? L.T($"Охл. {tileCoolFmt}", $"Cool {tileCoolFmt}", $"散热 {tileCoolFmt}") : "",
                 trSum.PeakCpuTempC.HasValue ? $"CPU {trSum.PeakCpuTempC.Value}\u00A0°C" : "",
                 trSum.PeakGpuTempC.HasValue ? $"GPU {trSum.PeakGpuTempC.Value}\u00A0°C" : ""
             }.Where(x => !string.IsNullOrWhiteSpace(x)))
@@ -10422,14 +11087,14 @@ internal sealed class LaptopCheckupWizardForm : Form
             Margin = ThemePalette.ScalePadding(this, 0, 0, 0, 8)
         };
         var passportTiles = new List<(Panel Card, Label ValueLabel)>(6);
-        var tileSpecs = new (string Title, StepBadgeLevel Level, string Value)[]
+        var tileSpecs = new (string Title, StepBadgeLevel Level, string Value, string? BadgeOverride)[]
         {
-            (L.T("Система и защита", "System & Security", "系统与安全"), sysLvl, tileSysVal),
-            (L.T("ОЗУ и накопитель", "RAM & Storage", "内存与硬盘"), ramSsdLvl, tileRamSsdVal),
-            (L.T("Батарея", "Battery", "电池"), batLvl, tileBatVal),
-            (L.T("Экран", "Display", "屏幕"), scrLvl, tileScrVal),
-            (L.T("Клавиатура и мышь", "Keyboard & Mouse", "键盘与鼠标"), kbLvl, tileKbVal),
-            (L.T("Охлаждение и баллы", "Cooling & Scores", "散热与评分"), thLvl, tileCoolVal),
+            (L.T("Система и защита", "System & Security", "系统与安全"), sysLvl, tileSysVal, null),
+            (L.T("ОЗУ и накопитель", "RAM & Storage", "内存与硬盘"), ramSsdLvl, tileRamSsdVal, null),
+            (L.T("Батарея", "Battery", "电池"), batLvl, tileBatVal, null),
+            (L.T("Экран", "Display", "屏幕"), scrLvl, tileScrVal, null),
+            (L.T("Клавиатура и мышь", "Keyboard & Mouse", "键盘与鼠标"), kbLvl, tileKbVal, null),
+            (L.T("Охлаждение и баллы", "Cooling & Scores", "散热与评分"), thTileLvl, tileCoolVal, tileCoolBadgeOverride),
         };
         Color tileSurface = isDark ? Color.FromArgb(18, 25, 38) : Color.FromArgb(255, 255, 255);
         Color tileTitleFg = isDark ? Color.FromArgb(241, 245, 249) : Color.FromArgb(15, 23, 42);
@@ -10440,7 +11105,7 @@ internal sealed class LaptopCheckupWizardForm : Form
         int tileH = ThemePalette.Scale(this, 68);
         for (int ti = 0; ti < tileSpecs.Length; ti++)
         {
-            var (tTitle, tLvl, tVal) = tileSpecs[ti];
+            var (tTitle, tLvl, tVal, tBadgeOverride) = tileSpecs[ti];
             (Color barCol, Color badgeBg, Color badgeFg) = tLvl switch
             {
                 StepBadgeLevel.Normal => isDark
@@ -10475,7 +11140,7 @@ internal sealed class LaptopCheckupWizardForm : Form
             };
             var lblBadge = new Label
             {
-                Text = LaptopCheckupService.FormatStepBadgeStatus(tLvl),
+                Text = tBadgeOverride ?? LaptopCheckupService.FormatStepBadgeStatus(tLvl),
                 Tag = "keep-color",
                 Font = ThemePalette.SmallBoldFont,
                 BackColor = badgeBg,
@@ -11022,11 +11687,52 @@ internal sealed class LaptopCheckupWizardForm : Form
         if (entry.CpuSingleScore is > 0) AddRow("CPU SC", entry.CpuSingleScore.Value.ToString("N0", System.Globalization.CultureInfo.CurrentCulture));
         if (entry.CpuMultiScore is > 0) AddRow("CPU MC", entry.CpuMultiScore.Value.ToString("N0", System.Globalization.CultureInfo.CurrentCulture));
         if (entry.GpuScore is > 0) AddRow("GPU Score", entry.GpuScore.Value.ToString("N0", System.Globalization.CultureInfo.CurrentCulture));
-        if (entry.CoolingScore is { } cs) AddRow(L.T("Охлаждение", "Cooling", "散热评分"), $"{cs}/100");
+        string? detScope = entry.CoolingScope ?? entry.LoadProfile switch
+        {
+            ThermalLoadProfile.CpuAndGpu => entry.ComboScore is > 0 ? "split" : (entry.CoolingScore.HasValue ? "combined" : null),
+            ThermalLoadProfile.GpuD3d11 => entry.CoolingScore.HasValue ? "gpu" : null,
+            ThermalLoadProfile.AllCoreCooling or ThermalLoadProfile.Light => entry.CoolingScore.HasValue ? "cpu" : null,
+            _ => null
+        };
+        string detScopeLbl = LaptopCheckupService.FormatCoolingScopeLabel(detScope);
+        if (detScope == "combined" && (entry.CombinedCoolingScore ?? entry.CoolingScore) is { } combOnlyCs)
+            AddRow(L.T("Охлаждение (CPU + GPU)", "Cooling (CPU + GPU)", "双烤散热 (CPU + GPU)"), $"{combOnlyCs}/100");
+        else if (entry.CoolingScore is { } cs)
+            AddRow(L.T("Охлаждение", "Cooling", "散热评分"), string.IsNullOrWhiteSpace(detScopeLbl) ? $"{cs}/100" : $"{cs}/100 ({detScopeLbl})");
+        if (detScope == "split" && entry.CombinedCoolingScore is { } combStageCs)
+            AddRow(L.T("Охлаждение (CPU + GPU)", "Cooling (CPU + GPU)", "双烤散热 (CPU + GPU)"), $"{combStageCs}/100");
         if (entry.CpuStabilityPercent is { } cStab) AddRow(L.T("Стабильность CPU", "CPU stability", "CPU 稳定性"), $"{cStab:0.0}%");
         if (entry.GpuStabilityPercent is { } gStab) AddRow(L.T("Стабильность GPU", "GPU stability", "GPU 稳定性"), $"{gStab:0.0}%");
-        if (entry.CoolDownDropC is > 0) AddRow(L.T("Остывание (20 с)", "Cool-down (20s)", "降温 (20秒)"), $"−{entry.CoolDownDropC.Value} °C");
-        if (entry.FanMaxRpm is > 0) AddRow(L.T("Кулеры (макс.)", "Fans (max)", "风扇峰值"), $"{entry.FanMaxRpm.Value} RPM");
+        if (entry.CoolDownCpuC is > 0 || entry.CoolDownGpuC is > 0)
+        {
+            string cdC = entry.CoolDownCpuC is > 0 ? $"−{entry.CoolDownCpuC.Value} °C" : "—";
+            string cdG = entry.CoolDownGpuC is > 0 ? $"−{entry.CoolDownGpuC.Value} °C" : "—";
+            AddRow(L.T("Остывание (CPU / GPU)", "Cool-down (CPU / GPU)", "降温 (CPU / GPU)"), $"{cdC} / {cdG}");
+        }
+        else if (entry.CoolDownDropC is > 0)
+            AddRow(L.T("Остывание (20 с)", "Cool-down (20s)", "降温 (20秒)"), $"−{entry.CoolDownDropC.Value} °C");
+        if (entry.Fan1MaxRpm is > 0 || entry.Fan2MaxRpm is > 0)
+        {
+            string rpmText = $"{entry.Fan1MaxRpm?.ToString() ?? "—"} / {entry.Fan2MaxRpm?.ToString() ?? "—"} RPM"
+                + (entry.FanPwmMaxPct.HasValue ? $" ({entry.FanPwmMaxPct.Value}%)" : "");
+            AddRow(L.T("Кулеры (макс.)", "Fans (max)", "风扇峰值"), rpmText);
+        }
+        else if (entry.FanMaxRpm is > 0)
+            AddRow(L.T("Кулеры (макс.)", "Fans (max)", "风扇峰值"), $"{entry.FanMaxRpm.Value} RPM");
+        if (entry.ComboCpuMedianC.HasValue || entry.ComboGpuMedianC.HasValue || entry.ComboCpuAvgW.HasValue || entry.ComboGpuAvgW.HasValue)
+        {
+            var cParts = new List<string>(4);
+            if (entry.ComboCpuMedianC.HasValue || entry.ComboGpuMedianC.HasValue)
+                cParts.Add($"CPU {entry.ComboCpuMedianC?.ToString() ?? "—"}°C / GPU {entry.ComboGpuMedianC?.ToString() ?? "—"}°C");
+            if (entry.ComboCpuAvgW.HasValue || entry.ComboGpuAvgW.HasValue)
+                cParts.Add($"{entry.ComboCpuAvgW?.ToString("0.0") ?? "—"} W + {entry.ComboGpuAvgW?.ToString("0.0") ?? "—"} W");
+            if (entry.ComboStabilityPct.HasValue)
+                cParts.Add($"{entry.ComboStabilityPct.Value:0.0}%");
+            if (entry.ComboCoolDownC is > 0)
+                cParts.Add($"−{entry.ComboCoolDownC.Value} °C");
+            if (cParts.Count > 0)
+                AddRow(L.T("Совместный этап CPU + GPU", "Simultaneous CPU + GPU", "双烤 CPU + GPU"), string.Join(" · ", cParts));
+        }
 
         AddHeading(L.T("Показатели чипов (мед / макс)", "Chip Telemetry (med / max)", "芯片遥测（中位 / 峰值）"));
         if (entry.LoadProfile != ThermalLoadProfile.GpuD3d11)
@@ -11225,7 +11931,7 @@ internal sealed class LaptopCheckupWizardForm : Form
         if (openLeaderboardAfter && canSubmit)
         {
             var payload = LaptopCheckupService.BuildLeaderboardPayloadFromHistoryEntry(entry, _state.Snapshot);
-            using var lbDlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify, checkupState: _state);
+            using var lbDlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify, checkupState: null);
             lbDlg.ShowDialog(this);
         }
     }
@@ -11237,16 +11943,18 @@ internal sealed class LaptopCheckupWizardForm : Form
             return;
 
         var payload = LaptopCheckupService.BuildLeaderboardPayload(_state);
-        using var dlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify);
+        using var dlg = BuildLeaderboardPreviewDialog(payload, _isTestMode, _notify, checkupState: _state);
         dlg.ShowDialog(this);
     }
 
-    internal static Form BuildLeaderboardPreviewDialogForTest(string? hmacKeyOverride = null)
+    internal static Form BuildLeaderboardPreviewDialogForTest(string? hmacKeyOverride = null, bool withCombinedAndUpdateWarn = false)
     {
         var snap = LaptopCheckupService.CreateSyntheticSnapshotForTest() with
         {
             IsLaptop = true,
-            SystemVendor = "HONOR"
+            SystemVendor = "HONOR",
+            SystemModel = "DRA-XX",
+            SystemFamily = "HONOR MagicBook"
         };
         var state = new LaptopCheckupState(snap);
         var cpuRun = LaptopCheckupService.CreateSyntheticThermalResultForTest() with
@@ -11276,9 +11984,18 @@ internal sealed class LaptopCheckupWizardForm : Form
         };
         state.ThermalSlotResults[ThermalBaselineSlot.Cpu] = cpuRun;
         state.ThermalSlotResults[ThermalBaselineSlot.Gpu] = gpuRun;
-        state.ThermalResult = gpuRun;
+        if (withCombinedAndUpdateWarn)
+        {
+            var combRun = gpuRun with { LoadProfile = ThermalLoadProfile.CpuAndGpu, CoolingScore = 79 };
+            state.ThermalSlotResults[ThermalBaselineSlot.CpuAndGpu] = combRun;
+            state.ThermalResult = combRun;
+        }
+        else
+        {
+            state.ThermalResult = gpuRun;
+        }
         var payload = LaptopCheckupService.BuildLeaderboardPayload(state, hmacKeyOverride: hmacKeyOverride);
-        return BuildLeaderboardPreviewDialog(payload, isTestMode: true, notify: null, hmacKeyOverride: hmacKeyOverride);
+        return BuildLeaderboardPreviewDialog(payload, isTestMode: !withCombinedAndUpdateWarn, notify: null, hmacKeyOverride: hmacKeyOverride, checkupState: state);
     }
 
     private static Form BuildLeaderboardPreviewDialog(
@@ -11334,6 +12051,44 @@ internal sealed class LaptopCheckupWizardForm : Form
             : (isDark ? Color.FromArgb(251, 191, 36) : Color.FromArgb(180, 83, 9));
         Color cGood = isDark ? Color.FromArgb(74, 222, 128) : Color.FromArgb(21, 128, 61);
         Color cWarn = isDark ? Color.FromArgb(251, 191, 36) : Color.FromArgb(180, 83, 9);
+        Color cBad = isDark ? Color.FromArgb(248, 113, 113) : Color.FromArgb(220, 38, 38);
+        Color cMuted = ThemePalette.Current.MutedForeground;
+
+        // Gentle warning if a newer MagicTray version is already known (leaderboard may require latest version).
+        FlowLayoutPanel? updWarnCard = null;
+        Label? lblUpdWarn = null;
+        if (!isTestMode && ApplicationUpdateWatcher.Available is { } pendingUpd)
+        {
+            updWarnCard = new FlowLayoutPanel
+            {
+                Name = "pnlLeaderboardUpdateWarn",
+                Tag = "keep-color",
+                BackColor = isDark ? Color.FromArgb(46, 38, 18) : Color.FromArgb(254, 249, 195),
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MinimumSize = new Size(innerW, 0),
+                MaximumSize = new Size(innerW, 0),
+                Padding = ThemePalette.ScalePadding(dlg, 10, 6, 10, 6),
+                Margin = ThemePalette.ScalePadding(dlg, 0, 0, 0, 6)
+            };
+            lblUpdWarn = new Label
+            {
+                Text = L.T(
+                    $"⚠ Доступна MagicTray v{pendingUpd.Version.ToString(3)}: онлайн-таблица может отклонить результат со старой версии. Рекомендуем сначала обновиться в «Обновления и драйверы».",
+                    $"⚠ MagicTray v{pendingUpd.Version.ToString(3)} is available: the Online Leaderboard may reject submissions from older versions. Update first via Updates & Drivers.",
+                    $"⚠ MagicTray v{pendingUpd.Version.ToString(3)} 已发布：在线榜单可能会拒收旧版本成绩，建议先在“更新与驱动”中升级。"),
+                Font = ThemePalette.SmallBoldFont,
+                Tag = "keep-color",
+                ForeColor = isDark ? Color.FromArgb(253, 224, 71) : Color.FromArgb(133, 77, 14),
+                AutoSize = true,
+                MaximumSize = new Size(cardInnerW, 0),
+                Margin = Padding.Empty
+            };
+            updWarnCard.Controls.Add(lblUpdWarn);
+            root.Controls.Add(updWarnCard);
+        }
 
         // 1. Hero Run Preview Card (clean rounded summary of what is actually submitted)
         var previewCard = new FlowLayoutPanel
@@ -11430,8 +12185,26 @@ internal sealed class LaptopCheckupWizardForm : Form
             AddScorePill("CPU 1C", payload.CpuSingleScore.Value.ToString("N0", curCult), cCpu);
         if (payload.GpuScore is > 0)
             AddScorePill(payload.GpuType == "dGPU" ? "dGPU" : "iGPU", payload.GpuScore.Value.ToString("N0", curCult), cGpu);
-        if (payload.CoolingScore is { } cs)
-            AddScorePill(L.T("Охлаждение", "Cooling", "散热"), $"{cs}/100", cs >= 85 ? cGood : cWarn);
+        Color CoolingColor(int sc) => sc >= 80 ? cGood : sc >= 60 ? cWarn : cBad;
+        if (payload.CoolingScope == "split" && payload.CoolingScore is { } csSplit)
+        {
+            AddScorePill(L.T("Охлаждение (CPU → GPU)", "Cooling (CPU → GPU)", "散热 (CPU → GPU)"), $"{csSplit}/100", CoolingColor(csSplit));
+            if (payload.CombinedCoolingScore is { } csComb)
+                AddScorePill("CPU + GPU", $"{csComb}/100", CoolingColor(csComb));
+        }
+        else if (payload.CoolingScope == "combined" && (payload.CombinedCoolingScore ?? payload.CoolingScore) is { } csCombOnly)
+        {
+            AddScorePill(L.T("Охлаждение (CPU + GPU)", "Cooling (CPU + GPU)", "散热 (CPU + GPU)"), $"{csCombOnly}/100", CoolingColor(csCombOnly));
+        }
+        else if (payload.CoolingScope is "cpu" or "gpu" && payload.CoolingScore is { } csPartial)
+        {
+            string scopeTxt = LaptopCheckupService.FormatCoolingScopeLabel(payload.CoolingScope);
+            AddScorePill(L.T($"Охлаждение ({scopeTxt})", $"Cooling ({scopeTxt})", $"散热 ({scopeTxt})"), $"{csPartial}/100", cMuted);
+        }
+        else if (payload.CoolingScore is { } cs)
+        {
+            AddScorePill(L.T("Охлаждение", "Cooling", "散热"), $"{cs}/100", CoolingColor(cs));
+        }
 
         string condPreview = string.Join(" · ", new[]
         {
@@ -11913,6 +12686,13 @@ internal sealed class LaptopCheckupWizardForm : Form
             int padH = ThemePalette.Scale(dlg, 10);
             int cW = Math.Max(ThemePalette.Scale(dlg, 280), w - padH * 2 - ThemePalette.Scale(dlg, 4));
             int colW = Math.Max(ThemePalette.Scale(dlg, 150), (cW - ThemePalette.Scale(dlg, 12)) / 2);
+            if (updWarnCard is not null)
+            {
+                updWarnCard.MinimumSize = new Size(w, 0);
+                updWarnCard.MaximumSize = new Size(w, 0);
+            }
+            if (lblUpdWarn is not null)
+                lblUpdWarn.MaximumSize = new Size(cW, 0);
             previewCard.MinimumSize = new Size(w, 0);
             previewCard.MaximumSize = new Size(w, 0);
             lblPreviewTitle.MaximumSize = new Size(cW, 0);

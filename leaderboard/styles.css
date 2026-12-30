@@ -1440,6 +1440,32 @@ html, body {
   background: rgba(148, 163, 184, 0.14);
 }
 
+.cooling-scope-tag {
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
+.cooling-combined-row {
+  margin-top: 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
+  font-size: 11px;
+}
+
+.cooling-combined-cmp {
+  display: block;
+  margin-top: 2px;
+}
+
+.pill-sm {
+  font-size: 10.5px;
+  padding: 1px 6px;
+}
+
 /* Baseline row comparison (☑) & proportional % bars */
 .col-cmp {
   width: 34px;

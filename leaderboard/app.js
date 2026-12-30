@@ -65,17 +65,29 @@ const I18N = {
     comparingVs: (name) => `Comparing vs: ${name}`,
     subCpuMetrics: 'GHz · W · °C · pts/W',
     subGpuMetrics: 'MHz · W · °C · pts/W',
+    subCoolingMetrics: 'CPU → GPU · CPU + GPU',
     popSortByTitle: 'Sort column by',
     sortOptScore: 'Score',
     sortOptClock: 'Clock',
     sortOptTemp: 'Temp °C',
     sortOptPower: 'Power W',
     sortOptEff: '⚡ Efficiency',
+    sortOptCoolSplit: 'CPU → GPU',
+    sortOptCoolCombined: 'CPU + GPU',
     sortShortClockCpu: 'GHz',
     sortShortClockGpu: 'MHz',
     sortShortTemp: '°C',
     sortShortPower: 'W',
     sortShortEff: 'pts/W',
+    sortShortCoolCombined: 'CPU+GPU',
+    coolScopeSplit: 'CPU → GPU',
+    coolScopeCombined: 'CPU + GPU',
+    coolScopeCpu: 'CPU only',
+    coolScopeGpu: 'GPU only',
+    coolScopeSplitTip: 'CPU and GPU tested sequentially at full power',
+    coolScopeCombinedTip: 'Simultaneous CPU + GPU load (shared thermal loop and charger)',
+    coolScopeCpuTip: 'CPU tested only — excluded from combined cooling medians',
+    coolScopeGpuTip: 'GPU tested only — excluded from combined cooling medians',
     popRunTypeTitle: 'Test Type',
     optAllTypes: 'All test types',
     typeCombo: '◆ Combo (CPU + GPU)',
@@ -183,8 +195,26 @@ const I18N = {
       mc: 'CPU Multi-Core',
       cpuScore: 'CPU Composite',
       gpuScore: 'GPU Score',
-      cooling: 'Cooling Score',
+      cooling: 'Cooling Score (CPU → GPU)',
+      coolingCombined: 'Cooling Score (CPU + GPU)',
+      coolingSingle: 'Cooling (partial)',
       coolDown: 'Cool-down (20s)',
+      coolDownSplit: 'Cool-down (CPU / GPU)',
+      fanRpm: 'Max Fan RPM / PWM',
+      cpuBaseGhz: 'CPU Base Clock',
+      warmupDrop: 'Warm-up Drop (info only)',
+      comboSoak: 'Simultaneous CPU + GPU',
+      coolingMethod: 'Cooling Methodology',
+      coolingMethodNote: 'Smooth scale (80+ good, 60–79 warm, <60 hot/throttling): CPU → GPU combines full-power sequential runs; CPU + GPU reflects simultaneous stress; single-chip tests stay gray and are excluded from medians.',
+      coolingFlagsLabel: 'Cooling Notices',
+      coolingFlagNames: {
+        ac_drain: 'Battery drained on AC',
+        fan_asymmetry: 'Fan RPM asymmetry',
+        fans_stopped: 'Fans stayed idle under load',
+        gpu_tdr: 'GPU driver reset (TDR)',
+        thermal_autostop: 'Overheat protection auto-stop',
+        vram_errors: 'VRAM integrity errors',
+      },
       cpuStability: 'CPU Stability',
       gpuStability: 'GPU Stability',
       sampleBreakdown: 'Median Samples (Combo / CPU / GPU)',
@@ -303,17 +333,29 @@ const I18N = {
     comparingVs: (name) => `Сравнение с: ${name}`,
     subCpuMetrics: 'ГГц · Вт · °C · б/Вт',
     subGpuMetrics: 'МГц · Вт · °C · б/Вт',
+    subCoolingMetrics: 'CPU → GPU · CPU + GPU',
     popSortByTitle: 'Сортировка столбца',
     sortOptScore: 'Балл',
     sortOptClock: 'Частота',
     sortOptTemp: 'Темп. °C',
     sortOptPower: 'Потребление Вт',
     sortOptEff: '⚡ Эффективность',
+    sortOptCoolSplit: 'CPU → GPU',
+    sortOptCoolCombined: 'CPU + GPU',
     sortShortClockCpu: 'ГГц',
     sortShortClockGpu: 'МГц',
     sortShortTemp: '°C',
     sortShortPower: 'Вт',
     sortShortEff: 'б/Вт',
+    sortShortCoolCombined: 'CPU+GPU',
+    coolScopeSplit: 'CPU → GPU',
+    coolScopeCombined: 'CPU + GPU',
+    coolScopeCpu: 'только CPU',
+    coolScopeGpu: 'только GPU',
+    coolScopeSplitTip: 'CPU и GPU проверялись по очереди на полной мощности',
+    coolScopeCombinedTip: 'Совместная нагрузка CPU и GPU одновременно (общий нагрев и БП)',
+    coolScopeCpuTip: 'Проверен только CPU — не включается в общую медиану охлаждения',
+    coolScopeGpuTip: 'Проверена только GPU — не включается в общую медиану охлаждения',
     popRunTypeTitle: 'Тип прогона',
     optAllTypes: 'Все типы тестов',
     typeCombo: '◆ Комбо (CPU + GPU)',
@@ -421,8 +463,26 @@ const I18N = {
       mc: 'CPU Multi-Core (MC)',
       cpuScore: 'CPU итоговый',
       gpuScore: 'Балл GPU',
-      cooling: 'Охлаждение',
+      cooling: 'Охлаждение (CPU → GPU)',
+      coolingCombined: 'Охлаждение (CPU + GPU)',
+      coolingSingle: 'Охлаждение (частичное)',
       coolDown: 'Остывание (20 с)',
+      coolDownSplit: 'Остывание (CPU / GPU)',
+      fanRpm: 'Обороты кулеров / ШИМ',
+      cpuBaseGhz: 'Базовая частота CPU',
+      warmupDrop: 'Спад на прогреве (справочно)',
+      comboSoak: 'Совместный стресс CPU + GPU',
+      coolingMethod: 'Методика охлаждения',
+      coolingMethodNote: 'Плавная шкала (80+ норма, 60–79 горячо, <60 перегрев/троттлинг): CPU → GPU объединяет раздельные тесты на полной мощности; CPU + GPU отражает совместный нагрев и БП; тесты одного чипа показаны серым и в медианы не идут.',
+      coolingFlagsLabel: 'Замечания охлаждения',
+      coolingFlagNames: {
+        ac_drain: 'Разряд АКБ от сети (слабый БП)',
+        fan_asymmetry: 'Асимметрия оборотов кулеров',
+        fans_stopped: 'Кулеры не раскрутились под нагрузкой',
+        gpu_tdr: 'Сброс видеодрайвера (TDR)',
+        thermal_autostop: 'Автостоп по перегреву',
+        vram_errors: 'Ошибки видеопамяти (VRAM)',
+      },
       cpuStability: 'Стабильность CPU',
       gpuStability: 'Стабильность GPU',
       sampleBreakdown: 'Замеров в медиане (Комбо / CPU / GPU)',
@@ -541,17 +601,29 @@ const I18N = {
     comparingVs: (name) => `对比基准：${name}`,
     subCpuMetrics: 'GHz · W · °C · 分/W',
     subGpuMetrics: 'MHz · W · °C · 分/W',
+    subCoolingMetrics: 'CPU → GPU · CPU + GPU',
     popSortByTitle: '按此列指标排序',
     sortOptScore: '得分',
     sortOptClock: '频率',
     sortOptTemp: '温度 °C',
     sortOptPower: '功耗 W',
     sortOptEff: '⚡ 能效比',
+    sortOptCoolSplit: 'CPU → GPU',
+    sortOptCoolCombined: 'CPU + GPU',
     sortShortClockCpu: 'GHz',
     sortShortClockGpu: 'MHz',
     sortShortTemp: '°C',
     sortShortPower: 'W',
     sortShortEff: '分/W',
+    sortShortCoolCombined: 'CPU+GPU',
+    coolScopeSplit: 'CPU → GPU',
+    coolScopeCombined: 'CPU + GPU',
+    coolScopeCpu: '仅 CPU',
+    coolScopeGpu: '仅 GPU',
+    coolScopeSplitTip: 'CPU 与 GPU 依次满载分别测试',
+    coolScopeCombinedTip: 'CPU 与 GPU 同步双烤（共同散热与整机供电）',
+    coolScopeCpuTip: '仅测试了处理器 — 不计入综合散热中位数',
+    coolScopeGpuTip: '仅测试了显卡 — 不计入综合散热中位数',
     popRunTypeTitle: '测试类型',
     optAllTypes: '全部类型',
     typeCombo: '◆ 组合 (CPU + GPU)',
@@ -659,8 +731,26 @@ const I18N = {
       mc: 'CPU 多核 (MC)',
       cpuScore: 'CPU 综合分',
       gpuScore: 'GPU 分数',
-      cooling: '散热评分',
+      cooling: '散热评分 (CPU → GPU)',
+      coolingCombined: '散热评分 (CPU + GPU)',
+      coolingSingle: '散热评分（单芯片）',
       coolDown: '降温幅度 (20秒)',
+      coolDownSplit: '降温幅度 (CPU / GPU)',
+      fanRpm: '风扇峰值转速 / PWM',
+      cpuBaseGhz: 'CPU 基准频率',
+      warmupDrop: '预热期变化（仅参考）',
+      comboSoak: '双烤 CPU + GPU 实测',
+      coolingMethod: '散热评分说明',
+      coolingMethodNote: '平滑评分（80+ 优秀，60–79 偏热，<60 过热/降频）：CPU → GPU 统计依次单烤结果，CPU + GPU 统计同步双烤，单芯片测试显示为灰色且不计入中位数。',
+      coolingFlagsLabel: '散热异常标记',
+      coolingFlagNames: {
+        ac_drain: '插电时电池掉电（电源不足）',
+        fan_asymmetry: '双风扇转速失衡',
+        fans_stopped: '高负载下风扇未拉升',
+        gpu_tdr: '显卡驱动重置 (TDR)',
+        thermal_autostop: '过热保护自动停止',
+        vram_errors: '显存校验错误 (VRAM)',
+      },
       cpuStability: 'CPU 稳定性',
       gpuStability: 'GPU 稳定性',
       sampleBreakdown: '中位数样本（组合 / CPU / GPU）',
@@ -767,6 +857,53 @@ const state = {
 
 const CPU_SORT_KEYS = new Set(['cpuMultiScore', 'cpuMedianGhz', 'cpuMedianC', 'cpuAvgW', 'cpuEff']);
 const GPU_SORT_KEYS = new Set(['gpuScore', 'gpuMedianMhz', 'gpuMedianC', 'gpuAvgW', 'gpuEff']);
+const COOLING_SORT_KEYS = new Set(['coolingScore', 'combinedCoolingScore']);
+
+function resolveEffectiveCoolingScope(row) {
+  if (!row) return null;
+  if (row.coolingScope === 'split' || row.coolingScope === 'combined' || row.coolingScope === 'cpu' || row.coolingScope === 'gpu') {
+    return row.coolingScope;
+  }
+  const hasCpuMc = (row.cpuMultiScore || 0) > 0;
+  const hasGpu = (row.gpuScore || 0) > 0;
+  const hasCool = row.coolingScore !== null && row.coolingScore !== undefined;
+  const hasComb = row.combinedCoolingScore !== null && row.combinedCoolingScore !== undefined;
+  if (hasCpuMc && hasGpu && hasCool) return 'split';
+  if (hasComb) return 'combined';
+  if (hasCpuMc && hasCool) return 'cpu';
+  if (hasGpu && hasCool) return 'gpu';
+  return null;
+}
+
+function getCombinedCoolingValue(row) {
+  if (!row) return null;
+  if (row.combinedCoolingScore !== null && row.combinedCoolingScore !== undefined) return row.combinedCoolingScore;
+  return resolveEffectiveCoolingScope(row) === 'combined' && row.coolingScore !== null && row.coolingScore !== undefined
+    ? row.coolingScore
+    : null;
+}
+
+function getSplitCoolingValue(row) {
+  if (!row) return null;
+  const scope = resolveEffectiveCoolingScope(row);
+  if (scope === 'split' && row.coolingScore !== null && row.coolingScore !== undefined) return row.coolingScore;
+  return null;
+}
+
+function isSingleChipCooling(row) {
+  const scope = resolveEffectiveCoolingScope(row);
+  return scope === 'cpu' || scope === 'gpu';
+}
+
+function getCoolingScopeMeta(scope, tr) {
+  switch (scope) {
+    case 'split': return { label: tr.coolScopeSplit, tip: tr.coolScopeSplitTip };
+    case 'combined': return { label: tr.coolScopeCombined, tip: tr.coolScopeCombinedTip };
+    case 'cpu': return { label: tr.coolScopeCpu, tip: tr.coolScopeCpuTip };
+    case 'gpu': return { label: tr.coolScopeGpu, tip: tr.coolScopeGpuTip };
+    default: return { label: '', tip: '' };
+  }
+}
 
 function computeCpuEff(row) {
   if (!row || !(row.cpuMultiScore > 0) || !(row.cpuAvgW >= 1)) return null;
@@ -904,7 +1041,7 @@ function coolingPillClass(score) {
 }
 
 const BRAND_RULES = [
-  ['HONOR', /\b(honor|magicbook|dra-xx|drb-xx|fri-|fmi-|mra-|brn-|bri-|nmh-|hyl-|xwc-)\b/i],
+  ['HONOR', /\b(honor|magicbook|dra-|drb-|fri-|fmi-|mra-|brn-|bri-|nmh-|hyl-|xwc-)\b/i],
   ['Huawei', /\b(huawei|matebook)\b/i],
   ['ASUS', /\b(asus|rog|zephyrus|strix|tuf|zenbook|vivobook|proart)\b/i],
   ['Lenovo', /\b(lenovo|legion|thinkpad|thinkbook|ideapad|yoga|loq)\b/i],
@@ -1157,6 +1294,8 @@ function isStrictComboRun(e) {
 function classifyRunType(e) {
   const hasGpu = e.gpuScore > 0;
   if (isStrictComboRun(e)) return 'combo';
+  const scope = resolveEffectiveCoolingScope(e);
+  if (scope === 'split' || scope === 'combined') return 'combo';
   if (hasGpu) return e.gpuType === 'iGPU' ? 'igpu' : 'dgpu';
   return 'cpu';
 }
@@ -1294,6 +1433,16 @@ function buildModelMedians(entries) {
     const allStock = list.every((x) => isPureStock(x));
     const allTuned = list.every((x) => !isPureStock(x));
 
+    const splitCoolRuns = cpuOnlyGrouping
+      ? []
+      : list.filter((x) => resolveEffectiveCoolingScope(x) === 'split' && x.coolingScore !== null && x.coolingScore !== undefined);
+    const combinedCoolVals = cpuOnlyGrouping
+      ? []
+      : list.map((x) => getCombinedCoolingValue(x)).filter((v) => v !== null && v !== undefined);
+    const groupSplitCooling = median(splitCoolRuns.map((x) => x.coolingScore));
+    const groupCombinedCooling = median(combinedCoolVals);
+    const groupCoolingScope = groupSplitCooling !== null ? 'split' : (groupCombinedCooling !== null ? 'combined' : null);
+
     rows.push({
       ...sample,
       _isGroup: true,
@@ -1332,8 +1481,27 @@ function buildModelMedians(entries) {
       cpuMultiScore: median(cpuRuns.map((x) => x.cpuMultiScore)),
       cpuScore: median(cpuRuns.map((x) => x.cpuScore)),
       gpuScore: median(gpuRuns.map((x) => x.gpuScore)),
-      coolingScore: median(list.map((x) => x.coolingScore)),
-      coolDownDropC: median(list.map((x) => x.coolDownDropC)),
+      coolingScope: groupCoolingScope,
+      coolingScore: groupSplitCooling,
+      combinedCoolingScore: groupCombinedCooling,
+      coolingFlags: [],
+      coolDownDropC: splitCoolRuns.length > 0
+        ? median(splitCoolRuns.map((x) => x.coolDownDropC))
+        : median(list.filter((x) => resolveEffectiveCoolingScope(x) === 'combined').map((x) => x.comboCoolDownC ?? x.coolDownDropC)),
+      coolDownCpuC: median(splitCoolRuns.map((x) => x.coolDownCpuC)),
+      coolDownGpuC: median(splitCoolRuns.map((x) => x.coolDownGpuC)),
+      fan1MaxRpm: median(list.map((x) => x.fan1MaxRpm)),
+      fan2MaxRpm: median(list.map((x) => x.fan2MaxRpm)),
+      fanPwmMaxPct: median(list.map((x) => x.fanPwmMaxPct)),
+      cpuBaseGhz: median(cpuRuns.map((x) => x.cpuBaseGhz), 2),
+      cpuWarmupDropPct: median(cpuRuns.map((x) => x.cpuWarmupDropPct), 1),
+      gpuWarmupDropPct: median(gpuRuns.map((x) => x.gpuWarmupDropPct), 1),
+      comboCpuMedianC: median(list.map((x) => x.comboCpuMedianC)),
+      comboGpuMedianC: median(list.map((x) => x.comboGpuMedianC)),
+      comboCpuAvgW: median(list.map((x) => x.comboCpuAvgW), 1),
+      comboGpuAvgW: median(list.map((x) => x.comboGpuAvgW), 1),
+      comboStabilityPct: median(list.map((x) => x.comboStabilityPct), 1),
+      comboCoolDownC: median(list.map((x) => x.comboCoolDownC)),
       cpuStabilityPct: median(cpuRuns.map((x) => x.cpuStabilityPct), 1),
       gpuStabilityPct: median(gpuRuns.map((x) => x.gpuStabilityPct), 1),
       cpuMedianC: median(cpuRuns.map((x) => x.cpuMedianC)),
@@ -1365,11 +1533,33 @@ function buildModelMedians(entries) {
 function getSortNumericValue(row, key) {
   if (key === 'cpuEff') return computeCpuEff(row);
   if (key === 'gpuEff') return computeGpuEff(row);
+  if (key === 'combinedCoolingScore') return getCombinedCoolingValue(row);
   if (key === 'gpuAvgW') {
     const { watts } = getEffectiveGpuWattsForEff(row);
     return watts ?? row.gpuAvgW ?? null;
   }
   return row[key];
+}
+
+function getCoolingSortTierAndVal(row, sortKey) {
+  const scope = resolveEffectiveCoolingScope(row);
+  const splitVal = getSplitCoolingValue(row);
+  const combVal = getCombinedCoolingValue(row);
+  const singleVal = (scope === 'cpu' || scope === 'gpu') && row.coolingScore !== null && row.coolingScore !== undefined
+    ? row.coolingScore
+    : null;
+
+  if (sortKey === 'combinedCoolingScore') {
+    if (combVal !== null) return { tier: 0, val: combVal, tie: splitVal ?? -1 };
+    if (splitVal !== null) return { tier: 1, val: splitVal, tie: row.coolDownDropC ?? -1 };
+    if (singleVal !== null) return { tier: 2, val: singleVal, tie: row.coolDownDropC ?? -1 };
+    return { tier: 3, val: null, tie: -1 };
+  }
+  // Default coolingScore sort: split (CPU -> GPU) > combined-only (CPU + GPU) > gray single-chip > none.
+  if (splitVal !== null) return { tier: 0, val: splitVal, tie: combVal ?? row.coolDownDropC ?? -1 };
+  if (combVal !== null) return { tier: 1, val: combVal, tie: row.coolDownDropC ?? -1 };
+  if (singleVal !== null) return { tier: 2, val: singleVal, tie: row.coolDownDropC ?? -1 };
+  return { tier: 3, val: null, tie: -1 };
 }
 
 function sortRows(rows) {
@@ -1380,6 +1570,17 @@ function sortRows(rows) {
       const brandCmp = extractBrand(a).localeCompare(extractBrand(b));
       if (brandCmp !== 0) return brandCmp * dir;
       return (a.laptopModel || '').localeCompare(b.laptopModel || '') * dir;
+    }
+    if (key === 'coolingScore' || key === 'combinedCoolingScore') {
+      const ca = getCoolingSortTierAndVal(a, key);
+      const cb = getCoolingSortTierAndVal(b, key);
+      // Tier order NEVER inverts on ascending sort so single-chip gray runs and nulls stay below full runs.
+      if (ca.tier !== cb.tier) return ca.tier - cb.tier;
+      if (ca.val === null && cb.val === null) return 0;
+      if (ca.val === null) return 1;
+      if (cb.val === null) return -1;
+      if (ca.val !== cb.val) return (ca.val - cb.val) * dir;
+      return (cb.tie - ca.tie);
     }
     const av = getSortNumericValue(a, key);
     const bv = getSortNumericValue(b, key);
@@ -1517,6 +1718,7 @@ function getSubSortShortBadge(sortKey) {
     case 'gpuAvgW': return tr.sortShortPower;
     case 'cpuEff':
     case 'gpuEff': return tr.sortShortEff;
+    case 'combinedCoolingScore': return tr.sortShortCoolCombined;
     default: return '';
   }
 }
@@ -1533,6 +1735,8 @@ function renderSortArrows() {
       arrow.textContent = `· ${getSubSortShortBadge(state.sortKey)} ${arrowSym}`;
     } else if (baseKey === 'gpuScore' && GPU_SORT_KEYS.has(state.sortKey)) {
       arrow.textContent = `· ${getSubSortShortBadge(state.sortKey)} ${arrowSym}`;
+    } else if (baseKey === 'coolingScore' && COOLING_SORT_KEYS.has(state.sortKey)) {
+      arrow.textContent = `· ${getSubSortShortBadge(state.sortKey)} ${arrowSym}`;
     } else {
       arrow.textContent = '';
     }
@@ -1547,6 +1751,7 @@ function renderHeaderFilterState(compareBaseRow = null) {
     hw: cf.cpu !== 'all' || cf.gpuModel !== 'all',
     cpu: cf.cpuCap !== 'all' || (CPU_SORT_KEYS.has(state.sortKey) && state.sortKey !== 'cpuMultiScore'),
     gpu: cf.gpuTune !== 'all' || (GPU_SORT_KEYS.has(state.sortKey) && state.sortKey !== 'gpuScore'),
+    cooling: state.sortKey === 'combinedCoolingScore',
     cond: cf.bios !== 'all' || cf.power !== 'all' || cf.preset !== 'all' || (Array.isArray(cf.tags) && cf.tags.length > 0) || cf.ver !== 'all',
   };
   document.querySelectorAll('.th-filter-btn').forEach((btn) => {
@@ -1741,6 +1946,11 @@ function openColPopover(type, anchorBtn) {
       }
       renderTable();
     }));
+  } else if (type === 'cooling') {
+    appendSortChips([
+      ['coolingScore', tr.sortOptCoolSplit, 'desc'],
+      ['combinedCoolingScore', tr.sortOptCoolCombined, 'desc'],
+    ]);
   } else if (type === 'cond') {
     pop.appendChild(el('div', 'col-popover-title', tr.popCondTitle));
     const biosOpts = [['all', tr.optAllBios], ...uniqSorted(state.entries.map((e) => e.biosMode)).map((x) => [x, x])];
@@ -2021,11 +2231,69 @@ function renderTable() {
     }
     trEl.appendChild(tdGpu);
 
-    // Cooling + Cool-down drop
+    // Cooling (CPU -> GPU / CPU + GPU / gray partial CPU or GPU) + Cool-down drop
     const tdCool = el('td', 'num');
-    const coolText = row.coolingScore !== null && row.coolingScore !== undefined ? `${Math.round(row.coolingScore)}/100` : '—';
-    tdCool.appendChild(el('span', `pill ${coolingPillClass(row.coolingScore)}`, coolText));
-    if (row.coolDownDropC !== null && row.coolDownDropC !== undefined && row.coolDownDropC > 0) {
+    const coolScope = resolveEffectiveCoolingScope(row);
+    const splitVal = getSplitCoolingValue(row);
+    const combVal = getCombinedCoolingValue(row);
+    const partialSingle = isSingleChipCooling(row);
+    const baseScope = compareBaseRow ? resolveEffectiveCoolingScope(compareBaseRow) : null;
+    const baseIsPartial = compareBaseRow ? isSingleChipCooling(compareBaseRow) : false;
+
+    if (coolScope === 'split' && splitVal !== null) {
+      const meta = getCoolingScopeMeta('split', tr);
+      const pill = el('span', `pill ${coolingPillClass(splitVal)}`, `${Math.round(splitVal)}/100`);
+      pill.title = meta.tip;
+      tdCool.appendChild(pill);
+      const scopeEl = el('div', 'cooling-scope-tag', meta.label);
+      scopeEl.title = meta.tip;
+      tdCool.appendChild(scopeEl);
+      if (!baseIsPartial && baseScope === 'split') {
+        appendCompareBadge(tdCool, splitVal, getSplitCoolingValue(compareBaseRow), isCmpBase);
+      }
+      if (combVal !== null) {
+        const combMeta = getCoolingScopeMeta('combined', tr);
+        const combWrap = el('div', 'cooling-combined-row');
+        combWrap.title = combMeta.tip;
+        combWrap.appendChild(el('span', 'cooling-scope-tag', combMeta.label));
+        combWrap.appendChild(el('span', `pill pill-sm ${coolingPillClass(combVal)}`, `${Math.round(combVal)}/100`));
+        tdCool.appendChild(combWrap);
+        if (!baseIsPartial && compareBaseRow) {
+          const baseCombVal = getCombinedCoolingValue(compareBaseRow);
+          if (baseCombVal !== null) {
+            const combCmp = el('div', 'cooling-combined-cmp');
+            appendCompareBadge(combCmp, combVal, baseCombVal, isCmpBase);
+            tdCool.appendChild(combCmp);
+          }
+        }
+      }
+    } else if (coolScope === 'combined' && combVal !== null) {
+      const meta = getCoolingScopeMeta('combined', tr);
+      const pill = el('span', `pill ${coolingPillClass(combVal)}`, `${Math.round(combVal)}/100`);
+      pill.title = meta.tip;
+      tdCool.appendChild(pill);
+      const scopeEl = el('div', 'cooling-scope-tag', meta.label);
+      scopeEl.title = meta.tip;
+      tdCool.appendChild(scopeEl);
+      if (!baseIsPartial) {
+        appendCompareBadge(tdCool, combVal, getCombinedCoolingValue(compareBaseRow), isCmpBase);
+      }
+    } else if (partialSingle && row.coolingScore !== null && row.coolingScore !== undefined) {
+      const meta = getCoolingScopeMeta(coolScope, tr);
+      // Single-chip cooling stays neutral gray (pill-muted) and never compares against full runs.
+      const pill = el('span', 'pill pill-muted', `${Math.round(row.coolingScore)}/100`);
+      pill.title = meta.tip;
+      tdCool.appendChild(pill);
+      const scopeEl = el('div', 'cooling-scope-tag', meta.label);
+      scopeEl.title = meta.tip;
+      tdCool.appendChild(scopeEl);
+    } else {
+      tdCool.appendChild(el('span', 'pill pill-muted', '—'));
+    }
+
+    if (row.coolDownCpuC > 0 && row.coolDownGpuC > 0) {
+      tdCool.appendChild(el('div', 'score-sub', `−${Math.round(row.coolDownCpuC)}° / −${Math.round(row.coolDownGpuC)}°`));
+    } else if (row.coolDownDropC !== null && row.coolDownDropC !== undefined && row.coolDownDropC > 0) {
       tdCool.appendChild(el('div', 'score-sub', `−${Math.round(row.coolDownDropC)} °C`));
     }
     trEl.appendChild(tdCool);
@@ -2033,12 +2301,13 @@ function renderTable() {
     // Conditions, Tuning (Variant A), Version & Maintenance Tags
     const tdCond = el('td');
     const condWrap = el('div', 'cond-wrap');
+    const hasGpuRun = hasGpuScore || coolScope === 'combined';
     if (row.biosMode) condWrap.appendChild(el('span', 'pill pill-muted', row.biosMode));
     if (!row._isGroup) {
       const isBat = row.powerSource === 'Battery';
       condWrap.appendChild(el('span', `pill ${isBat ? 'pill-amber' : 'pill-cyan'}`, isBat ? tr.powerBattery : tr.powerAc));
     }
-    if (hasGpuScore && row.gpuType) condWrap.appendChild(el('span', 'pill pill-muted', row.gpuType));
+    if (hasGpuRun && row.gpuType) condWrap.appendChild(el('span', 'pill pill-muted', row.gpuType));
     if (!row._isGroup && row.displayOutput) condWrap.appendChild(el('span', 'pill pill-muted', `🖥 ${formatDisplayOutput(row.displayOutput)}`));
     if (row.benchVersion) condWrap.appendChild(el('span', 'pill pill-ver', `v${row.benchVersion}`));
 
@@ -2059,11 +2328,11 @@ function renderTable() {
       if (row.cpuEppPercent !== null && row.cpuEppPercent !== undefined && row.cpuEppPercent >= 65) {
         condWrap.appendChild(el('span', 'pill pill-amber', `EPP ${row.cpuEppPercent}%`));
       }
-      if (hasGpuScore) {
+      if (hasGpuRun) {
         const gpuBadges = formatGpuTuningLabel(row);
         if (gpuBadges.length) {
           gpuBadges.forEach((b) => condWrap.appendChild(el('span', `pill ${b.cls}`, b.text)));
-        } else if (row.gpuType === 'dGPU') {
+        } else if (row.gpuType === 'dGPU' && !hasTuningTag(row)) {
           condWrap.appendChild(el('span', 'pill pill-muted', tr.ocStock));
         }
         if (row.gpuType === 'iGPU' && row.igpuPowerMode) {
@@ -2197,13 +2466,50 @@ function openDetailModal(item) {
   const body = document.getElementById('modalBody');
   body.replaceChildren();
 
+  const modalScope = resolveEffectiveCoolingScope(item);
+  const modalSplitCool = getSplitCoolingValue(item);
+  const modalCombCool = getCombinedCoolingValue(item);
+  const modalPartialCool = isSingleChipCooling(item) && item.coolingScore !== null && item.coolingScore !== undefined
+    ? `${Math.round(item.coolingScore)}/100 (${getCoolingScopeMeta(modalScope, tr).label})`
+    : null;
+  const modalCoolDownSplit = (item.coolDownCpuC > 0 || item.coolDownGpuC > 0)
+    ? `${item.coolDownCpuC > 0 ? `−${Math.round(item.coolDownCpuC)} °C` : '—'} / ${item.coolDownGpuC > 0 ? `−${Math.round(item.coolDownGpuC)} °C` : '—'}`
+    : null;
+  const modalFanRpm = (item.fan1MaxRpm > 0 || item.fan2MaxRpm > 0)
+    ? `${item.fan1MaxRpm > 0 ? Math.round(item.fan1MaxRpm) : '—'} / ${item.fan2MaxRpm > 0 ? Math.round(item.fan2MaxRpm) : '—'} RPM${item.fanPwmMaxPct !== null && item.fanPwmMaxPct !== undefined ? ` (${Math.round(item.fanPwmMaxPct)}%)` : ''}`
+    : null;
+  const modalComboSoakParts = [];
+  if (item.comboCpuAvgW > 0 || item.comboGpuAvgW > 0) {
+    const totalW = (item.comboCpuAvgW || 0) + (item.comboGpuAvgW || 0);
+    const wDetail = [item.comboCpuAvgW > 0 ? `${fmtDec(item.comboCpuAvgW, 1)} W` : null, item.comboGpuAvgW > 0 ? `${fmtDec(item.comboGpuAvgW, 1)} W` : null].filter(Boolean).join(' + ');
+    modalComboSoakParts.push(item.comboCpuAvgW > 0 && item.comboGpuAvgW > 0 ? `${wDetail} = ${fmtDec(totalW, 1)} W` : wDetail);
+  }
+  if (item.comboCpuMedianC > 0 || item.comboGpuMedianC > 0) {
+    modalComboSoakParts.push(`${item.comboCpuMedianC > 0 ? `${Math.round(item.comboCpuMedianC)} °C` : '—'} / ${item.comboGpuMedianC > 0 ? `${Math.round(item.comboGpuMedianC)} °C` : '—'}`);
+  }
+  if (item.comboStabilityPct !== null && item.comboStabilityPct !== undefined) {
+    modalComboSoakParts.push(`${fmtDec(item.comboStabilityPct, 1)}%`);
+  }
+  if (item.comboCoolDownC > 0) {
+    modalComboSoakParts.push(`−${Math.round(item.comboCoolDownC)} °C`);
+  }
+
   body.appendChild(buildDetailSection(tr.secScores, [
     [L.combo, fmtNum(item.comboScore)],
     [L.sc, fmtNum(item.cpuSingleScore)],
     [L.mc, fmtNum(item.cpuMultiScore)],
     [L.gpuScore, fmtNum(item.gpuScore)],
-    [L.cooling, item.coolingScore !== null && item.coolingScore !== undefined ? `${Math.round(item.coolingScore)}/100` : '—'],
-    [L.coolDown, item.coolDownDropC !== null && item.coolDownDropC !== undefined && item.coolDownDropC > 0 ? `−${Math.round(item.coolDownDropC)} °C` : null],
+    [L.cooling, modalSplitCool !== null ? `${Math.round(modalSplitCool)}/100` : (modalPartialCool ? null : (modalCombCool !== null ? null : '—'))],
+    [L.coolingCombined, modalCombCool !== null ? `${Math.round(modalCombCool)}/100` : null],
+    [L.coolingSingle, modalPartialCool],
+    [L.coolDownSplit, modalCoolDownSplit],
+    [L.coolDown, !modalCoolDownSplit && item.coolDownDropC !== null && item.coolDownDropC !== undefined && item.coolDownDropC > 0 ? `−${Math.round(item.coolDownDropC)} °C` : null],
+    [L.fanRpm, modalFanRpm],
+    [L.comboSoak, modalComboSoakParts.length > 0 ? modalComboSoakParts.join(' · ') : null],
+    [L.coolingFlagsLabel, Array.isArray(item.coolingFlags) && item.coolingFlags.length > 0
+      ? item.coolingFlags.map((f) => (L.coolingFlagNames && L.coolingFlagNames[f]) || f).join(' · ')
+      : null],
+    [L.coolingMethod, L.coolingMethodNote],
     [L.sampleBreakdown, item._isGroup ? `${item._comboCount} / ${item._cpuCount} / ${item._gpuCount}` : null],
   ]));
 
@@ -2213,8 +2519,10 @@ function openDetailModal(item) {
     [L.startTemp, item.initialCpuC ? `${Math.round(item.initialCpuC)} °C` : '—'],
     [L.powerMedMax, formatMedMaxPair(item.cpuAvgW, item.cpuMaxW, 'W', 1) || '—'],
     [L.clockMedMax, formatMedMaxPair(item.cpuMedianGhz, item.cpuMaxGhz, 'GHz', 2) || '—'],
+    [L.cpuBaseGhz, item.cpuBaseGhz > 0 ? `${fmtDec(item.cpuBaseGhz, 2)} GHz` : null],
     [L.efficiencyCpu, computeCpuEff(item) ? fmtEffValue(computeCpuEff(item)) : null],
     [L.cpuStability, item.cpuStabilityPct !== null && item.cpuStabilityPct !== undefined ? `${fmtDec(item.cpuStabilityPct, 1)}%` : null],
+    [L.warmupDrop, item.cpuWarmupDropPct !== null && item.cpuWarmupDropPct !== undefined ? `${fmtDec(item.cpuWarmupDropPct, 1)}%` : null],
   ]));
 
   const vramDisplay = item.gpuType === 'dGPU'
@@ -2257,6 +2565,7 @@ function openDetailModal(item) {
     [L.clockMedMax, formatMedMaxPair(item.gpuMedianMhz, item.gpuMaxMhz, 'MHz', 0) || '—'],
     [L.efficiencyGpu, gpuEffModalVal ? `${fmtEffValue(gpuEffModalVal)} (${gpuEffBaseLbl})` : null],
     [L.gpuStability, item.gpuStabilityPct !== null && item.gpuStabilityPct !== undefined ? `${fmtDec(item.gpuStabilityPct, 1)}%` : null],
+    [L.warmupDrop, item.gpuWarmupDropPct !== null && item.gpuWarmupDropPct !== undefined ? `${fmtDec(item.gpuWarmupDropPct, 1)}%` : null],
     [L.vramTested, !item._isGroup && item.vramMb ? `${item.vramMb} MB (${item.vramErrors === 0 ? 'OK' : `${item.vramErrors} err`})` : null],
     [L.driver, item._isGroup ? fmtCommon(item._driverCommon, '—') : (item.gpuDriver || '—')],
   ]));
@@ -2305,7 +2614,9 @@ function openDetailModal(item) {
     ].filter(Boolean).join(' · ') || '—';
 
     const gpuBadges = formatGpuTuningLabel(item);
-    const ocText = gpuBadges.length ? gpuBadges.map((b) => b.text).join(' · ') : tr.ocStock;
+    const ocText = gpuBadges.length
+      ? gpuBadges.map((b) => b.text).join(' · ')
+      : (hasTuningTag(item) ? tr.groupTunedOnly : tr.ocStock);
 
     body.appendChild(buildDetailSection(tr.secConditions, [
       [L.bios, item.biosMode || '—'],
@@ -2570,7 +2881,8 @@ function wireEvents() {
       const key = th.getAttribute('data-sort');
       if (!key) return;
       const isSameColSubSort = (key === 'cpuMultiScore' && CPU_SORT_KEYS.has(state.sortKey))
-        || (key === 'gpuScore' && GPU_SORT_KEYS.has(state.sortKey));
+        || (key === 'gpuScore' && GPU_SORT_KEYS.has(state.sortKey))
+        || (key === 'coolingScore' && COOLING_SORT_KEYS.has(state.sortKey));
       if (state.sortKey === key || isSameColSubSort) {
         state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
       } else {

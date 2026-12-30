@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIN_BENCH_VERSION = 1;
-export const MIN_APP_VERSION = '1.7.5';
+export const MIN_APP_VERSION = '1.7.6';
 export const MAX_ENTRIES = 5000;
 export const MAX_DAILY_SUBMISSIONS_PER_USER = 8;
 export const DAILY_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -67,6 +67,26 @@ const ALLOWED_TAGS_SET = new Set(ALLOWED_TAGS);
 const ALLOWED_PRESETS = new Set(['Standard', 'Deep']);
 const ALLOWED_GPU_TYPES = new Set(['dGPU', 'iGPU']);
 const ALLOWED_POWER_SOURCES = new Set(['AC', 'Battery']);
+const ALLOWED_COOLING_SCOPES = new Set(['split', 'combined', 'cpu', 'gpu']);
+const ALLOWED_COOLING_FLAGS = new Set([
+  'ac_drain',
+  'fan_asymmetry',
+  'fans_stopped',
+  'gpu_tdr',
+  'thermal_autostop',
+  'vram_errors',
+]);
+
+export function normalizeCoolingFlags(rawFlags) {
+  if (!Array.isArray(rawFlags)) return [];
+  const unique = new Set();
+  for (const f of rawFlags) {
+    if (typeof f !== 'string') continue;
+    const norm = f.trim();
+    if (ALLOWED_COOLING_FLAGS.has(norm)) unique.add(norm);
+  }
+  return Array.from(unique).sort();
+}
 
 /**
  * Rounds a number using MidpointRounding.AwayFromZero (matching C# Math.Round(..., MidpointRounding.AwayFromZero)).
@@ -201,7 +221,7 @@ export function extractDiagnosticLabels(body) {
 
 /**
  * Produces the EXACT canonical JSON byte-for-byte identical to C# LaptopCheckupService.BuildCanonicalLeaderboardPayload.
- * All 72 signed camelCase properties in strict alphabetical order (excluding "sig").
+ * All 90 signed camelCase properties in strict alphabetical order (excluding "sig").
  */
 export function buildCanonicalPayload(p) {
   const numOrNull = (val, digits = 1) => {
@@ -221,11 +241,23 @@ export function buildCanonicalPayload(p) {
     biosMode: strOrNull(p.biosMode),
     biosVersion: strOrNull(p.biosVersion),
     chargerPowerNote: strOrNull(p.chargerPowerNote),
+    combinedCoolingScore: intOrNull(p.combinedCoolingScore),
+    comboCoolDownC: intOrNull(p.comboCoolDownC),
+    comboCpuAvgW: numOrNull(p.comboCpuAvgW, 1),
+    comboCpuMedianC: intOrNull(p.comboCpuMedianC),
+    comboGpuAvgW: numOrNull(p.comboGpuAvgW, 1),
+    comboGpuMedianC: intOrNull(p.comboGpuMedianC),
     comboScore: intOrNull(p.comboScore),
+    comboStabilityPct: numOrNull(p.comboStabilityPct, 1),
+    coolDownCpuC: intOrNull(p.coolDownCpuC),
     coolDownDropC: intOrNull(p.coolDownDropC),
+    coolDownGpuC: intOrNull(p.coolDownGpuC),
+    coolingFlags: normalizeCoolingFlags(p.coolingFlags),
+    coolingScope: strOrNull(p.coolingScope),
     coolingScore: intOrNull(p.coolingScore),
     cpu: typeof p.cpu === 'string' ? p.cpu : '',
     cpuAvgW: numOrNull(p.cpuAvgW, 1),
+    cpuBaseGhz: numOrNull(p.cpuBaseGhz, 2),
     cpuEppPercent: intOrNull(p.cpuEppPercent),
     cpuMaxGhz: numOrNull(p.cpuMaxGhz, 2),
     cpuMaxMhz: intOrNull(p.cpuMaxMhz),
@@ -240,8 +272,12 @@ export function buildCanonicalPayload(p) {
     cpuStabilityPct: numOrNull(p.cpuStabilityPct, 1),
     cpuTopology: strOrNull(p.cpuTopology),
     cpuTurboMode: strOrNull(p.cpuTurboMode),
+    cpuWarmupDropPct: numOrNull(p.cpuWarmupDropPct, 1),
     displayOutput: strOrNull(p.displayOutput),
     displaySpec: strOrNull(p.displaySpec),
+    fan1MaxRpm: intOrNull(p.fan1MaxRpm),
+    fan2MaxRpm: intOrNull(p.fan2MaxRpm),
+    fanPwmMaxPct: intOrNull(p.fanPwmMaxPct),
     gpu: typeof p.gpu === 'string' ? p.gpu : '',
     gpuAvgW: numOrNull(p.gpuAvgW, 1),
     gpuClockLimitMhz: intOrNull(p.gpuClockLimitMhz),
@@ -259,6 +295,7 @@ export function buildCanonicalPayload(p) {
     gpuStabilityPct: numOrNull(p.gpuStabilityPct, 1),
     gpuType: typeof p.gpuType === 'string' ? p.gpuType : '',
     gpuVramGb: intOrNull(p.gpuVramGb),
+    gpuWarmupDropPct: numOrNull(p.gpuWarmupDropPct, 1),
     igpuPowerMode: strOrNull(p.igpuPowerMode),
     initialCpuC: intOrNull(p.initialCpuC),
     initialGpuC: intOrNull(p.initialGpuC),
@@ -360,9 +397,27 @@ export function validateSubmissionPayload(raw) {
   const gpuScore = cleanNullableInt(raw.gpuScore, 1, 50000000);
   const comboScore = cleanNullableInt(raw.comboScore, 1, 50000000);
   const coolingScore = cleanNullableInt(raw.coolingScore, 0, 100);
+  const combinedCoolingScore = cleanNullableInt(raw.combinedCoolingScore, 0, 100);
+  const coolingScopeRaw = cleanNullableString(raw.coolingScope, 16);
+  const coolingScope = coolingScopeRaw === null ? null : (ALLOWED_COOLING_SCOPES.has(coolingScopeRaw) ? coolingScopeRaw : undefined);
   const coolDownDropC = cleanNullableInt(raw.coolDownDropC, -20, 90);
+  const coolDownCpuC = cleanNullableInt(raw.coolDownCpuC, -20, 90);
+  const coolDownGpuC = cleanNullableInt(raw.coolDownGpuC, -20, 90);
+  const comboCoolDownC = cleanNullableInt(raw.comboCoolDownC, -20, 90);
   const cpuStabilityPct = cleanNullableNumber(raw.cpuStabilityPct, 0, 100, 1);
   const gpuStabilityPct = cleanNullableNumber(raw.gpuStabilityPct, 0, 100, 1);
+  const comboStabilityPct = cleanNullableNumber(raw.comboStabilityPct, 0, 100, 1);
+  const cpuWarmupDropPct = cleanNullableNumber(raw.cpuWarmupDropPct, 0, 100, 1);
+  const gpuWarmupDropPct = cleanNullableNumber(raw.gpuWarmupDropPct, 0, 100, 1);
+  const fan1MaxRpm = cleanNullableInt(raw.fan1MaxRpm, 0, 12000);
+  const fan2MaxRpm = cleanNullableInt(raw.fan2MaxRpm, 0, 12000);
+  const fanPwmMaxPct = cleanNullableInt(raw.fanPwmMaxPct, 0, 100);
+  const cpuBaseGhz = cleanNullableNumber(raw.cpuBaseGhz, 0.2, 8.0, 2);
+  const comboCpuMedianC = cleanNullableInt(raw.comboCpuMedianC, 15, 120);
+  const comboGpuMedianC = cleanNullableInt(raw.comboGpuMedianC, 15, 115);
+  const comboCpuAvgW = cleanNullableNumber(raw.comboCpuAvgW, 0.5, 350, 1);
+  const comboGpuAvgW = cleanNullableNumber(raw.comboGpuAvgW, 1.0, 450, 1);
+  const coolingFlags = normalizeCoolingFlags(raw.coolingFlags);
 
   if (cpuSingleScore === undefined) errors.push('cpuSingleScore out of range.');
   if (cpuMultiScore === undefined) errors.push('cpuMultiScore out of range.');
@@ -370,15 +425,46 @@ export function validateSubmissionPayload(raw) {
   if (gpuScore === undefined) errors.push('gpuScore out of range.');
   if (comboScore === undefined) errors.push('comboScore out of range.');
   if (coolingScore === undefined) errors.push('coolingScore must be 0..100 or null.');
+  if (combinedCoolingScore === undefined) errors.push('combinedCoolingScore must be 0..100 or null.');
+  if (coolingScope === undefined) errors.push('coolingScope must be "split", "combined", "cpu", "gpu", or null.');
   if (coolDownDropC === undefined) errors.push('coolDownDropC out of range (-20..90).');
+  if (coolDownCpuC === undefined) errors.push('coolDownCpuC out of range (-20..90).');
+  if (coolDownGpuC === undefined) errors.push('coolDownGpuC out of range (-20..90).');
+  if (comboCoolDownC === undefined) errors.push('comboCoolDownC out of range (-20..90).');
   if (cpuStabilityPct === undefined) errors.push('cpuStabilityPct out of range (0..100).');
   if (gpuStabilityPct === undefined) errors.push('gpuStabilityPct out of range (0..100).');
+  if (comboStabilityPct === undefined) errors.push('comboStabilityPct out of range (0..100).');
+  if (cpuWarmupDropPct === undefined) errors.push('cpuWarmupDropPct out of range (0..100).');
+  if (gpuWarmupDropPct === undefined) errors.push('gpuWarmupDropPct out of range (0..100).');
+  if (fan1MaxRpm === undefined) errors.push('fan1MaxRpm out of range (0..12000).');
+  if (fan2MaxRpm === undefined) errors.push('fan2MaxRpm out of range (0..12000).');
+  if (fanPwmMaxPct === undefined) errors.push('fanPwmMaxPct out of range (0..100).');
+  if (cpuBaseGhz === undefined) errors.push('cpuBaseGhz out of range (0.2..8.0).');
+  if (comboCpuMedianC === undefined) errors.push('comboCpuMedianC out of range (15..120).');
+  if (comboGpuMedianC === undefined) errors.push('comboGpuMedianC out of range (15..115).');
+  if (comboCpuAvgW === undefined) errors.push('comboCpuAvgW out of range (0.5..350).');
+  if (comboGpuAvgW === undefined) errors.push('comboGpuAvgW out of range (1..450).');
 
-  if (cpuSingleScore === null && cpuMultiScore === null && cpuScore === null && gpuScore === null && comboScore === null) {
-    errors.push('At least one benchmark score (cpuScore, gpuScore, or comboScore) is required.');
+  if (cpuSingleScore === null && cpuMultiScore === null && cpuScore === null && gpuScore === null && comboScore === null && combinedCoolingScore === null) {
+    errors.push('At least one benchmark score (cpuScore, gpuScore, comboScore, or combinedCoolingScore) is required.');
   }
   if (comboScore !== null && !(cpuSingleScore > 0 && cpuMultiScore > 0 && gpuScore > 0)) {
     errors.push('comboScore requires all 3 components (cpuSingleScore, cpuMultiScore, and gpuScore).');
+  }
+  if (coolingScope === 'split' && !(cpuMultiScore > 0 && gpuScore > 0)) {
+    errors.push('coolingScope "split" requires both cpuMultiScore and gpuScore.');
+  }
+  if (coolingScope === 'split' && coolingScore === null) {
+    errors.push('coolingScope "split" requires a non-null coolingScore.');
+  }
+  if ((coolingScope === 'cpu' || coolingScope === 'gpu') && combinedCoolingScore !== null) {
+    errors.push(`coolingScope "${coolingScope}" cannot include combinedCoolingScore.`);
+  }
+  if (coolingScope === 'combined' && combinedCoolingScore === null && coolingScore === null) {
+    errors.push('coolingScope "combined" requires combinedCoolingScore.');
+  }
+  if (coolingScope === 'combined' && (cpuMultiScore !== null || cpuScore !== null || gpuScore !== null || comboScore !== null)) {
+    errors.push('coolingScope "combined" must not include standalone CPU/GPU performance scores.');
   }
 
   const cpuPeakC = cleanNullableInt(raw.cpuPeakC, 15, 120);
@@ -449,6 +535,11 @@ export function validateSubmissionPayload(raw) {
     errors.push('Payload appears to contain a user profile path — rejected for privacy.');
   }
 
+  const ocEnabled = Boolean(raw.ocEnabled);
+  if (((gpuCoreOffsetMhz ?? 0) !== 0 || (gpuMemOffsetMhz ?? 0) !== 0) && !ocEnabled) {
+    errors.push('ocEnabled must be true when gpuCoreOffsetMhz or gpuMemOffsetMhz is non-zero.');
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors };
   }
@@ -515,7 +606,24 @@ export function validateSubmissionPayload(raw) {
     gpuScore,
     comboScore,
     coolDownDropC,
+    coolDownCpuC,
+    coolDownGpuC,
+    coolingScope,
     coolingScore,
+    combinedCoolingScore,
+    coolingFlags,
+    fan1MaxRpm,
+    fan2MaxRpm,
+    fanPwmMaxPct,
+    cpuBaseGhz,
+    cpuWarmupDropPct,
+    gpuWarmupDropPct,
+    comboCpuMedianC,
+    comboGpuMedianC,
+    comboCpuAvgW,
+    comboGpuAvgW,
+    comboStabilityPct,
+    comboCoolDownC,
     cpuStabilityPct,
     gpuStabilityPct,
     cpuPeakC,
@@ -564,6 +672,79 @@ export function verifyScoreFormulas(entry) {
     const tolCombo = Math.max(10, Math.round(expectedCombo * 0.02));
     if (Math.abs(comboScore - expectedCombo) > tolCombo) {
       errors.push(`comboScore (${comboScore}) does not match formula from SC/MC/GPU (expected ~${expectedCombo} ±${tolCombo}).`);
+    }
+  }
+
+  // Server-side upper-bound cooling sanity check (v3 curves):
+  // Temperature + stability penalties are deterministic lower bounds on total deduction.
+  // Allow +12 tolerance because cpuMedianC is the full-window median while C# scores sustained tail (last 35%),
+  // so honest laptops with a long PL2->PL1 boost can legitimately have median > sustained by 8-10 C,
+  // while crude tampering (e.g., 100/100 at 105 C or 80% stability) is still caught.
+  const COOLING_CEILING_TOLERANCE = 12;
+  const cpuTempPen = (t) => {
+    if (typeof t !== 'number' || !Number.isFinite(t) || t <= 78) return 0;
+    if (t <= 106) return Math.min(34, (t - 78) * 0.8);
+    return Math.min(34, (106 - 78) * 0.8 + (t - 106) * 3.0);
+  };
+  const gpuTempPen = (t, isIgpu) => {
+    if (typeof t !== 'number' || !Number.isFinite(t)) return 0;
+    if (isIgpu) {
+      if (t <= 84) return 0;
+      if (t <= 96) return Math.min(32, (t - 84) * 1.1);
+      return Math.min(32, (96 - 84) * 1.1 + (t - 96) * 3.5);
+    }
+    if (t <= 76) return 0;
+    if (t <= 84) return Math.min(32, (t - 76) * 1.5);
+    return Math.min(32, (84 - 76) * 1.5 + (t - 84) * 3.5);
+  };
+  const dropPen = (stabPct) => {
+    if (typeof stabPct !== 'number' || !Number.isFinite(stabPct)) return 0;
+    const drop = Math.max(0, 100 - stabPct);
+    return drop >= 5 ? Math.min(35, (drop - 5) * 1.4) : 0;
+  };
+  const blendMax = (c, g) => {
+    const mn = Math.min(c, g);
+    const mx = Math.max(c, g);
+    const w = Math.max(0, Math.min(1, (mn - 65) / 20)) * 0.25;
+    return Math.round(mn + w * (mx - mn));
+  };
+
+  const isIgpu = entry.gpuType === 'iGPU';
+  const cpuEffT = entry.cpuMedianC ?? entry.cpuPeakC ?? null;
+  const gpuEffT = entry.gpuMedianC ?? entry.gpuPeakC ?? null;
+  const maxCpuCool = cpuEffT !== null ? Math.max(0, Math.min(100, Math.round(100 - cpuTempPen(cpuEffT) - dropPen(entry.cpuStabilityPct)))) : 100;
+  const maxGpuCool = gpuEffT !== null ? Math.max(0, Math.min(100, Math.round(100 - gpuTempPen(gpuEffT, isIgpu) - dropPen(entry.gpuStabilityPct)))) : 100;
+
+  const cCombT = entry.comboCpuMedianC ?? (entry.coolingScope === 'combined' ? cpuEffT : null);
+  const gCombT = entry.comboGpuMedianC ?? (entry.coolingScope === 'combined' ? gpuEffT : null);
+  let combCeiling = null;
+  if (cCombT !== null || gCombT !== null) {
+    const cp = cCombT !== null ? cpuTempPen(cCombT) : 0;
+    const gp = gCombT !== null ? gpuTempPen(gCombT, isIgpu) : 0;
+    const tempP = (cp > 0 && gp > 0)
+      ? (isIgpu ? Math.max(cp, gp) : Math.min(36, Math.max(cp, gp) + 0.25 * Math.min(cp, gp)))
+      : (cp + gp);
+    combCeiling = Math.max(0, Math.min(100, Math.round(100 - tempP - dropPen(entry.comboStabilityPct))));
+  }
+
+  if (entry.coolingScore !== null && entry.coolingScore !== undefined) {
+    let ceiling = 100;
+    if (entry.coolingScope === 'split' && cpuEffT !== null && gpuEffT !== null) {
+      ceiling = blendMax(maxCpuCool, maxGpuCool);
+    } else if (entry.coolingScope === 'combined' && combCeiling !== null) {
+      ceiling = combCeiling;
+    } else if (entry.coolingScope === 'cpu' && cpuEffT !== null) {
+      ceiling = maxCpuCool;
+    } else if (entry.coolingScope === 'gpu' && gpuEffT !== null) {
+      ceiling = maxGpuCool;
+    }
+    if (entry.coolingScore > ceiling + COOLING_CEILING_TOLERANCE) {
+      errors.push(`coolingScore (${entry.coolingScore}) exceeds physical temperature/stability ceiling (max ~${ceiling}).`);
+    }
+  }
+  if (entry.combinedCoolingScore !== null && entry.combinedCoolingScore !== undefined && combCeiling !== null) {
+    if (entry.combinedCoolingScore > combCeiling + COOLING_CEILING_TOLERANCE) {
+      errors.push(`combinedCoolingScore (${entry.combinedCoolingScore}) exceeds physical temperature/stability ceiling (max ~${combCeiling}).`);
     }
   }
 
@@ -981,6 +1162,8 @@ function runCli() {
     cpuMultiScore: record.cpuMultiScore,
     gpuScore: record.gpuScore,
     coolingScore: record.coolingScore,
+    combinedCoolingScore: record.combinedCoolingScore,
+    coolingScope: record.coolingScope,
     diagLabels: extractDiagnosticLabels(issueBody),
     errors: [],
   });

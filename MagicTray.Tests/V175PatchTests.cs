@@ -94,26 +94,26 @@ public sealed class V175PatchTests
         Assert.Equal(CoolingVerdict.Normal, noWattRes.Verdict);
         Assert.True(LaptopCheckupService.IsHealthyHighPowerThermalCeiling(noWattRes));
 
-        // Clogged heatsink: 98 °C with weak cool-down (-18 °C = 31% recovery) -> ThermalThrottling & penalized.
+        // Clogged heatsink: same 99 °C load but weak cool-down (-18 °C = 33% recovery on 45 °C base) -> ThermalThrottling & penalized below healthy ceiling.
         var cloggedSamples = new List<ThermalSamplePoint>();
         for (int s = 1; s <= 12; s++)
-            cloggedSamples.Add(new ThermalSamplePoint(s, false, 98, 35.0, 3.60, 100, 4200, 4100, 70, 30, 0, 900.0));
+            cloggedSamples.Add(new ThermalSamplePoint(s, false, 99, 35.0, 3.60, 100, 4200, 4100, 70, 30, 0, 900.0));
         for (int s = 13; s <= 32; s++)
-            cloggedSamples.Add(new ThermalSamplePoint(s, true, 80, 8.0, 1.50, 5, 2600, 2500, 40, 30, 0, 0));
+            cloggedSamples.Add(new ThermalSamplePoint(s, true, 81, 8.0, 1.50, 5, 2600, 2500, 40, 30, 0, 0));
         var cloggedRes = LaptopCheckupService.AnalyzeCoolingSamples(
             cloggedSamples, ThermalLoadProfile.AllCoreCooling, 120, 20, true, true, 80, 80, true, false, cpuBaseClockGhz: 3.20);
         Assert.Equal(CoolingVerdict.ThermalThrottling, cloggedRes.Verdict);
-        Assert.True((cloggedRes.CoolingScore ?? 100) <= 72);
+        Assert.True((cloggedRes.CoolingScore ?? 100) < (noWattRes.CoolingScore ?? 0));
     }
 
     [Fact]
     public void CombineCoolingScores_MatchesLeaderboardEntriesAndEnforcesSafetyFloor()
     {
-        // Live leaderboard entries (Calibration B):
-        Assert.Equal(85, LaptopCheckupService.CombineCoolingScores(80, 100)); // FRI-HXX
-        Assert.Equal(84, LaptopCheckupService.CombineCoolingScores(79, 100)); // DRA-XX iGPU
-        Assert.Equal(82, LaptopCheckupService.CombineCoolingScores(80, 88));  // BRI-XX
-        Assert.Equal(81, LaptopCheckupService.CombineCoolingScores(79, 86));  // DRA-XX dGPU (#4 & #6)
+        // Live leaderboard entries (CoolingScore v3 smooth blend):
+        Assert.Equal(86, LaptopCheckupService.CombineCoolingScores(82, 100)); // FRI-HXX & DRA-XX iGPU
+        Assert.Equal(84, LaptopCheckupService.CombineCoolingScores(82, 90));  // BRI-XX wlatcher
+        Assert.Equal(83, LaptopCheckupService.CombineCoolingScores(82, 88));  // DRA-XX dGPU (#4 & #6)
+        Assert.Equal(84, LaptopCheckupService.CombineCoolingScores(80, 100)); // Smooth weight w=0.1875
 
         // Critical safety floor below 65: strictly returns min.
         Assert.Equal(55, LaptopCheckupService.CombineCoolingScores(97, 55));

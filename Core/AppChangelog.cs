@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.7.6",
+            "2026-12-30",
+            () => L.T(
+                "• Точная и плавная оценка охлаждения (0–100): убраны резкие пороги на высоких температурах и при склейке CPU + GPU, добавлены отдельные кривые для встроенной (iGPU) и дискретной (dGPU) графики, а совместный режим «CPU + GPU» больше не штрафует ноутбук за штатное деление общей мощности между чипами.\r\n" +
+                "• Прозрачные схемы прогона и честный старт до нагрузки: в карточке охлаждения, отчётах (HTML/TXT/PNG), окне отправки и онлайн-таблице теперь чётко видно, как получен балл — «CPU → GPU» (по очереди), «CPU + GPU» (одновременно) или нейтрально серым «только CPU» / «только GPU». В 3-этапном комбо-тесте сохраняются оба балла охлаждения, добавлена пауза на остывание перед совместной нагрузкой, а исходная температура покоя снимается строго до старта нагрузки.\r\n" +
+                "• Умная проверка обновлений перед бенчмарком и надёжность: при открытии Мастера проверки MagicTray в фоне проверяет наличие новой версии (с защитным интервалом, без подвисаний), чтобы результаты гарантированно принимались онлайн-таблицей; в отчётах и карточках теперь указывается версия программы; исправлены редкие искажения названия модели ноутбука и неточность фиксации режима питания в диагностической сводке.",
+                "• Accurate, Smooth Cooling Score (0–100): removed sharp scoring cliffs at high temperatures and in CPU + GPU blending, added separate thermal curves for integrated (iGPU) and discrete (dGPU) graphics, and stopped penalizing laptops in simultaneous \"CPU + GPU\" load for normal shared power-budget splitting.\r\n" +
+                "• Clear Cooling Scope Labels & Honest Pre-Load Baseline: the cooling card, exported reports (HTML/TXT/PNG), submit dialog, and Online Leaderboard now clearly show how the score was measured — \"CPU → GPU\" (sequential), \"CPU + GPU\" (simultaneous), or neutral gray \"CPU only\" / \"GPU only\". The 3-stage cooling combo now keeps both cooling scores with a longer cool-down pause before simultaneous load, and idle baseline temperatures are measured strictly before stress threads start.\r\n" +
+                "• Smart Pre-Benchmark Update Check & Reliability: opening the Checkup Wizard quietly checks for app updates in the background (rate-limited and non-blocking) so results stay compatible with the Online Leaderboard; exported reports and share cards now display the app version; fixed rare laptop model-name masking and power-mode reporting inaccuracies in compatibility summaries.",
+                "• 更准确平滑的散热评分 (0–100)：消除高温与 CPU + GPU 合成处的评分跳变，为核显 (iGPU) 与独显 (dGPU) 分别校准温度曲线，且双烤「CPU + GPU」模式不再误扣正常的整机功耗分配。\r\n" +
+                "• 清晰的测试方案标注与真实静置基准：散热卡片、导出报告 (HTML/TXT/PNG)、提交窗口及在线榜单现已明确标注评分来源——「CPU → GPU」（依次测试）、「CPU + GPU」（同时负载）或灰色「仅 CPU」/「仅 GPU」。三阶段组合散热测试现可同时保留两项散热评分并延长双烤前冷却间隔，静置温度严格在加压前采集。\r\n" +
+                "• 基准测试前自动检查更新与稳定性修复：打开验机向导时会在后台低频异步检查软件更新，确保成绩与在线榜单版本兼容；导出报告与分享卡片现显示软件版本号；修复诊断摘要中偶发的机型名称误遮蔽及电源模式记录偏差。")),
+        new(
             "1.7.5",
             "2026-12-29",
             () => L.T(
