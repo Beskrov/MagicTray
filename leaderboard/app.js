@@ -904,7 +904,7 @@ function coolingPillClass(score) {
 }
 
 const BRAND_RULES = [
-  ['HONOR', /\b(honor|magicbook|dra-xx|drb-xx|fri-|fmi-|mra-|brn-|nmh-|hyl-)\b/i],
+  ['HONOR', /\b(honor|magicbook|dra-xx|drb-xx|fri-|fmi-|mra-|brn-|bri-|nmh-|hyl-|xwc-)\b/i],
   ['Huawei', /\b(huawei|matebook)\b/i],
   ['ASUS', /\b(asus|rog|zephyrus|strix|tuf|zenbook|vivobook|proart)\b/i],
   ['Lenovo', /\b(lenovo|legion|thinkpad|thinkbook|ideapad|yoga|loq)\b/i],
@@ -961,9 +961,16 @@ function getModelFilterKey(entry) {
   return alreadyHasDiag ? m : `${m} ${diag}`;
 }
 
+function cleanDisplaySystemFamily(val) {
+  return String(val || '')
+    .replace(/\s*\[(?:device|user|redacted|id)\]\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function formatDisplayModelName(row) {
   const rawModel = (row?.laptopModel || '').trim();
-  const fam = (row?.systemFamily || '').trim();
+  const fam = cleanDisplaySystemFamily(row?.systemFamily);
   const diag = extractLaptopDiagonalClass(row);
   if (fam && !rawModel.toLowerCase().includes(fam.toLowerCase())) {
     if (diag) {
@@ -2266,7 +2273,7 @@ function openDetailModal(item) {
   body.appendChild(buildDetailSection(tr.secHardware, [
     [L.author, item.submitter ? `@${item.submitter}` : null],
     [L.model, item.laptopModel],
-    [L.family, item.systemFamily || '—'],
+    [L.family, cleanDisplaySystemFamily(item.systemFamily) || '—'],
     [L.ram, ramFull],
     [L.display, item._isGroup ? fmtCommon(item._displayCommon, '—') : (item.displaySpec || '—')],
     [L.os, item._isGroup ? fmtCommon(item._osCommon, '—') : (item.osVersion || '—')],
