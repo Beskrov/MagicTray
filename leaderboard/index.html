@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261229e" />
+  <link rel="stylesheet" href="./styles.css?v=20261230a" />
 </head>
 <body>
   <div class="app-shell">
@@ -254,10 +254,10 @@
       <div id="emptyState" class="empty-state hidden">
         <div class="empty-icon">🏆</div>
         <h2 id="emptyTitle" data-i18n="emptyTitle">Be the first on the leaderboard!</h2>
-        <p id="emptyBody" data-i18n="emptyBody">No benchmark entries have been published yet. Run a clean Standard or Deep benchmark in MagicTray and submit your anonymized result in 2 clicks.</p>
+        <p id="emptyBody" data-i18n="emptyBody">No benchmark entries have been published yet. Run a clean benchmark in MagicTray and submit your anonymized result in 2 clicks.</p>
         <ol class="empty-steps">
           <li data-i18n="emptyStep1">Open MagicTray → Laptop Checkup → Step 5 (CPU / GPU Benchmark).</li>
-          <li data-i18n="emptyStep2">Run “Combo: Performance” (or standalone CPU / GPU) with Standard or Deep preset.</li>
+          <li data-i18n="emptyStep2">Run “Full Combo” (or standalone CPU / GPU).</li>
           <li data-i18n="emptyStep3">Click “🏆 Submit to Leaderboard” — MagicTray prepares an anonymized JSON payload and opens a prefilled GitHub Issue.</li>
         </ol>
         <div class="empty-actions">
@@ -304,7 +304,7 @@
                   <span><span data-i18n="colCooling">Cooling</span> <span class="sort-arrow"></span></span>
                   <button type="button" class="th-filter-btn" data-popover="cooling">▾</button>
                 </div>
-                <div class="th-sub" data-i18n="subCoolingMetrics">CPU → GPU · CPU + GPU</div>
+                <div class="th-sub" data-i18n="subCoolingMetrics">0–100 · ⚡ W</div>
               </th>
               <th>
                 <div class="th-flex">
@@ -386,7 +386,7 @@
       <div class="modal-body">
         <ol class="empty-steps submit-steps">
           <li data-i18n="submitStep1">Download and run the official MagicTray release (portable single .exe, no installer).</li>
-          <li data-i18n="submitStep2">Open “Laptop Checkup → Step 5 (CPU / GPU Benchmark)” and run a Standard or Deep test.</li>
+          <li data-i18n="submitStep2">Open “Laptop Checkup → Step 5 (CPU / GPU Benchmark)” and run “Full Combo” (or standalone CPU / GPU).</li>
           <li data-i18n="submitStep3">Click “🏆 Submit to Online Leaderboard…” inside the app — MagicTray prepares an anonymized JSON and opens GitHub (free GitHub account required).</li>
         </ol>
       </div>
@@ -399,6 +399,6 @@
 
   <div id="colPopover" class="col-popover hidden" role="dialog" aria-label="Column filter"></div>
 
-  <script type="module" src="./app.js?v=20261229e"></script>
+  <script type="module" src="./app.js?v=20261230a"></script>
 </body>
 </html>

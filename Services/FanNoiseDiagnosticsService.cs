@@ -500,9 +500,9 @@ internal static class FanNoiseDiagnosticsService
                 L.T($"Повышенная температура/обороты без высокой нагрузки ({peakTemp?.ToString() ?? "?"}°C, {peakRpm} RPM)",
                     $"Elevated temperature/RPM at low load ({peakTemp?.ToString() ?? "?"}°C, {peakRpm} RPM)",
                     $"低负载下温度/转速偏高（{peakTemp?.ToString() ?? "?"}°C, {peakRpm} RPM）"),
-                L.T("CPU и GPU почти не загружены, но ноутбук всё равно горячий или шумит. Проверьте, не перекрыты ли вентиляционные решётки, и запустите 3-этапную проверку охлаждения — она точно покажет, есть ли перегрев, троттлинг или разница между CPU и GPU.",
-                    "CPU and GPU are nearly idle, yet heat/RPM stays high. Make sure intake vents are unobstructed and run the 3-stage cooling check to verify whether throttling or CPU/GPU cooling imbalance is present.",
-                    "CPU 与 GPU 几乎空闲但温度/转速依然偏高。请确认进风口未被遮挡，并运行三阶段散热测试以判断是否存在降频或 CPU/GPU 散热异常。"),
+                L.T("CPU и GPU почти не загружены, но ноутбук всё равно горячий или шумит. Проверьте, не перекрыты ли вентиляционные решётки, и запустите «Полный Комбо» — он точно покажет, есть ли перегрев, троттлинг или разница между CPU и GPU.",
+                    "CPU and GPU are nearly idle, yet heat/RPM stays high. Make sure intake vents are unobstructed and run Full Combo to verify whether throttling or CPU/GPU cooling imbalance is present.",
+                    "CPU 与 GPU 几乎空闲但温度/转速依然偏高。请确认进风口未被遮挡，并运行完整组合测试以判断是否存在降频或 CPU/GPU 散热异常。"),
                 "open_cooling_check"));
         }
 
@@ -510,11 +510,11 @@ internal static class FanNoiseDiagnosticsService
         {
             string okDetails = L.T(
                 "CPU не перегружен, дискретная видеокарта не греет контур зря, перекосов питания и фоновых триггеров не найдено.\n\n"
-                + "Если ноутбук при этом всё равно сильно греется или шумит — проверьте свободный приток воздуха и запустите 3-этапную проверку охлаждения (CPU → GPU → CPU+GPU), чтобы получить объективный диагноз системы охлаждения.",
+                + "Если ноутбук при этом всё равно сильно греется или шумит — проверьте свободный приток воздуха и запустите «Полный Комбо» (SC → MC → GPU → CPU + GPU), чтобы получить объективный диагноз системы охлаждения и её стабильный теплопакет.",
                 "CPU load is normal, discrete GPU is not needlessly awake, and no power policy or background idle triggers were detected.\n\n"
-                + "If the laptop still runs hot or loud, ensure air vents are clear and run the 3-stage cooling check (CPU → GPU → CPU+GPU) for an objective cooling diagnosis.",
+                + "If the laptop still runs hot or loud, ensure air vents are clear and run Full Combo (SC → MC → GPU → CPU + GPU) for an objective cooling diagnosis and sustained thermal budget.",
                 "CPU 负载正常，独显未异常唤醒，电源策略与后台检测均未发现异常。\n\n"
-                + "若仍明显发热或风扇喧闹，请检查进风口通畅并运行三阶段散热测试（CPU → GPU → CPU+GPU）以获得客观散热诊断。");
+                + "若仍明显发热或风扇喧闹，请检查进风口通畅并运行完整组合测试（SC → MC → GPU → CPU + GPU）以获得客观散热诊断与持续散热功耗。");
 
             if (s.SensorsNeedAdmin)
             {
@@ -1432,7 +1432,7 @@ internal static class FanNoiseDiagnosticsService
         form.ShowDialog();
         ProcessEfficiency.TrimWorkingSet();
         if (openCoolingCheckOnClose)
-            LaptopCheckupWizardForm.ShowOrActivate(owner: null, notify, initialStep: 4, initialMode: BenchmarkRunMode.ComboCoolingSoak);
+            LaptopCheckupWizardForm.ShowOrActivate(owner: null, notify, initialStep: 4, initialMode: BenchmarkRunMode.ComboSequential);
     }
 
     private static Form BuildDialogCore(
@@ -1878,7 +1878,7 @@ internal static class FanNoiseDiagnosticsService
                     var btnCoolingCheck = new Button
                     {
                         Name = "btnOpenCoolingCheckFromNoise",
-                        Text = L.T("🌡 Проверить охлаждение (3 этапа)…", "🌡 Check cooling (3 stages)…", "🌡 运行三阶段散热检测…"),
+                        Text = L.T("🌡 Проверить охлаждение (Полный Комбо)…", "🌡 Check cooling (Full Combo)…", "🌡 检测散热（完整组合）…"),
                         Tag = "primary",
                         Font = ThemePalette.SmallFont,
                         AutoSize = true,

@@ -7,14 +7,20 @@ internal static class PowerUnlockMenu
 
     internal static void Build(NativePopupMenu menu, Action modeChanged, Action<string>? notify = null)
     {
+        bool isHuawei = HardwareCapabilities.Current.IsHuaweiDevice;
         menu.AddItem(
             L.T("Производительный режим", "Performance mode", "高性能模式"),
             async () => await ApplyModeAsync(modeChanged, notify),
             @checked: IsPerformanceMenuChecked(HardwareSettings.PerformanceModeActive, HardwareSettings.HunterModeActive),
-            tooltip: L.T(
-                "Галочка: производительный режим. Без галочки: умный режим (при активном HUNTER переключает в производительный). Также доступно через Fn+P.",
-                "Checked: performance mode. Unchecked: smart mode (switches from HUNTER to performance). Fn+P also switches modes.",
-                "勾选：高性能模式。取消勾选：智能模式（开启 HUNTER 时将切回高性能模式）。也可用 Fn+P 切换。"));
+            tooltip: isHuawei
+                ? L.T(
+                    "Галочка: производительный режим. Без галочки: сбалансированный режим. Также доступно через Fn+P.",
+                    "Checked: performance mode. Unchecked: balanced mode. Fn+P also switches modes.",
+                    "勾选：高性能模式。取消勾选：平衡模式。也可用 Fn+P 切换。")
+                : L.T(
+                    "Галочка: производительный режим. Без галочки: умный режим (при активном HUNTER переключает в производительный). Также доступно через Fn+P.",
+                    "Checked: performance mode. Unchecked: smart mode (switches from HUNTER to performance). Fn+P also switches modes.",
+                    "勾选：高性能模式。取消勾选：智能模式（开启 HUNTER 时将切回高性能模式）。也可用 Fn+P 切换。"));
     }
 
     internal static Task ApplyModeAsync(Action modeChanged, Action<string>? notify = null)

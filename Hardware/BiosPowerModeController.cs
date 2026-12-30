@@ -95,26 +95,34 @@ internal static class BiosPowerModeController
     internal static bool IsHighPowerMode(HonorBiosPowerMode mode)
         => mode is HonorBiosPowerMode.Hunter or HonorBiosPowerMode.UltimateHunter or HonorBiosPowerMode.Custom;
 
-    internal static string GetDisplayName(HonorBiosPowerMode mode) => mode switch
+    internal static string GetDisplayName(HonorBiosPowerMode mode, bool? isHuawei = null) => mode switch
     {
-        HonorBiosPowerMode.Smart => L.T("Умный (Smart)", "Smart", "智能模式"),
+        HonorBiosPowerMode.Smart => (isHuawei ?? HardwareCapabilities.Current.IsHuaweiDevice)
+            ? L.T("Сбалансированный", "Balanced", "平衡模式")
+            : L.T("Умный (Smart)", "Smart", "智能模式"),
         HonorBiosPowerMode.Performance => L.T("Производительный", "Performance", "高性能模式"),
         HonorBiosPowerMode.SilentPerformance => L.T("Тихий производительный", "Silent Performance", "高能静音模式"),
         HonorBiosPowerMode.Hunter => "HUNTER",
         HonorBiosPowerMode.UltimateHunter => L.T("Ультра-HUNTER", "Ultimate HUNTER", "狂战尊享模式"),
         HonorBiosPowerMode.Custom => L.T("Свой (BIOS)", "Custom (BIOS)", "自定义 (BIOS)"),
-        _ => L.T("Умный (Smart)", "Smart", "智能模式")
+        _ => (isHuawei ?? HardwareCapabilities.Current.IsHuaweiDevice)
+            ? L.T("Сбалансированный", "Balanced", "平衡模式")
+            : L.T("Умный (Smart)", "Smart", "智能模式")
     };
 
-    internal static string GetShortLabel(HonorBiosPowerMode mode) => mode switch
+    internal static string GetShortLabel(HonorBiosPowerMode mode, bool? isHuawei = null) => mode switch
     {
-        HonorBiosPowerMode.Smart => L.T("Умный", "Smart", "智能"),
+        HonorBiosPowerMode.Smart => (isHuawei ?? HardwareCapabilities.Current.IsHuaweiDevice)
+            ? L.T("Сбаланс.", "Balanced", "平衡")
+            : L.T("Умный", "Smart", "智能"),
         HonorBiosPowerMode.Performance => L.T("Произв.", "Perf", "高性能"),
         HonorBiosPowerMode.SilentPerformance => L.T("Тихий произв.", "Silent Perf", "高能静音"),
         HonorBiosPowerMode.Hunter => "HUNTER",
         HonorBiosPowerMode.UltimateHunter => L.T("Ультра", "Ultimate", "狂战"),
         HonorBiosPowerMode.Custom => L.T("Свой", "Custom", "自定义"),
-        _ => L.T("Умный", "Smart", "智能")
+        _ => (isHuawei ?? HardwareCapabilities.Current.IsHuaweiDevice)
+            ? L.T("Сбаланс.", "Balanced", "平衡")
+            : L.T("Умный", "Smart", "智能")
     };
 
     internal static int? ProbeSupportMask(HonorWmiSession session)

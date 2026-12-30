@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIN_BENCH_VERSION = 1;
-export const MIN_APP_VERSION = '1.7.6';
+export const MIN_APP_VERSION = '1.7.7';
 export const MAX_ENTRIES = 5000;
 export const MAX_DAILY_SUBMISSIONS_PER_USER = 8;
 export const DAILY_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -25,6 +25,20 @@ export function compareSemver(a, b) {
     if (da !== db) return da < db ? -1 : 1;
   }
   return 0;
+}
+
+export function computeSustainedCombinedWatts(gpuType, comboCpuAvgW, comboGpuAvgW) {
+  const hasCpu = typeof comboCpuAvgW === 'number' && Number.isFinite(comboCpuAvgW) && comboCpuAvgW >= 1;
+  const hasGpu = typeof comboGpuAvgW === 'number' && Number.isFinite(comboGpuAvgW) && comboGpuAvgW >= 1;
+  if (gpuType === 'dGPU') {
+    return hasCpu && hasGpu ? Math.round((comboCpuAvgW + comboGpuAvgW) * 10) / 10 : null;
+  }
+  if (gpuType === 'iGPU') {
+    if (!hasCpu) return null;
+    const total = hasGpu ? Math.max(comboCpuAvgW, comboGpuAvgW) : comboCpuAvgW;
+    return Math.round(total * 10) / 10;
+  }
+  return null;
 }
 
 export function purgeEntriesByAppVersion(entries, versions) {
@@ -1164,6 +1178,7 @@ function runCli() {
     coolingScore: record.coolingScore,
     combinedCoolingScore: record.combinedCoolingScore,
     coolingScope: record.coolingScope,
+    sustainedCombinedWatts: computeSustainedCombinedWatts(record.gpuType, record.comboCpuAvgW, record.comboGpuAvgW),
     diagLabels: extractDiagnosticLabels(issueBody),
     errors: [],
   });

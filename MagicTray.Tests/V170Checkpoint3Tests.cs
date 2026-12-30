@@ -2055,7 +2055,7 @@ public class V170Checkpoint3Tests
                 Assert.DoesNotContain(controls, c => c.Name == "cmbThermalProfile");
                 Assert.DoesNotContain(controls, c => c.Name == "cmbThermalGpuTarget");
                 Assert.DoesNotContain(controls, c => c.Name == "lblThermalGpuNote");
-                Assert.Equal(6, modeTiles.Count);
+                Assert.Equal(5, modeTiles.Count);
                 Assert.False(btnSaveBase.Visible);
                 Assert.False(btnSaveBase.Enabled);
                 Assert.True(controls.Single(c => c.Name == "lblStep5EmptyHint").Visible);
@@ -3360,17 +3360,21 @@ public class V170Checkpoint3Tests
     public void LaptopCheckup_PerformanceVsCoolingTabs_ScoreIsolationAndSequences()
     {
         var dgpuSeq = LaptopCheckupService.BuildPerformanceBenchmarkSequence(GpuStressTarget.Discrete);
-        Assert.Equal(3, dgpuSeq.Count);
+        Assert.Equal(4, dgpuSeq.Count);
         Assert.Equal(ThermalLoadProfile.SingleCore, dgpuSeq[0].Profile);
         Assert.Equal(ThermalLoadProfile.AllCoreCooling, dgpuSeq[1].Profile);
         Assert.Equal(ThermalLoadProfile.GpuD3d11, dgpuSeq[2].Profile);
         Assert.Equal(GpuStressTarget.Discrete, dgpuSeq[2].Target);
         Assert.Contains("2560×1440", dgpuSeq[2].LabelEn);
+        Assert.Equal(ThermalLoadProfile.CpuAndGpu, dgpuSeq[3].Profile);
+        Assert.Equal(GpuStressTarget.Discrete, dgpuSeq[3].Target);
 
         var igpuSeq = LaptopCheckupService.BuildPerformanceBenchmarkSequence(GpuStressTarget.Integrated);
-        Assert.Equal(3, igpuSeq.Count);
+        Assert.Equal(4, igpuSeq.Count);
         Assert.Equal(GpuStressTarget.Integrated, igpuSeq[2].Target);
         Assert.Contains("2560×1440", igpuSeq[2].LabelRu);
+        Assert.Equal(ThermalLoadProfile.CpuAndGpu, igpuSeq[3].Profile);
+        Assert.Equal(GpuStressTarget.Integrated, igpuSeq[3].Target);
 
         Assert.Equal(4895, LaptopCheckupService.ComputeOverallPerformanceScore(1600, 14000, 1800));
         Assert.Equal(8343, LaptopCheckupService.ComputeComboScore(14000, 1800));
@@ -5144,8 +5148,8 @@ public class V170Checkpoint3Tests
                         Assert.DoesNotContain(peakGpu, cpuRows);
                         Assert.DoesNotContain(gpuPower, cpuRows);
 
-                        // Select ComboCoolingSoak
-                        modeTiles[BenchmarkRunMode.ComboCoolingSoak].TriggerClickForTest();
+                        // Select unified Full Combo (ComboSequential)
+                        modeTiles[BenchmarkRunMode.ComboSequential].TriggerClickForTest();
                         var comboRows = ReadMetricColumn(tbl);
                         Assert.Contains("Combo Score", comboRows);
                         Assert.Contains("CPU Score", comboRows);
@@ -5574,12 +5578,14 @@ public class V170Checkpoint3Tests
     public void LaptopCheckup_UnifiedSixModes_CoolingScoreRules_ClickableBadge_AndSaveBaseline()
     {
         var withDgpu = LaptopCheckupService.GetAvailableBenchmarkModes(hasDiscreteNvidiaGpu: true);
-        Assert.Equal(6, withDgpu.Count);
+        Assert.Equal(5, withDgpu.Count);
         Assert.Contains(withDgpu, m => m.Mode == BenchmarkRunMode.DiscreteGpu);
+        Assert.Equal(BenchmarkRunMode.ComboSequential, withDgpu[0].Mode);
 
         var noDgpu = LaptopCheckupService.GetAvailableBenchmarkModes(hasDiscreteNvidiaGpu: false);
-        Assert.Equal(5, noDgpu.Count);
+        Assert.Equal(4, noDgpu.Count);
         Assert.DoesNotContain(noDgpu, m => m.Mode == BenchmarkRunMode.DiscreteGpu);
+        Assert.Equal(BenchmarkRunMode.ComboSequential, noDgpu[0].Mode);
 
         var cpuSamples = Enumerable.Range(1, 10)
             .Select(i => new ThermalSamplePoint(i, false, 70 + i % 5, 45.0, 3.3, 100, 3200, 3100, 58, 42, 0.0, 220.0, IsSingleCore: true))
@@ -5631,7 +5637,7 @@ public class V170Checkpoint3Tests
 
                     using var igpuOnlyForm = LaptopCheckupWizardForm.BuildDialogForTest(initialStep: 4, seedStep5Results: false, runMode: BenchmarkRunMode.ComboSequential, hasDiscreteGpuOverride: false);
                     var tiles = EnumerateControls(igpuOnlyForm).OfType<LaptopCheckupWizardForm.BenchmarkModeTileButton>().ToList();
-                    Assert.Equal(5, tiles.Count);
+                    Assert.Equal(4, tiles.Count);
                     Assert.DoesNotContain(tiles, t => t.Mode == BenchmarkRunMode.DiscreteGpu);
                 });
             }
@@ -6887,7 +6893,7 @@ public class V170Checkpoint3Tests
         Assert.Equal(LaptopCheckupService.StandardPreset, LaptopCheckupService.ResolvePresetForMode(BenchmarkRunMode.MultiCore, isDeep: false));
         Assert.Equal(LaptopCheckupService.DeepPreset, LaptopCheckupService.ResolvePresetForMode(BenchmarkRunMode.MultiCore, isDeep: true));
 
-        // Ensure Single-Core duration combo switches to quick preset and restores Standard/Deep when leaving.
+        // v1.7.7 unified measurement standard: cmbThermalDuration removed from UI; verify mode tiles switch cleanly.
         Exception? staError = null;
         var t = new Thread(() =>
         {
@@ -6901,21 +6907,16 @@ public class V170Checkpoint3Tests
                 {
                     var controls = EnumerateControls(form).ToList();
                     var modeTiles = controls.OfType<LaptopCheckupWizardForm.BenchmarkModeTileButton>().ToDictionary(t => t.Mode);
-                    var cmbDur = Assert.IsType<System.Windows.Forms.ComboBox>(controls.Single(c => c.Name == "cmbThermalDuration"));
-
-                    Assert.Equal(2, cmbDur.Items.Count);
-                    Assert.True(cmbDur.Enabled);
-                    cmbDur.SelectedIndex = 1; // Deep
+                    Assert.DoesNotContain(controls, c => c.Name == "cmbThermalDuration");
+                    Assert.True(modeTiles.ContainsKey(BenchmarkRunMode.ComboSequential));
+                    Assert.True(modeTiles.ContainsKey(BenchmarkRunMode.SingleCore));
+                    Assert.True(modeTiles.ContainsKey(BenchmarkRunMode.MultiCore));
 
                     modeTiles[BenchmarkRunMode.SingleCore].TriggerClickForTest();
-                    Assert.Single(cmbDur.Items);
-                    Assert.False(cmbDur.Enabled);
-                    Assert.Equal(sc.GetLabel(), cmbDur.Items[0]!.ToString());
+                    Assert.True(modeTiles[BenchmarkRunMode.SingleCore].Selected);
 
                     modeTiles[BenchmarkRunMode.MultiCore].TriggerClickForTest();
-                    Assert.Equal(2, cmbDur.Items.Count);
-                    Assert.True(cmbDur.Enabled);
-                    Assert.Equal(1, cmbDur.SelectedIndex); // Deep restored
+                    Assert.True(modeTiles[BenchmarkRunMode.MultiCore].Selected);
                 }
                 finally
                 {
@@ -7617,16 +7618,18 @@ public class V170Checkpoint3Tests
     [Fact]
     public void LiveTestPass_ComboModesAndDifferentialCoolingDiagnosis_AndPage1HtmlPassport()
     {
-        // Combo Performance = 3 stages (1C -> MC -> GPU), NO CPU+GPU.
+        // Unified Full Combo = 4 stages (1C -> MC -> GPU -> CPU+GPU).
         var perfHybrid = LaptopCheckupService.BuildBenchmarkStagesForMode(BenchmarkRunMode.ComboSequential, hasDiscreteNvidiaGpu: true);
-        Assert.Equal(3, perfHybrid.Count);
+        Assert.Equal(4, perfHybrid.Count);
         Assert.Equal(ThermalLoadProfile.SingleCore, perfHybrid[0].Profile);
         Assert.Equal(ThermalLoadProfile.AllCoreCooling, perfHybrid[1].Profile);
         Assert.Equal(ThermalLoadProfile.GpuD3d11, perfHybrid[2].Profile);
         Assert.Equal(GpuStressTarget.Discrete, perfHybrid[2].Target);
+        Assert.Equal(ThermalLoadProfile.CpuAndGpu, perfHybrid[3].Profile);
+        Assert.Equal(GpuStressTarget.Discrete, perfHybrid[3].Target);
 
-        // Combo Cooling = 3 stages (CPU -> GPU -> CPU+GPU).
-        var coolHybrid = LaptopCheckupService.BuildBenchmarkStagesForMode(BenchmarkRunMode.ComboCoolingSoak, hasDiscreteNvidiaGpu: true);
+        // Legacy 3-stage helper remains intact for direct tests.
+        var coolHybrid = LaptopCheckupService.BuildComboTestSequence(hasDiscreteNvidiaGpu: true);
         Assert.Equal(3, coolHybrid.Count);
         Assert.Equal(ThermalLoadProfile.AllCoreCooling, coolHybrid[0].Profile);
         Assert.Equal(ThermalLoadProfile.GpuD3d11, coolHybrid[1].Profile);
@@ -8211,12 +8214,13 @@ public class V170Checkpoint3Tests
         string htmlReport = LaptopCheckupService.BuildHtmlReport(reportState);
         Assert.Contains(L.T("Не проверено", "Not tested", "未检测"), htmlReport);
 
-        // #54: 3-stage Combo: Performance, ResolvePresetForStage, bidirectional MergeThermalSlotResult, exact WarmupDurationSeconds.
+        // #54 / v1.7.7: 4-stage unified Full Combo, ResolvePresetForStage, bidirectional MergeThermalSlotResult, exact WarmupDurationSeconds.
         var perfSeq = LaptopCheckupService.BuildPerformanceBenchmarkSequence(GpuStressTarget.Discrete);
-        Assert.Equal(3, perfSeq.Count);
+        Assert.Equal(4, perfSeq.Count);
         Assert.Equal(ThermalLoadProfile.SingleCore, perfSeq[0].Profile);
         Assert.Equal(ThermalLoadProfile.AllCoreCooling, perfSeq[1].Profile);
         Assert.Equal(ThermalLoadProfile.GpuD3d11, perfSeq[2].Profile);
+        Assert.Equal(ThermalLoadProfile.CpuAndGpu, perfSeq[3].Profile);
 
         var stage1Preset = LaptopCheckupService.ResolvePresetForStage(BenchmarkRunMode.ComboSequential, ThermalLoadProfile.SingleCore, isDeep: false);
         Assert.Equal(5, stage1Preset.WarmupSeconds);
@@ -9325,10 +9329,12 @@ public class V170Checkpoint3Tests
         Assert.False(LaptopCheckupService.ResolveActualGpuTargetIsDiscrete(GpuStressTarget.Integrated, "NVIDIA GeForce RTX 4060 Laptop GPU"));
 
         var ecoComboStages = LaptopCheckupService.BuildBenchmarkStagesForMode(BenchmarkRunMode.ComboSequential, hasDiscreteNvidiaGpu: false);
-        Assert.Equal(3, ecoComboStages.Count);
+        Assert.Equal(4, ecoComboStages.Count);
         Assert.Equal(GpuStressTarget.Integrated, ecoComboStages[2].Target);
         Assert.Contains("iGPU", ecoComboStages[2].LabelRu, StringComparison.Ordinal);
         Assert.DoesNotContain("dGPU", ecoComboStages[2].LabelRu, StringComparison.Ordinal);
+        Assert.Equal(ThermalLoadProfile.CpuAndGpu, ecoComboStages[3].Profile);
+        Assert.Equal(GpuStressTarget.Integrated, ecoComboStages[3].Target);
 
         // #103, #104, #105 UI checks on STA thread.
         Exception? uiErr = null;
@@ -9371,7 +9377,6 @@ public class V170Checkpoint3Tests
                         BenchmarkRunMode.SingleCore,
                         BenchmarkRunMode.MultiCore,
                         BenchmarkRunMode.IntegratedGpu,
-                        BenchmarkRunMode.ComboCoolingSoak,
                         BenchmarkRunMode.ComboSequential
                     };
                     foreach (var mode in tileModes)
@@ -9413,7 +9418,6 @@ public class V170Checkpoint3Tests
                     var dgpuTile = ecoWiz.Controls.Find("btnModeTile_DiscreteGpu", true).OfType<LaptopCheckupWizardForm.BenchmarkModeTileButton>().Single();
                     var igpuTile = ecoWiz.Controls.Find("btnModeTile_IntegratedGpu", true).OfType<LaptopCheckupWizardForm.BenchmarkModeTileButton>().Single();
                     var comboPerfTile = ecoWiz.Controls.Find("btnModeTile_ComboSequential", true).OfType<LaptopCheckupWizardForm.BenchmarkModeTileButton>().Single();
-                    var comboCoolTile = ecoWiz.Controls.Find("btnModeTile_ComboCoolingSoak", true).OfType<LaptopCheckupWizardForm.BenchmarkModeTileButton>().Single();
                     var lblSettings = ecoWiz.Controls.Find("lblThermalLiveSettings", true).OfType<Label>().Single();
 
                     Assert.True(dgpuTile.Visible);
@@ -9423,8 +9427,6 @@ public class V170Checkpoint3Tests
                     Assert.True(igpuTile.Selected);
                     Assert.Contains("iGPU", comboPerfTile.Subtitle, StringComparison.Ordinal);
                     Assert.DoesNotContain("dGPU", comboPerfTile.Subtitle, StringComparison.Ordinal);
-                    Assert.Contains("iGPU", comboCoolTile.Subtitle, StringComparison.Ordinal);
-                    Assert.DoesNotContain("dGPU", comboCoolTile.Subtitle, StringComparison.Ordinal);
                     Assert.Contains("ECO", lblSettings.Text, StringComparison.OrdinalIgnoreCase);
                 }
 

@@ -147,7 +147,8 @@ jobs:
                 res.cpuMultiScore ? `CPU MC: **${res.cpuMultiScore}**` : null,
                 res.gpuScore ? `GPU: **${res.gpuScore}**` : null,
                 res.coolingScore !== null && res.coolingScore !== undefined ? `Cooling${res.coolingScope === 'split' ? ' (CPU→GPU)' : ''}: **${res.coolingScore}/100**` : null,
-                res.combinedCoolingScore !== null && res.combinedCoolingScore !== undefined ? `Cooling (CPU+GPU): **${res.combinedCoolingScore}/100**` : null,
+                res.coolingScope === 'combined' && res.coolingScore === null && res.combinedCoolingScore !== null && res.combinedCoolingScore !== undefined ? `Cooling (CPU+GPU): **${res.combinedCoolingScore}/100**` : null,
+                res.sustainedCombinedWatts !== null && res.sustainedCombinedWatts !== undefined ? `Thermal budget (CPU+GPU): **⚡ ${Math.round(res.sustainedCombinedWatts)} W**` : null,
               ].filter(Boolean).join(' · ');
 
               const body = [

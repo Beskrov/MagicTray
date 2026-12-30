@@ -489,7 +489,7 @@ internal static class HubDialogs
 
                 var btnSmart = new Button
                 {
-                    Text = L.T("Умный (Smart)", "Smart", "智能模式"),
+                    Text = BiosPowerModeController.GetDisplayName(HonorBiosPowerMode.Smart, hw.IsHuaweiDevice),
                     Tag = !HardwareSettings.PerformanceModeActive && !HardwareSettings.HunterModeActive ? "primary" : null,
                     AutoSize = true,
                     Padding = ThemePalette.ScalePadding(hub.Form, 10, 3, 10, 3),
@@ -510,7 +510,10 @@ internal static class HubDialogs
                     SyncBiosHighlights();
                     updateTrayIcon();
                     if (!HardwareSettings.PerformanceModeActive && !HardwareSettings.HunterModeActive)
-                        notify(L.T("Включён умный режим мощности.", "Switched to Smart power mode.", "已切换至智能模式。"));
+                        notify(L.T(
+                            $"Режим BIOS: {BiosPowerModeController.GetDisplayName(HonorBiosPowerMode.Smart, hw.IsHuaweiDevice)}.",
+                            $"BIOS mode: {BiosPowerModeController.GetDisplayName(HonorBiosPowerMode.Smart, hw.IsHuaweiDevice)}.",
+                            $"BIOS 模式：{BiosPowerModeController.GetDisplayName(HonorBiosPowerMode.Smart, hw.IsHuaweiDevice)}。"));
                 };
                 var btnPerf = new Button
                 {

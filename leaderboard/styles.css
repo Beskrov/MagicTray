@@ -1461,6 +1461,50 @@ html, body {
   margin-top: 2px;
 }
 
+.cooling-watts-row {
+  margin-top: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.cooling-watts-pill {
+  font-family: var(--font-num);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+
+[data-theme="light"] .cooling-watts-pill {
+  background: rgba(2, 132, 199, 0.10);
+  border-color: rgba(2, 132, 199, 0.32);
+  color: #0369a1;
+}
+
+.cooling-watts-pill.active {
+  background: rgba(56, 189, 248, 0.26);
+  border-color: rgba(56, 189, 248, 0.65);
+}
+
+.cooling-flag-warn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  color: var(--amber);
+  font-size: 12px;
+  cursor: help;
+}
+
 .pill-sm {
   font-size: 10.5px;
   padding: 1px 6px;

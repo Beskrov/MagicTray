@@ -296,14 +296,16 @@ internal static class DiagnosticsService
                 ? "HUNTER"
                 : state.PerformanceModeActive
                     ? L.T("Производ.", "Performance", "性能")
-                    : L.T("Умный", "Smart", "智能");
+                    : HardwareCapabilities.Current.IsHuaweiDevice
+                        ? L.T("Сбалансированный", "Balanced", "平衡")
+                        : L.T("Умный", "Smart", "智能");
         string biosModeShort = isFiveMode
             ? BiosPowerModeController.GetShortLabel(BiosPowerModeController.GetCurrentMode(true))
             : state.HunterModeActive
                 ? "HUNTER"
                 : state.PerformanceModeActive
                     ? L.T("Произв.", "Perf", "性能")
-                    : L.T("Умный", "Smart", "智能");
+                    : BiosPowerModeController.GetShortLabel(HonorBiosPowerMode.Smart);
 
         string? activeProfileShort = SystemProfileService.ActiveProfileShortName;
         string? activeProfileFull = SystemProfileService.ActiveProfileFullName;

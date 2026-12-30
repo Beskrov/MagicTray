@@ -394,14 +394,14 @@ public sealed class V176HotfixTests
     }
 
     [Fact]
-    public void EstimateBenchmarkTotalSeconds_Includes20SecondPauseBeforeCpuAndGpuStage()
+    public void EstimateBenchmarkTotalSeconds_Includes30SecondPauseBeforeCpuAndGpuStage()
     {
-        // Standard ComboCoolingSoak (3 stages of 60+120+20 = 200s each) + 10s pause before GPU + 20s pause before CPU+GPU = 630s
-        int stdSec = LaptopCheckupService.EstimateBenchmarkTotalSeconds(BenchmarkRunMode.ComboCoolingSoak, isDeep: false, hasDiscreteNvidiaGpu: true);
-        Assert.Equal(630, stdSec);
-        // Deep ComboCoolingSoak (3 stages of 90+300+30 = 420s each) + 10s + 20s = 1290s
-        int deepSec = LaptopCheckupService.EstimateBenchmarkTotalSeconds(BenchmarkRunMode.ComboCoolingSoak, isDeep: true, hasDiscreteNvidiaGpu: true);
-        Assert.Equal(1290, deepSec);
+        // v1.7.7 unified 4-stage Full Combo (SC 20s + MC 200s + 10s + GPU 200s + 30s + CPU+GPU 200s = 660s)
+        int stdSec = LaptopCheckupService.EstimateBenchmarkTotalSeconds(BenchmarkRunMode.ComboSequential, isDeep: false, hasDiscreteNvidiaGpu: true);
+        Assert.Equal(660, stdSec);
+        // Deep preset (internal compatibility): SC 20s + 3 * 420s + 10s + 30s = 1320s
+        int deepSec = LaptopCheckupService.EstimateBenchmarkTotalSeconds(BenchmarkRunMode.ComboSequential, isDeep: true, hasDiscreteNvidiaGpu: true);
+        Assert.Equal(1320, deepSec);
     }
 
     [Fact]
@@ -413,21 +413,23 @@ public sealed class V176HotfixTests
             string ver = LaptopCheckupService.GetAppVersionThreePart();
             var snap = LaptopCheckupService.CreateSyntheticSnapshotForTest() with { SystemModel = "DRA-XX", SystemFamily = "HONOR MagicBook" };
 
-            // 3-stage combo report: both scores + app version
+            // 4-stage combo report: single 0-100 cooling score + sustained CPU+GPU watts + app version
             var stCombo = new LaptopCheckupState(snap);
             stCombo.ThermalSlotResults[ThermalBaselineSlot.Cpu] = MakeResult(ThermalLoadProfile.AllCoreCooling, coolingScore: 82);
             stCombo.ThermalSlotResults[ThermalBaselineSlot.Gpu] = MakeResult(ThermalLoadProfile.GpuD3d11, isDiscrete: true, coolingScore: 88);
-            stCombo.ThermalSlotResults[ThermalBaselineSlot.CpuAndGpu] = MakeResult(ThermalLoadProfile.CpuAndGpu, isDiscrete: true, coolingScore: 79);
+            stCombo.ThermalSlotResults[ThermalBaselineSlot.CpuAndGpu] = MakeResult(ThermalLoadProfile.CpuAndGpu, isDiscrete: true, coolingScore: 79) with { SustainedCpuWatts = 40.0, AvgGpuWatts = 95.0 };
             stCombo.ThermalResult = stCombo.ThermalSlotResults[ThermalBaselineSlot.CpuAndGpu];
 
             string txt = LaptopCheckupService.BuildPlainTextReport(stCombo);
             Assert.Contains($"MagicTray v{ver}", txt);
-            Assert.Contains("83/100 (CPU → GPU) · 79/100 (CPU + GPU)", txt);
+            Assert.Contains("83/100 (CPU → GPU) · ⚡ 135 Вт (CPU + GPU)", txt);
+            Assert.DoesNotContain("79/100 (CPU + GPU)", txt);
 
             string html = LaptopCheckupService.BuildHtmlReport(stCombo);
             string htmlDecoded = System.Net.WebUtility.HtmlDecode(html);
             Assert.Contains($"MagicTray v{ver}", htmlDecoded);
-            Assert.Contains("83/100 (CPU → GPU) · 79/100 (CPU + GPU)", htmlDecoded);
+            Assert.Contains("83/100 (CPU → GPU) · ⚡ 135 Вт (CPU + GPU)", htmlDecoded);
+            Assert.DoesNotContain("79/100 (CPU + GPU)", htmlDecoded);
 
             // Single-chip CPU report: explicit "только CPU" + neutral gray badge (not green "ok"!)
             var stSingle = new LaptopCheckupState(snap);
@@ -512,7 +514,7 @@ public sealed class V176HotfixTests
 
         const string secret = "test-v176-cross-hmac-key";
         var payload = LaptopCheckupService.BuildLeaderboardPayload(st, hmacKeyOverride: secret);
-        Assert.Equal("1.7.6", payload.AppVersion);
+        Assert.Equal("1.7.7", payload.AppVersion);
         string json = LaptopCheckupService.SerializeLeaderboardCompactJson(payload);
 
         string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
@@ -580,7 +582,7 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, sigStatus: s.status, v
 
             var cpuRun = MakeResult(ThermalLoadProfile.AllCoreCooling, cpuSc: 1180, cpuMc: 11400, coolingScore: 82, coolDrop: 44);
             var gpuRun = MakeResult(ThermalLoadProfile.GpuD3d11, isDiscrete: true, gpuScore: 21500, coolingScore: 88, coolDrop: 36);
-            var combRun = MakeResult(ThermalLoadProfile.CpuAndGpu, isDiscrete: true, cpuMed: 96, gpuMed: 82, coolingScore: 79, coolDrop: 30);
+            var combRun = MakeResult(ThermalLoadProfile.CpuAndGpu, isDiscrete: true, cpuMed: 96, gpuMed: 82, coolingScore: 79, coolDrop: 30) with { SustainedCpuWatts = 40.0, AvgGpuWatts = 95.0 };
 
             foreach (AppLanguage lang in Enum.GetValues<AppLanguage>())
             {
@@ -596,11 +598,11 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, sigStatus: s.status, v
                             using var form = (LaptopCheckupWizardForm)LaptopCheckupWizardForm.BuildDialogForTest(
                                 initialStep: 4,
                                 seedStep5Results: false,
-                                runMode: BenchmarkRunMode.ComboCoolingSoak,
+                                runMode: BenchmarkRunMode.ComboSequential,
                                 hasDiscreteGpuOverride: true);
                             _ = form.Handle;
-                            form.ShowUpdateBannerForTest(new Version(1, 7, 7));
-                            form.PopulateSyntheticThermalStateForTest(cpuRun, gpuRun, combRun, BenchmarkRunMode.ComboCoolingSoak, targetStep: 4);
+                            form.ShowUpdateBannerForTest(new Version(1, 7, 8));
+                            form.PopulateSyntheticThermalStateForTest(cpuRun, gpuRun, combRun, BenchmarkRunMode.ComboSequential, targetStep: 4);
                             ThemePalette.EnsureFormFitsContent(form, workingAreaOverride: wa);
                             if (!string.IsNullOrWhiteSpace(shotDir))
                             {
@@ -612,19 +614,19 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, sigStatus: s.status, v
                                 form.PerformLayout();
                             }
 
-                            // Verify new v1.7.6 labels & controls are populated cleanly
+                            // Verify unified single cooling score + sustained watts + update banner
                             var lblScope = form.Controls.Find("lblThermalCoolingScope", true).OfType<Label>().FirstOrDefault();
-                            var lblComb = form.Controls.Find("lblThermalCoolingCombinedScore", true).OfType<Label>().FirstOrDefault();
+                            var lblWatts = form.Controls.Find("lblThermalCoolingWatts", true).OfType<Label>().FirstOrDefault();
                             var pnlUpd = form.Controls.Find("pnlWizardUpdateBanner", true).FirstOrDefault();
                             var lblUpd = form.Controls.Find("lblWizardUpdateBannerText", true).OfType<Label>().FirstOrDefault();
                             Assert.NotNull(lblScope);
-                            Assert.NotNull(lblComb);
+                            Assert.NotNull(lblWatts);
                             Assert.NotNull(pnlUpd);
                             Assert.NotNull(lblUpd);
-                            Assert.Contains("1.7.7", lblUpd!.Text, StringComparison.Ordinal);
+                            Assert.Contains("1.7.8", lblUpd!.Text, StringComparison.Ordinal);
                             Assert.True(pnlUpd!.Height > 0);
                             Assert.Equal("CPU → GPU", lblScope!.Text);
-                            Assert.Contains("CPU + GPU: 79/100", lblComb!.Text);
+                            Assert.Contains("⚡ 135", lblWatts!.Text);
 
                             var issues = ThemePalette.InspectLayoutOverflow(form);
                             Assert.True(
@@ -674,8 +676,8 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, sigStatus: s.status, v
                                     cardCrop?.Save(Path.Combine(shotDir, "kpi_cooling_card_single_gray_150.png"), ImageFormat.Png);
                                 }
 
-                                // Step 5 Report tab with 2 cooling scores
-                                form.PopulateSyntheticThermalStateForTest(cpuRun, gpuRun, combRun, BenchmarkRunMode.ComboCoolingSoak, targetStep: 5);
+                                // Step 5 Report tab with unified cooling score + sustained watts
+                                form.PopulateSyntheticThermalStateForTest(cpuRun, gpuRun, combRun, BenchmarkRunMode.ComboSequential, targetStep: 5);
                                 if (!string.IsNullOrWhiteSpace(shotDir))
                                     Application.DoEvents();
                                 else
@@ -1300,7 +1302,7 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, verified: s.verified, 
 
         const string secret = "test-v176-integrity-key";
         var entry = LaptopCheckupService.CreateComboHistoryEntry(cpuRun, cpuRun, gpuRun, "HONOR DRA-XX", snap, combRun);
-        Assert.Equal("1.7.6", entry.AppVersion);
+        Assert.Equal("1.7.7", entry.AppVersion);
         string? sig = LaptopCheckupService.ComputeHistoryEntryIntegritySig(entry, secret);
         Assert.False(string.IsNullOrWhiteSpace(sig));
         var signedEntry = entry with { IntegritySig = sig };
@@ -1315,7 +1317,7 @@ console.log(JSON.stringify({{ ok: v.ok, errors: v.errors, verified: s.verified, 
         // 2) Untampered signed entry signs cleanly
         var okPayload = LaptopCheckupService.BuildLeaderboardPayloadFromHistoryEntry(signedEntry, snap, hmacKeyOverride: secret);
         Assert.False(string.IsNullOrWhiteSpace(okPayload.Sig));
-        Assert.Equal("1.7.6", okPayload.AppVersion);
+        Assert.Equal("1.7.7", okPayload.AppVersion);
 
         // 3) Legacy pre-v1.7.6 history entry (AppVersion == null) NEVER spoofs "1.7.6"
         var legacy = entry with { AppVersion = null, IntegritySig = null };

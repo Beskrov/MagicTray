@@ -2694,7 +2694,7 @@ internal sealed class TrayCommandPopup : Form
                 }
                 syncBiosFromDeck = SyncBios;
                 _syncBiosModeUi = SyncBios;
-                var btnSmart = new Button { Text = L.T("Умный", "Smart", "智能"), Tag = !HardwareSettings.PerformanceModeActive && !HardwareSettings.HunterModeActive ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
+                var btnSmart = new Button { Text = BiosPowerModeController.GetShortLabel(HonorBiosPowerMode.Smart, hw.IsHuaweiDevice), Tag = !HardwareSettings.PerformanceModeActive && !HardwareSettings.HunterModeActive ? "primary" : null, AutoSize = true, Padding = ThemePalette.ScalePadding(this, 9, 3, 9, 3), Margin = ThemePalette.ScalePadding(this, 0, 0, 5, 2) };
                 AdminBadgePainter.AttachCornerShield(btnSmart);
                 Tip(btnSmart, L.T("Баланс тишины и скорости: BIOS автоматически подбирает лимит мощности и обороты вентиляторов.", "Balanced BIOS mode: firmware adjusts power limits and fan curve automatically.", "智能模式：BIOS 自动平衡功耗与风扇转速。"));
                 btnSmart.Click += async (_, _) =>
@@ -2720,7 +2720,10 @@ internal sealed class TrayCommandPopup : Form
                     }
                     _updateTrayIcon();
                     if (changed)
-                        _notify(L.T("Режим BIOS: Умный (Smart).", "BIOS mode: Smart.", "BIOS 模式：智能模式。"));
+                        _notify(L.T(
+                            $"Режим BIOS: {BiosPowerModeController.GetDisplayName(HonorBiosPowerMode.Smart, hw.IsHuaweiDevice)}.",
+                            $"BIOS mode: {BiosPowerModeController.GetDisplayName(HonorBiosPowerMode.Smart, hw.IsHuaweiDevice)}.",
+                            $"BIOS 模式：{BiosPowerModeController.GetDisplayName(HonorBiosPowerMode.Smart, hw.IsHuaweiDevice)}。"));
                     if (IsDisposed || Disposing || _closePending) return;
                     SyncBios();
                 };
@@ -6227,7 +6230,7 @@ internal sealed class TrayCommandPopup : Form
                     ? "HUNTER"
                     : HardwareSettings.PerformanceModeActive
                         ? L.T("Произв.", "Perf", "性能")
-                        : L.T("Умный", "Smart", "智能");
+                        : BiosPowerModeController.GetShortLabel(HonorBiosPowerMode.Smart);
             return hz > 0 ? $"{ac} • {mode} • {hz} {L.T("Гц", "Hz", "Hz")}" : $"{ac} • {mode}";
         }
         catch

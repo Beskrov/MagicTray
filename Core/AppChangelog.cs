@@ -13,6 +13,19 @@ internal static class AppChangelog
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new(
+            "1.7.7",
+            "2026-12-30",
+            () => L.T(
+                "• Единый «Полный Комбо» и чистый интерфейс бенчмарка: два похожих комбо-режима объединены в один понятный 4-этапный тест (1 ядро → все ядра → видеокарта → совместный CPU + GPU с паузой на остывание, ~11 мин). Убран лишний выбор длительности — все прогоны теперь проходят по единому честному стандарту и полностью сопоставимы.\r\n" +
+                "• Одна оценка охлаждения (0–100) + стабильный общий теплопакет (⚡ Вт): вместо двух разных баллов охлаждения теперь всегда отображается одна понятная оценка (0–100), а сразу под ней — стабильный общий теплопакет системы охлаждения в ваттах (в карточке Мастера, таблице истории с дельтами и сортировкой по ваттам, сравнении с эталоном, отчётах и на сайте онлайн-таблицы).\r\n" +
+                "• Полировка таблицы и надёжность: рядом с объёмом видеопамяти дискретной графики теперь отображается тип памяти (GDDR6 / GDDR7), исправлено отображение тюнинга видеокарты в подробной карточке онлайн-таблицы, улучшена точность сравнения с локальным эталоном и защита от неполных или аварийных прогонов.",
+                "• Unified \"Full Combo\" & Cleaner Benchmark UI: merged the two overlapping combo presets into one clear 4-stage benchmark (Single-Core → Multi-Core → GPU → simultaneous CPU + GPU with a cool-down pause, ~11 min). Removed the extra duration selector so every run uses one consistent, directly comparable standard.\r\n" +
+                "• Single Cooling Score (0–100) + Sustained Thermal Budget (⚡ W): replaced the competing second cooling score with one clear 0–100 rating paired with the laptop's sustained combined CPU + GPU heat dissipation in watts across the Checkup card, local history (with deltas and watt sorting), baseline comparison, exported reports, and the Online Leaderboard.\r\n" +
+                "• Leaderboard Polish & Reliability: discrete GPU VRAM now displays memory type (GDDR6 / GDDR7) when known, fixed GPU tuning labels in the Online Leaderboard detail modal, improved local baseline comparisons, and tightened handling of interrupted or faulted stages.",
+                "• 统一「完整组合测试」与更简洁的基准界面：将两个重叠的组合模式合并为统一的四阶段测试（单核 → 全核 → 显卡 → 双烤 CPU + GPU，含冷却间隔，约 11 分钟），移除多余时长选项，让所有成绩按统一标准直接对比。\r\n" +
+                "• 单一散热评分 (0–100) + 持续整机散热功耗 (⚡ W)：取消易混淆的第二个散热分数，统一显示单一 0–100 散热评分并在下方直接标注双烤持续散热功耗（瓦特），覆盖验机卡片、本地历史表（支持差值对比与按瓦特排序）、基准对比、导出报告及在线榜单。\r\n" +
+                "• 榜单细节优化与稳定性提升：独立显卡显存旁现显示显存类型（GDDR6 / GDDR7），修正详情弹窗中的显卡调优显示，优化本地基准对比准确性并加强中断或异常阶段的保护。")),
+        new(
             "1.7.6",
             "2026-12-30",
             () => L.T(
