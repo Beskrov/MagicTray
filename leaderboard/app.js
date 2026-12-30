@@ -2382,23 +2382,26 @@ function renderTable() {
       parent.appendChild(wrap);
     };
 
+    const coolDownTip = row.coolDownCpuC > 0 && row.coolDownGpuC > 0
+      ? ` · ${tr.labels.coolDownSplit}: −${Math.round(row.coolDownCpuC)}° / −${Math.round(row.coolDownGpuC)}°`
+      : (row.coolDownDropC !== null && row.coolDownDropC !== undefined && row.coolDownDropC > 0
+          ? ` · ${tr.labels.coolDown}: −${Math.round(row.coolDownDropC)} °C`
+          : '');
+
     if (coolScope === 'split' && splitVal !== null) {
       const meta = getCoolingScopeMeta('split', tr);
       const pill = el('span', `pill ${coolingPillClass(splitVal)}`, `${Math.round(splitVal)}/100`);
-      pill.title = meta.tip;
+      pill.title = meta.tip + coolDownTip;
       tdCool.appendChild(pill);
       appendFlagWarn(tdCool);
       if (!baseIsPartial && baseScope === 'split') {
         appendCompareBadge(tdCool, splitVal, getSplitCoolingValue(compareBaseRow), isCmpBase);
       }
       appendWattsRow(tdCool);
-      const scopeEl = el('div', 'cooling-scope-tag', meta.label);
-      scopeEl.title = meta.tip;
-      tdCool.appendChild(scopeEl);
     } else if (coolScope === 'combined' && combVal !== null) {
       const meta = getCoolingScopeMeta('combined', tr);
       const pill = el('span', `pill ${coolingPillClass(combVal)}`, `${Math.round(combVal)}/100`);
-      pill.title = meta.tip;
+      pill.title = meta.tip + coolDownTip;
       tdCool.appendChild(pill);
       appendFlagWarn(tdCool);
       if (!baseIsPartial && baseScope === 'combined') {
@@ -2412,7 +2415,7 @@ function renderTable() {
       const meta = getCoolingScopeMeta(coolScope, tr);
       // Single-chip cooling stays neutral gray (pill-muted) and never compares against full runs.
       const pill = el('span', 'pill pill-muted', `${Math.round(row.coolingScore)}/100`);
-      pill.title = meta.tip;
+      pill.title = meta.tip + coolDownTip;
       tdCool.appendChild(pill);
       appendFlagWarn(tdCool);
       const scopeEl = el('div', 'cooling-scope-tag', meta.label);
@@ -2420,12 +2423,6 @@ function renderTable() {
       tdCool.appendChild(scopeEl);
     } else {
       tdCool.appendChild(el('span', 'pill pill-muted', '—'));
-    }
-
-    if (row.coolDownCpuC > 0 && row.coolDownGpuC > 0) {
-      tdCool.appendChild(el('div', 'score-sub', `−${Math.round(row.coolDownCpuC)}° / −${Math.round(row.coolDownGpuC)}°`));
-    } else if (row.coolDownDropC !== null && row.coolDownDropC !== undefined && row.coolDownDropC > 0) {
-      tdCool.appendChild(el('div', 'score-sub', `−${Math.round(row.coolDownDropC)} °C`));
     }
     trEl.appendChild(tdCool);
 
